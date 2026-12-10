@@ -43,6 +43,52 @@ export function ConnectLevelChoice({
 }
 
 /**
+ * Whether a working connection made at Read could be connected again at Read
+ * and write: the service offers it and the server lets agents write. Agents
+ * with an on/off service get what its connection allows, so this raises them
+ * too.
+ */
+export function canReconnectForWrite(connection: {
+  status: string;
+  consent: ConnectLevel | null;
+  connect_levels?: readonly ConnectLevel[];
+  read_only_reason: string | null;
+}): boolean {
+  return (
+    (connection.status === 'connected' || connection.status === 'active') &&
+    connection.consent === 'read' &&
+    connection.read_only_reason === null &&
+    (connection.connect_levels ?? []).includes('write')
+  );
+}
+
+/**
+ * A connector page's line for a connection made at Read, which holds its
+ * agents to Read, with the way to connect again at Read and write.
+ */
+export function ReadOnlyConnectionNote({
+  disabled,
+  onReconnect,
+}: {
+  disabled: boolean;
+  onReconnect: () => void;
+}) {
+  return (
+    <p className="text-sm text-foreground-muted">
+      Connected at Read only, so agents can't change anything.{' '}
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={onReconnect}
+        className="text-foreground underline underline-offset-2 disabled:opacity-50"
+      >
+        Reconnect with Read and write
+      </button>
+    </p>
+  );
+}
+
+/**
  * The level to connect at before the person picks one: the one they
  * connected at, when reconnecting, else the highest the service offers, as
  * a sign-in that names none asks for.

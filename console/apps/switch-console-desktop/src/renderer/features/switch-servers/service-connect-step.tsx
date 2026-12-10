@@ -71,6 +71,7 @@ export function ServiceConnectStep({
   connection,
   levels,
   reconnecting,
+  startLevel,
   startOn,
   onBack,
   onConnected,
@@ -81,6 +82,8 @@ export function ServiceConnectStep({
   levels: ConnectLevel[];
   /** Opened to sign in again, so it offers a new sign-in even while one is connected. */
   reconnecting: boolean;
+  /** The level to start the choice on; null for the one connected at before, else the highest. */
+  startLevel: ConnectLevel | null;
   /** The paste step to open on, to paste a new credential the way it was; null for the sign-in. */
   startOn: PasteMethodName | null;
   onBack: () => void;
@@ -100,8 +103,8 @@ export function ServiceConnectStep({
   const allowHint = allowListHint(state, vendor);
   const [picked, setPicked] = useState(() => initialSignInChoices(connection));
   const picksLevel = levels.length > 1;
-  // The level picked; until one is, the one connected at before, else the highest.
-  const [pickedLevel, setLevel] = useState<ConnectLevel | null>(null);
+  // The level picked; until one is, the one it starts on, the one connected at before, else the highest.
+  const [pickedLevel, setLevel] = useState<ConnectLevel | null>(startLevel);
   const level = pickedLevel ?? initialConnectLevel(levels, connection.consent);
   const choices = signInChoicesReady(connection.sign_in_choices, picked);
   const pasteMethod =

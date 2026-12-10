@@ -31,6 +31,7 @@ function service(slug: string, overrides: Partial<GrantableService> = {}): Grant
     workspace_enabled: null,
     replaced_by: [],
     consent: null,
+    connect_levels: [],
     ...overrides,
   };
 }

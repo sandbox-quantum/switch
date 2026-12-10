@@ -224,6 +224,80 @@ describe("AgentConnectorsTab", () => {
     ).toBeTruthy();
   });
 
+  it("opens a connection made at Read on its page, to sign in again at Read and write", async () => {
+    mockServer(
+      {
+        grants: [
+          {
+            service: "example",
+            name: "Example",
+            access: "read",
+            tool_mode: "deny",
+            tools: [],
+            effective_tools: [],
+            account_changed: false,
+            resources: {},
+            reach: null,
+            summary: "On.",
+          },
+        ],
+        addressing_open: false,
+      },
+      [
+        serviceConnection({
+          status: "active",
+          consent: "read",
+          connect_levels: ["read", "write"],
+        }),
+      ],
+    );
+    function Opened() {
+      const location = useLocation();
+      return (
+        <p>{`${location.pathname} with ${JSON.stringify(location.state)}`}</p>
+      );
+    }
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/agents/a1?tab=connectors"]}>
+          <Routes>
+            <Route
+              path="/agents/a1"
+              element={
+                <AgentConnectorsTab
+                  agentId="a1"
+                  agentName="helper"
+                  onAgentUpdated={vi.fn()}
+                />
+              }
+            />
+            <Route path="/connectors/:connectorId" element={<Opened />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Example/ }));
+    const drawer = await screen.findByRole("dialog", { name: "Example" });
+    expect(drawer.textContent).toContain(
+      "Your Example connection allows only Read.",
+    );
+    fireEvent.click(
+      within(drawer).getByRole("button", {
+        name: "Reconnect with Read and write",
+      }),
+    );
+
+    expect(
+      await screen.findByText(
+        '/connectors/example with {"back":{"label":"helper","to":"/agents/a1?tab=connectors"},"raise":true}',
+      ),
+    ).toBeTruthy();
+  });
+
   it("shows nothing of another person's agent", async () => {
     const calls = mockServer(null, []);
     renderTab();

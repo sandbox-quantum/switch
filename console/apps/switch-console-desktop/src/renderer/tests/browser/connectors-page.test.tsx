@@ -965,6 +965,28 @@ it('marks a connector that reaches less than the whole service, on its card and 
   expect(page.textContent).toContain(limit);
 });
 
+it('offers on the profile to reconnect a connection made at Read with Read and write', async () => {
+  workspaces.getServiceConnections.mockResolvedValue(
+    CATALOG.map((item) =>
+      item.slug === 'atlassian'
+        ? { ...item, consent: 'read' as const, connect_levels: ['read' as const, 'write' as const] }
+        : item
+    )
+  );
+  const page = await render();
+  await vi.waitFor(() => expect(button(/^Atlassian/, grid(page)!)).toBeDefined());
+  await act(async () => button(/^Atlassian/, grid(page)!)!.click());
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Atlassian'));
+  expect(page.textContent).toContain("Connected at Read only, so agents can't change anything.");
+
+  await act(async () => button(/^Reconnect with Read and write$/, page)!.click());
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-testid="connect-level-choice"]')).not.toBeNull()
+  );
+  const choice = document.querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
+  expect(button(/^Read and write$/, choice)!.getAttribute('aria-pressed')).toBe('true');
+});
+
 /** The paragraphs under General on Atlassian's profile, with `note` as its agent access note. */
 async function generalNotes(note: string | null): Promise<string[]> {
   workspaces.getServiceConnections.mockResolvedValue(

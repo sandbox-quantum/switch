@@ -212,6 +212,7 @@ export function ConnectionsStep({
         connection={opened}
         levels={opened.connect_levels}
         reconnecting={false}
+        startLevel={null}
         startOn={null}
         onBack={back}
       />

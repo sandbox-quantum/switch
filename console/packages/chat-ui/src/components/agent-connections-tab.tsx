@@ -32,6 +32,7 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from '../primitives/
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
 import { Spinner } from '../primitives/spinner';
+import { canReconnectForWrite } from './connect-level-choice';
 import { ServerPage } from './server-page';
 import { GrantCard, OnOffGrant } from './service-grants';
 
@@ -99,6 +100,7 @@ export function AgentConnectionsTab({
   makeOwnerOnly,
   openConnectors,
   openConnector,
+  reconnectForWrite,
   renderGitHubForm,
   fixAccess,
   readToolLevels,
@@ -120,6 +122,8 @@ export function AgentConnectionsTab({
   openConnectors: () => void;
   /** Opens one service's page in Connectors, to connect it. */
   openConnector: (slug: string) => void;
+  /** Signs in to one service again at Read and write, from its connection at Read. */
+  reconnectForWrite: (slug: string) => void;
   renderGitHubForm: (form: GitHubGrantFormProps) => ReactNode;
   fixAccess: ((grant: ServiceGrant) => void) | null;
   /** What each level of a service offers, read from its vendor. */
@@ -149,9 +153,16 @@ export function AgentConnectionsTab({
     setEditing(false);
     setOpenSlug(slug);
   };
-  const follow = (slug: string) => {
+  // Back on this tab, after a sign-in that may leave the page, the drawer opens again.
+  const keepFollowed = (slug: string) =>
     sessionStorage.setItem(FOLLOWED_CHIP, JSON.stringify({ agent: label, slug }));
+  const follow = (slug: string) => {
+    keepFollowed(slug);
     openConnector(slug);
+  };
+  const raise = (slug: string) => {
+    keepFollowed(slug);
+    reconnectForWrite(slug);
   };
   useEffect(() => {
     if (!grants.data || services.isPending || services.isError) return;
@@ -303,6 +314,9 @@ export function AgentConnectionsTab({
               readToolLevels={() => readToolLevels(opened.slug)}
             />
           )}
+          {opened.kind === 'on-off' && opened.service && canReconnectForWrite(opened.service) && (
+            <ReadOnlyConnection name={opened.name} onReconnect={() => raise(opened.slug)} />
+          )}
           {opened.kind === 'github' && (
             <>
               {opened.grant && trouble?.short && (
@@ -366,6 +380,24 @@ export function AgentConnectionsTab({
           )}
         </ConnectionDrawer>
       )}
+    </div>
+  );
+}
+
+/**
+ * A connection made at Read holds every agent with the service on to Read:
+ * connecting again at Read and write is the way to let them write.
+ */
+function ReadOnlyConnection({ name, onReconnect }: { name: string; onReconnect: () => void }) {
+  return (
+    <div className="flex flex-col items-start gap-2 rounded-lg border border-border p-3">
+      <p className="text-sm">Your {name} connection allows only Read.</p>
+      <Button size="sm" variant="outline" onClick={onReconnect}>
+        Reconnect with Read and write
+      </Button>
+      <p className="text-xs text-foreground-muted">
+        Then every agent with {name} on can write as you.
+      </p>
     </div>
   );
 }

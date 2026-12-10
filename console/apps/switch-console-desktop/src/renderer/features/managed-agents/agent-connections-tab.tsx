@@ -111,6 +111,15 @@ export function AgentConnectionsTab({
           back: { label: agentName, view: currentView },
         })
       }
+      reconnectForWrite={(slug) => {
+        const entry = services.data?.find((found) => found.slug === slug);
+        if (!entry) return;
+        connect(entry, 'raise', () => {
+          void queryClient.invalidateQueries({
+            queryKey: ['workspace-service-connections', workspaceId],
+          });
+        });
+      }}
       readToolLevels={(service) => rpc.workspaces.getToolLevels({ workspaceId, service })}
       renderGitHubForm={(form) => (
         <GitHubGrantForm github={github} agentName={agentName} {...form} />

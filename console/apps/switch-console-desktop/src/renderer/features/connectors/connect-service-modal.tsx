@@ -10,7 +10,7 @@ import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connect
 import { offersAddAgent } from './grant-agents';
 
 /** Where the connect dialog opens: see `ConnectServiceModal`. */
-export type ConnectStart = 'connect' | 'reconnect' | 'replace' | 'paste_again';
+export type ConnectStart = 'connect' | 'reconnect' | 'raise' | 'replace' | 'paste_again';
 
 /**
  * Connecting one service from its Connectors profile: GitHub's own step, a key
@@ -20,7 +20,8 @@ export type ConnectStart = 'connect' | 'reconnect' | 'replace' | 'paste_again';
  * next. GitHub's stays open once connected, showing the repositories reached,
  * until Done; the page behind is already current. `startAt: 'replace'` opens
  * on the form that replaces a connected key, which keeps every agent's access;
- * `'reconnect'` opens on a new sign-in, even while one is connected;
+ * `'reconnect'` opens on a new sign-in, even while one is connected, and
+ * `'raise'` on one at Read and write, from a connection at Read;
  * `'paste_again'` on the paste step, to paste a new token or keys in place of
  * ones the vendor refused, the way they were pasted.
  */
@@ -103,7 +104,8 @@ export function ConnectServiceModal({
       calls={calls}
       connection={connection}
       levels={connection.connect_levels}
-      reconnecting={startAt === 'reconnect'}
+      reconnecting={startAt === 'reconnect' || startAt === 'raise'}
+      startLevel={startAt === 'raise' ? 'write' : null}
       startOn={startAt === 'paste_again' ? pasteAgainMethod(connection) : null}
       onBack={onClose}
       onConnected={connected}

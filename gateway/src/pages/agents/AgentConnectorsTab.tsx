@@ -27,6 +27,7 @@ function grantable(service: ServiceConnection): GrantableService {
     ...service,
     status: service.status === "active" ? "connected" : service.status,
     replaced_by: service.replaced_by ?? [],
+    connect_levels: service.connect_levels ?? [],
   };
 }
 
@@ -120,6 +121,17 @@ export default function AgentConnectorsTab({
                 label: agentName,
                 to: `${location.pathname}${location.search}`,
               },
+            },
+          })
+        }
+        reconnectForWrite={(slug) =>
+          navigate(`/connectors/${encodeURIComponent(slug)}`, {
+            state: {
+              back: {
+                label: agentName,
+                to: `${location.pathname}${location.search}`,
+              },
+              raise: true,
             },
           })
         }

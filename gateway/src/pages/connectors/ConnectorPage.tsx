@@ -7,17 +7,50 @@ import {
   ConnectorProfileHeader,
   Fact,
 } from "@switch-console/chat-ui/components/connector-profile";
-import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components/github-repositories";
+import {
+  ConnectorReach,
+  reachSummary,
+} from "@switch-console/chat-ui/components/github-repositories";
 import { FIX_LABEL } from "@switch-console/chat-ui/contracts/connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@switch-console/chat-ui/primitives/alert";
-import type { ConnectLevel } from "@switch-console/chat-ui/components/connect-level-choice";
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+} from "@switch-console/chat-ui/primitives/alert";
+import {
+  type ConnectLevel,
+  ReadOnlyConnectionNote,
+  canReconnectForWrite,
+} from "@switch-console/chat-ui/components/connect-level-choice";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
-import { Button, buttonVariants } from "@switch-console/chat-ui/primitives/button";
+import {
+  Button,
+  buttonVariants,
+} from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { ArrowLeft, CirclePause, ExternalLink, Replace, TriangleAlert } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { Link as RouterLink, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import {
+  ArrowLeft,
+  CirclePause,
+  ExternalLink,
+  Replace,
+  TriangleAlert,
+} from "lucide-react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  Link as RouterLink,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import LinkedText from "../../components/LinkedText";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
@@ -86,6 +119,11 @@ function backOf(state: unknown): Back | null {
   return back && typeof back.to === "string" ? back : null;
 }
 
+/** Whether the page that opened this one asked to connect again at Read and write. */
+function raiseOf(state: unknown): boolean {
+  return (state as { raise?: boolean } | null)?.raise === true;
+}
+
 /** A link out of Switch, opening in a new tab. */
 function OutLink({ href, children }: { href: string; children: ReactNode }) {
   return (
@@ -103,15 +141,24 @@ function OutLink({ href, children }: { href: string; children: ReactNode }) {
 
 /** Who makes it, its own pages and the vendor's connector addresses, under its facts. */
 function MoreAbout({ connection }: { connection: ServiceConnection }) {
-  if (!connection.publisher && !connection.links && connection.mcp_urls.length === 0) return null;
+  if (
+    !connection.publisher &&
+    !connection.links &&
+    connection.mcp_urls.length === 0
+  )
+    return null;
   return (
     <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
-      {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
+      {connection.publisher && (
+        <Fact label="Made by">{connection.publisher}</Fact>
+      )}
       {connection.links && (
         <div className="col-span-2">
           <Fact label="More info">
             <span className="flex flex-wrap gap-4">
-              <OutLink href={connection.links.documentation}>Documentation</OutLink>
+              <OutLink href={connection.links.documentation}>
+                Documentation
+              </OutLink>
               <OutLink href={connection.links.support}>Support</OutLink>
               <OutLink href={connection.links.privacy}>Privacy policy</OutLink>
             </span>
@@ -120,9 +167,18 @@ function MoreAbout({ connection }: { connection: ServiceConnection }) {
       )}
       {connection.mcp_urls.length > 0 && (
         <div className="col-span-3">
-          <Fact label={connection.mcp_urls.length === 1 ? "Connector URL" : "Connector URLs"}>
+          <Fact
+            label={
+              connection.mcp_urls.length === 1
+                ? "Connector URL"
+                : "Connector URLs"
+            }
+          >
             {connection.mcp_urls.map((url) => (
-              <p key={url} className="font-mono text-xs break-all text-foreground-muted">
+              <p
+                key={url}
+                className="font-mono text-xs break-all text-foreground-muted"
+              >
                 {url}
               </p>
             ))}
@@ -136,11 +192,28 @@ function MoreAbout({ connection }: { connection: ServiceConnection }) {
 /** A key-based connector's keys, never shown back: one line naming what is
  * saved. Replacing them is in the page's actions. */
 function KeysSaved({ connection }: { connection: ServiceConnection }) {
-  const secrets = connection.key?.fields.filter((field) => field.secret).map((field) => field.label) ?? [];
+  const secrets =
+    connection.key?.fields
+      .filter((field) => field.secret)
+      .map((field) => field.label) ?? [];
   const named = secrets.length > 0 ? secrets.join(" and ") : "Your keys";
   return (
-    <section aria-label="Keys" className="flex items-center gap-2.5 rounded-lg border border-border px-4 py-3">
-      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-foreground-muted">
+    <section
+      aria-label="Keys"
+      className="flex items-center gap-2.5 rounded-lg border border-border px-4 py-3"
+    >
+      <svg
+        aria-hidden="true"
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="shrink-0 text-foreground-muted"
+      >
         <path d="M20 6 9 17l-5-5" />
       </svg>
       <p className="text-sm">{named} saved. Switch never shows them again.</p>
@@ -165,8 +238,13 @@ function ConnectedPeople({
   const suspended = !connection.workspace_enabled;
   const others = people.filter((person) => person.can_revoke);
   return (
-    <section aria-label={`Connected in ${workspaceName}`} className="flex flex-col gap-3">
-      <h2 className="text-sm font-semibold text-foreground">Connected in {workspaceName}</h2>
+    <section
+      aria-label={`Connected in ${workspaceName}`}
+      className="flex flex-col gap-3"
+    >
+      <h2 className="text-sm font-semibold text-foreground">
+        Connected in {workspaceName}
+      </h2>
       {others.length === 0 ? (
         <p className="text-sm text-foreground-muted">
           Nobody else in {workspaceName} has connected {connection.name}.
@@ -174,16 +252,29 @@ function ConnectedPeople({
       ) : (
         <div className="divide-y divide-border rounded-lg border border-border">
           {others.map((person) => (
-            <div key={person.user_id} className="flex items-center gap-3 px-3 py-2.5" data-testid={`connected-${person.user_id}`}>
+            <div
+              key={person.user_id}
+              className="flex items-center gap-3 px-3 py-2.5"
+              data-testid={`connected-${person.user_id}`}
+            >
               <div className="min-w-0 flex-1">
                 <p className="flex items-center gap-2 text-sm font-medium text-foreground">
                   {person.name}
                   {suspended && <Badge variant="secondary">Suspended</Badge>}
-                  {person.status !== "active" && <Badge variant="destructive">Needs reconnecting</Badge>}
+                  {person.status !== "active" && (
+                    <Badge variant="destructive">Needs reconnecting</Badge>
+                  )}
                 </p>
-                <p className="text-sm text-foreground-muted">{personLine(person, formatDate)}</p>
+                <p className="text-sm text-foreground-muted">
+                  {personLine(person, formatDate)}
+                </p>
               </div>
-              <Button size="sm" variant="ghost" className="text-destructive" onClick={() => onRevoke(person)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-destructive"
+                onClick={() => onRevoke(person)}
+              >
                 Revoke
               </Button>
             </div>
@@ -220,15 +311,24 @@ export default function ConnectorPage() {
 
   const [connection, setConnection] = useState<ServiceConnection | null>(null);
   // The connectors that replace this one, by name, for its notice.
-  const [replacements, setReplacements] = useState<{ slug: string; name: string }[]>([]);
+  const [replacements, setReplacements] = useState<
+    { slug: string; name: string }[]
+  >([]);
   // The level the person picked to connect at; null until they pick one.
   const [pickedLevel, setPickedLevel] = useState<ConnectLevel | null>(null);
-  const [askingLevel, setAskingLevel] = useState(false);
+  // The level dialog, open, with the level it starts on (null for its default).
+  const [askingLevel, setAskingLevel] = useState<{
+    start: ConnectLevel | null;
+  } | null>(null);
   const [own, setOwn] = useState<ServiceAgent[]>([]);
-  const [inWorkspace, setInWorkspace] = useState<ServiceInWorkspace | null>(null);
+  const [inWorkspace, setInWorkspace] = useState<ServiceInWorkspace | null>(
+    null,
+  );
   // Each agent's type and picture, by id, for the agent cards and picker: the
   // connector's own lists name the agents but not what they are or look like.
-  const [agentLooks, setAgentLooks] = useState<ReadonlyMap<string, AgentLook>>(new Map());
+  const [agentLooks, setAgentLooks] = useState<ReadonlyMap<string, AgentLook>>(
+    new Map(),
+  );
   const avatars = useLoad(fetchAvatarSettings);
   // Whether the agents and the people connected were read: until they are,
   // or when reading them failed, neither list is drawn, so a failure never
@@ -241,11 +341,15 @@ export default function ConnectorPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [keyDialog, setKeyDialog] = useState<"add" | "replace" | null>(null);
-  const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(null);
+  const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(
+    null,
+  );
   const [askingChoices, setAskingChoices] = useState(false);
   // How to sign in, for a vendor whose admin must approve Switch first.
   // Open again after a reload while a manual sign-in waits for its address.
-  const [askingWay, setAskingWay] = useState(() => pendingManualSignIn(connectorId) !== null);
+  const [askingWay, setAskingWay] = useState(
+    () => pendingManualSignIn(connectorId) !== null,
+  );
   const [disconnecting, setDisconnecting] = useState(false);
   const [revoking, setRevoking] = useState<ConnectedPerson | null>(null);
   const [turningOn, setTurningOn] = useState(false);
@@ -256,7 +360,9 @@ export default function ConnectorPage() {
   // Back from the vendor's sign-in, the page arrives with no history state:
   // where Back led was kept for the way back.
   const [backAfterSignIn] = useState(() =>
-    returnedFrom !== null && backOf(location.state) === null ? takeBackAfterSignIn(connectorId) : null,
+    returnedFrom !== null && backOf(location.state) === null
+      ? takeBackAfterSignIn(connectorId)
+      : null,
   );
   const opener = backOf(location.state) ?? backAfterSignIn;
   const back = opener ?? CATALOGUE;
@@ -274,7 +380,8 @@ export default function ConnectorPage() {
         setGitHub(read);
         setGitHubError(null);
       },
-      (err: unknown) => setGitHubError(err instanceof Error ? err.message : String(err)),
+      (err: unknown) =>
+        setGitHubError(err instanceof Error ? err.message : String(err)),
     );
   }, []);
 
@@ -302,7 +409,12 @@ export default function ConnectorPage() {
       setOwn(agents);
       setInWorkspace(workspace);
       setAgentLooks(
-        new Map(listed.map((entry) => [entry.id, { type: entry.connector_type, iconUrl: entry.icon_url ?? null }])),
+        new Map(
+          listed.map((entry) => [
+            entry.id,
+            { type: entry.connector_type, iconUrl: entry.icon_url ?? null },
+          ]),
+        ),
       );
       setListsLoaded(true);
       // What GitHub reaches is read only while connected: after a disconnect
@@ -332,7 +444,12 @@ export default function ConnectorPage() {
 
   useEffect(() => {
     // Read once this connector is, so what is said names it.
-    if (!returnedFrom || connection?.slug !== connectorId || read.current === returnedFrom) return;
+    if (
+      !returnedFrom ||
+      connection?.slug !== connectorId ||
+      read.current === returnedFrom
+    )
+      return;
     read.current = returnedFrom;
     const forId = connectorId;
     const name = connection.name;
@@ -365,19 +482,52 @@ export default function ConnectorPage() {
         void load();
         const rest = new URLSearchParams(params);
         rest.delete("sign_in");
-        setParams(rest, { replace: true, state: opener === null ? location.state : { ...location.state, back: opener } });
+        setParams(rest, {
+          replace: true,
+          state:
+            opener === null
+              ? location.state
+              : { ...location.state, back: opener },
+        });
       });
-  }, [returnedFrom, connectorId, connection, load, params, setParams, location.state, opener]);
+  }, [
+    returnedFrom,
+    connectorId,
+    connection,
+    load,
+    params,
+    setParams,
+    location.state,
+    opener,
+  ]);
 
-  // Where there is a level to pick, Connect asks it first.
-  const connect = () => {
+  // Where there is a level to pick, Connect asks it first, starting on `start` where given.
+  const connectFrom = (start: ConnectLevel | null) => {
     setSignInError(null);
     if (connection !== null && connectLevels(connection).length > 1) {
-      setAskingLevel(true);
+      setAskingLevel({ start });
       return;
     }
     connectOn(null);
   };
+  const connect = () => connectFrom(null);
+
+  // Opened from an agent's tab to connect again at Read and write: asked once, as the page loads.
+  useEffect(() => {
+    if (!raiseOf(location.state) || connection === null) return;
+    navigate(`${location.pathname}${location.search}`, {
+      replace: true,
+      state: { ...(location.state as object), raise: false },
+    });
+    if (canReconnectForWrite(connection) && connectWay(connection) === "web")
+      setAskingLevel({ start: "write" });
+  }, [
+    connection,
+    location.state,
+    location.pathname,
+    location.search,
+    navigate,
+  ]);
 
   // The level a sign-in asks for: the one picked, where the person picks
   // one, else null, for the highest the service offers.
@@ -424,11 +574,18 @@ export default function ConnectorPage() {
 
   const page = (children: ReactNode) => (
     <div className={SHARED_UI_CLASS}>
-      <div className="mx-auto w-full max-w-[880px] space-y-4 py-2">{children}</div>
+      <div className="mx-auto w-full max-w-[880px] space-y-4 py-2">
+        {children}
+      </div>
     </div>
   );
   const backButton = (
-    <Button variant="ghost" size="sm" className="-ml-2 w-fit" onClick={() => navigate(back.to)}>
+    <Button
+      variant="ghost"
+      size="sm"
+      className="-ml-2 w-fit"
+      onClick={() => navigate(back.to)}
+    >
       <ArrowLeft className="size-4" />
       {back.label}
     </Button>
@@ -439,7 +596,9 @@ export default function ConnectorPage() {
       <>
         {backButton}
         <Alert variant="info">
-          <AlertDescription>There is no connector named {connectorId}.</AlertDescription>
+          <AlertDescription>
+            There is no connector named {connectorId}.
+          </AlertDescription>
         </Alert>
       </>,
     );
@@ -473,10 +632,16 @@ export default function ConnectorPage() {
   const blocked =
     !connection.enabled || connected || way !== null || disabledByPolicy
       ? null
-      : (off?.text ?? state.detail ?? connection.unavailable_reason ?? "It can't be connected here.");
+      : (off?.text ??
+        state.detail ??
+        connection.unavailable_reason ??
+        "It can't be connected here.");
   const keyBased = connection.auth_type === "api_key";
   const broken = brokenLine(connection);
-  const replaced = replacedAppWarning(connection, own.filter((agent) => agent.granted).length);
+  const replaced = replacedAppWarning(
+    connection,
+    own.filter((agent) => agent.granted).length,
+  );
   // Not connected, with a sign-in and a token in its place: both are offered
   // side by side below, in place of the buttons here.
   // So are they where its sign-in waits on an app this server lacks: the
@@ -484,12 +649,15 @@ export default function ConnectorPage() {
   const choosing =
     !connected &&
     offersChoices(connection) &&
-    (way === "web" || (way === "paste" && connection.sign_in_unavailable_reason !== null));
+    (way === "web" ||
+      (way === "paste" && connection.sign_in_unavailable_reason !== null));
   // What a pasted connection is replaced with: pasted the same way where
   // that is still offered here, else the first way that is. So is a sign-in
   // through an app this server no longer has, which only a token mends.
   const replaceWith = isPasted(connection)
-    ? (connection.paste.find((way) => way.method === connection.method) ?? connection.paste[0] ?? null)
+    ? (connection.paste.find((way) => way.method === connection.method) ??
+      connection.paste[0] ??
+      null)
     : connection.reconnect_code === "sign_in_unavailable"
       ? (connection.paste[0] ?? null)
       : null;
@@ -511,10 +679,16 @@ export default function ConnectorPage() {
   const levels = connectLevels(connection);
   // Said wherever the next step is signing in through the server's app.
   const inReview =
-    connection.app_in_review === true && way === "web" && (!connected || broken !== null)
+    connection.app_in_review === true &&
+    way === "web" &&
+    (!connected || broken !== null)
       ? (connection.publisher ?? connection.name)
       : null;
-  const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
+  const dismissable = (
+    variant: "destructive" | "info",
+    text: ReactNode,
+    onClose: () => void,
+  ) => (
     <Alert variant={variant}>
       <AlertDescription>{text}</AlertDescription>
       <AlertAction>
@@ -541,7 +715,9 @@ export default function ConnectorPage() {
                 {FIX_LABEL.set_up}
               </RouterLink>
             )}
-            {!connected && way === "key" && <Button onClick={() => setKeyDialog("add")}>Add keys</Button>}
+            {!connected && way === "key" && (
+              <Button onClick={() => setKeyDialog("add")}>Add keys</Button>
+            )}
             {connected && keyBased && connection.key && (
               <Button variant="outline" onClick={() => setKeyDialog("replace")}>
                 Replace keys
@@ -553,35 +729,64 @@ export default function ConnectorPage() {
                 <Button disabled>{keyBased ? "Add keys" : "Connect"}</Button>
               </span>
             )}
-            {way === "web" && (!connected || broken || connection.slug !== "github") && !choosing && !superseded && (
-              <Button variant={connected ? "outline" : "default"} onClick={connect} disabled={leaving !== null}>
-                {leaving !== null && <Spinner />}
-                {connected ? "Reconnect" : `Connect ${connection.name}`}
-              </Button>
-            )}
-            {!connected && way === "web" && connection.paste.length > 0 && !choosing && (
-              <Button variant="ghost" onClick={() => setPasteDialog("add")} disabled={leaving !== null}>
-                {connection.paste.some((offered) => offered.method === "token")
-                  ? "Use a token instead"
-                  : "Use keys instead"}
-              </Button>
-            )}
+            {way === "web" &&
+              (!connected || broken || connection.slug !== "github") &&
+              !choosing &&
+              !superseded && (
+                <Button
+                  variant={connected ? "outline" : "default"}
+                  onClick={connect}
+                  disabled={leaving !== null}
+                >
+                  {leaving !== null && <Spinner />}
+                  {connected ? "Reconnect" : `Connect ${connection.name}`}
+                </Button>
+              )}
+            {!connected &&
+              way === "web" &&
+              connection.paste.length > 0 &&
+              !choosing && (
+                <Button
+                  variant="ghost"
+                  onClick={() => setPasteDialog("add")}
+                  disabled={leaving !== null}
+                >
+                  {connection.paste.some(
+                    (offered) => offered.method === "token",
+                  )
+                    ? "Use a token instead"
+                    : "Use keys instead"}
+                </Button>
+              )}
             {switchesWay && !isPasted(connection) && (
-              <Button variant="ghost" onClick={() => setPasteDialog("add")} disabled={leaving !== null}>
+              <Button
+                variant="ghost"
+                onClick={() => setPasteDialog("add")}
+                disabled={leaving !== null}
+              >
                 Use a token instead
               </Button>
             )}
             {switchesWay && isPasted(connection) && (
-              <Button variant="ghost" onClick={connect} disabled={leaving !== null}>
+              <Button
+                variant="ghost"
+                onClick={connect}
+                disabled={leaving !== null}
+              >
                 {leaving !== null && <Spinner />}
                 Sign in with the GitHub App instead
               </Button>
             )}
             {!connected && way === "paste" && !choosing && (
-              <Button onClick={() => setPasteDialog("add")}>Connect {connection.name}</Button>
+              <Button onClick={() => setPasteDialog("add")}>
+                Connect {connection.name}
+              </Button>
             )}
             {connected && replaceWith && (
-              <Button variant={broken ? "default" : "outline"} onClick={() => setPasteDialog("replace")}>
+              <Button
+                variant={broken ? "default" : "outline"}
+                onClick={() => setPasteDialog("replace")}
+              >
                 {isPasted(connection)
                   ? replaceWith.method === "token"
                     ? "Replace token"
@@ -592,7 +797,10 @@ export default function ConnectorPage() {
               </Button>
             )}
             {!connected && way === "console" && (
-              <span className="text-sm text-foreground-muted" title={CONSOLE_CONNECT_NOTE}>
+              <span
+                className="text-sm text-foreground-muted"
+                title={CONSOLE_CONNECT_NOTE}
+              >
                 Connect from Switch Console
               </span>
             )}
@@ -606,15 +814,30 @@ export default function ConnectorPage() {
       >
         {connectedAs && <p className="text-sm">{connectedAs}</p>}
         {/* The workspace's own notice below says it, with the switch for whoever may. */}
-        {broken && !replaced && <p className="text-sm text-foreground-warning">{broken}</p>}
+        {broken && !replaced && (
+          <p className="text-sm text-foreground-warning">{broken}</p>
+        )}
         {state.detail && state.detail !== broken && !off && (
           <p className="text-sm text-foreground-muted">{state.detail}</p>
         )}
-        {!connected && way === "console" && <p className="text-sm text-foreground-muted">{CONSOLE_CONNECT_NOTE}</p>}
+        {!connected && way === "console" && (
+          <p className="text-sm text-foreground-muted">
+            {CONSOLE_CONNECT_NOTE}
+          </p>
+        )}
+        {canReconnectForWrite(connection) && way === "web" && (
+          <ReadOnlyConnectionNote
+            disabled={leaving !== null}
+            onReconnect={() => connectFrom("write")}
+          />
+        )}
       </ConnectorProfileHeader>
 
       {superseded && (
-        <Alert className="border-border *:[svg]:text-foreground-muted" data-testid="replaced-by-notice">
+        <Alert
+          className="border-border *:[svg]:text-foreground-muted"
+          data-testid="replaced-by-notice"
+        >
           <Replace aria-hidden />
           <AlertTitle>{connection.name} is now separate connectors</AlertTitle>
           <AlertDescription>
@@ -622,42 +845,69 @@ export default function ConnectorPage() {
               Connect{" "}
               {replacements.map((entry, index) => (
                 <span key={entry.slug}>
-                  {index > 0 && (index === replacements.length - 1 ? " and " : ", ")}
-                  <RouterLink to={`/connectors/${entry.slug}`} className="underline">
+                  {index > 0 &&
+                    (index === replacements.length - 1 ? " and " : ", ")}
+                  <RouterLink
+                    to={`/connectors/${entry.slug}`}
+                    className="underline"
+                  >
                     {entry.name}
                   </RouterLink>
                 </span>
               ))}{" "}
               instead, each for reading or for reading and writing.
-              {connected && ` Your ${connection.name} sign-in keeps working until you disconnect it.`}
+              {connected &&
+                ` Your ${connection.name} sign-in keeps working until you disconnect it.`}
             </p>
           </AlertDescription>
         </Alert>
       )}
 
       {replaced && (
-        <Alert className="border-border *:[svg]:text-foreground-warning" data-testid="replaced-app-warning">
+        <Alert
+          className="border-border *:[svg]:text-foreground-warning"
+          data-testid="replaced-app-warning"
+        >
           <TriangleAlert aria-hidden />
           <AlertTitle>{replaced.title}</AlertTitle>
           <AlertDescription>{replaced.description}</AlertDescription>
         </Alert>
       )}
-      {connected && connection.slug === "github" && isPasted(connection) && own.some((agent) => agent.grant?.reach) && (
-        <Alert className="border-border *:[svg]:text-foreground-muted" data-testid="grants-paused-notice">
-          <CirclePause aria-hidden />
-          <AlertTitle>Repository grants are paused while GitHub is on a token</AlertTitle>
-          <AlertDescription>Sign in with the GitHub App to resume them. Nothing needs granting again.</AlertDescription>
-        </Alert>
-      )}
+      {connected &&
+        connection.slug === "github" &&
+        isPasted(connection) &&
+        own.some((agent) => agent.grant?.reach) && (
+          <Alert
+            className="border-border *:[svg]:text-foreground-muted"
+            data-testid="grants-paused-notice"
+          >
+            <CirclePause aria-hidden />
+            <AlertTitle>
+              Repository grants are paused while GitHub is on a token
+            </AlertTitle>
+            <AlertDescription>
+              Sign in with the GitHub App to resume them. Nothing needs granting
+              again.
+            </AlertDescription>
+          </Alert>
+        )}
       {off && (
         <ConnectorNotice
           action={
-            off.fixedIn === "organization" && capabilities.administersOrganization ? (
-              <RouterLink to="/settings/org/connectors" className={buttonVariants({ size: "sm", variant: "outline" })}>
+            off.fixedIn === "organization" &&
+            capabilities.administersOrganization ? (
+              <RouterLink
+                to="/settings/org/connectors"
+                className={buttonVariants({ size: "sm", variant: "outline" })}
+              >
                 Organization settings
               </RouterLink>
             ) : off.fixedIn === "workspace" && admin ? (
-              <Button size="sm" disabled={turningOn} onClick={() => void turnOn(connection.name)}>
+              <Button
+                size="sm"
+                disabled={turningOn}
+                onClick={() => void turnOn(connection.name)}
+              >
                 {turningOn && <Spinner />}
                 Turn on
               </Button>
@@ -671,7 +921,10 @@ export default function ConnectorPage() {
             <>
               {" "}
               Set in{" "}
-              <RouterLink to="/settings/connectors" className="underline underline-offset-2">
+              <RouterLink
+                to="/settings/connectors"
+                className="underline underline-offset-2"
+              >
                 Settings › Connectors
               </RouterLink>
               .
@@ -685,11 +938,19 @@ export default function ConnectorPage() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      {signInError && dismissable("destructive", signInError, () => setSignInError(null))}
+      {signInError &&
+        dismissable("destructive", signInError, () => setSignInError(null))}
       {signInError && connection.web_allow_list && (
-        <AllowListAfterFailure name={connection.name} allowList={connection.web_allow_list} workspaceId={workspaceId} />
+        <AllowListAfterFailure
+          name={connection.name}
+          allowList={connection.web_allow_list}
+          workspaceId={workspaceId}
+        />
       )}
-      {notice && dismissable("info", <LinkedText text={notice} />, () => setNotice(null))}
+      {notice &&
+        dismissable("info", <LinkedText text={notice} />, () =>
+          setNotice(null),
+        )}
 
       {choosing && (
         <ConnectChoices
@@ -698,9 +959,13 @@ export default function ConnectorPage() {
           onSignIn={connect}
           onToken={() => setPasteDialog("add")}
           setUp={
-            connection.server_setup_needed && capabilities.canManageConnectorApps ? (
+            connection.server_setup_needed &&
+            capabilities.canManageConnectorApps ? (
               <div>
-                <RouterLink to={setUpAt} className={buttonVariants({ variant: "outline" })}>
+                <RouterLink
+                  to={setUpAt}
+                  className={buttonVariants({ variant: "outline" })}
+                >
                   Set up the App
                 </RouterLink>
               </div>
@@ -709,14 +974,20 @@ export default function ConnectorPage() {
         />
       )}
 
-      {isGitHubPage && connection.status === "active" && listsLoaded && setupUnfinished(github, own.some((agent) => agent.granted)) && (
-        <GitHubSetupSteps
-          github={github}
-          agentGranted={own.some((agent) => agent.granted)}
-          canAddAgent={own.some((agent) => !agent.granted && agent.grantable)}
-          onRefresh={readGitHub}
-        />
-      )}
+      {isGitHubPage &&
+        connection.status === "active" &&
+        listsLoaded &&
+        setupUnfinished(
+          github,
+          own.some((agent) => agent.granted),
+        ) && (
+          <GitHubSetupSteps
+            github={github}
+            agentGranted={own.some((agent) => agent.granted)}
+            canAddAgent={own.some((agent) => !agent.granted && agent.grantable)}
+            onRefresh={readGitHub}
+          />
+        )}
 
       <ConnectorGeneral
         category={connection.category}
@@ -729,42 +1000,53 @@ export default function ConnectorPage() {
                   value:
                     githubThroughApp(connection) && github?.app ? (
                       <>
-                        {signInLabel(connection)} (<GitHubAppLink app={github.app} />)
+                        {signInLabel(connection)} (
+                        <GitHubAppLink app={github.app} />)
                       </>
                     ) : (
                       signInLabel(connection)
                     ),
                 },
-                { label: "Agent access lasts", value: accessLastsLabel(connection) },
+                {
+                  label: "Agent access lasts",
+                  value: accessLastsLabel(connection),
+                },
               ]
             : []
         }
         note={null}
         more={
           <>
-            {githubThroughApp(connection) && connection.status === "active" && github?.status === "connected" && (
-              <ConnectorReach
-                summary={reachSummary(github.installations)}
-                note={
-                  github.sso_hidden_organizations.length > 0
-                    ? `Single sign-on hides ${github.sso_hidden_organizations.join(", ")}. Reconnect and authorize ${github.sso_hidden_organizations.length === 1 ? "it" : "them"}.`
-                    : null
-                }
-                action={
-                  github.install_url === null ? null : (
-                    <a
-                      href={github.install_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={buttonVariants({ variant: "outline", size: "sm" })}
-                    >
-                      {github.installations.length > 0 ? "Manage on GitHub" : "Install on GitHub"}
-                      <ExternalLink className="size-3.5" />
-                    </a>
-                  )
-                }
-              />
-            )}
+            {githubThroughApp(connection) &&
+              connection.status === "active" &&
+              github?.status === "connected" && (
+                <ConnectorReach
+                  summary={reachSummary(github.installations)}
+                  note={
+                    github.sso_hidden_organizations.length > 0
+                      ? `Single sign-on hides ${github.sso_hidden_organizations.join(", ")}. Reconnect and authorize ${github.sso_hidden_organizations.length === 1 ? "it" : "them"}.`
+                      : null
+                  }
+                  action={
+                    github.install_url === null ? null : (
+                      <a
+                        href={github.install_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={buttonVariants({
+                          variant: "outline",
+                          size: "sm",
+                        })}
+                      >
+                        {github.installations.length > 0
+                          ? "Manage on GitHub"
+                          : "Install on GitHub"}
+                        <ExternalLink className="size-3.5" />
+                      </a>
+                    )
+                  }
+                />
+              )}
             <MoreAbout connection={connection} />
           </>
         }
@@ -807,7 +1089,12 @@ export default function ConnectorPage() {
           onClose={() => setKeyDialog(null)}
           onSaved={(warning) => {
             setKeyDialog(null);
-            changed(keyDialog === "replace" ? "Keys replaced." : `Connected ${connection.name}.`, warning);
+            changed(
+              keyDialog === "replace"
+                ? "Keys replaced."
+                : `Connected ${connection.name}.`,
+              warning,
+            );
           }}
         />
       )}
@@ -815,10 +1102,11 @@ export default function ConnectorPage() {
         <ConnectLevelDialog
           connection={connection}
           levels={levels}
-          onClose={() => setAskingLevel(false)}
+          startLevel={askingLevel.start}
+          onClose={() => setAskingLevel(null)}
           onContinue={(picked) => {
             setPickedLevel(picked);
-            setAskingLevel(false);
+            setAskingLevel(null);
             connectOn(picked);
           }}
         />
@@ -829,7 +1117,9 @@ export default function ConnectorPage() {
           workspaceId={workspaceId}
           onClose={() => setAskingWay(false)}
           level={connectAt(connection)}
-          onDirect={(choices) => leave(connectorId, opener, choices, connectAt(connection))}
+          onDirect={(choices) =>
+            leave(connectorId, opener, choices, connectAt(connection))
+          }
           onUseToken={
             connection.paste.length > 0
               ? () => {
@@ -849,7 +1139,9 @@ export default function ConnectorPage() {
         <SignInChoicesDialog
           connection={connection}
           onClose={() => setAskingChoices(false)}
-          onContinue={(choices) => leave(connectorId, opener, choices, connectAt(connection))}
+          onContinue={(choices) =>
+            leave(connectorId, opener, choices, connectAt(connection))
+          }
         />
       )}
       {pasteDialog && (
@@ -859,7 +1151,12 @@ export default function ConnectorPage() {
           onClose={() => setPasteDialog(null)}
           onSaved={(warning) => {
             setPasteDialog(null);
-            changed(pasteDialog === "replace" ? `${connection.name} is reconnected.` : `Connected ${connection.name}.`, warning);
+            changed(
+              pasteDialog === "replace"
+                ? `${connection.name} is reconnected.`
+                : `Connected ${connection.name}.`,
+              warning,
+            );
           }}
         />
       )}
@@ -869,16 +1166,25 @@ export default function ConnectorPage() {
         description={
           replaceWith ? (
             <>
-              Your agents lose {connection.name}: their grants on it are removed. Switch forgets your{" "}
-              {replaceWith.label.toLowerCase()} but cannot revoke it, so it keeps working in {connection.name} until it
-              expires or you delete it there.{" "}
+              Your agents lose {connection.name}: their grants on it are
+              removed. Switch forgets your {replaceWith.label.toLowerCase()} but
+              cannot revoke it, so it keeps working in {connection.name} until
+              it expires or you delete it there.{" "}
               {replaceWith.manage_url ? (
-                <a href={replaceWith.manage_url} target="_blank" rel="noopener noreferrer">
+                <a
+                  href={replaceWith.manage_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
                   Delete it in {connection.name}
                 </a>
               ) : (
                 replaceWith.help_url && (
-                  <a href={replaceWith.help_url} target="_blank" rel="noopener noreferrer">
+                  <a
+                    href={replaceWith.help_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
                     How to delete it
                   </a>
                 )
@@ -906,8 +1212,14 @@ export default function ConnectorPage() {
           confirmLabel="Revoke"
           tone="destructive"
           onConfirm={async () => {
-            const { warning } = await revokeServiceConnection(connection.slug, revoking.user_id);
-            changed(`${revoking.name} is disconnected from ${connection.name}.`, warning);
+            const { warning } = await revokeServiceConnection(
+              connection.slug,
+              revoking.user_id,
+            );
+            changed(
+              `${revoking.name} is disconnected from ${connection.name}.`,
+              warning,
+            );
           }}
           onClose={() => setRevoking(null)}
         />
@@ -921,7 +1233,13 @@ export default function ConnectorPage() {
  * linked to its page there; the sign-in line before it says whose it is. */
 function GitHubAppLink({ app }: { app: GitHubAppUsed }) {
   return (
-    <a href={app.url} target="_blank" rel="noopener noreferrer" className="underline" data-testid="github-app-in-use">
+    <a
+      href={app.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="underline"
+      data-testid="github-app-in-use"
+    >
       {app.slug}
     </a>
   );

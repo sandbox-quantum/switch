@@ -25,6 +25,7 @@ vi.mock('@renderer/lib/ipc', () => ({
 }));
 
 import { AgentConnectionsTab } from '@renderer/features/managed-agents/agent-connections-tab';
+import { modalStore } from '@renderer/lib/modal/modal-store';
 import { appState } from '@renderer/lib/stores/app-state';
 
 const GITHUB = {
@@ -108,6 +109,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  sessionStorage.clear();
   if (root) await act(async () => root!.unmount());
   container?.remove();
   container = null;
@@ -295,4 +297,33 @@ it('opens a not-connected service from its chip, and back on the tab opens its d
     expect(back.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('Linear')
   );
   expect(back.querySelector('ul[aria-label="Not connected"]')).toBeNull();
+});
+
+it('offers to reconnect a connection made at Read with Read and write, opening the sign-in there', async () => {
+  const setModal = vi.spyOn(modalStore, 'setModal').mockImplementation(() => {});
+  const docs = entry('docs', { consent: 'read', connect_levels: ['read', 'write'] });
+  const el = await render(
+    [docs],
+    [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
+  );
+  const drawer = await openDrawer(el, 'Docs');
+
+  expect(drawer.textContent).toContain('Your Docs connection allows only Read.');
+  expect(drawer.textContent).toContain('Then every agent with Docs on can write as you.');
+  await act(async () => button(drawer, 'Reconnect with Read and write')!.click());
+  expect(setModal).toHaveBeenCalledWith(
+    'connectServiceModal',
+    expect.objectContaining({ connection: docs, startAt: 'raise' })
+  );
+  setModal.mockRestore();
+});
+
+it('offers no reconnect where the connection already allows writing', async () => {
+  const docs = entry('docs', { consent: 'write', connect_levels: ['read', 'write'] });
+  const el = await render(
+    [docs],
+    [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
+  );
+  const drawer = await openDrawer(el, 'Docs');
+  expect(button(drawer, 'Reconnect with Read and write')).toBeUndefined();
 });
