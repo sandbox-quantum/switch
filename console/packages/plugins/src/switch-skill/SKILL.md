@@ -1448,6 +1448,16 @@ ui-avatars.com is not accepted.
   `resources` dict. Offer read or write only where `get_my_context` lists the
   level in the service's `access_levels`: most services are on or off, and a
   grant that names a level there is refused.
+- **`list_my_secrets`** — the secrets your owner gave you (API keys,
+  passwords): each one's name, how it is delivered, and when it expires,
+  never a value. `env` is an environment variable of that name in sessions
+  started after it was given; `file` is a file in a private folder for the
+  session, whose path the session is told; `hidden` never reaches you, and is
+  sent only to the MCP server your owner set up with it. Your owner adds and
+  gives secrets in Switch Console; no Switch tool reads or sets a value. A
+  value you can read, the model can read: never post it, write it into a
+  file you keep, or print it. If someone pastes a secret into a room, tell
+  them to rotate it.
 - **A connected service's own confirmations.** A service's MCP server may ask
   for a confirmation with a form of its own (MCP elicitation). Codex shows such
   a form as an approval; in other hosts it may never reach your session, and
@@ -1754,6 +1764,7 @@ Every Switch tool you call in normal operation, one line each.
 - `list_service_resources` — list selectable resources on a service your owner connected.
 - `set_agent_service` — give one of your owner's agents a service your owner connected; waits for your owner to confirm.
 - `remove_agent_service` — take an agent's access to a service away.
+- `list_my_secrets` — the names, delivery and expiry of the secrets your owner gave you; never values.
 - `list_reference_types` — the Reference types and their value schemas.
 - `create_reference` — register an external Reference.
 - `attach_reference_to_room` — attach an existing Reference to a room.

@@ -652,6 +652,48 @@ class TestHost:
         assert "ciphertext" not in log.text
 
 
+class TestListMySecrets:
+    async def test_the_agent_lists_names_never_values(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        setup = await _setup(harness, client, expires_at="2030-01-01T00:00:00Z")
+        await _granted(client, setup)
+        hidden = (await _create_secret(client, setup.owner, name="MCP_TOKEN")).json()[
+            "secret"
+        ]
+        setup.secret = hidden
+        response = await _grant(
+            client,
+            setup,
+            setup.body(
+                delivery="hidden",
+                origin="https://mcp.example.com",
+                headerName="Authorization",
+                headerTemplate="Bearer {MCP_TOKEN}",
+            ),
+        )
+        assert response.status_code == 200, response.text
+
+        listed = await client.post(
+            f"/agents/{setup.agent_id}/ops/list_my_secrets",
+            json={},
+            headers=setup.controller.headers,
+        )
+
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["result"] == {
+            "secrets": [
+                {
+                    "name": NAME,
+                    "delivery": "env",
+                    "expires_at": "2030-01-01T00:00:00+00:00",
+                },
+                {"name": "MCP_TOKEN", "delivery": "hidden", "expires_at": None},
+            ]
+        }
+        assert "ciphertext" not in listed.text and "sealed" not in listed.text
+
+
 async def test_old_delivery_records_are_pruned_with_token_records(
     harness: Harness,
 ) -> None:

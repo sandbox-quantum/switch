@@ -143,7 +143,8 @@
     "POST /gateway/agent-secrets": "A person's own secrets and their grants to agents on a machine. A grant needs a value sealed in Switch Console to the machine's enrolled key, which no scenario drives yet. Covered by core's test_agent_secrets.py against real Postgres, and by the role matrix.",
     "PUT /gateway/agent-secrets/{secret_id}/expiry": "A person's own secrets and their grants to agents on a machine. A grant needs a value sealed in Switch Console to the machine's enrolled key, which no scenario drives yet. Covered by core's test_agent_secrets.py against real Postgres, and by the role matrix.",
     "PUT /gateway/agent-secrets/{secret_id}/grants/{agent_id}": "A person's own secrets and their grants to agents on a machine. A grant needs a value sealed in Switch Console to the machine's enrolled key, which no scenario drives yet. Covered by core's test_agent_secrets.py against real Postgres, and by the role matrix.",
-    "PUT /gateway/agent-secrets/{secret_id}/note": "A person's own secrets and their grants to agents on a machine. A grant needs a value sealed in Switch Console to the machine's enrolled key, which no scenario drives yet. Covered by core's test_agent_secrets.py against real Postgres, and by the role matrix."
+    "PUT /gateway/agent-secrets/{secret_id}/note": "A person's own secrets and their grants to agents on a machine. A grant needs a value sealed in Switch Console to the machine's enrolled key, which no scenario drives yet. Covered by core's test_agent_secrets.py against real Postgres, and by the role matrix.",
+    "list_my_secrets": "Lists the secrets granted to the calling agent on its current machine, which takes a grant sealed in Switch Console that no scenario drives yet. Covered by core's test_agent_secrets.py against real Postgres."
   },
   "unauthenticated": {
     "GET /gateway/auth/config": "Read by the login page before any session exists, to choose which sign-in methods to offer.",

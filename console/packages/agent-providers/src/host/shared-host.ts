@@ -262,6 +262,7 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
   'list_linked_rooms',
   'list_machines',
   'list_managed_agents',
+  'list_my_secrets',
   'list_participants',
   'list_reference_types',
   'list_references',
