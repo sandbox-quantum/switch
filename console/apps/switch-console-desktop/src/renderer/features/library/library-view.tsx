@@ -3,7 +3,7 @@ import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { useQuery } from '@tanstack/react-query';
-import { FileText, Library, Link2, Package, Plus, Shapes } from 'lucide-react';
+import { FileText, Library, Link2, Package, Plus, Shapes, Sparkles } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
@@ -30,6 +30,7 @@ import {
 } from './library-model';
 import { libraryItemsKey } from './library-queries';
 import { ReferenceTypesPanel } from './reference-types';
+import { SkillsPanel } from './skills-panel';
 
 function useViewParams() {
   return useParams('library').params;
@@ -44,12 +45,13 @@ const LibraryTitlebar = observer(function LibraryTitlebar() {
 const KINDS = [
   { value: 'references', label: 'References', icon: Link2 },
   { value: 'documents', label: 'Documents', icon: FileText },
+  { value: 'skills', label: 'Skills', icon: Sparkles },
   { value: 'packages', label: 'Packages', icon: Package },
   { value: 'types', label: 'Reference types', icon: Shapes },
 ] as const satisfies readonly { value: LibraryTab; label: string; icon: typeof Link2 }[];
 
-/** The page's tabs: each kind of item, and the types references take. */
-type LibraryTab = LibraryKind | 'types';
+/** The page's tabs: each kind of item, skills, and the types references take. */
+export type LibraryTab = LibraryKind | 'skills' | 'types';
 
 const SCOPES = [
   { value: 'all', label: 'All' },
@@ -69,13 +71,15 @@ const LibraryPanel = observer(function LibraryPanel() {
   const showDelete = useShowModal('deleteLibraryItemModal');
   const showType = useShowModal('referenceTypeModal');
   const [tab, setTab] = useState<LibraryTab>(initialKind ?? 'references');
+  const [skillCreateNonce, setSkillCreateNonce] = useState(0);
   // Coming back from an item's page lands on that item's kind.
   useEffect(() => {
     if (initialKind) setTab(initialKind);
   }, [initialKind]);
   const onTypes = tab === 'types';
-  // The items query and its words follow the tab; the types tab reads its own.
-  const kind: LibraryKind = onTypes ? 'references' : tab;
+  const onSkills = tab === 'skills';
+  // The items query and its words follow the tab; types and skills read their own.
+  const kind: LibraryKind = onTypes || onSkills ? 'references' : tab;
   const [filter, setFilter] = useState(NO_LIBRARY_FILTER);
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   const viewer = {
@@ -85,7 +89,7 @@ const LibraryPanel = observer(function LibraryPanel() {
   const items = useQuery({
     queryKey: libraryItemsKey(workspaceId ?? '', kind),
     queryFn: () => rpc.workspaces.listLibraryItems({ workspaceId: workspaceId as string, kind }),
-    enabled: workspaceId !== null && !onTypes,
+    enabled: workspaceId !== null && !onTypes && !onSkills,
   });
   const text = KIND_TEXT[kind];
   const all = items.data ?? [];
@@ -101,20 +105,21 @@ const LibraryPanel = observer(function LibraryPanel() {
     navigate('libraryItem', { serverId, kind: item.kind, itemId: item.id });
   const create = () => {
     if (workspaceId === null) return;
-    if (onTypes) showType({ workspaceId, editing: null });
+    if (onSkills) setSkillCreateNonce((n) => n + 1);
+    else if (onTypes) showType({ workspaceId, editing: null });
     else showNew({ workspaceId, kind, onSuccess: (created: LibraryItem) => open(created) });
   };
-  const listLabel = onTypes ? 'reference types' : text.title.toLowerCase();
+  const listLabel = onSkills ? 'skills' : onTypes ? 'reference types' : text.title.toLowerCase();
 
   return (
     <ServerPage
       width={LIST_PAGE_WIDTH}
       title="Resources"
-      description="References, documents, and collections that can be attached to rooms for agents to use."
+      description="References, documents, skills, and collections for your agents and rooms."
       action={
         <Button size="sm" disabled={workspaceId === null} onClick={create}>
           <Plus className="size-4" />
-          {onTypes ? 'New reference type' : `New ${text.noun}`}
+          {onSkills ? 'New skill' : onTypes ? 'New reference type' : `New ${text.noun}`}
         </Button>
       }
     >
@@ -125,46 +130,48 @@ const LibraryPanel = observer(function LibraryPanel() {
       ) : (
         <div className="flex flex-col gap-4">
           <SegmentedControl
-            ariaLabel="References, documents, packages or reference types"
+            ariaLabel="References, documents, skills, packages or reference types"
             value={tab}
             onChange={setTab}
             options={KINDS}
             className="w-max"
           />
-          <ListToolbar
-            scope={
-              viewer.id !== null && (
-                <SegmentedControl
-                  ariaLabel={`Whose ${listLabel}`}
-                  value={filter.mineOnly ? 'mine' : 'all'}
-                  onChange={(next) => setFilter({ ...filter, mineOnly: next === 'mine' })}
-                  options={SCOPES}
+          {!onSkills && (
+            <ListToolbar
+              scope={
+                viewer.id !== null && (
+                  <SegmentedControl
+                    ariaLabel={`Whose ${listLabel}`}
+                    value={filter.mineOnly ? 'mine' : 'all'}
+                    onChange={(next) => setFilter({ ...filter, mineOnly: next === 'mine' })}
+                    options={SCOPES}
+                  />
+                )
+              }
+              search={
+                <SearchInput
+                  containerClassName="w-full"
+                  className="h-8"
+                  value={filter.query}
+                  onChange={(e) => setFilter({ ...filter, query: e.target.value })}
+                  placeholder={`Search ${listLabel}…`}
+                  aria-label={`Search ${listLabel} by name and description`}
                 />
-              )
-            }
-            search={
-              <SearchInput
-                containerClassName="w-full"
-                className="h-8"
-                value={filter.query}
-                onChange={(e) => setFilter({ ...filter, query: e.target.value })}
-                placeholder={`Search ${listLabel}…`}
-                aria-label={`Search ${listLabel} by name and description`}
-              />
-            }
-            filters={
-              tab === 'references' &&
-              types.length > 0 && (
-                <FilterSelect
-                  label="Type"
-                  anyLabel="Any type"
-                  value={applied.type}
-                  options={types}
-                  onChange={(type) => setFilter({ ...filter, type })}
-                />
-              )
-            }
-          />
+              }
+              filters={
+                tab === 'references' &&
+                types.length > 0 && (
+                  <FilterSelect
+                    label="Type"
+                    anyLabel="Any type"
+                    value={applied.type}
+                    options={types}
+                    onChange={(type) => setFilter({ ...filter, type })}
+                  />
+                )
+              }
+            />
+          )}
           {tab === 'documents' && (
             // The server keeps an agent's room documents out of this list, which
             // surprises someone who knows one exists: say where it is.
@@ -173,7 +180,9 @@ const LibraryPanel = observer(function LibraryPanel() {
               Find them in the room’s Resources tab.
             </p>
           )}
-          {onTypes ? (
+          {onSkills ? (
+            <SkillsPanel workspaceId={workspaceId} createNonce={skillCreateNonce} />
+          ) : onTypes ? (
             <ReferenceTypesPanel workspaceId={workspaceId} viewerId={viewer.id} filter={filter} />
           ) : items.isPending ? (
             <p className="py-2 text-sm text-foreground-muted">Loading…</p>
@@ -232,7 +241,7 @@ const LibraryPanel = observer(function LibraryPanel() {
 });
 
 export const libraryView = {
-  WrapView: ({ children }: { children: React.ReactNode; serverId: string; kind?: LibraryKind }) => (
+  WrapView: ({ children }: { children: React.ReactNode; serverId: string; kind?: LibraryTab }) => (
     <>{children}</>
   ),
   TitlebarSlot: LibraryTitlebar,
@@ -245,4 +254,4 @@ export const libraryView = {
     if (typeof serverId !== 'string') return homeRedirect();
     return { ok: true };
   },
-} satisfies ViewDefinition<{ serverId: string; kind?: LibraryKind }>;
+} satisfies ViewDefinition<{ serverId: string; kind?: LibraryTab }>;

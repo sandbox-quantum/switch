@@ -1,0 +1,178 @@
+import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar';
+import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Plus, X } from 'lucide-react';
+import { useState } from 'react';
+import { skillsListKey } from '@renderer/features/library/skills-panel';
+import { failureText } from '@renderer/lib/errors/describe-failure';
+import { rpc } from '@renderer/lib/ipc';
+import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+
+export const agentSkillsKey = (workspaceId: string, agentId: string) =>
+  ['agent-skills', workspaceId, agentId] as const;
+
+/**
+ * Managed agent → Skills section (MVP): lists the Library skills attached to
+ * this agent and lets the owner attach or detach their own skills. System
+ * skills are intentionally omitted.
+ */
+export function AgentSkillsTab({
+  serverId,
+  workspaceId,
+  agentId,
+  agentName,
+}: {
+  serverId: string;
+  workspaceId: string;
+  agentId: string;
+  agentName: string;
+}) {
+  const queryClient = useQueryClient();
+  const { navigate } = useNavigate();
+  const [selectedSkillId, setSelectedSkillId] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  const attached = useQuery({
+    queryKey: agentSkillsKey(workspaceId, agentId),
+    queryFn: () => rpc.workspaces.listAgentSkills({ workspaceId, agentId }),
+  });
+
+  const library = useQuery({
+    queryKey: skillsListKey(workspaceId),
+    queryFn: () => rpc.workspaces.listSkills({ workspaceId }),
+  });
+
+  const invalidate = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: agentSkillsKey(workspaceId, agentId) }),
+      queryClient.invalidateQueries({ queryKey: skillsListKey(workspaceId) }),
+      queryClient.invalidateQueries({ queryKey: ['library-skill', workspaceId] }),
+    ]);
+  };
+
+  const attach = useMutation({
+    mutationFn: (skillId: string) =>
+      rpc.workspaces.attachAgentSkill({ workspaceId, agentId, skillId }),
+    onSuccess: async () => {
+      setError(null);
+      setSelectedSkillId('');
+      await invalidate();
+    },
+    onError: (err) => setError(failureText(err, 'Could not attach skill.')),
+  });
+
+  const detach = useMutation({
+    mutationFn: (skillId: string) =>
+      rpc.workspaces.detachAgentSkill({ workspaceId, agentId, skillId }),
+    onSuccess: async () => {
+      setError(null);
+      await invalidate();
+    },
+    onError: (err) => setError(failureText(err, 'Could not detach skill.')),
+  });
+
+  const attachedList = attached.data ?? [];
+  const attachedIds = new Set(attachedList.map((s) => s.id));
+  const available = (library.data ?? []).filter((s) => !attachedIds.has(s.id));
+
+  return (
+    <ServerPage
+      width={LIST_PAGE_WIDTH}
+      title="Skills"
+      description={`Skills attached to ${agentName}. Installed only for Switch sessions; changes take effect from the next session.`}
+    >
+      <div className="flex flex-col gap-4">
+        {error && (
+          <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            {error}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3">
+          {available.length > 0 ? (
+            <>
+              <select
+                value={selectedSkillId}
+                onChange={(e) => setSelectedSkillId(e.target.value)}
+                className="min-w-[220px] flex-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground"
+              >
+                <option value="">Choose a skill from your Library…</option>
+                {available.map((skill) => (
+                  <option key={skill.id} value={skill.id}>
+                    {skill.title} ({skill.slug})
+                  </option>
+                ))}
+              </select>
+              <Button
+                size="sm"
+                disabled={!selectedSkillId || attach.isPending}
+                onClick={() => selectedSkillId && attach.mutate(selectedSkillId)}
+              >
+                <Plus className="size-4" />
+                {attach.isPending ? 'Attaching…' : 'Attach skill'}
+              </Button>
+            </>
+          ) : (
+            <div className="flex w-full items-center justify-between gap-3 text-xs text-muted-foreground">
+              <span>
+                {(library.data ?? []).length === 0
+                  ? 'You have no skills in your Library yet.'
+                  : 'All of your Library skills are already attached to this agent.'}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate('library', { serverId, kind: 'skills' })}
+              >
+                Open Resources → Skills
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {attached.isError ? (
+          <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            {failureText(attached.error, 'Could not load attached skills.')}
+          </div>
+        ) : attached.isLoading ? (
+          <div className="py-8 text-center text-sm text-muted-foreground">Loading skills…</div>
+        ) : attachedList.length === 0 ? (
+          <ServerTableEmpty>
+            No skills attached yet. Attach a skill from your Library above so this agent can load it
+            on demand.
+          </ServerTableEmpty>
+        ) : (
+          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+            {attachedList.map((skill) => (
+              <div
+                key={skill.id}
+                className="flex items-start justify-between gap-4 px-4 py-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-foreground">{skill.title}</span>
+                    <span className="font-mono text-xs text-muted-foreground">{skill.slug}</span>
+                  </div>
+                  {skill.description && (
+                    <p className="mt-0.5 text-xs text-muted-foreground">{skill.description}</p>
+                  )}
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={detach.isPending}
+                  onClick={() => detach.mutate(skill.id)}
+                  title="Detach skill"
+                >
+                  <X className="size-4" />
+                  Detach
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </ServerPage>
+  );
+}

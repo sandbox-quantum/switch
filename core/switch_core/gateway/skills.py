@@ -207,7 +207,7 @@ async def _require_owned_agent(
     return agent
 
 
-@router.get("/api/skills", response_model=list[SkillSummary])
+@router.get("/skills", response_model=list[SkillSummary])
 async def list_skills(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -228,7 +228,7 @@ async def list_skills(
     ]
 
 
-@router.post("/api/skills", response_model=SkillDetail, status_code=201)
+@router.post("/skills", response_model=SkillDetail, status_code=201)
 async def create_skill(
     body: SkillCreateRequest,
     user: Annotated[User, Depends(get_current_user)],
@@ -266,7 +266,7 @@ async def create_skill(
     return _to_detail(created, owner_name=user.name, attached_agents=[])
 
 
-@router.get("/api/skills/{skill_id}", response_model=SkillDetail)
+@router.get("/skills/{skill_id}", response_model=SkillDetail)
 async def get_skill(
     skill_id: str,
     user: Annotated[User, Depends(get_current_user)],
@@ -284,7 +284,7 @@ async def get_skill(
     )
 
 
-@router.patch("/api/skills/{skill_id}", response_model=SkillDetail)
+@router.patch("/skills/{skill_id}", response_model=SkillDetail)
 async def update_skill(
     skill_id: str,
     body: SkillUpdateRequest,
@@ -358,7 +358,7 @@ async def update_skill(
     return _to_detail(updated, owner_name=user.name, attached_agents=agents)
 
 
-@router.delete("/api/skills/{skill_id}", status_code=204)
+@router.delete("/skills/{skill_id}", status_code=204)
 async def delete_skill(
     skill_id: str,
     user: Annotated[User, Depends(get_current_user)],
@@ -373,7 +373,7 @@ async def delete_skill(
     return Response(status_code=204)
 
 
-@router.get("/api/agents/{agent_id}/skills", response_model=list[SkillSummary])
+@router.get("/agents/{agent_id}/skills", response_model=list[SkillSummary])
 async def list_agent_skills(
     agent_id: str,
     user: Annotated[User, Depends(get_current_user)],
@@ -397,7 +397,7 @@ async def list_agent_skills(
 
 
 @router.post(
-    "/api/agents/{agent_id}/skills/{skill_id}",
+    "/agents/{agent_id}/skills/{skill_id}",
     response_model=SkillSummary,
     status_code=201,
 )
@@ -448,7 +448,7 @@ async def attach_skill_to_agent(
     )
 
 
-@router.delete("/api/agents/{agent_id}/skills/{skill_id}", status_code=204)
+@router.delete("/agents/{agent_id}/skills/{skill_id}", status_code=204)
 async def detach_skill_from_agent(
     agent_id: str,
     skill_id: str,

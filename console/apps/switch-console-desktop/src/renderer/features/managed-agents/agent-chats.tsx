@@ -32,6 +32,7 @@ import { showModal } from '@renderer/lib/modal/modal-provider';
 import { EmptyState } from '@renderer/lib/ui/empty-state';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { AgentConnectionsTab, useAgentServiceGrants } from './agent-connections-tab';
+import { AgentSkillsTab } from './agent-skills-tab';
 import { AgentProfile, managedAgentMachineLine } from './agent-profile';
 import { AgentProfileActions } from './agent-profile-actions';
 import {
@@ -295,6 +296,13 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
       <div className="relative flex min-w-0 flex-1 flex-col">
         {section === 'settings' ? (
           <ManagedAgentPage agent={agent} serviceGrants={!sections.includes('connections')} />
+        ) : section === 'skills' ? (
+          <AgentSkillsTab
+            serverId={serverId}
+            workspaceId={workspaceId}
+            agentId={agentId}
+            agentName={managedAgentLabel(agent)}
+          />
         ) : section === 'connections' ? (
           <AgentConnectionsTab
             serverId={serverId}

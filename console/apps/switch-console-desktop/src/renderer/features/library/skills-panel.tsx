@@ -1,0 +1,440 @@
+import { ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Bot, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { failureText } from '@renderer/lib/errors/describe-failure';
+import { rpc } from '@renderer/lib/ipc';
+import { SearchInput } from '@renderer/lib/ui/search-input';
+import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
+
+export const skillsListKey = (workspaceId: string) => ['library-skills', workspaceId] as const;
+export const skillDetailKey = (workspaceId: string, skillId: string) =>
+  ['library-skill', workspaceId, skillId] as const;
+
+function slugify(text: string): string {
+  return text
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
+/**
+ * Resources → Skills tab (MVP): list, create, edit and delete your private
+ * single-file skills (`SKILL.md`). Multi-file and sharing come after the MVP.
+ */
+export function SkillsPanel({
+  workspaceId,
+  createNonce,
+}: {
+  workspaceId: string | null;
+  /** Incremented by the Resources page header's "New skill" button. */
+  createNonce: number;
+}) {
+  const queryClient = useQueryClient();
+  const [query, setQuery] = useState('');
+  const [mode, setMode] = useState<'list' | 'create' | 'detail'>('list');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (createNonce > 0) {
+      setSelectedId(null);
+      setMode('create');
+    }
+  }, [createNonce]);
+
+  const list = useQuery({
+    queryKey: skillsListKey(workspaceId ?? ''),
+    queryFn: () => rpc.workspaces.listSkills({ workspaceId: workspaceId as string }),
+    enabled: workspaceId !== null,
+  });
+
+  const invalidateAll = async () => {
+    if (!workspaceId) return;
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: skillsListKey(workspaceId) }),
+      queryClient.invalidateQueries({ queryKey: ['library-skill', workspaceId] }),
+      queryClient.invalidateQueries({ queryKey: ['agent-skills', workspaceId] }),
+    ]);
+  };
+
+  if (workspaceId === null) return null;
+
+  if (mode === 'create') {
+    return (
+      <SkillEditor
+        heading="New skill"
+        submitLabel="Create skill"
+        onBack={() => setMode('list')}
+        onSubmit={async (values) => {
+          const created = await rpc.workspaces.createSkill({ workspaceId, input: values });
+          await invalidateAll();
+          setSelectedId(created.id);
+          setMode('detail');
+        }}
+      />
+    );
+  }
+
+  if (mode === 'detail' && selectedId) {
+    return (
+      <SkillDetailView
+        workspaceId={workspaceId}
+        skillId={selectedId}
+        onBack={() => {
+          setSelectedId(null);
+          setMode('list');
+        }}
+        onChanged={invalidateAll}
+      />
+    );
+  }
+
+  const skills = list.data ?? [];
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? skills.filter(
+        (s) =>
+          s.title.toLowerCase().includes(q) ||
+          s.slug.toLowerCase().includes(q) ||
+          s.description.toLowerCase().includes(q)
+      )
+    : skills;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-3">
+        <SearchInput
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search skills…"
+          containerClassName="max-w-xs"
+          className="h-8"
+        />
+        <span className="text-xs text-muted-foreground">
+          Private skills you can attach to your agents.
+        </span>
+      </div>
+
+      {list.isError ? (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {failureText(list.error, 'Could not load skills.')}
+        </div>
+      ) : list.isLoading ? (
+        <div className="py-10 text-center text-sm text-muted-foreground">Loading skills…</div>
+      ) : shown.length === 0 ? (
+        <ServerTableEmpty>
+          {skills.length === 0
+            ? 'No skills yet. Write a reusable skill and attach it to any of your managed agents.'
+            : 'No matching skills.'}
+        </ServerTableEmpty>
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-border bg-card">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-border bg-muted/40 text-xs font-medium text-muted-foreground">
+                <th className="px-4 py-2.5">Skill</th>
+                <th className="px-4 py-2.5">Description</th>
+                <th className="px-4 py-2.5 text-right">Used by</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {shown.map((skill: LibrarySkillSummary) => (
+                <tr
+                  key={skill.id}
+                  onClick={() => {
+                    setSelectedId(skill.id);
+                    setMode('detail');
+                  }}
+                  className="cursor-pointer transition-colors hover:bg-muted/40"
+                >
+                  <td className="px-4 py-3 align-top">
+                    <div className="font-medium text-foreground">{skill.title}</div>
+                    <div className="mt-0.5 font-mono text-xs text-muted-foreground">
+                      {skill.slug}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 align-top text-muted-foreground">
+                    {skill.description || '—'}
+                  </td>
+                  <td className="px-4 py-3 text-right align-top text-xs text-muted-foreground">
+                    {skill.attachedAgentsCount === 0
+                      ? 'Not attached'
+                      : `${skill.attachedAgentsCount} ${skill.attachedAgentsCount === 1 ? 'agent' : 'agents'}`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SkillDetailView({
+  workspaceId,
+  skillId,
+  onBack,
+  onChanged,
+}: {
+  workspaceId: string;
+  skillId: string;
+  onBack: () => void;
+  onChanged: () => Promise<void>;
+}) {
+  const detail = useQuery({
+    queryKey: skillDetailKey(workspaceId, skillId),
+    queryFn: () => rpc.workspaces.getSkill({ workspaceId, skillId }),
+  });
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const remove = useMutation({
+    mutationFn: () => rpc.workspaces.deleteSkill({ workspaceId, skillId }),
+    onSuccess: async () => {
+      await onChanged();
+      onBack();
+    },
+  });
+
+  if (detail.isLoading) {
+    return <div className="py-10 text-center text-sm text-muted-foreground">Loading skill…</div>;
+  }
+  if (detail.isError || !detail.data) {
+    return (
+      <div className="flex flex-col gap-3">
+        <Button variant="ghost" size="sm" className="w-fit" onClick={onBack}>
+          <ArrowLeft className="size-4" />
+          Back to skills
+        </Button>
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {detail.isError ? failureText(detail.error, 'Could not load skill.') : 'Skill not found.'}
+        </div>
+      </div>
+    );
+  }
+
+  const skill = detail.data;
+  return (
+    <div className="flex flex-col gap-6">
+      <SkillEditor
+        key={skill.id + skill.updatedAt}
+        heading={skill.title}
+        submitLabel="Save changes"
+        initial={{
+          slug: skill.slug,
+          title: skill.title,
+          description: skill.description,
+          content: skill.content,
+        }}
+        onBack={onBack}
+        onSubmit={async (values) => {
+          await rpc.workspaces.updateSkill({ workspaceId, skillId, changes: values });
+          await onChanged();
+        }}
+        footerLeft={
+          confirmDelete ? (
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-destructive">
+                {skill.attachedAgents.length > 0
+                  ? `Detach from ${skill.attachedAgents.length} ${skill.attachedAgents.length === 1 ? 'agent' : 'agents'} and delete?`
+                  : 'Delete this skill?'}
+              </span>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={remove.isPending}
+                onClick={() => remove.mutate()}
+              >
+                {remove.isPending ? 'Deleting…' : 'Confirm delete'}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirmDelete(false)}
+              >
+                Cancel
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-destructive hover:text-destructive"
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 className="size-4" />
+              Delete skill
+            </Button>
+          )
+        }
+      />
+
+      <div className="rounded-lg border border-border bg-card p-4">
+        <h3 className="text-sm font-medium text-foreground">
+          Attached agents ({skill.attachedAgents.length})
+        </h3>
+        {skill.attachedAgents.length === 0 ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            Not attached to any agent yet. Open an agent&apos;s Skills section to attach it.
+          </p>
+        ) : (
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {skill.attachedAgents.map((agent) => (
+              <li
+                key={agent.id}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-foreground"
+              >
+                <Bot className="size-3.5 text-muted-foreground" />
+                {agent.displayName || agent.name}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SkillEditor({
+  heading,
+  submitLabel,
+  initial,
+  onBack,
+  onSubmit,
+  footerLeft,
+}: {
+  heading: string;
+  submitLabel: string;
+  initial?: { slug: string; title: string; description: string; content: string };
+  onBack: () => void;
+  onSubmit: (values: {
+    slug: string;
+    title: string;
+    description: string;
+    content: string;
+  }) => Promise<void>;
+  footerLeft?: React.ReactNode;
+}) {
+  const [title, setTitle] = useState(initial?.title ?? '');
+  const [slug, setSlug] = useState(initial?.slug ?? '');
+  const [slugTouched, setSlugTouched] = useState(Boolean(initial?.slug));
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [content, setContent] = useState(initial?.content ?? '');
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleTitleChange = (next: string) => {
+    setTitle(next);
+    if (!slugTouched) setSlug(slugify(next));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSaved(false);
+    setSaving(true);
+    try {
+      await onSubmit({
+        slug: slug.trim(),
+        title: title.trim() || slug.trim(),
+        description: description.trim(),
+        content,
+      });
+      setSaved(true);
+    } catch (err) {
+      setError(failureText(err, 'Could not save skill.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-2">
+        <Button type="button" variant="ghost" size="sm" onClick={onBack}>
+          <ArrowLeft className="size-4" />
+          Back to skills
+        </Button>
+        <span className="text-sm font-medium text-foreground">{heading}</span>
+      </div>
+
+      {error && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 rounded-lg border border-border bg-card p-4 sm:grid-cols-2">
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+          Title
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => handleTitleChange(e.target.value)}
+            placeholder="Release checklist"
+            className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+            required
+          />
+        </label>
+
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+          Short name
+          <input
+            type="text"
+            value={slug}
+            onChange={(e) => {
+              setSlugTouched(true);
+              setSlug(e.target.value);
+            }}
+            placeholder="release-checklist"
+            className="rounded-md border border-input bg-background px-3 py-2 font-mono text-sm text-foreground"
+            required
+          />
+          <span className="font-normal text-muted-foreground">
+            Lowercase letters, digits, hyphens or underscores.
+          </span>
+        </label>
+
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground sm:col-span-2">
+          When should an agent use this skill?
+          <input
+            type="text"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Steps to verify, tag, and announce a release."
+            className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground sm:col-span-2">
+          SKILL.md
+          <textarea
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            rows={14}
+            placeholder="# Release checklist&#10;&#10;1. Check CI is green on main..."
+            className="rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
+            required
+          />
+        </label>
+      </div>
+
+      <div className="flex items-center justify-between gap-3">
+        <div>{footerLeft}</div>
+        <div className="flex items-center gap-2">
+          {saved && <span className="text-xs text-muted-foreground">Saved</span>}
+          <Button type="submit" size="sm" disabled={saving || !slug.trim() || !content.trim()}>
+            {saving ? 'Saving…' : submitLabel}
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+}
