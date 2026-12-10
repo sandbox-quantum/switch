@@ -397,8 +397,8 @@ describe('the providers a server machine offers', () => {
     expect(tile(el, 'OpenAI Codex').disabled).toBe(true);
     expect(tile(el, 'OpenAI Codex').textContent).toMatch(/Not logged in/);
     expect(tile(el, 'OpenCode').textContent).toMatch(/Not installed/);
-    expect(tile(el, 'Cursor').disabled).toBe(true);
-    expect(tile(el, 'Cursor').textContent).toMatch(/Not checked yet/);
+    expect(tile(el, 'Grok Build').disabled).toBe(true);
+    expect(tile(el, 'Grok Build').textContent).toMatch(/Not checked yet/);
     await act(async () => tile(el, 'OpenAI Codex').click());
     expect(onChange).not.toHaveBeenCalled();
   });
@@ -474,13 +474,13 @@ describe('the providers a server machine offers', () => {
     );
     expect(el.textContent).toMatch(/Sign in on build-box with/);
     const offered = [...el.querySelectorAll('button')].filter((button) =>
-      ['OpenAI Codex', 'Cursor', 'OpenCode', 'Pi', 'Mistral Vibe'].includes(
+      ['OpenAI Codex', 'Grok Build', 'OpenCode', 'Pi', 'Mistral Vibe'].includes(
         button.textContent ?? ''
       )
     );
     // Not OpenCode: it is not installed there, and no login would change that.
     // Not Pi or Mistral Vibe: Console has no login it can give them.
-    expect(offered.map((button) => button.textContent)).toEqual(['OpenAI Codex', 'Cursor']);
+    expect(offered.map((button) => button.textContent)).toEqual(['OpenAI Codex', 'Grok Build']);
     await act(async () => offered[0]!.click());
     await vi.waitFor(() => expect(el.textContent).toMatch(/read from the machine itself/));
     const input = el.querySelector<HTMLInputElement>('input[aria-label="API key"]')!;
