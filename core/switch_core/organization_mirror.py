@@ -443,7 +443,7 @@ async def _stays(
 ) -> bool:
     """Whether `user_id` can't be removed from one of the organization's
     workspaces they are in (`service_account.removal_refusal`)."""
-    async with session_factory() as session:
+    async with organization_session(session_factory, organization_id) as session:
         user = await session.get(User, user_id)
     if user is None:
         raise RuntimeError(f"Directory member {user_id} has no user")
