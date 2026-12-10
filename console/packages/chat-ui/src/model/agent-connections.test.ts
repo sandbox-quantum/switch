@@ -157,14 +157,24 @@ describe("an agent's connection cards", () => {
     ]);
   });
 
-  it('shows what the agent has: on or off, and the access level for GitHub', () => {
+  it('shows what the agent has: its access level, or off', () => {
     const [github, atlassian, datadog] = agentConnectionCards(
       [service('github', { pass_through: false }), service('atlassian'), service('datadog')],
       [grant('github', { access: 'write' }), grant('atlassian')]
     ).cards;
     expect(connectionCardStatus(github)).toBe('Read and push');
-    expect(connectionCardStatus(atlassian)).toBe('On');
+    expect(connectionCardStatus(atlassian)).toBe('Read');
     expect(connectionCardStatus(datadog)).toBe('Off');
+    const [writes] = agentConnectionCards(
+      [service('atlassian')],
+      [grant('atlassian', { access: 'write' })]
+    ).cards;
+    expect(connectionCardStatus(writes)).toBe('Read and write');
+    const [readOnly] = agentConnectionCards(
+      [service('atlassian', { read_only_reason: 'Agents may only read here.' })],
+      [grant('atlassian', { access: 'write' })]
+    ).cards;
+    expect(connectionCardStatus(readOnly)).toBe('Read');
   });
 
   it('shows a leveled on/off grant by its level', () => {
@@ -266,7 +276,7 @@ describe("an agent's connection cards", () => {
     expect(connectionCardDetail(off)).toBe(
       'Atlassian is not enabled in this workspace. Ask a workspace admin; they switch it on under Connectors.'
     );
-    expect(connectionCardStatus(stopped)).toBe('On');
+    expect(connectionCardStatus(stopped)).toBe('Read');
     expect(connectionCardDetail(stopped)).toBe('Maintenance');
   });
 

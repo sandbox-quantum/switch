@@ -117,8 +117,10 @@ export function connectionCardTrouble(
 /** The card's badge: what the agent has of the service now. */
 export function connectionCardStatus(card: AgentConnectionCard): string {
   if (card.grant === null || !grantStands(card.grant)) return 'Off';
+  // What the agent's token reaches: a write grant gets a read-only one where
+  // the server lets agents read only.
   if (card.kind === 'on-off')
-    return card.service?.grant_levels ? levelLabel(card.grant.access) : 'On';
+    return levelLabel(card.service?.read_only_reason ? 'read' : card.grant.access);
   return card.grant.access === 'write' ? 'Read and push' : 'Read';
 }
 
