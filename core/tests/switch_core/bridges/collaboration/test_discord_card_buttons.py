@@ -100,11 +100,22 @@ class _Response:
     def __init__(self) -> None:
         self.deferred = 0
         self.error: Exception | None = None
+        self.sent: list[dict[str, Any]] = []
+        self.modals: list[discord.ui.Modal] = []
 
-    async def defer(self) -> None:
+    async def defer(self, **_kwargs: Any) -> None:
         if self.error is not None:
             raise self.error
         self.deferred += 1
+
+    def is_done(self) -> bool:
+        return self.deferred > 0 or bool(self.sent) or bool(self.modals)
+
+    async def send_message(self, content: str, **kwargs: Any) -> None:
+        self.sent.append({"content": content, **kwargs})
+
+    async def send_modal(self, modal: discord.ui.Modal) -> None:
+        self.modals.append(modal)
 
 
 class _Followup:

@@ -26,6 +26,7 @@ from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import (
     AUTO_REPLY_FLAG,
     SECRET_REQUEST_FOR_KEY,
+    SECRET_REQUEST_KEY,
     AdminMessageType,
 )
 from switch_core.db.models import Agent, PendingAgentRequest, Room, require_tenant_id
@@ -288,13 +289,18 @@ async def post_notice(
     body: str,
     *,
     addressed_to: str | None,
+    asking: str | None,
 ) -> None:
     """Post `body` in the room as Switch, addressed to the agent
-    `addressed_to` alone when given; raises when it could not be posted."""
+    `addressed_to` alone when given, or telling the room of the request
+    `asking`, which a platform that opens forms draws an Answer button for;
+    raises when it could not be posted."""
     extra: dict[str, object] = {}
     if addressed_to is not None:
         # The agent answers nothing on Switch's behalf and no machine is woken.
         extra = {AUTO_REPLY_FLAG: True, SECRET_REQUEST_FOR_KEY: addressed_to}
+    if asking is not None:
+        extra[SECRET_REQUEST_KEY] = asking
     posted = await admin_actor(client_lifecycle, require_tenant_id()).send_admin(
         transport_room_id,
         body,
@@ -324,6 +330,7 @@ async def tell_answer(
             room.transport_room_id,
             answer_text(request.request_id, granted),
             addressed_to=request.agent_id,
+            asking=None,
         )
     except Exception:
         logger.error(

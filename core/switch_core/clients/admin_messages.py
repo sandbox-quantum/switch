@@ -75,6 +75,11 @@ RELAY_FAILED_ABOUT_KEY = "com.switch.relay_failed_about"
 # `RELAY_FAILED_ABOUT_KEY` (`notice_addressed_to`).
 SECRET_REQUEST_FOR_KEY = "com.switch.secret_request_for"
 
+# On the `AGENT_SECRET_REQUEST` notice that an agent asked: the request's id,
+# which a platform that opens forms draws an Answer button for
+# (`management/agent_secret_forms.py`).
+SECRET_REQUEST_KEY = "com.switch.secret_request"
+
 
 # On the notice asking an owner to confirm a change an agent asked for
 # (`agent_change_requests`): {"agent": <name>, "nonce": <request nonce>,

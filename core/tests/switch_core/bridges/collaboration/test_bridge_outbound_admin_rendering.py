@@ -29,7 +29,9 @@ from switch_core.bridges.collaboration.collaboration_core import (
 from switch_core.clients.admin_messages import (
     AGENT_CHANGE_KEY,
     AGENT_CHANGE_SETTLED_KEY,
+    SECRET_REQUEST_KEY,
 )
+from switch_core.management.agent_secret_forms import answer_card
 from switch_core.transport import InboundMessage, RoomRef
 from switch_core.ui_spec import UI_CONTENT_KEY, UISpec, parse_ui_spec
 from tests.switch_core.bridges.collaboration.outbound_fakes import (
@@ -54,6 +56,7 @@ class _RecordingAdapter:
         self.card_calls: list[tuple[str, UISpec]] = []
         self.settled: list[tuple[str, str]] = []
         self.draws_cards = False
+        self.opens_forms = False
 
     def translate_outbound(self, content: str) -> str:
         escaped = (
@@ -100,6 +103,9 @@ class _RecordingAdapter:
 
     def draws_admin_cards(self) -> bool:
         return self.draws_cards
+
+    def opens_secret_forms(self) -> bool:
+        return self.opens_forms
 
     async def send_message(
         self,
@@ -411,3 +417,24 @@ async def test_an_answer_names_no_command_where_the_notice_draws_buttons(
     await core.handle_outbound_message(RoomRef("!r:switch.local"), answer)
 
     assert adapter.admin_calls == [posted]
+
+
+@pytest.mark.parametrize("opens_forms", [True, False])
+async def test_a_secret_request_gets_an_answer_button_only_where_a_form_opens(
+    opens_forms: bool,
+) -> None:
+    adapter = _RecordingAdapter()
+    adapter.opens_forms = opens_forms
+    event = _event(admin=True)
+    event.content[SECRET_REQUEST_KEY] = "req-1"
+
+    await _bridge(adapter).handle_outbound_message(RoomRef("!r:switch.local"), event)
+
+    if opens_forms:
+        assert adapter.card_calls == [
+            (BODY, parse_ui_spec(answer_card("req-1")), BODY, None)
+        ]
+        assert adapter.admin_calls == []
+    else:
+        assert adapter.card_calls == []
+        assert adapter.admin_calls == [BODY]

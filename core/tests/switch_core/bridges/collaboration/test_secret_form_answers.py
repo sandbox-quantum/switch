@@ -1,0 +1,361 @@
+"""An agent's owner answers its secret request in a chat platform's form,
+against Postgres.
+
+Answer on the room's notice opens the form for the owner alone; anyone else
+is told privately who can answer. A submission is checked again, sealed at
+once to the agent's machine and kept only as ciphertext, which answers the
+request and tells the agent. The value is never logged or stored in the
+clear, even when giving it fails.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from pydantic import SecretStr
+from sqlalchemy import select, update
+
+from switch_core.bridges.agent.commands import LINK_YOUR_ACCOUNT
+from switch_core.bridges.collaboration import collaboration_core
+from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.models import (
+    InboundInteraction,
+    InboundSecretAnswer,
+    SecretForm,
+)
+from switch_core.clients.admin_messages import SECRET_REQUEST_KEY, notice_addressed_to
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    AgentController,
+    AgentSecret,
+    AgentSecretGrant,
+    AuditEvent,
+    PendingAgentRequest,
+)
+from switch_core.management.agent_secret_forms import (
+    ANSWER_ACTION,
+    CANNOT_DELIVER_SECRETS,
+    GONE,
+    HIDDEN_IN_CONSOLE,
+)
+from tests.switch_core.management.harness import add_member
+from tests.switch_core.management.test_agent_secret_requests import (  # noqa: F401
+    NAME,
+    PURPOSE,
+    World,
+    harness,
+    world,
+)
+from tests.switch_core.management.test_agent_secret_sealing import _open
+
+VALUE = "example-modal-secret-value"
+OWNER_ACCOUNT = "U-ada"
+GATEWAY = "https://switch.example.test"
+
+
+@dataclass
+class _Adapter:
+    platform_name: str = "Slack"
+    gateway_public_url: str | None = GATEWAY
+    told: list[str] = field(default_factory=list)
+    forms: list[SecretForm] = field(default_factory=list)
+
+    async def tell_actor(self, *args: Any) -> None:
+        self.told.append(args[-1])
+
+    async def open_secret_form(
+        self, interaction: InboundInteraction, form: SecretForm
+    ) -> None:
+        self.forms.append(form)
+
+
+class _Accounts:
+    """Which Switch users linked each platform account."""
+
+    def __init__(self, claims: dict[str, list[str]]) -> None:
+        self.claims = claims
+
+    async def get_by_external_id(
+        self, _session: Any, bridge_id: str, external_id: str
+    ) -> Any:
+        assert bridge_id == "bridge-1"
+        if external_id not in self.claims:
+            return None
+        return SimpleNamespace(id=external_id)
+
+    async def claimant_ids(self, _session: Any, account_id: str) -> list[str]:
+        return self.claims[account_id]
+
+
+def _bridge(at: World) -> Any:
+    bridge = SimpleNamespace(
+        _bridge_id="bridge-1",
+        _bridge_tenant_id=TENANT_ZERO_ID,
+        _session_factory=at.harness.session_factory,
+        _client_lifecycle=at.harness.protocol.client_lifecycle,
+        _external_user_store=_Accounts({OWNER_ACCOUNT: [at.owner.id]}),
+        _adapter=_Adapter(),
+    )
+    for name in ("_claimants", "_press_secret_answer", "_give_secret_answer"):
+        setattr(
+            bridge,
+            name,
+            getattr(CollaborationCore, name).__get__(bridge),
+        )
+    return bridge
+
+
+async def _can_deliver(at: World, features: list[str] | None) -> None:
+    async with at.harness.session_factory() as session:
+        await session.execute(
+            update(AgentController)
+            .where(AgentController.id == at.controller.controller_id)
+            .values(features=features)
+        )
+        await session.commit()
+
+
+@pytest.fixture
+async def asked(world: World) -> str:  # noqa: F811
+    await _can_deliver(world, ["agent.secrets"])
+    response = await world.ask()
+    assert response.status_code == 200, response.text
+    return str(response.json()["result"]["request_id"])
+
+
+async def _press(bridge: Any, request_id: str, sender: str = OWNER_ACCOUNT) -> None:
+    await CollaborationCore._handle_inbound_interaction(
+        bridge,
+        InboundInteraction(
+            channel_id="C1",
+            sender_id=sender,
+            sender_name="someone",
+            sender_display_name="Someone",
+            action_id=ANSWER_ACTION,
+            value=request_id,
+            message_ref="C1:1.0",
+            interaction_id="T-1",
+        ),
+    )
+
+
+async def _submit(
+    bridge: Any,
+    request_id: str,
+    *,
+    sender: str = OWNER_ACCOUNT,
+    delivery: str = "file",
+) -> None:
+    await CollaborationCore._handle_secret_answer(
+        bridge,
+        InboundSecretAnswer(
+            channel_id="C1",
+            sender_id=sender,
+            sender_name="someone",
+            thread_ref=None,
+            request_id=request_id,
+            delivery=delivery,
+            value=SecretStr(VALUE),
+        ),
+    )
+
+
+async def _stored(at: World) -> str:
+    async with at.harness.session_factory() as session:
+        rows: list[Any] = [
+            *await session.scalars(select(AgentSecretGrant)),
+            *await session.scalars(select(AgentSecret)),
+            *await session.scalars(select(AuditEvent)),
+            *await session.scalars(select(PendingAgentRequest)),
+        ]
+    return json.dumps(
+        [
+            {column: str(getattr(row, column)) for column in row.__mapper__.c.keys()}
+            for row in rows
+        ]
+    )
+
+
+async def _grants(at: World) -> list[AgentSecretGrant]:
+    async with at.harness.session_factory() as session:
+        return list(await session.scalars(select(AgentSecretGrant)))
+
+
+class TestPress:
+    async def test_the_notice_names_the_request_for_its_answer_button(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        [notice] = world.notices
+        assert notice.extra[SECRET_REQUEST_KEY] == asked
+
+    async def test_the_owner_gets_the_form(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        bridge = _bridge(world)
+
+        await _press(bridge, asked)
+
+        assert bridge._adapter.told == []
+        [form] = bridge._adapter.forms
+        assert (form.request_id, form.name, form.purpose) == (asked, NAME, PURPOSE)
+        assert form.agent_name == "builder"
+        assert "through Slack and Switch's server" in form.warning
+        assert "Switch Console is the safer way" in form.warning
+        assert form.console_url == f"{GATEWAY}/deeplink/open/agent/{world.agent_id}"
+
+    async def test_someone_else_is_told_privately_who_can_answer(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        other = await add_member(world.harness.session_factory, "bob")
+        bridge = _bridge(world)
+        bridge._external_user_store.claims["U-bob"] = [other.id]
+
+        await _press(bridge, asked, sender="U-bob")
+        await _press(bridge, asked, sender="U-unlinked")
+
+        assert bridge._adapter.forms == []
+        assert bridge._adapter.told == [
+            "Only ada can answer this.",
+            f"Only ada can answer this. {LINK_YOUR_ACCOUNT}",
+        ]
+
+    async def test_a_hidden_request_is_answered_in_console(
+        self,
+        world: World,  # noqa: F811
+    ) -> None:
+        await _can_deliver(world, ["agent.secrets"])
+        request_id = (await world.ask(delivery="hidden")).json()["result"]["request_id"]
+        bridge = _bridge(world)
+
+        await _press(bridge, request_id)
+
+        assert bridge._adapter.forms == []
+        assert bridge._adapter.told == [HIDDEN_IN_CONSOLE]
+
+    async def test_a_machine_that_cannot_deliver_is_refused_before_the_form(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        await _can_deliver(world, None)
+        bridge = _bridge(world)
+
+        await _press(bridge, asked)
+
+        assert bridge._adapter.forms == []
+        assert bridge._adapter.told == [
+            f"You can't give it here: {CANNOT_DELIVER_SECRETS}"
+        ]
+
+    async def test_an_unknown_request_opens_nothing(
+        self,
+        world: World,  # noqa: F811
+    ) -> None:
+        bridge = _bridge(world)
+
+        await _press(bridge, "no-such-request")
+
+        assert bridge._adapter.forms == []
+        assert bridge._adapter.told == [GONE]
+
+
+class TestSubmit:
+    async def test_the_owner_gives_it_sealed_and_the_agent_is_told(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        bridge = _bridge(world)
+
+        await _submit(bridge, asked)
+
+        assert bridge._adapter.told == [
+            f"Gave {NAME} to builder as a file. Its next session gets it."
+        ]
+        [grant] = await _grants(world)
+        assert grant.delivery == "file"
+        assert grant.scope["controllerId"] == world.controller.controller_id
+        assert _open(world.keys, grant.scope, grant.sealed) == VALUE
+        assert await world.requests(world.owner) == []
+        told = world.notices[-1]
+        assert told.body == (
+            f"Your secret request {asked} was granted; call list_my_secrets."
+        )
+        assert notice_addressed_to(told.content) == world.agent_id
+        async with world.harness.session_factory() as session:
+            secret = await session.scalar(select(AgentSecret))
+        assert secret is not None and secret.note == PURPOSE
+        assert VALUE not in caplog.text
+        assert VALUE not in await _stored(world)
+        assert all(VALUE not in notice.body for notice in world.notices)
+
+    async def test_a_forged_submission_by_someone_else_is_refused(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        other = await add_member(world.harness.session_factory, "bob")
+        bridge = _bridge(world)
+        bridge._external_user_store.claims["U-bob"] = [other.id]
+
+        await _submit(bridge, asked, sender="U-bob")
+
+        assert bridge._adapter.told == [
+            "Only the agent's owner can answer this. Nothing was kept."
+        ]
+        assert await _grants(world) == []
+        assert len(await world.requests(world.owner)) == 1
+
+    async def test_a_submission_after_the_request_was_answered_is_refused(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        bridge = _bridge(world)
+        await _submit(bridge, asked)
+        bridge._adapter.told.clear()
+
+        await _submit(bridge, asked, delivery="env")
+
+        assert bridge._adapter.told == [f"{GONE} Nothing was kept."]
+        [grant] = await _grants(world)
+        assert grant.delivery == "file"
+
+    async def test_a_failure_says_so_and_never_logs_the_value(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+
+        async def failing(*_args: Any, value: str, **_kwargs: Any) -> None:
+            raise RuntimeError(f"could not seal {value}")
+
+        monkeypatch.setattr(collaboration_core, "answer_from_value", failing)
+        bridge = _bridge(world)
+
+        await _submit(bridge, asked)
+
+        assert bridge._adapter.told == [
+            "Switch couldn't give the secret, so nothing was kept. Try again, "
+            "or give it in Switch Console."
+        ]
+        assert "RuntimeError" in caplog.text
+        assert VALUE not in caplog.text
+        assert await _grants(world) == []
+        assert VALUE not in await _stored(world)

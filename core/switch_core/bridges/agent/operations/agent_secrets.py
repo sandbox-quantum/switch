@@ -180,6 +180,7 @@ async def request_secret(name: str, purpose: str, delivery: str) -> dict[str, An
                 owner.name,
             ),
             addressed_to=None,
+            asking=request.request_id,
         )
         await session.commit()
     return {"status": "pending", "request_id": request.request_id}
