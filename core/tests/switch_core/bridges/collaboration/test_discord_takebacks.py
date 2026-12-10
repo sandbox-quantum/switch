@@ -520,3 +520,91 @@ async def test_the_shared_connection_skips_the_bots_own_posts_unresolved() -> No
     await gateway._on_message_edit(_edit(_Message(_Channel(), author_id=BOT_USER_ID)))
 
     assert service.calls == []
+
+
+class _RawEditWithoutMessage:
+    """A RawMessageUpdateEvent carrying only raw gateway data and optional
+    cached_message (no `.message` attribute)."""
+
+    def __init__(
+        self,
+        data: dict[str, Any],
+        *,
+        message_id: int = 1000,
+        channel_id: int = CHANNEL_ID,
+        guild_id: int | None = GUILD_ID,
+        cached_message: Any = None,
+    ) -> None:
+        self.message_id = message_id
+        self.channel_id = channel_id
+        self.guild_id = guild_id
+        self.data = data
+        self.cached_message = cached_message
+
+
+async def test_raw_edit_without_message_attribute_or_cached_message_is_routed() -> None:
+    adapter, captured = _shared_adapter()
+    service = _InstallService(adapter)
+    gateway = _gateway(service)
+    payload = _RawEditWithoutMessage(
+        {
+            "id": "1003",
+            "channel_id": str(CHANNEL_ID),
+            "guild_id": str(GUILD_ID),
+            "author": {"id": "7"},
+            "content": "updated via raw data",
+            "edited_timestamp": EDITED_AT.isoformat(),
+        },
+        message_id=1003,
+    )
+
+    await gateway._on_message_edit(payload)  # type: ignore[arg-type]
+
+    assert service.calls == [str(GUILD_ID)]
+    assert captured.edited == [
+        InboundMessageEdited(
+            channel_id=str(CHANNEL_ID),
+            message_ref=f"{CHANNEL_ID}:1003",
+            content="updated via raw data",
+        )
+    ]
+
+
+async def test_raw_edit_without_message_attribute_skips_bot_posts_and_partial_updates() -> (
+    None
+):
+    adapter, captured = _shared_adapter()
+    service = _InstallService(adapter)
+    gateway = _gateway(service)
+
+    # Bot's own edit via raw data (cached_message is None)
+    await gateway._on_message_edit(
+        _RawEditWithoutMessage(
+            {
+                "id": "1004",
+                "channel_id": str(CHANNEL_ID),
+                "guild_id": str(GUILD_ID),
+                "author": {"id": str(BOT_USER_ID)},
+                "content": "bot edit",
+                "edited_timestamp": EDITED_AT.isoformat(),
+            },
+            message_id=1004,
+        )  # type: ignore[arg-type]
+    )
+    # Bot's own edit via cached_message when .message is absent
+    await gateway._on_message_edit(
+        _RawEditWithoutMessage(
+            {"id": "1005", "channel_id": str(CHANNEL_ID), "guild_id": str(GUILD_ID)},
+            message_id=1005,
+            cached_message=_Message(_Channel(), author_id=BOT_USER_ID),
+        )  # type: ignore[arg-type]
+    )
+    assert service.calls == []
+
+    # Partial MESSAGE_UPDATE (e.g. embed unfurl) where message has no .author attribute
+    partial_msg = _Message(_Channel(), edited_at=None)
+    del partial_msg.author
+    await gateway._on_message_edit(_edit(partial_msg))
+
+    assert service.calls == [str(GUILD_ID)]
+    assert captured.edited == []

@@ -158,7 +158,8 @@ function callCodexAs(gw: GatewayDeps, token: string): Promise<number> {
 describe('a gateway-backed login', () => {
   it('is never written to the credentials file: only the opaque token is', async () => {
     await ensure(null);
-    expect(await ensure(given('1'))).toBe('login');
+    // Given where it had none: nothing to wait for, so the host restarts at once.
+    expect(await ensure(given('1'))).toBe('given');
     const file = runtime.credentials.get(AGENT)!;
     expect(file.providerLogin).toBeNull();
     expect(file.gateway).toMatchObject({ provider: 'claude', kind: 'api-key', revision: '1' });
@@ -278,7 +279,7 @@ describe('a renewed Codex ChatGPT sign-in', () => {
       credential: fakeChatgptSignIn({ expMs: Date.now() + 3_600_000, refresh: 'rt-1' }),
     });
     await ensure(null);
-    expect(await ensure(first)).toBe('login');
+    expect(await ensure(first)).toBe('given');
     const tokens = deps.chatgpt.for(first);
     // What Switch gives back after a save: the same sign-in, as an older or the same rotation.
     const kept = { ...first, revision: '2' };

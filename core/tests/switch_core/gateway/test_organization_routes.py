@@ -165,6 +165,7 @@ def _app(
         trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=one_organization_one_workspace,
         hosted_agents_enabled=False,
+        deployment_kind="switch_cloud",
     )
     app.state.hosted_controller_settings = None
     return app

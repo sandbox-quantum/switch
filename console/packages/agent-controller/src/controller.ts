@@ -317,15 +317,18 @@ export async function ensureRelayCredentials(
             : 'the login given to this machine is no longer used',
   });
   if (!deps.box) return true;
-  // A login withdrawn must not stay in use while a turn finishes: only a
-  // login given or changed waits for the turn. A login swapped inside the
-  // gateway changes nothing the running host reads.
+  // A login withdrawn must not stay in use while a turn finishes, and one
+  // given where there was none has no turn to wait for: only a login changed
+  // for another waits for the turn. A login swapped inside the gateway changes
+  // nothing the running host reads.
   return !(current && relayCurrent)
     ? 'relay'
     : fronted.change !== undefined
       ? fronted.change
       : fileLogin
-        ? 'login'
+        ? current?.providerLogin
+          ? 'login'
+          : 'given'
         : 'withdrawn';
 }
 
