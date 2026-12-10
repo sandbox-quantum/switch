@@ -14,6 +14,7 @@ export const CONNECT_LEVEL_LABEL: Record<ConnectLevel, string> = {
  * that level's access, and agents granted the connection get no more.
  */
 export function ConnectLevelChoice({
+  slug,
   name,
   levels,
   value,
@@ -21,6 +22,7 @@ export function ConnectLevelChoice({
   agentsOn,
   onChange,
 }: {
+  slug: string;
   name: string;
   levels: readonly ConnectLevel[];
   value: ConnectLevel;
@@ -41,11 +43,7 @@ export function ConnectLevelChoice({
         options={levels.map((level) => ({ value: level, label: CONNECT_LEVEL_LABEL[level] }))}
         ariaLabel={`Access to connect ${name} with`}
       />
-      <p className="text-sm text-foreground-muted">
-        {value === 'read'
-          ? `Agents can view what you can in ${name}, but not change it.`
-          : `Agents can view and change what you can in ${name}.`}
-      </p>
+      <p className="text-sm text-foreground-muted">{levelReach(slug, name, value)}</p>
       {raises && (
         <p className="text-sm text-foreground-warning" data-testid="connect-level-raises">
           {raisedAgentsText(agentsOn)}
@@ -53,6 +51,54 @@ export function ConnectLevelChoice({
       )}
     </div>
   );
+}
+
+/**
+ * What agents may do at each level of the Google products, in the
+ * product's own words, and what they reach, for the connect step's opening
+ * line. Any other service is said in general terms.
+ */
+const PRODUCT_WORDS: Record<string, { reaches: string; read: string; write: string }> = {
+  'google-calendar': {
+    reaches: 'your calendar',
+    read: 'View calendar events.',
+    write: 'View and manage calendar events.',
+  },
+  'google-drive': {
+    reaches: 'your Drive files',
+    read: 'View Drive files.',
+    write: 'View and manage Drive files.',
+  },
+  'google-docs': {
+    reaches: 'your documents',
+    read: 'View documents.',
+    write: 'View and edit documents.',
+  },
+  'google-sheets': {
+    reaches: 'your spreadsheets',
+    read: 'View spreadsheets.',
+    write: 'View and edit spreadsheets.',
+  },
+  'google-slides': {
+    reaches: 'your presentations',
+    read: 'View presentations.',
+    write: 'View and edit presentations.',
+  },
+};
+
+/** What agents may do at `level`, in one short sentence. */
+export function levelReach(slug: string, name: string, level: ConnectLevel): string {
+  const words = PRODUCT_WORDS[slug];
+  if (words) return words[level];
+  return level === 'read'
+    ? `View what you can in ${name}, without changing it.`
+    : `View and change what you can in ${name}.`;
+}
+
+/** The connect step's opening line, before the sign-in. */
+export function connectIntro(connection: { slug: string; name: string }): string {
+  const reaches = PRODUCT_WORDS[connection.slug]?.reaches ?? connection.name;
+  return `Choose which agents can access ${reaches} after connecting.`;
 }
 
 /** Who a move from Read to Read and write lets write, in one sentence. */
@@ -76,7 +122,7 @@ export function sameAccountNote(connection: {
 }): string {
   const account = connection.slug === 'notion' ? 'workspace' : 'account';
   const vendor = connection.publisher ?? connection.name;
-  return `Sign in with the same ${vendor} ${account} to keep agent access. Switching ${account}s disables access for all agents until re-enabled.`;
+  return `Switching ${vendor} ${account}s disables all agent access until re-enabled.`;
 }
 
 /**

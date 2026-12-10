@@ -233,7 +233,7 @@ it('says nothing more for a service without such a limit', async () => {
   await render(connectStep());
 
   expect([...dialog().querySelectorAll('p')].map((p) => p.textContent)).toEqual([
-    'Sign in with Example to connect your account. You choose which agents can use it.',
+    'Choose which agents can access Example after connecting.',
   ]);
 });
 
@@ -387,7 +387,7 @@ it('asks which level to sign in at, and signs in at the one picked', async () =>
   const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
   expect(button(/^read and write$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
   await act(async () => button(/^read only$/i, choice)!.click());
-  expect(choice.textContent).toContain('but not change it');
+  expect(choice.textContent).toContain('View what you can in Example, without changing it.');
   await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
     'server',
@@ -625,7 +625,7 @@ it('offers a new sign-in on a connected service when it is opened to reconnect',
   expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined();
   expect(dialog().textContent).not.toContain('replaces this one');
   expect(dialog().textContent).toContain(
-    'Sign in with the same Example account to keep agent access. Switching accounts disables access for all agents until re-enabled.'
+    'Switching Example accounts disables all agent access until re-enabled.'
   );
 });
 

@@ -1,5 +1,6 @@
 import {
   ConnectLevelChoice,
+  connectIntro,
   initialConnectLevel,
   sameAccountNote,
 } from '@switch-console/chat-ui/components/connect-level-choice';
@@ -307,7 +308,7 @@ export function ServiceConnectStep({
                   ? pastedReach
                     ? `Agents you turn ${name} on for use what you pasted. ${pastedReach}`
                     : `Agents you turn ${name} on for act as you there, with what you allowed when you signed in.`
-                  : `Sign in with ${vendor} to connect your account. You choose which agents can use it.`}
+                  : connectIntro(connection)}
               </p>
             )}
             {connection.agent_access_note && (
@@ -333,6 +334,7 @@ export function ServiceConnectStep({
             {offersConnect && pickers}
             {offersConnect && picksLevel && way === 'sign_in' && level !== null && (
               <ConnectLevelChoice
+                slug={service}
                 name={name}
                 levels={levels}
                 value={level}

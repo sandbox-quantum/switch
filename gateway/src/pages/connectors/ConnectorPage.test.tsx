@@ -1260,7 +1260,7 @@ describe("connecting from a connector's page", () => {
     const choice = within(dialog).getByTestId("connect-level-choice");
     expect(within(choice).getByRole("button", { name: "Read and write" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(within(choice).getByRole("button", { name: "Read only" }));
-    expect(choice.textContent).toContain("but not change it");
+    expect(choice.textContent).toContain("View what you can in Example, without changing it.");
     expect(calls.some((call) => call.method === "POST")).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
@@ -1312,7 +1312,7 @@ describe("connecting from a connector's page", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /^Reconnect/ }));
     const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
-    expect(dialog.textContent).toContain("Sign in with the same Example account to keep agent access. Switching accounts disables access for all agents until re-enabled.");
+    expect(dialog.textContent).toContain("Switching Example accounts disables all agent access until re-enabled.");
     const choice = within(dialog).getByTestId("connect-level-choice");
     expect(within(choice).queryByTestId("connect-level-raises")).toBeNull();
     fireEvent.click(within(choice).getByRole("button", { name: "Read and write" }));
@@ -1328,7 +1328,7 @@ describe("connecting from a connector's page", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
     const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
-    expect(dialog.textContent).not.toContain("same Example account");
+    expect(dialog.textContent).not.toContain("Switching Example accounts");
   });
 
   it("asks no level, and names none, where the connector offers none", async () => {

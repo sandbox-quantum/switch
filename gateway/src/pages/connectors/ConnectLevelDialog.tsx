@@ -1,6 +1,7 @@
 import {
   type ConnectLevel,
   ConnectLevelChoice,
+  connectIntro,
   initialConnectLevel,
   sameAccountNote,
 } from "@switch-console/chat-ui/components/connect-level-choice";
@@ -51,12 +52,11 @@ export default function ConnectLevelDialog({
           <DialogTitle>Connect {connection.name}</DialogTitle>
         </DialogHeader>
         <DialogContentArea className="gap-4">
-          <DialogDescription>
-            Sign in with {vendor} to connect your account. You choose which agents can use it.
-          </DialogDescription>
+          <DialogDescription>{connectIntro(connection)}</DialogDescription>
           {reconnecting && <p className="text-sm text-foreground-muted">{sameAccountNote(connection)}</p>}
           {level !== null && (
             <ConnectLevelChoice
+              slug={connection.slug}
               name={connection.name}
               levels={levels}
               value={level}
