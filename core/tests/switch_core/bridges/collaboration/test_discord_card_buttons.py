@@ -24,6 +24,7 @@ decided, with its buttons gone, rather than vanishing.
 
 from __future__ import annotations
 
+import datetime
 import logging
 from collections.abc import Callable
 from dataclasses import replace
@@ -830,7 +831,57 @@ async def test_a_press_discord_would_not_acknowledge_is_not_answered(
         await adapter._handle_interaction(press)
 
     assert seen == []
-    assert "not attempted" in caplog.text
+    assert "nothing is done" in caplog.text
+    assert caplog.records[-1].levelno == logging.ERROR
+
+
+def _refusal(status: int, code: int) -> discord.HTTPException:
+    response = _HttpResponse()
+    response.status = status
+    kind = discord.DiscordServerError if status >= 500 else discord.NotFound
+    return kind(response, {"code": code, "message": "refused"})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("status", "code"), [(503, 0), (404, 10062), (400, 40060)])
+async def test_a_press_discord_lost_on_its_own_is_a_warning_that_says_how(
+    status: int, code: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Discord failing, or a press that expired or was answered elsewhere, is
+    nothing for whoever is on call to fix."""
+    adapter, _channel, thread, webhook, seen = _answering()
+    await _post_card(adapter)
+    _label, custom_id = _buttons(webhook.sent[0])[0]
+    press = _Interaction(custom_id, channel=thread, message=_message(thread))
+    press.id = discord.utils.time_snowflake(discord.utils.utcnow())
+    press.response.error = _refusal(status, code)
+
+    with caplog.at_level(logging.WARNING):
+        await adapter._handle_interaction(press)
+
+    assert seen == []
+    record = caplog.records[-1]
+    assert record.levelno == logging.WARNING
+    assert f"status {status}, code {code}" in record.getMessage()
+    assert f"on message {CARD_MESSAGE_ID} in channel {thread.id}" in record.getMessage()
+
+
+async def test_a_press_that_expired_because_it_got_here_late_is_an_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Past the window before the acknowledgement was even sent, the delay was
+    in this process."""
+    adapter, _channel, thread, webhook, _seen = _answering()
+    await _post_card(adapter)
+    _label, custom_id = _buttons(webhook.sent[0])[0]
+    press = _Interaction(custom_id, channel=thread, message=_message(thread))
+    pressed = discord.utils.utcnow() - datetime.timedelta(seconds=5)
+    press.id = discord.utils.time_snowflake(pressed)
+    press.response.error = _refusal(404, 10062)
+
+    with caplog.at_level(logging.WARNING):
+        await adapter._handle_interaction(press)
+
+    assert caplog.records[-1].levelno == logging.ERROR
 
 
 async def test_a_clean_press_says_nothing_to_anybody() -> None:

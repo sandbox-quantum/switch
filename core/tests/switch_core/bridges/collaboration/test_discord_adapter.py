@@ -1315,6 +1315,82 @@ def test_send_attachment_falls_back_to_text_note_on_http_error() -> None:
     assert ref == f"{CHANNEL_ID}:901"
 
 
+def test_a_caption_too_long_for_one_message_is_posted_before_its_file() -> None:
+    adapter = _adapter()
+    adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})
+    webhook = _FakeWebhook()
+    adapter._webhooks[(CHANNEL_ID, _WEBHOOK_NAME)] = webhook
+    caption = "\n".join(f"line {n} of a long changelog" for n in range(200))
+
+    ref = _run(
+        adapter.send_attachment(
+            str(CHANNEL_ID), "my-agent", "notes.md", "text/markdown", b"# n", caption
+        )
+    )
+
+    *parts, file_post = webhook.sent
+    assert len(parts) > 1
+    assert all(len(part["content"]) <= 2000 and "file" not in part for part in parts)
+    assert "\n".join(part["content"] for part in parts) == caption
+    assert file_post["content"] == ""
+    assert file_post["file"].filename == "notes.md"
+    # The start of the post, as for any message sent in parts.
+    assert ref == f"{CHANNEL_ID}:901"
+
+
+def test_a_long_caption_in_a_dm_is_posted_before_its_file() -> None:
+    adapter = _adapter()
+    dm = _FakeDMChannel()
+    adapter._connection._client = _FakeClient({dm.id: dm})
+    # Fits alone, and not with the agent's name in front of it.
+    caption = "x" * 1995
+
+    ref = _run(
+        adapter.send_attachment(
+            str(dm.id), "my-agent", "notes.md", "text/markdown", b"# n", caption
+        )
+    )
+
+    *parts, file_post = dm.sent
+    assert parts and all("file" not in part for part in parts)
+    assert file_post["content"] == "**my-agent (AI agent)**"
+    assert file_post["file"].filename == "notes.md"
+    assert ref == f"{dm.id}:501"
+
+
+def test_a_file_over_the_upload_limit_is_a_warning_and_the_room_is_told(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _TooLarge:
+        status = 413
+        reason = "Payload Too Large"
+
+    class _FileRejectingWebhook(_FakeWebhook):
+        async def send(self, **kwargs: Any) -> Any:
+            if "file" in kwargs:
+                raise discord.HTTPException(
+                    _TooLarge(),  # type: ignore[arg-type]
+                    {"code": 40005, "message": "Request entity too large"},
+                )
+            return await super().send(**kwargs)
+
+    adapter = _adapter()
+    adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})
+    webhook = _FileRejectingWebhook()
+    adapter._webhooks[(CHANNEL_ID, _WEBHOOK_NAME)] = webhook
+
+    with caplog.at_level("WARNING"):
+        _run(
+            adapter.send_attachment(
+                str(CHANNEL_ID), "my-agent", "big.bin", "application/zip", b"0" * 9
+            )
+        )
+
+    assert "big.bin" in webhook.sent[0]["content"]
+    failures = [r for r in caplog.records if "Failed to send attachment" in r.message]
+    assert [r.levelname for r in failures] == ["WARNING"]
+
+
 def test_admin_message_posts_as_bot_not_webhook() -> None:
     adapter = _adapter()
     channel = _FakeChannel()

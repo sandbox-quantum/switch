@@ -248,6 +248,7 @@ class _Press:
         user: _Reader | None = None,
     ) -> None:
         self.type = discord.InteractionType.component
+        self.id = 9002
         self.guild_id = None if getattr(channel, "guild", None) is None else GUILD_ID
         self.data: dict[str, Any] = {"custom_id": custom_id, "component_type": 2}
         self.channel = channel
@@ -844,7 +845,9 @@ async def test_a_press_discord_will_not_let_us_acknowledge_reads_nothing(
 
     assert asked == []
     assert press.shown == []
-    assert any("not acknowledged in time" in r.getMessage() for r in caplog.records)
+    assert any(
+        "would not accept the acknowledgement" in r.getMessage() for r in caplog.records
+    )
 
 
 async def test_an_edit_discord_refuses_is_logged_rather_than_raised(

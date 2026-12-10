@@ -199,6 +199,11 @@ _UNKNOWN_MESSAGE_CODE = 10008
 # other two say the conversation could not be found, which is the bot's problem
 # and not the reader's.
 _UNKNOWN_MEMBER_CODE = 10007
+# A press Discord no longer holds open: it expired, or was already answered.
+_PRESS_GONE_CODES = frozenset({10062, 40060})
+_ACK_WINDOW_SECONDS = 3.0
+# Discord's code for a file over the server's upload limit.
+_FILE_TOO_LARGE_CODE = 40005
 
 # Lining a room up with its channel. A guild bigger than this is never read
 # whole: only the people its rooms already have are checked, as without the
@@ -574,6 +579,12 @@ def _card_refusals() -> Iterator[None]:
         if 400 <= error.status < 500 and error.status != 429:
             raise CardRejectedError(str(error)) from error
         raise
+
+
+def _press_age(interaction: discord.Interaction) -> float:
+    """Seconds since Discord created the interaction, by this process's clock."""
+    created = discord.utils.snowflake_time(int(interaction.id))
+    return (discord.utils.utcnow() - created).total_seconds()
 
 
 def _press_action(custom_id: str) -> tuple[str, str] | None:
@@ -2109,6 +2120,10 @@ class DiscordAdapter(PlatformAdapter):
         ("lobby") channels have no webhook, so the file posts as the bot with
         the agent name inlined, mirroring send_message. Falls back to the base
         text notice on failure so the attachment is never silently dropped.
+
+        A caption over Discord's message limit is posted first as a message of
+        its own, split as any message is, and the file follows without one.
+        The ref is then the caption's, where the post begins.
         """
         try:
             target = await self._get_channel(int(channel_id))
@@ -2125,9 +2140,17 @@ class DiscordAdapter(PlatformAdapter):
             )
 
         body = self.translate_outbound(caption) if caption else ""
+        # A file's message takes no more text than any other, and is not split.
+        lobby = self._channel_type_of(target) == "lobby"
+        label = await self.agent_label_for_body(sender_name) if lobby else ""
+        caption_ref: str | None = None
+        if len(f"**{label}**: {body}" if lobby else body) > MAX_MESSAGE:
+            caption_ref = await self.send_message(
+                channel_id, sender_name, body, thread_root_id
+            )
+            body, caption = "", None
 
-        if self._channel_type_of(target) == "lobby":
-            label = await self.agent_label_for_body(sender_name)
+        if lobby:
             content = f"**{label}**: {body}" if body else f"**{label}**"
             try:
                 msg = await target.send(
@@ -2135,12 +2158,12 @@ class DiscordAdapter(PlatformAdapter):
                     file=discord.File(io.BytesIO(data), filename=filename),
                     allowed_mentions=self._mentions_allowed(content, everyone=False),
                 )
-                return f"{msg.channel.id}:{msg.id}"
+                return caption_ref or f"{msg.channel.id}:{msg.id}"
             except discord.HTTPException:
                 logger.exception(
                     "Failed to send Discord DM attachment in %s", channel_id
                 )
-                return await super().send_attachment(
+                note_ref = await super().send_attachment(
                     channel_id,
                     sender_name,
                     filename,
@@ -2149,6 +2172,7 @@ class DiscordAdapter(PlatformAdapter):
                     caption,
                     thread_root_id,
                 )
+                return caption_ref or note_ref
 
         thread: Any = None
         if thread_root_id:
@@ -2178,15 +2202,18 @@ class DiscordAdapter(PlatformAdapter):
                     **kwargs,
                 },
             )
-            return f"{sent.channel.id}:{sent.id}"
+            return caption_ref or f"{sent.channel.id}:{sent.id}"
         except discord.HTTPException as e:
-            logger.error(
-                "Failed to send attachment '%s' to Discord channel %s: %s",
+            # Too large is the sender's file, and the note below tells the room.
+            logger.log(
+                logging.WARNING if e.code == _FILE_TOO_LARGE_CODE else logging.ERROR,
+                "Failed to send attachment '%s' (%d bytes) to Discord channel %s: %s",
                 filename,
+                len(data),
                 channel_id,
                 e,
             )
-            return await super().send_attachment(
+            note_ref = await super().send_attachment(
                 channel_id,
                 sender_name,
                 filename,
@@ -2195,6 +2222,7 @@ class DiscordAdapter(PlatformAdapter):
                 caption,
                 thread_root_id,
             )
+            return caption_ref or note_ref
 
     def slash_invite_hint(self, channel_id: str) -> str:
         # Discord declares each argument as its own named field, so the option
@@ -4826,15 +4854,11 @@ class DiscordAdapter(PlatformAdapter):
             )
             return
 
-        try:
-            await interaction.response.defer()
-        except discord.HTTPException:
-            logger.exception(
-                "Discord would not accept the acknowledgement of a press in "
-                "channel %s, so the answer is not attempted: a press that is "
-                "not acknowledged in time is one the presser is told failed.",
-                channel.id,
-            )
+        if not await self._acknowledge(
+            interaction,
+            f"a press of {custom_id.split(':', 1)[0]!r} on message {message.id} "
+            f"in channel {channel.id}",
+        ):
             return
 
         action_id, value = dispatch
@@ -4883,6 +4907,45 @@ class DiscordAdapter(PlatformAdapter):
         if notices:
             await self._tell_presser(interaction, notices[0])
 
+    async def _acknowledge(
+        self, interaction: discord.Interaction, what: str, **how: Any
+    ) -> bool:
+        """Acknowledge a press, or say why Discord would not take it.
+
+        False means the presser has been shown "This interaction failed" and
+        nothing more should be done for the press: there is no longer any way
+        to answer them.
+
+        An ERROR only when the refusal is this process's to fix. Discord
+        failing on its own side, and a press that has expired or was answered
+        elsewhere, are a WARNING, unless the press was already past Discord's
+        window when it got here, which is this process running late.
+        """
+        began = _press_age(interaction)
+        try:
+            await interaction.response.defer(**how)
+        except discord.HTTPException as error:
+            ours = began >= _ACK_WINDOW_SECONDS or not (
+                error.status >= 500 or error.code in _PRESS_GONE_CODES
+            )
+            logger.log(
+                logging.ERROR if ours else logging.WARNING,
+                "Discord would not accept the acknowledgement of %s (guild %s), "
+                "so nothing is done and the presser is told the interaction "
+                "failed. The acknowledgement was sent %.1fs after the press "
+                "and refused %.1fs after it: %s (status %s, code %s)",
+                what,
+                self._guild_id,
+                began,
+                _press_age(interaction),
+                error.text or "no message",
+                error.status,
+                error.code,
+                exc_info=ours,
+            )
+            return False
+        return True
+
     async def _handle_activity(
         self, interaction: discord.Interaction, custom_id: str
     ) -> None:
@@ -4923,18 +4986,12 @@ class DiscordAdapter(PlatformAdapter):
         else:
             ref = f"{channel.id}:{message.id}"
 
-        try:
-            if refreshing:
-                await interaction.response.defer()
-            else:
-                await interaction.response.defer(ephemeral=True, thinking=True)
-        except discord.HTTPException:
-            logger.exception(
-                "Discord would not accept the acknowledgement of a press for "
-                "activity in channel %s, so nothing is shown: a press that is "
-                "not acknowledged in time is one the presser is told failed.",
-                channel.id,
-            )
+        how = {} if refreshing else {"ephemeral": True, "thinking": True}
+        if not await self._acknowledge(
+            interaction,
+            f"a press for activity on message {message.id} in channel {channel.id}",
+            **how,
+        ):
             return
         await self._show_activity(interaction, ref, from_status=True)
 
@@ -4950,14 +5007,12 @@ class DiscordAdapter(PlatformAdapter):
         either way, and checked against the conversation the message is in,
         as the button is.
         """
-        try:
-            await interaction.response.defer(ephemeral=True, thinking=True)
-        except discord.HTTPException:
-            logger.exception(
-                "Discord would not accept the acknowledgement of View activity "
-                "on message %s, so nothing is shown.",
-                message.id,
-            )
+        if not await self._acknowledge(
+            interaction,
+            f"View activity on message {message.id} in channel {message.channel.id}",
+            ephemeral=True,
+            thinking=True,
+        ):
             return
         await self._show_activity(
             interaction, f"{message.channel.id}:{message.id}", from_status=False
