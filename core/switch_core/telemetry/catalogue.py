@@ -33,6 +33,15 @@ EVENT_NAME_PREFIX = "switch_core"
 # event can declare a property of its own under the name.
 DEPLOYMENT_KIND_PROPERTY = "deployment_kind"
 
+# Also added by the service to every event, and reserved the same way. Which
+# deployment sent it (its random id, as its own events already carry as their
+# device id), so an event reported as a person's can still be broken down by
+# server; and which workspace it happened in, when it happened in one, as a
+# keyed id only this deployment can make (`Pseudonyms.ref`), so Amplitude can
+# count distinct workspaces without the deployment counting them for it.
+DEPLOYMENT_REF_PROPERTY = "deployment_ref"
+WORKSPACE_REF_PROPERTY = "workspace_ref"
+
 
 class PropertyType:
     """Base for the three kinds of value a property may take."""
@@ -83,8 +92,32 @@ class _OneOf(PropertyType):
         return None
 
 
+@dataclass(frozen=True)
+class _Ref(PropertyType):
+    """A room's or an agent's id. The caller passes the id itself, and the
+    service sends only a keyed id made from it (`Pseudonyms.ref`), the same
+    on every event the deployment sends and meaningless anywhere else, so
+    Amplitude can count distinct rooms or agents without the deployment
+    counting them. The id never leaves."""
+
+    kind: str
+
+    def check(self, value: object) -> str | None:
+        if not isinstance(value, str) or not value:
+            return f"expected a {self.kind} id, got {type(value).__name__}"
+        return None
+
+
 NUMBER = _Number()
 BOOLEAN = _Boolean()
+ROOM_REF = _Ref("room")
+AGENT_REF = _Ref("agent")
+
+
+def ref_kind(spec: PropertyType) -> str | None:
+    """Which kind of id a property carries, if it is a ref (`_Ref`)."""
+    kind = spec.kind if isinstance(spec, _Optional) else spec
+    return kind.kind if isinstance(kind, _Ref) else None
 
 
 def one_of(*values: str) -> _OneOf:
@@ -161,11 +194,6 @@ class _RegisteredPlatform(PropertyType):
 BRIDGE_PLATFORM = _RegisteredPlatform(frozenset({"none", "unknown"}))
 
 
-def connector_count_property(platform: str) -> str:
-    """The `usage_snapshot` property counting one platform's connections."""
-    return f"connector_{platform}_count"
-
-
 # `unknown` as for BRIDGE_PLATFORM: the room exists and the lookup that would
 # have named its type failed, which is not the same as it having none.
 CHANNEL_TYPE = one_of("channel_public", "channel_private", "direct", "none", "unknown")
@@ -217,6 +245,7 @@ ACTOR_KIND = one_of("user", "agent", "system")
 # kickoff, or a request it carries on a person's behalf — and `unknown` a
 # sender whose client could not be looked up.
 SENDER_KIND = one_of("user", "member", "bot", "agent", "platform", "unknown")
+PREVIOUS_SENDER_KIND = one_of(*SENDER_KIND.values, "none")
 
 # Who joined or left a room through Switch Console.
 CONSOLE_MEMBER_KIND = one_of("person", "agent")
@@ -437,142 +466,12 @@ DECISION_FAILURE_REASON = one_of(
 
 # ── The catalogue ────────────────────────────────────────────────────────────
 
-_SNAPSHOT_COUNTS = (
-    # How many tenants are actually behind every other number here, which is
-    # not how many the deployment has: a tenant whose queries fail is stepped
-    # over, and `tenant_failed_count` says how many. Without the pair a partial
-    # pass is a drop in every count at once with nothing to attribute it to —
-    # indistinguishable from a deployment losing its users.
-    "tenant_count",
-    "tenant_failed_count",
-    "user_count",
-    "user_internal_count",
-    # Switch accounts, not chat identities — see `chat_identity_*` for those.
-    # The period events' `account_active` counts these per period, and adds
-    # accounts that used Switch Console chat.
-    "user_active_1d",
-    "user_active_7d",
-    "user_internal_active_1d",
-    "user_internal_active_7d",
-    "chat_identity_count",
-    # Counts an integration's identity as a person; the period events'
-    # `person_identity_active` and `bot_identity_active` split the two.
-    "chat_identity_active_1d",
-    "chat_identity_active_7d",
-    # `room_count` is the headline: rooms a *person* made. The other two keep
-    # agent scratch rooms and adopted channels out of it.
-    "room_count",
-    "room_agent_created_count",
-    "room_system_created_count",
-    "room_active_1d",
-    "room_active_7d",
-    "room_archived_count",
-    "room_internal_only_count",
-    # Switch Console chats: 1-1 with an agent, with more than one person, and
-    # used in the last week. Already in the counts above by origin.
-    "room_console_chat_direct_count",
-    "room_console_chat_group_count",
-    "room_console_chat_active_7d",
-    "room_membership_total",
-    "room_users_mean",
-    "room_users_max",
-    "agent_count",
-    "agent_active_7d",
-    "agent_claude_code_count",
-    "agent_codex_count",
-    "agent_opencode_count",
-    "agent_other_count",
-    # Connections, not distinct agents: an agent may hold several. No
-    # "sessions started today" — nothing durable records one, so it could only
-    # be an in-process tally a restart resets. `session_started` covers it.
-    "session_live_count",
-    # Plus one `connector_<platform>_count` per registered platform; see
-    # `event_spec`.
-    "connector_configured_count",
-    "message_count_1d",
-    "message_from_human_1d",
-    "message_from_agent_1d",
-    # A turn is a message classified by who sent the one before it. A
-    # sender-only count reports an agent answering a person and two agents
-    # talking to each other identically.
-    "turn_human_to_agent_1d",
-    "turn_agent_to_human_1d",
-    "turn_agent_to_agent_1d",
-    # The tiers of activity, as chat identities. `chat_identity_active_*`
-    # above is the most active (spoke in a room with an agent in it);
-    # `chat_identity_posted_*` is anyone who said anything in any room;
-    # `chat_identity_in_room_count` is everyone Switch has seen in a room: a
-    # member of a live room, or anyone who posted in the last seven days. Not
-    # the channels' full audience — Switch records a person only once they
-    # post, are added by name, or join after the channel was adopted, so a
-    # member who has only ever read is not in it.
-    "chat_identity_posted_1d",
-    "chat_identity_posted_7d",
-    "chat_identity_in_room_count",
-    "attachment_count_1d",
-    # Stock rather than flow. The `*_attached_count` figures sit beside the
-    # totals because the gap between made and used is the signal.
-    "reference_count",
-    "reference_attached_count",
-    "document_count",
-    "document_attached_count",
-    "package_count",
-    "room_group_count",
-    "api_key_count",
-)
-
-# What each period event counts (`snapshot.PeriodCounts`), read from the
-# database for the whole period. `is_partial` says the period began before the
-# deployment was installed or before telemetry was last switched on: it is the
-# first of its length the deployment reports, dated no earlier than that.
-_PERIOD_COUNTS: Mapping[str, PropertyType] = {
-    "room_active": NUMBER,
-    "person_identity_active": NUMBER,
-    "bot_identity_active": NUMBER,
-    "account_active": NUMBER,
-    "agent_active": NUMBER,
-    # From the message table, so it can be set against the message events
-    # received to see how many were lost on the way.
-    "message_count": NUMBER,
-    "turn_human_to_agent": NUMBER,
-    "turn_agent_to_human": NUMBER,
-    "turn_agent_to_agent": NUMBER,
-    # Accounts that spoke in Switch Console chat, and of those, the ones no
-    # platform account of theirs spoke for in the same period.
-    "console_account_active": NUMBER,
-    "console_only_account_active": NUMBER,
-    # People on a messaging platform who spoke and whose chat account no
-    # Switch account has a confirmed link to: people using Switch's agents
-    # without a Switch account.
-    "unlinked_person_active": NUMBER,
-    "is_partial": BOOLEAN,
-    "tenant_failed_count": NUMBER,
-}
-
 # Every milestone answers "how long after install did this first happen", so
 # they share a property and differ only in what else they carry.
 _SINCE_INSTALL: Mapping[str, PropertyType] = {"seconds_since_install": NUMBER}
 
 
 CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
-    # ── The daily snapshot ───────────────────────────────────────────────────
-    # Counted locally, where the ids are known; only totals are reported.
-    # `duration_ms` is how long the pass took to collect. It is roughly twenty
-    # queries per tenant, on a schedule, against the same database serving
-    # rooms — "what does this cost at scale" is an open question in
-    # `docs/old/telemetry-events.md`, and this is the only place it can be
-    # answered from.
-    "usage_snapshot": {
-        **{name: NUMBER for name in _SNAPSHOT_COUNTS},
-        "duration_ms": NUMBER,
-    },
-    # One per finished UTC day, ISO week and calendar month, dated to its
-    # middle: distinct use over exactly that period, so the events of one
-    # kind add up across deployments where the snapshot's trailing `*_7d`
-    # counts, summed over days, count each room up to seven times.
-    "usage_day_counted": dict(_PERIOD_COUNTS),
-    "usage_week_counted": dict(_PERIOD_COUNTS),
-    "usage_month_counted": dict(_PERIOD_COUNTS),
     # ── Accounts, workspaces and cloud machines ─────────────────────────────
     # Switch Cloud's funnel, though any server that has them sends them:
     # `deployment_kind`, on every event, says which kind of server it was.
@@ -713,9 +612,13 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "start_source": one_of("user", "room", "automation", "unknown"),
     },
     # ── Lifecycle ────────────────────────────────────────────────────────────
-    # The version is a resource attribute, so this is the upgrade curve.
-    "deployment_started": {"tenant_count": NUMBER},
+    # The version is a resource attribute, so this is the upgrade curve. Once
+    # per process start, so once per replica: count deployments as distinct
+    # `deployment_ref`, not events.
+    "deployment_started": {},
     "room_created": {
+        # Which room, as a keyed id (`ROOM_REF`).
+        "room_ref": ROOM_REF,
         # The template it was made from, when it was.
         "template": TEMPLATE,
         "channel_type": CHANNEL_TYPE,
@@ -730,6 +633,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "created_by_buddy": BOOLEAN,
     },
     "room_became_active": {
+        # Which room, as a keyed id (`ROOM_REF`).
+        "room_ref": ROOM_REF,
         "seconds_since_room_created": NUMBER,
         "bridge_platform": BRIDGE_PLATFORM,
         "channel_type": CHANNEL_TYPE,
@@ -738,6 +643,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "console_chat": BOOLEAN,
     },
     "room_archived": {
+        # Which room, as a keyed id (`ROOM_REF`).
+        "room_ref": ROOM_REF,
         "bridge_platform": BRIDGE_PLATFORM,
         "age_days": optional(NUMBER),
         "was_ever_active": TRISTATE,
@@ -749,6 +656,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # Counts fall for several reasons and only these say which. Each carries
     # the lifespan: deleted after an hour and after a year mean opposite things.
     "room_deleted": {
+        # Which room, as a keyed id (`ROOM_REF`).
+        "room_ref": ROOM_REF,
         "bridge_platform": BRIDGE_PLATFORM,
         "channel_type": CHANNEL_TYPE,
         "created_by_kind": ACTOR_KIND,
@@ -758,6 +667,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "console_chat": BOOLEAN,
     },
     "agent_deleted": {
+        # Which agent, as a keyed id (`AGENT_REF`).
+        "agent_ref": AGENT_REF,
         "known_agent_type": KNOWN_AGENT_TYPE,
         "age_days": optional(NUMBER),
         "room_count": NUMBER,
@@ -774,6 +685,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "room_count": NUMBER,
     },
     "agent_registered": {
+        # Which agent, as a keyed id (`AGENT_REF`).
+        "agent_ref": AGENT_REF,
         "agent_type": AGENT_TYPE,
         "known_agent_type": KNOWN_AGENT_TYPE,
         # `gateway` is Console *and* the browser dashboard: they authenticate
@@ -857,6 +770,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # launcher that said nothing — reported rather than dropped, so a launch
     # path nobody stamped shows up as a gap instead of as no sessions.
     "session_started": {
+        # Which agent, as a keyed id (`AGENT_REF`).
+        "agent_ref": AGENT_REF,
         "start_source": one_of("user", "room", "automation", "unknown"),
         "known_agent_type": KNOWN_AGENT_TYPE,
         "placement": PLACEMENT,
@@ -925,6 +840,15 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # talking among themselves. A room that could not be read leaves its
     # sizes out.
     "message_sent": {
+        # Which room, as a keyed id: `PROPCOUNT` over it is active rooms, for
+        # any date range (`ROOM_REF`).
+        "room_ref": ROOM_REF,
+        # Which agent, when an agent said it (`AGENT_REF`).
+        "agent_ref": optional(AGENT_REF),
+        # Who spoke last in the room before this, as this process saw it in
+        # the last day (`none` when it saw nothing): a person's message after
+        # an agent's, or an agent's after a person's, is a turn.
+        "previous_sender_kind": PREVIOUS_SENDER_KIND,
         "sender_kind": SENDER_KIND,
         "known_agent_type": optional(LOOKED_UP_AGENT_TYPE),
         # Only when an agent said it, as `known_agent_type`.
@@ -954,6 +878,11 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # still starting, and always for a session_passive agent, which reads its
     # messages later rather than live.
     "agent_message_received": {
+        # Which room and which agent, as keyed ids (`ROOM_REF`, `AGENT_REF`):
+        # distinct agents asked something is active agents. The agent's is
+        # left out when it could not be looked up.
+        "room_ref": ROOM_REF,
+        "agent_ref": optional(AGENT_REF),
         "sender_kind": SENDER_KIND,
         "known_agent_type": KNOWN_AGENT_TYPE,
         "agent_origin": AGENT_ORIGIN,
@@ -1048,6 +977,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # the message that started it waited for an earlier turn to end, so its
     # sum is the messages that waited.
     "turn_ended": {
+        # Which agent, as a keyed id (`AGENT_REF`).
+        "agent_ref": AGENT_REF,
         "known_agent_type": KNOWN_AGENT_TYPE,
         "agent_origin": AGENT_ORIGIN,
         "placement": PLACEMENT,
@@ -1371,22 +1302,8 @@ def wire_name(event: str) -> str:
 
 
 def event_spec(event: str) -> Mapping[str, PropertyType] | None:
-    """What `event` declares, with the per-platform counts filled in.
-
-    `usage_snapshot` counts connections per platform, one property each, and
-    the platforms are the ones this build registered — so those keys are added
-    here, when the event is checked, rather than listed in `CATALOGUE`.
-    """
-    spec = CATALOGUE.get(event)
-    if spec is None or event != "usage_snapshot":
-        return spec
-    return {
-        **spec,
-        **{
-            connector_count_property(platform): NUMBER
-            for platform in messaging_platforms.keys()
-        },
-    }
+    """What `event` declares, or None for an event the catalogue lacks."""
+    return CATALOGUE.get(event)
 
 
 def validate(event: str, properties: Mapping[str, EmittedValue]) -> None:
