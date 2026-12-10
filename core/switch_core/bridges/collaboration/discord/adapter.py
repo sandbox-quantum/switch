@@ -140,7 +140,43 @@ from switch_core.ui_spec import UI_ACTION_PREFIX, UISpec
 logger = logging.getLogger(__name__)
 
 # Where Discord serves a message's files from.
-_DISCORD_FILE_DOMAINS = ("discordapp.com", "discordapp.net")
+# Each entry carries a leading dot so suffix checks never match lookalike
+# domains such as attackerdiscordapp.com or evil-discordapp.net.
+_DISCORD_FILE_DOMAINS = (".discordapp.com", ".discordapp.net")
+_DISCORD_FILE_ROOT_HOSTS = frozenset({"discordapp.com", "discordapp.net"})
+_DISCORD_FILE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+
+
+def _is_discord_file_url(url: str) -> bool:
+    if "\\" in url or any(ch.isspace() or ord(ch) < 0x20 for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    raw_host = (parts.hostname or "").lower()
+    host = raw_host.rstrip(".")
+    if (
+        parts.scheme != "https"
+        or not host
+        or raw_host.startswith(".")
+        or ".." in raw_host
+        or port not in (None, 443)
+        or "@" in parts.netloc
+        or parts.username is not None
+        or parts.password is not None
+        or not _DISCORD_FILE_HOST_RE.fullmatch(host)
+    ):
+        return False
+    return host in _DISCORD_FILE_ROOT_HOSTS or any(
+        host == domain.lstrip(".")
+        or host.endswith(domain if domain.startswith(".") else f".{domain}")
+        for domain in _DISCORD_FILE_DOMAINS
+    )
+
 
 # Webhook minted by the bridge in each channel it posts to; agents share it
 # via per-message username/avatar overrides.
@@ -5607,16 +5643,12 @@ class DiscordAdapter(PlatformAdapter):
         """Fetch a file from Discord's file host, a chunk at a time, stopping
         at the size limit. Refuses any other host: the URL is read out of an
         event rather than built here."""
-        parts = urlsplit(file.source)
-        host = (parts.hostname or "").lower()
-        if parts.scheme != "https" or not any(
-            host == domain or host.endswith(f".{domain}")
-            for domain in _DISCORD_FILE_DOMAINS
-        ):
-            raise ValueError(f"{file.source!r} is not a Discord file URL")
+        url = file.source
+        if not _is_discord_file_url(url):
+            raise ValueError(f"{url!r} is not a Discord file URL")
         async with (
-            httpx.AsyncClient() as client,
-            client.stream("GET", file.source) as resp,
+            httpx.AsyncClient(follow_redirects=False) as client,
+            client.stream("GET", url) as resp,
         ):
             resp.raise_for_status()
             data = await read_capped(resp.aiter_bytes(), self._max_attachment_bytes)
