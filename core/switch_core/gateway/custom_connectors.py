@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.connections.adapters import (
     ReauthorizationRequiredError,
@@ -66,7 +66,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.custom_connector_store import CustomConnectorStore
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
-from switch_core.gateway.dependencies import get_session, get_session_factory
+from switch_core.gateway.dependencies import get_session
 from switch_core.gateway.service_connections import custom_items, service_refusal
 
 logger = logging.getLogger(__name__)
@@ -253,19 +253,39 @@ async def _connect(
 async def _end_connections(
     session: AsyncSession,
     broker: ServiceBroker,
-    slug: str,
+    entry: CustomEntry,
     removed: dict[str, Any],
-) -> None:
-    """After a removal has committed: revoke what can be at the server."""
+    user: User,
+) -> list[str]:
+    """After a removal has committed: revoke what can be at the server. What
+    could not be, in words for `user`: their own connection's warning as it
+    is, and one line for everyone else's, which only each of them can end."""
+    warnings: list[str] = []
+    others = 0
     for user_id, signed_in in removed.items():
-        warning = await broker.finish_disconnect(session, user_id, [(slug, signed_in)])
-        if warning is not None:
-            logger.warning(
-                "Custom connector %s: a removed connection left something to "
-                "revoke by hand: %s",
-                slug,
-                warning,
-            )
+        warning = await broker.finish_disconnect(
+            session, user_id, [(entry.slug, signed_in)]
+        )
+        if warning is None:
+            continue
+        logger.warning(
+            "Custom connector %s: a removed connection left something to "
+            "revoke by hand: %s",
+            entry.slug,
+            warning,
+        )
+        if user_id == user.id:
+            warnings.append(warning)
+        else:
+            others += 1
+    if others:
+        whose = "1 other person" if others == 1 else f"{others} other people"
+        warnings.append(
+            f"Switch has forgotten the credentials {whose} connected to "
+            f"{entry.name} with, but could not revoke them at {entry.url}. "
+            "Ask them to remove Switch's access there if it should stop working."
+        )
+    return warnings
 
 
 @router.post("/custom-connectors/inspect")
@@ -447,11 +467,15 @@ async def change(
     entry = _found(custom, slug, user)
     _may_edit(entry, user, is_admin)
     given = body.model_fields_set
-    if "audience" in given and body.audience != entry.audience and not is_admin:
-        raise HTTPException(
-            status_code=403,
-            detail="Only a workspace admin can change who sees this connector.",
-        )
+    if "audience" in given and not is_admin:
+        current = await STORE.locked(session, slug)
+        if current is None:
+            raise HTTPException(status_code=404, detail="Custom connector not found.")
+        if body.audience != current.audience:
+            raise HTTPException(
+                status_code=403,
+                detail="Only a workspace admin can change who sees this connector.",
+            )
     fields: dict[str, Any] = {}
     for name in ("name", "description", "category", "audience"):
         if name in given:
@@ -482,45 +506,45 @@ async def change(
         except CustomConnectorError as error:
             await session.rollback()
             raise _unprocessable(error) from None
-        if fields.get("audience") == "personal" and entry.audience == "workspace":
-            removed = await broker.remove_everyone(session, slug, keep=entry.owner_id)
+        # The row, updated, is held until the commit, so a connect waits for
+        # this and then finds the connector personal.
+        if "audience" in fields and row.audience == "personal":
+            removed = await broker.remove_everyone(session, slug, keep=row.owner_id)
         await session.commit()
-        await _end_connections(session, broker, slug, removed)
+        await _end_connections(session, broker, entry, removed, user)
         await custom.changed(require_tenant_id())
     changed = custom.get(slug)
     assert changed is not None
     return await _item(session, broker, flows, changed, user, is_admin)
 
 
-@router.delete("/custom-connectors/{slug}", status_code=204)
+@router.delete("/custom-connectors/{slug}")
 async def remove(
     slug: str,
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    session_factory: Annotated[
-        async_sessionmaker[AsyncSession], Depends(get_session_factory)
-    ],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
-) -> Response:
+) -> dict[str, list[str]]:
     """Remove a connector, every person's connection to it and every grant
-    on it; agents lose it at their next grant check."""
+    on it; agents lose it at their next grant check. `warnings` says what
+    Switch could not revoke at the server, for the person to end there."""
     custom = _custom(broker)
     entry = _found(custom, slug, user)
     _may_edit(entry, user, is_admin)
-    removed = await broker.remove_everyone(session, slug, keep=None)
+    # The row first, so a connect waits for this and then finds it gone.
     await STORE.delete(session, slug)
+    removed = await broker.remove_everyone(session, slug, keep=None)
     await session.commit()
     # Revoked while the connector is still known here, through the client
     # registered at the server, which goes after.
-    await _end_connections(session, broker, slug, removed)
-    async with session_factory() as own:
-        await own.execute(
-            delete(ServiceOAuthClient).where(ServiceOAuthClient.service == slug)
-        )
-        await own.commit()
+    warnings = await _end_connections(session, broker, entry, removed, user)
+    await session.execute(
+        delete(ServiceOAuthClient).where(ServiceOAuthClient.service == slug)
+    )
+    await session.commit()
     await custom.changed(require_tenant_id())
-    return Response(status_code=204)
+    return {"warnings": warnings}
 
 
 @router.get("/custom-connectors/{slug}/tools")

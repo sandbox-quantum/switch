@@ -1841,7 +1841,7 @@ describe("a custom connector's page", () => {
     signedIn();
     const calls = server({ ...custom({ audience: "personal", can_edit: true }), auth_type: "none" }, [], null, {
       "POST /custom-connectors/custom-0a1b2c3d/connect": null,
-      "DELETE /custom-connectors/custom-0a1b2c3d": null,
+      "DELETE /custom-connectors/custom-0a1b2c3d": { warnings: [] },
     });
     renderPage("custom-0a1b2c3d");
 
@@ -1859,5 +1859,25 @@ describe("a custom connector's page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connectors"));
     expect(calls).toContainEqual({ method: "DELETE", path: "/custom-connectors/custom-0a1b2c3d", body: undefined });
+  });
+
+  it("says what Switch could not revoke once it is removed, before leaving", async () => {
+    signedIn();
+    const warning = "Switch has forgotten the Acme CRM key but cannot revoke it. Revoke it in Acme CRM if it should stop working.";
+    server({ ...custom({ audience: "personal", can_edit: true }), status: "active", can_revoke: true }, [], null, {
+      "GET /custom-connectors/custom-0a1b2c3d/tools": { tools: [] },
+      "DELETE /custom-connectors/custom-0a1b2c3d": { warnings: [warning] },
+    });
+    renderPage("custom-0a1b2c3d");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    const confirm = await screen.findByRole("dialog", { name: "Remove Acme CRM?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+
+    const removed = await screen.findByRole("dialog", { name: "Acme CRM is removed" });
+    expect(within(removed).getByText(warning)).toBeTruthy();
+    expect(screen.queryByTestId("where")).toBeNull();
+    fireEvent.click(within(removed).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connectors"));
   });
 });

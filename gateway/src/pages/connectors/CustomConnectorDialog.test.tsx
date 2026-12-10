@@ -83,6 +83,34 @@ describe("adding a custom connector", () => {
     });
   });
 
+  it("drops a test result that comes back after the address changed", async () => {
+    let release: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).endsWith("/custom-connectors/test")
+          ? new Promise<Response>((resolve) => {
+              release = resolve;
+            })
+          : new Response(JSON.stringify({ icon_data_url: null }), { status: 200 }),
+      ),
+    );
+    render(<CustomConnectorDialog admin={false} workspaceName="Acme" onClose={() => {}} onAdded={() => {}} />);
+    fireEvent.change(screen.getByLabelText(/Connector URL/), { target: { value: "https://mcp.acme.example/mcp" } });
+    fireEvent.click(screen.getByRole("button", { name: "None" }));
+    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: "Public tools." } });
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: /Category/ }));
+    fireEvent.click(within(await screen.findByRole("listbox")).getByRole("option", { name: "CRM" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Test connector" }));
+    fireEvent.change(screen.getByLabelText(/Connector URL/), { target: { value: "https://mcp.other.example/mcp" } });
+    release(new Response(JSON.stringify({ tools: [], sign_in_ready: null }), { status: 200 }));
+
+    await waitFor(() => expect((screen.getByRole("button", { name: "Test connector" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText(/Connector works/)).toBeNull();
+    expect((screen.getByRole("button", { name: "Add connector" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("refuses an icon that is too big, before anything is sent", async () => {
     answer({});
     render(<CustomConnectorDialog admin workspaceName="Acme" onClose={() => {}} onAdded={() => {}} />);

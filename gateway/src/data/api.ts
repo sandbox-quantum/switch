@@ -5097,9 +5097,10 @@ export async function updateCustomConnector(slug: string, edit: CustomConnectorE
   return jsonRequest(`/custom-connectors/${encodeURIComponent(slug)}`, "PATCH", edit);
 }
 
-/** Remove it: every person's connection and every agent's grant on it go too. */
-export async function removeCustomConnector(slug: string): Promise<void> {
-  return noContentRequest(`/custom-connectors/${encodeURIComponent(slug)}`, "DELETE");
+/** Remove it: every person's connection and every agent's grant on it go too.
+ * `warnings` says what Switch could not revoke at the server. */
+export async function removeCustomConnector(slug: string): Promise<{ warnings: string[] }> {
+  return jsonRequest(`/custom-connectors/${encodeURIComponent(slug)}`, "DELETE");
 }
 
 /** Its tools, listed live with the person's own connection. */

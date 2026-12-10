@@ -7,6 +7,7 @@ behind the patched transport, and Core's HTTP client answers from a table.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from datetime import timedelta
@@ -20,13 +21,24 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import outbound
 from switch_core.connections.adapters import oauth
-from switch_core.connections.broker import Principal, ServiceBroker
-from switch_core.connections.custom import CustomConnectors
+from switch_core.connections.broker import (
+    KEY_CONSENT,
+    Principal,
+    ServiceBroker,
+    ServiceError,
+)
+from switch_core.connections.custom import CustomConnectors, keyless_secret
 from switch_core.connections.flows import ServiceFlows
 from switch_core.connections.loader import CATALOG
 from switch_core.connections.registry import ClientRegistration
 from switch_core.connections.sign_in_flows import SignInFlows
-from switch_core.db.models import Agent, ServiceConnection, ServiceGrant, User
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    Agent,
+    ServiceConnection,
+    ServiceGrant,
+    User,
+)
 from switch_core.db.stores.custom_connector_store import CustomConnectorStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.gateway.custom_connectors import router as custom_router
@@ -91,12 +103,9 @@ def _network(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
 
-@pytest.fixture
-def world(session_factory, monkeypatch) -> World:
-    monkeypatch.setattr(
-        outbound, "guarded_transport", lambda policy, **_: httpx.MockTransport(_network)
-    )
-    harness = build_harness(session_factory)
+def _broker(session_factory: async_sessionmaker[AsyncSession]) -> ServiceBroker:
+    """A broker as one Core process holds it, with its own copy of the
+    custom connectors."""
     broker = ServiceBroker(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
@@ -123,6 +132,16 @@ def world(session_factory, monkeypatch) -> World:
             ),
         )
     )
+    return broker
+
+
+@pytest.fixture
+def world(session_factory, monkeypatch) -> World:
+    monkeypatch.setattr(
+        outbound, "guarded_transport", lambda policy, **_: httpx.MockTransport(_network)
+    )
+    harness = build_harness(session_factory)
+    broker = _broker(session_factory)
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(custom_router)
     harness.gateway_app.state.service_broker = broker
@@ -331,6 +350,27 @@ async def test_a_member_cannot_change_who_sees_it(world, session_factory):
     assert refused.status_code == 403
 
 
+async def test_a_member_cannot_change_who_sees_it_from_a_stale_copy(
+    world, session_factory
+):
+    ada = await add_member(session_factory, "ada")
+    slug = (await world.call("POST", "/custom-connectors", ada, _body())).json()["slug"]
+    # Made a workspace connector elsewhere; this process's copy still says personal.
+    async with session_factory() as session:
+        await CustomConnectorStore().change(session, slug, audience="workspace")
+        await session.commit()
+
+    refused = await world.call(
+        "PATCH", f"/custom-connectors/{slug}", ada, {"audience": "personal"}
+    )
+
+    assert refused.status_code == 403
+    async with session_factory() as session:
+        assert (
+            await CustomConnectorStore().locked(session, slug)
+        ).audience == "workspace"
+
+
 async def test_a_keyless_connector_is_granted_with_no_header(world, session_factory):
     ada = await add_member(session_factory, "ada")
     slug = (await world.call("POST", "/custom-connectors", ada, _body())).json()["slug"]
@@ -429,11 +469,144 @@ async def test_removing_it_removes_every_connection_and_grant(world, session_fac
 
     removed = await world.call("DELETE", f"/custom-connectors/{slug}", admin)
 
-    assert removed.status_code == 204
+    assert removed.status_code == 200, removed.text
+    assert removed.json() == {"warnings": []}
     assert await _count(session_factory, ServiceConnection, slug) == 0
     assert await _count(session_factory, ServiceGrant, slug) == 0
     assert await _servers(session_factory, world.broker, agent.id) == []
     assert slug not in await _listed(world, bob)
+
+
+async def test_removing_a_key_connector_says_what_to_revoke_at_the_server(
+    world, session_factory
+):
+    admin = await add_admin(session_factory, "root")
+    bob = await add_member(session_factory, "bob")
+    slug = (
+        await world.call(
+            "POST",
+            "/custom-connectors",
+            admin,
+            _body(
+                audience="workspace",
+                auth_type="api_key",
+                header_name="X-Api-Key",
+                api_key=KEY,
+            ),
+        )
+    ).json()["slug"]
+    connected = await world.call(
+        "PUT", f"/service-connections/{slug}/key", bob, {"fields": {"api_key": KEY}}
+    )
+    assert connected.status_code == 200, connected.text
+
+    removed = await world.call("DELETE", f"/custom-connectors/{slug}", admin)
+
+    assert removed.status_code == 200, removed.text
+    own, others = removed.json()["warnings"]
+    assert "Revoke it in Example" in own
+    assert "1 other person" in others and URL in others
+
+
+async def _connect_keyless(
+    session_factory: async_sessionmaker[AsyncSession],
+    broker: ServiceBroker,
+    user: User,
+    slug: str,
+) -> None:
+    async with session_factory() as session:
+        await broker.connect(
+            session,
+            user_id=user.id,
+            service=slug,
+            consent=KEY_CONSENT,
+            granted_scopes=[],
+            account_id=user.id,
+            external_identity="Example",
+            secret=keyless_secret(),
+            oauth_client_id=None,
+            method="keys",
+            choices={},
+        )
+
+
+async def _other_process(session_factory) -> ServiceBroker:
+    """Another Core process, whose copy of the connectors is read now and
+    then hears of no change."""
+    other = _broker(session_factory)
+    assert other.custom_connectors is not None
+    await other.custom_connectors.reload(TENANT_ZERO_ID)
+    return other
+
+
+async def test_a_connect_waits_for_a_change_to_personal_and_is_refused(
+    world, session_factory
+):
+    admin = await add_admin(session_factory, "root")
+    bob = await add_member(session_factory, "bob")
+    slug = (
+        await world.call(
+            "POST", "/custom-connectors", admin, _body(audience="workspace")
+        )
+    ).json()["slug"]
+    other = await _other_process(session_factory)
+
+    # What the change route does, held open while the other process connects.
+    async with session_factory() as changing:
+        await CustomConnectorStore().change(changing, slug, audience="personal")
+        connecting = asyncio.create_task(
+            _connect_keyless(session_factory, other, bob, slug)
+        )
+        await asyncio.sleep(0.5)
+        assert not connecting.done()
+        await world.broker.remove_everyone(changing, slug, keep=admin.id)
+        await changing.commit()
+
+    with pytest.raises(ServiceError) as refused:
+        await connecting
+    assert refused.value.status_code == 404
+    assert await _count(session_factory, ServiceConnection, slug) == 1
+
+
+async def test_grants_and_tokens_follow_the_row_not_a_stale_copy(
+    world, session_factory
+):
+    admin = await add_admin(session_factory, "root")
+    bob = await add_member(session_factory, "bob")
+    slug = (
+        await world.call(
+            "POST", "/custom-connectors", admin, _body(audience="workspace")
+        )
+    ).json()["slug"]
+    await world.call("POST", f"/custom-connectors/{slug}/connect", bob)
+    agent = await _grant(session_factory, world.broker, bob, slug)
+    other = await _other_process(session_factory)
+    # Made personal with bob's connection left behind, which the other
+    # process's copy still calls a workspace connector.
+    async with session_factory() as session:
+        await CustomConnectorStore().change(session, slug, audience="personal")
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ServiceError) as issued:
+            await other.issue(session, agent.id, Principal.agent_key(), slug)
+    async with session_factory() as session:
+        loaded = await session.get(Agent, agent.id)
+        assert loaded is not None
+        with pytest.raises(ServiceError) as granted:
+            await other.set_grant(
+                session,
+                agent=loaded,
+                actor_id=bob.id,
+                service=slug,
+                access=None,
+                tool_mode=None,
+                tools=None,
+                resources={},
+            )
+
+    assert issued.value.status_code == 404
+    assert granted.value.status_code == 404
 
 
 async def test_tools_are_listed_only_with_ones_own_connection(world, session_factory):

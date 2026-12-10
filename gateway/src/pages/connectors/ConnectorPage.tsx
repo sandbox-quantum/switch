@@ -1,5 +1,5 @@
 import "@switch-console/chat-ui/theme.css";
-import { CircularProgress } from "@mui/material";
+import { CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle } from "@mui/material";
 import {
   ConnectorGeneral,
   ConnectorNotice,
@@ -287,6 +287,8 @@ export default function ConnectorPage() {
   const [connectingNone, setConnectingNone] = useState(false);
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
+  // What Switch could not revoke at the server once the connector was removed.
+  const [leftToRevoke, setLeftToRevoke] = useState<string[] | null>(null);
   // A custom connector's tools, read from its server while connected.
   const [tools, setTools] = useState<CustomTool[] | null>(null);
   const [toolsError, setToolsError] = useState<string | null>(null);
@@ -986,11 +988,25 @@ export default function ConnectorPage() {
         confirmLabel="Remove"
         tone="destructive"
         onConfirm={async () => {
-          await removeCustomConnector(connection.slug);
-          navigate(back.to);
+          const { warnings } = await removeCustomConnector(connection.slug);
+          if (warnings.length > 0) setLeftToRevoke(warnings);
+          else navigate(back.to);
         }}
         onClose={() => setRemoving(false)}
       />
+      <Dialog open={leftToRevoke !== null} onClose={() => navigate(back.to)} maxWidth="xs" fullWidth>
+        <DialogTitle>{connection.name} is removed</DialogTitle>
+        <DialogContent>
+          {leftToRevoke?.map((warning, index) => (
+            <DialogContentText key={index} sx={{ mt: index > 0 ? 1.5 : 0 }}>
+              <LinkedText text={warning} />
+            </DialogContentText>
+          ))}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => navigate(back.to)}>Done</Button>
+        </DialogActions>
+      </Dialog>
       <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
     </div>,
   );

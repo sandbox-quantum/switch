@@ -12,9 +12,9 @@ adapters are views (`WithCustom`) that answer a custom slug from here.
 Who sees one: a personal connector only the person who added it, a workspace
 connector every member, each connecting with their own credentials. Looked
 up while a workspace is bound, a connector of another workspace is not
-there at all. Being the owner of a personal one is checked where a
-connection is made (`ServiceBroker.require_usable`), since grants and tokens
-stand on a connection.
+there at all. Being the owner of a personal one is checked against its row
+where a connection is made, a grant set or a token issued
+(`ServiceBroker._require_usable_row`), not only against this copy.
 
 How it signs in, fixed for its life:
 

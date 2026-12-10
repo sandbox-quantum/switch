@@ -21,6 +21,36 @@ class CustomConnectorStore:
             )
         )
 
+    async def usable_by(
+        self, session: AsyncSession, slug: str, user_id: str, *, lock: bool
+    ) -> bool:
+        """Whether the connector is still there for `user_id` to use: theirs,
+        or the workspace's. With `lock`, its row is held FOR SHARE until the
+        transaction ends, so a change of audience or a removal, which hold it
+        FOR UPDATE while they remove connections, waits for this one."""
+        query = select(CustomConnector.owner_id, CustomConnector.audience).where(
+            CustomConnector.tenant_id == require_tenant_id(),
+            CustomConnector.slug == slug,
+        )
+        row = (
+            await session.execute(query.with_for_update(read=True) if lock else query)
+        ).one_or_none()
+        return row is not None and (
+            row.audience == "workspace" or row.owner_id == user_id
+        )
+
+    async def locked(self, session: AsyncSession, slug: str) -> CustomConnector | None:
+        """The connector's row, held FOR UPDATE until the transaction ends."""
+        return await session.scalar(
+            select(CustomConnector)
+            .where(
+                CustomConnector.tenant_id == require_tenant_id(),
+                CustomConnector.slug == slug,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
     async def change(
         self, session: AsyncSession, slug: str, **fields: Any
     ) -> CustomConnector:

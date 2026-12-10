@@ -98,7 +98,13 @@ export default function CustomConnectorDialog({
   const [showKey, setShowKey] = useState(false);
   const [audience, setAudience] = useState<CustomConnectorFacts["audience"]>("personal");
   const [testing, setTesting] = useState(false);
-  const [tested, setTested] = useState<{ tools: CustomTool[] | null; sign_in_ready: boolean | null } | null>(null);
+  // A test's result, with the inputs it was for: it counts only while they are still these.
+  const [testResult, setTested] = useState<{
+    for: string;
+    tools: CustomTool[] | null;
+    sign_in_ready: boolean | null;
+    error?: string;
+  } | null>(null);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showLinks, setShowLinks] = useState(false);
@@ -132,6 +138,8 @@ export default function CustomConnectorDialog({
     header_prefix: signIn === "api_key" && prefix.trim() !== "" ? `${prefix.trim()} ` : null,
     api_key: signIn === "api_key" ? key.trim() : null,
   };
+  const tried = JSON.stringify(auth);
+  const tested = testResult?.for === tried ? testResult : null;
   const urlError = urlTouched && address !== "" && host === null;
   const complete =
     host !== null &&
@@ -178,9 +186,9 @@ export default function CustomConnectorDialog({
     setTesting(true);
     setError(null);
     try {
-      setTested(await testCustomConnector(auth));
+      setTested({ for: tried, ...(await testCustomConnector(auth)) });
     } catch (err) {
-      setError(errorText(err));
+      setTested({ for: tried, tools: null, sign_in_ready: null, error: errorText(err) });
     } finally {
       setTesting(false);
     }
@@ -409,6 +417,7 @@ export default function CustomConnectorDialog({
             {signIn === "oauth" && tested?.sign_in_ready === false && (
               <Alert severity="error">{host} doesn't offer a sign-in Switch can use.</Alert>
             )}
+            {tested?.error && <Alert severity="error">{tested.error}</Alert>}
             {error && <Alert severity="error">{error}</Alert>}
           </Stack>
         </Stack>

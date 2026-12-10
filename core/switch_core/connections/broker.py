@@ -110,6 +110,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import stands_in
+from switch_core.db.stores.custom_connector_store import CustomConnectorStore
 from switch_core.db.stores.service_connection_store import (
     ServiceConnectionBusy,
     ServiceConnectionStore,
@@ -943,6 +944,20 @@ class ServiceBroker:
                 404, NOT_FOUND, f"No service named {service!r}.", retryable=False
             )
 
+    async def _require_usable_row(
+        self, session: AsyncSession, service: str, user_id: str, *, lock: bool
+    ) -> None:
+        """`require_usable` against a custom connector's row rather than this
+        process's copy, which a change in another process reaches late."""
+        if service in self._shipped:
+            return
+        if not await CustomConnectorStore().usable_by(
+            session, service, user_id, lock=lock
+        ):
+            raise ServiceError(
+                404, NOT_FOUND, f"No service named {service!r}.", retryable=False
+            )
+
     def require_level_enforcement(self, service: str, *, enforces: bool) -> None:
         """Refuse a token for `service` to a session host that does not say it
         offers a grant only its level's tools, where the vendor's own labels
@@ -1211,6 +1226,9 @@ class ServiceBroker:
                 "This agent's owner is no longer a member of the workspace.",
                 retryable=False,
             )
+        # Not locked: `_record` asks again under the connection's lock, which
+        # a removal takes after the connector's row.
+        await self._require_usable_row(session, service, owner_id, lock=False)
         grant = await (
             self._store.get_grant_to_record if to_record else self._store.get_grant
         )(session, agent_id, service)
@@ -2931,6 +2949,7 @@ class ServiceBroker:
             terms.tools,
         )
 
+        await self._require_usable_row(session, service, actor_id, lock=False)
         try:
             await self._store.lock_connection(session, actor_id, service)
         except ServiceConnectionBusy as error:
@@ -3028,6 +3047,9 @@ class ServiceBroker:
             account_id = user_id
         try:
             self.require_usable(service, user_id)
+            # Held until the connection is saved: `_placer` commits only for
+            # GitHub, never a custom connector.
+            await self._require_usable_row(session, service, user_id, lock=True)
             self._require_switched_on(service)
             if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
                 raise ServiceError(
