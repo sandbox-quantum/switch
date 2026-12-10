@@ -592,19 +592,23 @@ class TestChecks:
         assert (refused.status_code, refused.code) == (409, "grant_account_changed")
         assert len(vendor.issued) == 1
 
-    @pytest.mark.parametrize(("account_id", "moves"), [("2002", True), ("1001", False)])
-    async def test_connecting_another_account_moves_the_grants_revision(
-        self, broker, session_factory, account_id, moves
+    @pytest.mark.parametrize(
+        ("account_id", "consent", "moves"),
+        [("2002", "write", True), ("1001", "write", False), ("1001", "read", True)],
+    )
+    async def test_connecting_another_account_or_level_moves_the_grants_revision(
+        self, broker, session_factory, account_id, consent, moves
     ) -> None:
         """The agent host drops a token it holds only when the grant's
-        revision moves; a grant for another account no longer stands."""
+        revision moves; a grant for another account no longer stands, and a
+        token issued at the old level must not outlive a change to it."""
         world = await _world(session_factory)
         async with session_factory() as session:
             await broker.connect(
                 session,
                 user_id=world.owner.id,
                 service="github",
-                consent="write",
+                consent=consent,
                 granted_scopes=[],
                 account_id=account_id,
                 external_identity="ada-gh",

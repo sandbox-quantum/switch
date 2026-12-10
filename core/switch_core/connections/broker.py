@@ -3269,6 +3269,10 @@ class ServiceBroker:
         elif method_switched:
             # Each grant's tokens go with the old way of connecting.
             await self._store.bump_grants(session, user_id, service)
+        elif previous is not None and previous.consent != consent:
+            # A token an agent host holds was issued at the old level: one
+            # that could write must not outlive a change to read.
+            await self._store.bump_grants(session, user_id, service)
         await record_audit_event(
             session,
             tenant_id=require_tenant_id(),
