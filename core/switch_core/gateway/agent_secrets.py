@@ -240,7 +240,8 @@ async def set_secret_expiry(
         "message": (
             f"The expiry is sealed into each grant, so {revoked} grant"
             f"{'' if revoked == 1 else 's'} of {secret.name} {'was' if revoked == 1 else 'were'} "
-            "revoked. Give it to each agent again."
+            "revoked, and running sessions that hold it are ended within about 30 seconds. "
+            "Give it to each agent again."
             if revoked
             else None
         ),
@@ -397,8 +398,9 @@ def _scope_mismatch(
 async def delete_secret_grant(
     secret_id: str, agent_id: str, user: CurrentUser, session: Session
 ) -> dict[str, Any]:
-    """Take the secret back from the agent. A session that already has it
-    keeps it until it ends; the next one is refused it."""
+    """Take the secret back from the agent. Its running sessions that hold it
+    are ended within about 30 seconds (child processes or copies the agent
+    made may remain); the next one is refused it."""
     secret = await _owned_secret(session, secret_id, user)
     agent = await _owned_agent(session, agent_id, user)
     grant = await STORE.get_grant(session, secret.id, agent.id)
