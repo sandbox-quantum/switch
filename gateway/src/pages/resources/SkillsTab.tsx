@@ -56,7 +56,7 @@ export default function SkillsTab({ refreshKey }: Props) {
       {
         field: "updated_at",
         headerName: "Updated",
-        width: 170,
+        width: 190,
         type: "date",
         valueGetter: (value) => (value ? new Date(value as string) : null),
         valueFormatter: (value) => formatDateTime(value as Date | null),
