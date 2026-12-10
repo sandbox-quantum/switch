@@ -46,7 +46,13 @@ import {
   nodeWebSocket,
 } from './api';
 import { type ControllerExit, DEFAULT_TIMING, runController } from './controller';
-import { enrolledDataDirs, enrollTarget, locateDataDir, workspaceArgument } from './data-dirs';
+import {
+  controllerFlags,
+  enrolledDataDirs,
+  enrollTarget,
+  locateDataDir,
+  workspaceArgument,
+} from './data-dirs';
 import { DetachedRuntime } from './detached-runtime';
 import { readDeviceId, SYSTEM_SOURCES } from './device-id';
 import { type DefinitionContext, DevicePolicySource, shellQuoted } from './device-policy';
@@ -235,7 +241,7 @@ Commands:
   uninstall-service [--data-dir <dir>]
       Stop the service and remove it, and the releases it installed. The
       enrollment and data are kept.
-  install-service --separate-users [--user <name>] [--data-dir <dir>]
+  install-service --separate-users [--user <name>] [--data-dir <dir>] [--workspace <workspace>]
       [--env-file <path>] [--agents-dir <dir>] [--agent-users <n>] [--no-block]
       [--releases-dir <dir>]
       As root, once (Linux with systemd and polkit): run every agent as a
@@ -305,6 +311,14 @@ function dataDirOf(values: { 'data-dir'?: string; workspace?: string }): Promise
     dataDir: values['data-dir'],
     workspace: values.workspace,
   });
+}
+
+/** The `--data-dir` and `--workspace` a command was given, to repeat in one it suggests. */
+function typedFlags(values: { 'data-dir'?: string; workspace?: string }): string {
+  return [
+    values['data-dir'] === undefined ? '' : ` --data-dir ${shellQuoted(values['data-dir'])}`,
+    values.workspace === undefined ? '' : ` --workspace ${shellQuoted(values.workspace)}`,
+  ].join('');
 }
 
 async function openState(dataDir: string) {
@@ -417,6 +431,15 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
           controllerId: enrolled.controller_id,
           workspace,
         });
+  const replaced = target.replaces;
+  if (
+    replaced &&
+    !replaced.revoked &&
+    (await serviceState(replaced.dataDir, runSecretCommand)) === 'running'
+  )
+    throw new ConfigurationError(
+      `Switch enrolled controller ${enrolled.controller_id}, but this machine runs controller ${replaced.controllerId} for the same workspace as a service, from ${replaced.dataDir}, and enrolling would replace it. Nothing was changed here. Stop that service (switch-agent-controller uninstall-service${controllerFlags(replaced.dataDir)}), remove controller ${enrolled.controller_id} in the Devices page in Switch, and enroll again with a new code.`
+    );
   const { dataDir, layout, store } = await openState(target.dataDir);
   const secrets = secretStoreFor(secretStore, { dir: layout.secrets, dataDir }, runSecretCommand);
   try {
@@ -454,7 +477,7 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
     process.stdout.write(lines.join('\n'));
     if (target.replaces && !target.replaces.revoked)
       process.stderr.write(
-        `Warning: this replaces controller ${target.replaces.controllerId}, which this machine ran for the same workspace. Remove it in the Devices page in Switch, and restart this controller's service if one runs.\n`
+        `Warning: this replaces controller ${target.replaces.controllerId}, which this machine ran for the same workspace. Remove it in the Devices page in Switch.\n`
       );
     const warning = secrets.startupWarning();
     if (warning) process.stderr.write(`Warning: ${warning}\n`);
@@ -843,7 +866,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
   // or one it starts on an SSH host) is updated with Console, not by itself.
   const updatedBy: UpdatedBy =
     credential !== null || values['updated-by-console'] === true ? 'console' : 'self';
-  if (updatedBy === 'self') void announceUpdate(log);
+  if (updatedBy === 'self') void announceUpdate(log, dataDir);
   try {
     // Before any agent host starts: each reads it, and passes it to the
     // session hosts it starts.
@@ -1192,12 +1215,15 @@ async function statusCommand(args: string[], box: boolean): Promise<number> {
 }
 
 /** Logs that a newer release exists; a check that fails says so at debug and changes nothing. */
-async function announceUpdate(log: ReturnType<typeof createLogger>): Promise<void> {
+async function announceUpdate(
+  log: ReturnType<typeof createLogger>,
+  dataDir: string
+): Promise<void> {
   try {
     const latest = await latestRelease(fetch, releasesRepository(process.env));
     if (latest && isNewer(latest.version, VERSION))
       log.warn(
-        `switch-agent-controller ${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update`
+        `switch-agent-controller ${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update${controllerFlags(dataDir)}`
       );
   } catch (error) {
     log.debug('Could not check for a newer release', {
@@ -1378,6 +1404,7 @@ export async function planServiceReleases(
 
 async function installSeparateUsersCommand(values: {
   'data-dir'?: string;
+  workspace?: string;
   'env-file'?: string;
   'shared-host-bundle'?: string;
   user?: string;
@@ -1401,6 +1428,7 @@ async function installSeparateUsersCommand(values: {
     {
       user,
       dataDir: values['data-dir'] ? resolve(values['data-dir']) : null,
+      workspace: values.workspace,
       agentsDir: values['agents-dir'] ? resolve(values['agents-dir']) : null,
       agentUsers,
       node: process.execPath,
@@ -1497,6 +1525,7 @@ async function doctorCommand(args: string[]): Promise<number> {
       version: VERSION,
       nodeVersion: process.version,
       platform: process.platform,
+      flags: controllerFlags(dataDir),
       dataDir,
       identity: store.identity(),
       revokedAt: store.revokedAt(),
@@ -1548,7 +1577,7 @@ async function updateCommand(args: string[]): Promise<number> {
   }
   if (values.check) {
     process.stdout.write(
-      `${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update\n`
+      `${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update${typedFlags(values)}\n`
     );
     return EXIT_OK;
   }

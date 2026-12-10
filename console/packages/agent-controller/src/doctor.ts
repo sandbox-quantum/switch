@@ -20,6 +20,8 @@ export type DoctorInputs = {
   nodeVersion: string;
   platform: NodeJS.Platform;
   dataDir: string;
+  /** The flags naming this controller in a command printed for someone to run. */
+  flags: string;
   identity: Identity | null;
   revokedAt: string | null;
   secrets: SecretStore;
@@ -218,7 +220,7 @@ export async function runDoctor(inputs: DoctorInputs): Promise<Check[]> {
           ? {
               name: 'Version',
               status: 'warn',
-              detail: `${inputs.version}; ${latest.version} is available: switch-agent-controller update`,
+              detail: `${inputs.version}; ${latest.version} is available: switch-agent-controller update${inputs.flags}`,
             }
           : { name: 'Version', status: 'ok', detail: `${inputs.version}, the latest` }
     );

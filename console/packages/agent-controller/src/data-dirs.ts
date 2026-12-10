@@ -1,10 +1,14 @@
 import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isSafeId } from '@switch-console/agent-providers';
+import { shellQuoted } from './device-policy';
 import { UsageError } from './errors';
 import {
   dataLayout,
+  defaultDataDir,
+  deviceRoot,
   resolveDataDir,
   serverSegment,
   WORKSPACE_DIRS,
@@ -192,4 +196,23 @@ export async function locateDataDir(flags: {
 }): Promise<string> {
   const base = resolveDataDir(flags.dataDir);
   return chooseDataDir(base, await enrolledDataDirs(base), flags.workspace);
+}
+
+/**
+ * The flags naming the controller in `dataDir` in a command printed for
+ * someone to run: its data directory and workspace, or its folder when it
+ * knows no workspace, and nothing for one in the default data directory
+ * that knows none.
+ */
+export function controllerFlags(dataDir: string): string {
+  const enrolled = enrolledIn(dataDir);
+  const argument = enrolled ? workspaceArgument(enrolled) : null;
+  if (argument)
+    return ` --data-dir ${shellQuoted(deviceRoot(dataDir))} --workspace ${shellQuoted(argument)}`;
+  const defaultDir = defaultDataDir({
+    platform: process.platform,
+    env: process.env,
+    home: homedir(),
+  });
+  return dataDir === defaultDir ? '' : ` --data-dir ${shellQuoted(dataDir)}`;
 }

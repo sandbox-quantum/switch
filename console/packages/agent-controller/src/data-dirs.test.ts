@@ -4,11 +4,13 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   chooseDataDir,
+  controllerFlags,
   type EnrolledDir,
   enrolledDataDirs,
   enrollTarget,
   workspaceArgument,
 } from './data-dirs';
+import { shellQuoted } from './device-policy';
 import { UsageError } from './errors';
 import { dataLayout, deviceRoot, insideDataDir, WORKSPACE_DIRS } from './paths';
 import { ControllerStore } from './store';
@@ -230,6 +232,16 @@ describe('enrolledDataDirs', () => {
     expect(found.map((enrolled) => enrolled.revoked)).toEqual([false, false, false, true]);
     expect(found[0]!.workspace).toBeNull();
     expect(found[1]!.workspace).toEqual({ id: 'ws-b', name: 'ws-b' });
+  });
+
+  it('names a controller to run again by its data directory and workspace, or by its folder', () => {
+    const named = join(dir, WORKSPACE_DIRS, 'switch.example.com', 'workspace-ws-b');
+    enrollIn(named, 'controller-b', 'ws-b');
+    expect(controllerFlags(named)).toBe(
+      ` --data-dir ${shellQuoted(dir)} --workspace ${shellQuoted('switch.example.com/ws-b')}`
+    );
+    enrollIn(dir, 'controller-a', null);
+    expect(controllerFlags(dir)).toBe(` --data-dir ${shellQuoted(dir)}`);
   });
 
   it('finds nothing in a folder never enrolled', async () => {

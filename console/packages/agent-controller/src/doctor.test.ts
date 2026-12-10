@@ -9,6 +9,7 @@ function inputs(overrides: Partial<DoctorInputs> = {}): DoctorInputs {
     nodeVersion: 'v22.13.0',
     platform: 'linux',
     dataDir: '/data',
+    flags: '',
     identity: {
       controllerId: 'controller-1',
       server: 'https://switch.example.invalid',
