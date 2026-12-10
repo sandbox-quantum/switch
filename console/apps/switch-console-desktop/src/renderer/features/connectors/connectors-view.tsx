@@ -202,7 +202,8 @@ function Connectors({
     Icon: ConnectionIcon,
     Search: SearchInput,
     open: openProfile,
-    setUp: (slug) => openConnectorAppSetUp(serverId, slug, viewer.appSetUp, navigate),
+    setUp: (slug) =>
+      openConnectorAppSetUp(serverId, entry(slug)?.app?.slug ?? slug, viewer.appSetUp, navigate),
     turnOn: (slug) => {
       const found = entry(slug);
       if (found) void turnOn(found);

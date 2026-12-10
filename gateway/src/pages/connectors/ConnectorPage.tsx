@@ -503,7 +503,7 @@ export default function ConnectorPage() {
     connection.slug === "github" &&
     way === "web" &&
     connection.paste.some((offered) => offered.method === "token");
-  const setUpAt = setUpPath(connection.slug, viewer);
+  const setUpAt = setUpPath(connection.app?.slug ?? connection.slug, viewer);
   // Other connectors take this one's place: it is not connected anew, and
   // the person is pointed at them.
   const replacedBy = connection.replaced_by ?? [];

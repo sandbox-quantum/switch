@@ -190,7 +190,7 @@ export default function ConnectorsPage() {
     Icon: ConnectorIcon,
     Search: SearchInput,
     open: (slug) => navigate(`/connectors/${slug}`),
-    setUp: (slug) => navigate(setUpPath(slug, viewer)),
+    setUp: (slug) => navigate(setUpPath(find(slug)?.app?.slug ?? slug, viewer)),
     turnOn: (slug) => {
       const found = find(slug);
       if (found) void turnOn(found);

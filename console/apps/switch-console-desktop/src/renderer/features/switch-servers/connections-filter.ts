@@ -5,13 +5,17 @@ export function filterConnections(
   query: string
 ): ConnectionCatalogEntry[] {
   const needle = query.trim().toLocaleLowerCase();
+  // One others replace is listed only while the person still has it connected.
+  const offered = connections.filter(
+    (connection) => connection.replaced_by.length === 0 || connection.status === 'connected'
+  );
   const matches = needle
-    ? connections.filter(
+    ? offered.filter(
         (connection) =>
           connection.name.toLocaleLowerCase().includes(needle) ||
           connection.category.toLocaleLowerCase().includes(needle)
       )
-    : connections;
+    : offered;
   return [...matches].sort((a, b) => Number(b.enabled) - Number(a.enabled));
 }
 

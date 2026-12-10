@@ -108,6 +108,7 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     connect_levels: [],
     replaced_by: [],
     access_limit: null,
+    app: null,
     workspace_enabled: true,
     organization_locked: false,
     ...overrides,
@@ -316,6 +317,20 @@ describe('what each person is told about a connector that cannot be used', () =>
         tone: 'muted',
         fix: null,
       });
+  });
+
+  it('names the app a connector shares, for whoever sets it up and everyone else', () => {
+    const docs = {
+      ...notSetUp,
+      name: 'Google Docs',
+      app: { slug: 'google-workspace', name: 'Google Workspace' },
+    };
+    expect(connectorCardState(docs, OPERATOR).detail).toBe(
+      'Set up the Google Workspace app once, and everyone on this server can connect Google Docs.'
+    );
+    expect(connectorCardState(docs, MEMBER).detail).toBe(
+      'Ask whoever runs your Switch server to set up the Google Workspace app.'
+    );
   });
 
   it('offers Set up to whoever the server says may, operator or not', () => {

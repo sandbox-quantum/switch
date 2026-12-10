@@ -4390,6 +4390,10 @@ export interface ServiceConnection {
    * access profile, such as Drive's own files only); null for most, absent
    * from older servers. */
   access_limit?: string | null;
+  /** The connector app it signs in through, as Connector apps lists it: its
+   * own, or the one it shares (Google Docs signs in through Google
+   * Workspace's). Absent from older servers. */
+  app?: { slug: string; name: string };
   /** The account connected, as the vendor names it. */
   external_identity: string | null;
   /** Whether the person may disconnect it: their own, while they have one. */

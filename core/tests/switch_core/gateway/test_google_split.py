@@ -43,7 +43,10 @@ from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_SECRET,
     FakeGoogle,
 )
-from tests.switch_core.connections.service_harness import BEFORE_SPLIT_CATALOG
+from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
+    GOOGLE_PRODUCTS,
+)
 from tests.switch_core.management.harness import (
     Harness,
     add_member,
@@ -79,6 +82,7 @@ def _world(
         workspace_gate=False,
         disabled={},
         google=FakeGoogle(),
+        app_set_up=True,
     )
 
 
@@ -89,6 +93,7 @@ def _build(
     workspace_gate: bool,
     disabled: dict[str, str | None],
     google: FakeGoogle,
+    app_set_up: bool,
 ) -> tuple[Harness, FakeGoogle]:
     client = OAuthClientCredentials(
         STATIC_CLIENT_ID,
@@ -104,7 +109,7 @@ def _build(
         oauth_clients={
             slug: client
             for slug, entry in catalog.items()
-            if app_owner(entry.definition) == "google-workspace"
+            if app_set_up and app_owner(entry.definition) == "google-workspace"
         },
         http=google.client(),
         registration=ClientRegistration(
@@ -416,6 +421,7 @@ class TestTheReplacedEntrysSwitch:
             workspace_gate=True,
             disabled={},
             google=FakeGoogle(),
+            app_set_up=True,
         )
         ada = await add_member(session_factory, "ada")
         async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
@@ -442,6 +448,7 @@ class TestTheReplacedEntrysSwitch:
             workspace_gate=True,
             disabled={},
             google=FakeGoogle(),
+            app_set_up=True,
         )
         ada = await add_member(session_factory, "ada")
         async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
@@ -464,6 +471,7 @@ class TestTheReplacedEntrysSwitch:
             workspace_gate=False,
             disabled={"google-workspace": "No Google here."},
             google=FakeGoogle(),
+            app_set_up=True,
         )
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
@@ -473,6 +481,35 @@ class TestTheReplacedEntrysSwitch:
 
 
 class TestTheCatalog:
+    async def test_a_product_waiting_on_the_google_app_names_that_app(
+        self, session_factory
+    ) -> None:
+        harness, _ = _build(
+            session_factory,
+            CATALOG,
+            workspace_gate=False,
+            disabled={},
+            google=FakeGoogle(),
+            app_set_up=False,
+        )
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        entries = {e["slug"]: e for e in listed.json()["connections"]}
+        for slug in GOOGLE_PRODUCTS:
+            assert entries[slug]["app"] == {
+                "slug": "google-workspace",
+                "name": "Google Workspace",
+            }
+            assert entries[slug]["unavailable_code"] == "app_not_set_up"
+            assert entries[slug]["unavailable_reason"] == (
+                "Google Workspace's connector app isn't set up on this server yet. "
+                "Whoever runs Switch can set it up."
+            )
+        assert entries["github"]["app"] == {"slug": "github", "name": "GitHub"}
+
     async def test_each_product_offers_both_levels(self, session_factory) -> None:
         harness, _ = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
@@ -500,6 +537,7 @@ class TestTheCatalog:
             workspace_gate=False,
             disabled={},
             google=google,
+            app_set_up=True,
         )
         broker = off.gateway_app.state.service_broker
         async with tenant_session(session_factory, TENANT_ZERO_ID) as session:

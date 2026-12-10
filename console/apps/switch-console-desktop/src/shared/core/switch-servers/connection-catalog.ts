@@ -250,6 +250,12 @@ export const connectionCatalogEntrySchema = z.object({
    */
   access_limit: z.string().nullable(),
   /**
+   * The connector app it signs in through, as Connector apps lists it: its
+   * own, or the one it shares (Google Docs signs in through Google
+   * Workspace's). Null from an older server.
+   */
+  app: z.object({ slug: z.string(), name: z.string() }).nullable(),
+  /**
    * Whether the workspace has the service switched on. Null from a server
    * with no workspace switch, which every page treats as on.
    */
@@ -309,6 +315,7 @@ export const connectionCatalogSchema = z.object({
         connect_levels: true,
         replaced_by: true,
         access_limit: true,
+        app: true,
         workspace_enabled: true,
         organization_locked: true,
       })
@@ -355,6 +362,7 @@ export const serviceConnectionsSchema = z.object({
       connect_levels: z.array(z.enum(['read', 'write'])).default([]),
       replaced_by: z.array(z.string()).default([]),
       access_limit: z.string().nullable().default(null),
+      app: z.object({ slug: z.string(), name: z.string() }).nullable().default(null),
       workspace_enabled: z.boolean().nullable().default(null),
       organization_locked: z.boolean().default(false),
       /**

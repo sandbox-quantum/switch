@@ -385,21 +385,25 @@ export function setUpPath(slug: string, viewer: Pick<CardViewer, "setsUpApps">):
 /** A connector waiting on its app, as the person looking can act on it. */
 function waitingOnApp(
   name: string,
+  app: string,
   viewer: CardViewer,
 ): { detail: string; quick: ConnectorCardView["quick"] } {
+  // Named where it is another connector's app (Google Docs signs in through
+  // Google Workspace's), so the person knows which one to set up.
+  const its = app === name ? "its app" : `the ${app} app`;
   if (viewer.setsUpApps)
-    return { detail: `Set up its app once, and everyone here can connect ${name}.`, quick: "set_up" };
+    return { detail: `Set up ${its} once, and everyone here can connect ${name}.`, quick: "set_up" };
   if (viewer.organizationApps && viewer.setsUpOrganizationApps)
     return {
-      detail: `Set up ${name}'s app for your organization once, and everyone in it can connect ${name}.`,
+      detail: `Set up ${app}'s app for your organization once, and everyone in it can connect ${name}.`,
       quick: "set_up",
     };
   if (viewer.organizationApps)
     return {
-      detail: `Waiting on an organization admin to set up ${name}'s app. Ask one to set it up under Organization settings › Connectors.`,
+      detail: `Waiting on an organization admin to set up ${app}'s app. Ask one to set it up under Organization settings › Connectors.`,
       quick: null,
     };
-  return { detail: `Waiting on whoever runs Switch to set up ${name}'s app.`, quick: null };
+  return { detail: `Waiting on whoever runs Switch to set up ${app}'s app.`, quick: null };
 }
 
 /** What stops it being used here, in the card's few words; "Unavailable"
@@ -442,7 +446,7 @@ export function connectorCardView(
   const setUpLater = connection.unavailable_code === "app_not_set_up" && !connection.workspace_enabled;
   if (connection.unavailable_reason !== null && !setUpLater) {
     if (connection.unavailable_code === "app_not_set_up") {
-      const waiting = waitingOnApp(connection.name, viewer);
+      const waiting = waitingOnApp(connection.name, connection.app?.name ?? connection.name, viewer);
       return muted("Needs setup", waiting.detail, waiting.quick);
     }
     return muted(unavailableLabel(connection.unavailable_code), connection.unavailable_reason, null);

@@ -74,6 +74,7 @@ function keyed(
     connect_levels: [],
     replaced_by: [],
     access_limit: null,
+    app: null,
     workspace_enabled: null,
     organization_locked: false,
     key: {

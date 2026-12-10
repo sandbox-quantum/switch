@@ -155,7 +155,12 @@ export function ConnectorProfile({
             {state.fix === 'set_up' && (
               <Button
                 onClick={() =>
-                  openConnectorAppSetUp(serverId, connection.slug, viewer.appSetUp, navigate)
+                  openConnectorAppSetUp(
+                    serverId,
+                    connection.app?.slug ?? connection.slug,
+                    viewer.appSetUp,
+                    navigate
+                  )
                 }
               >
                 {FIX_LABEL.set_up}

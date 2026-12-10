@@ -5234,6 +5234,7 @@ export async function getConnectionCatalog(
     connect_levels: entry.connect_levels,
     replaced_by: entry.replaced_by,
     access_limit: entry.access_limit,
+    app: entry.app,
     workspace_enabled: entry.workspace_enabled,
     organization_locked: entry.organization_locked,
   }));
@@ -5280,6 +5281,7 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         connect_levels: [],
         replaced_by: [],
         access_limit: null,
+        app: null,
         workspace_enabled: null,
         organization_locked: false,
       }))

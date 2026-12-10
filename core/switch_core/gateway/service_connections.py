@@ -301,6 +301,12 @@ async def list_service_connections(
                 # The entries that replace this one: it is not connected
                 # anew, and its connections keep working until moved.
                 "replaced_by": list(definition.replaced_by),
+                # The connector app it signs in through, as Connector apps
+                # lists it: its own, or the entry's whose app it shares.
+                "app": {
+                    "slug": app_owner(definition),
+                    "name": broker.catalog[app_owner(definition)].definition.name,
+                },
                 # What the levels offered leave out, in one line for people
                 # to read (an access profile's limit); null for most services.
                 "access_limit": (

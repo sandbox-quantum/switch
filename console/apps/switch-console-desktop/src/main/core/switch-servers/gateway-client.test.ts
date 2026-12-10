@@ -1666,6 +1666,7 @@ describe('GitHub connection transport', () => {
         connect_levels: ['read', 'write'],
         replaced_by: [],
         access_limit: null,
+        app: null,
         // A server without the workspace switch: no workspace layer.
         workspace_enabled: null,
         organization_locked: false,
@@ -1883,6 +1884,7 @@ describe('GitHub connection transport', () => {
         connect_levels: [],
         replaced_by: [],
         access_limit: null,
+        app: null,
         workspace_enabled: null,
         organization_locked: false,
         sign_in_app: null,
