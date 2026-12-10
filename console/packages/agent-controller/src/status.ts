@@ -609,13 +609,15 @@ export class ProviderStatuses {
           };
         } else if (signedIn?.status === 'authenticated') {
           login = given.login;
-          // What the machine's own check said is not about the login agents use now.
+          // What the machine's own check said is not about the login agents
+          // use now; what the check with that login warns of is (a login kept
+          // on the machine that wins over the given key, say).
           status = {
             ...status,
             auth: 'ok',
             auth_source: 'sealed',
             reason: undefined,
-            auth_problem: undefined,
+            auth_problem: signedIn.warning?.slice(0, 300),
           };
         } else if (this.deps.box && (signedIn === null || signedIn.status === 'unknown')) {
           // The sign-in check did not run: on a split box, the agents
@@ -676,7 +678,10 @@ export class ProviderStatuses {
           keepsSignInFiles(providerRuntime(provider).box);
         if (!keptOnBox) {
           problem = given.problem;
-          status = { ...status, auth_problem: problem.message.slice(0, 300) };
+          // A check that says signing in would not help (Node too old for the
+          // CLI, say) says what to fix; that no login was given does not.
+          if (status.login_helps !== false || problem.code !== 'provider_login_missing')
+            status = { ...status, auth_problem: problem.message.slice(0, 300) };
         }
       } else {
         const held = this.entries.get(provider);

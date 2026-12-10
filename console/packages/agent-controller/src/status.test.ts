@@ -1068,6 +1068,44 @@ describe('ProviderStatuses with logins given to the machine', () => {
     expect(runtime.loginProbes.map((login) => login.credential)).toEqual(['sk-ant-oat-given']);
   });
 
+  it('keeps what a check says a login would not fix over "no login was given"', async () => {
+    const runtime = new FakeRuntime();
+    const message = 'It needs a newer Node; signing in would not help.';
+    runtime.readiness = { status: 'unconfigured', message, models: [], loginHelps: false };
+    answer = null;
+    const statuses = build(runtime);
+    expect(await statuses.check('claude')).toMatchObject({
+      auth: 'missing',
+      auth_problem: message,
+      login_helps: false,
+    });
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    expect((await statuses.check('claude')).auth_problem).toBe(
+      'No claude login has been given to this machine.'
+    );
+  });
+
+  it('says beside a given login that signs in what its check warns of', async () => {
+    const runtime = new FakeRuntime();
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    const warning = 'It uses the key saved on this machine, not the one it was given.';
+    runtime.loginReadiness = {
+      status: 'authenticated',
+      message: 'Signed in.',
+      models: [],
+      warning,
+    };
+    answer = sealedAnswer('sk-ant-oat-given', 3);
+    const statuses = build(runtime);
+    expect(await statuses.check('claude')).toMatchObject({
+      auth: 'ok',
+      auth_source: 'sealed',
+      auth_problem: warning,
+    });
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    expect((await statuses.check('claude')).auth_problem).toBeUndefined();
+  });
+
   it('uses a given Vertex AI login once Claude signs in with it', async () => {
     const runtime = new FakeRuntime();
     runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };

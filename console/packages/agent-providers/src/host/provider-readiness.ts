@@ -16,7 +16,7 @@ export { providerReadinessSchema, type ProviderReadiness } from '../readiness';
  * recognise is reported as unknown, never as signed out. With `verify`, a
  * login the CLI says it has, or may have, is also tried with one real
  * request where the provider has such a test (`verifySignIn`), and that
- * answer stands.
+ * answer stands, with what the check warned of beside a login it found working.
  */
 export async function checkProviderReadiness(input: {
   provider: string;
@@ -55,7 +55,13 @@ export async function checkProviderReadiness(input: {
             )
           )) ?? result)
       : result;
-  return loginCommand === runtime.loginCommand ? tested : { ...tested, loginCommand };
+  // What the check warned of (a saved login used over a given key, an old
+  // runtime) still holds of a login the test prompt found working.
+  const answer =
+    tested !== result && tested.status === 'authenticated' && result.warning && !tested.warning
+      ? { ...tested, warning: result.warning }
+      : tested;
+  return loginCommand === runtime.loginCommand ? answer : { ...answer, loginCommand };
 }
 
 /** What went wrong, short enough for a status line: the error and each cause, the last 1000 characters. */

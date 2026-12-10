@@ -258,6 +258,31 @@ describe('DeepSeek Harness’s test prompt', () => {
     expect(await readFile(args[3]!, 'utf8')).toBe(DSH_SAVED_CREDENTIALS_PATCH);
   });
 
+  it('keeps the check’s warning that a saved key is used over the given one, once the key answers', async () => {
+    const binaryPath = await cli('dsh', {
+      stdout: await captured('deepseek-harness/0.2.2-rc.5/headless-ok.stdout'),
+      exitCode: 0,
+    });
+    await mkdir(join(dir, '.dsh'));
+    await writeFile(
+      join(dir, '.dsh', '.credentials.yaml'),
+      'version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-saved-placeholder\n',
+      { mode: 0o600 }
+    );
+    const result = await checkProviderReadiness({
+      provider: 'deepseek-harness',
+      binaryPath,
+      cwd: dir,
+      env: { PATH, HOME: dir, DEEPSEEK_API_KEY: 'sk-given-placeholder' },
+      verify: true,
+    });
+    expect(result).toMatchObject({
+      status: 'authenticated',
+      message: 'Signed in, and answered a test prompt.',
+      warning: expect.stringContaining('not the DEEPSEEK_API_KEY it was given'),
+    });
+  });
+
   it('runs it along a model provider route given through Switch, saying a refusal is its key', async () => {
     const binaryPath = await cli('dsh', {
       stdout: await captured('deepseek-harness/0.2.2-rc.5/headless-route-bad-key.stdout'),
