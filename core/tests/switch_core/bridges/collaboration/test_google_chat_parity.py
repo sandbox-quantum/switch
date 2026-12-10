@@ -8,14 +8,19 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from switch_core.bridges.collaboration.adapter import (
+    PlatformAdapter,
     RemovalFailed,
     RequestCard,
     RequestReference,
     RichContentThrottled,
     TurnActivity,
+)
+from switch_core.bridges.collaboration.google_chat import (
+    adapter as google_chat_adapter,
 )
 from switch_core.bridges.collaboration.google_chat.adapter import (
     SPACE_WRITE_SPACING_SECONDS,
@@ -59,7 +64,7 @@ from switch_core.sessions.contract import (
 )
 
 from .agent_senders import every_sender_an_agent
-from .test_google_chat_adapter import _make_config
+from .test_google_chat_adapter import _answering, _make_config
 
 
 def _paragraphs(card: dict[str, Any]) -> list[str]:
@@ -753,3 +758,130 @@ class TestWorkingCard:
         )
         with pytest.raises(RemovalFailed):
             await adapter.remove_publication("spaces/S1", "spaces/S1/messages/T.CARD")
+
+
+def _membership(user: str, name: str | None, kind: str = "HUMAN") -> dict[str, Any]:
+    member: dict[str, Any] = {"name": f"users/{user}", "type": kind}
+    if name is not None:
+        member["displayName"] = name
+    return {
+        "name": f"spaces/S/members/{user}",
+        "state": "JOINED",
+        "role": "ROLE_MEMBER",
+        "member": member,
+    }
+
+
+class TestPeopleInConnectedSpaces:
+    def test_the_flag_agrees_with_what_the_adapter_does(self) -> None:
+        assert GoogleChatAdapter.supports_directory_search is True
+        assert (
+            GoogleChatAdapter.search_directory_users
+            is not PlatformAdapter.search_directory_users
+        )
+
+    @pytest.mark.asyncio
+    async def test_people_are_found_by_name_among_the_spaces_members(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.list_spaces = AsyncMock(
+            return_value=[
+                {"name": "spaces/S1", "spaceType": "SPACE"},
+                {"name": "spaces/S2", "spaceType": "GROUP_CHAT"},
+                {"name": "spaces/S3", "spaceType": "SPACE"},
+            ]
+        )
+        members = {
+            "spaces/S1": [
+                _membership("1", "Ana Silva"),
+                _membership("2", "Bruno Santana"),
+                _membership("9", "Helper bot", "BOT"),
+                {"name": "spaces/S1/members/g", "groupMember": {"name": "groups/g"}},
+            ],
+            "spaces/S2": [_membership("1", "Ana Silva"), _membership("3", None)],
+        }
+
+        async def list_members(space: str, *, limit: int) -> list[dict[str, Any]]:
+            if space not in members:
+                raise GoogleChatRefused("no", status=403)
+            return members[space]
+
+        adapter.client.list_members = AsyncMock(side_effect=list_members)
+
+        found = await adapter.search_directory_users(" ANA s")
+        assert [(p.external_user_id, p.username, p.display_name) for p in found] == [
+            ("users/1", "Ana Silva", "Ana Silva")
+        ]
+        assert found[0].email is None and found[0].has_handle is False
+
+        both = await adapter.search_directory_users("ana")
+        assert [p.display_name for p in both] == ["Ana Silva", "Bruno Santana"]
+        assert await adapter.search_directory_users("  ") == []
+        # One reading of the spaces served every search.
+        adapter.client.list_spaces.assert_awaited_once()
+        assert adapter.client.list_members.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_the_members_are_read_again_once_the_reading_is_stale(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.list_spaces = AsyncMock(return_value=[{"name": "spaces/S1"}])
+        adapter.client.list_members = AsyncMock(return_value=[_membership("1", "Ana")])
+
+        assert len(await adapter.search_directory_users("ana")) == 1
+        adapter.client.list_members = AsyncMock(
+            return_value=[_membership("1", "Ana"), _membership("2", "Anabela")]
+        )
+        assert len(await adapter.search_directory_users("ana")) == 1
+        adapter._directory_stale_at = 0.0
+        assert len(await adapter.search_directory_users("ana")) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_reading_is_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(google_chat_adapter, "DIRECTORY_MAX_SPACES", 2)
+        monkeypatch.setattr(google_chat_adapter, "DIRECTORY_MAX_PEOPLE", 3)
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.list_spaces = AsyncMock(
+            return_value=[{"name": f"spaces/S{n}"} for n in range(5)]
+        )
+        asked: list[tuple[str, int]] = []
+
+        async def list_members(space: str, *, limit: int) -> list[dict[str, Any]]:
+            asked.append((space, limit))
+            return [_membership(f"{space}-{n}", f"Person {n}") for n in range(limit)][
+                :2
+            ]
+
+        adapter.client.list_members = AsyncMock(side_effect=list_members)
+
+        found = await adapter.search_directory_users("person")
+
+        assert asked == [("spaces/S0", 3), ("spaces/S1", 1)]
+        assert len(found) == 3
+
+    @pytest.mark.asyncio
+    async def test_spaces_google_will_not_list_fail_the_search(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.list_spaces = AsyncMock(
+            side_effect=BridgeOperationError("Google Chat could not list spaces")
+        )
+
+        with pytest.raises(RuntimeError, match="would not list"):
+            await adapter.search_directory_users("ana")
+
+    @pytest.mark.asyncio
+    async def test_a_space_s_members_are_read_page_by_page(self) -> None:
+        pages = [
+            httpx.Response(
+                200,
+                json={"memberships": [_membership("1", "Ana")], "nextPageToken": "p2"},
+            ),
+            httpx.Response(200, json={"memberships": [_membership("2", "Bruno")]}),
+        ]
+        client = _answering(pages)
+
+        listed = await client.list_members("spaces/S1", limit=10)
+
+        assert [m["member"]["displayName"] for m in listed] == ["Ana", "Bruno"]
+        first, second = client._http_client.request.await_args_list
+        assert first.args[1].endswith("/spaces/S1/members")
+        assert first.kwargs["params"] == {"pageSize": 1000}
+        assert second.kwargs["params"] == {"pageSize": 1000, "pageToken": "p2"}

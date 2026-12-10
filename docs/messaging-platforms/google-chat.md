@@ -164,7 +164,7 @@ Depending on your organization's Google Workspace policies, certain setup action
 | Edits and deletions in Google Chat | Yes | Needs the Workspace Events subscription. The room's copy follows. See "Edits and deletions" below for what can be missed. |
 | People joining and leaving, a deleted space | Yes | Needs the Workspace Events subscription. |
 | Creating spaces from Switch | No | A Chat app cannot create a space with app credentials. |
-| Searching the directory | No | Would need admin scopes. People are known to Switch once they write in a connected space. |
+| Finding people | Partly | Linking an account can search by name among the members of the spaces the app is in. Google gives an app no organization directory and no email addresses, so someone in none of those spaces is found only once they write to the app. |
 | Typing indicators and reactions | No | The Chat API offers an app no typing indicator. Reactions are not read. |
 
 ---
@@ -191,6 +191,8 @@ Depending on your organization's Google Workspace policies, certain setup action
   When someone edits or deletes their message in Google Chat, the room's copy follows. Only a change to the words counts as an edit: a link preview arriving does not. Edits and deletes of the app's own messages from Switch are supported too. Google does not promise to deliver edits in the order they were made. Switch drops an edit older than one it has already applied, which it remembers until the server restarts, so an old edit delivered after a restart can replace a newer one. An edit that arrives before the message it changes is dropped.
 - **Kinds of space**:
   A direct chat with the app is a direct room, and a group chat is a group. A named space is public when anyone in the organization can find and join it (its access is "discoverable") and private when only the people added to it can see it. When Google does not say which, the space is filed as private. Switch reads each space's access again when the server starts, so a space made discoverable or private later is corrected then. A group chat that an earlier version filed as a public space keeps that label.
+- **Finding people**:
+  When someone links their Google Chat account, Switch searches by name among the members of the spaces the app has been added to. It reads those member lists at most once every five minutes, from up to 100 spaces and 5,000 people, so someone who just joined a space can take a few minutes to show up. A person in no connected space is not listed until they are added to one or write to the app.
 - **People's names**:
   Events that Google delivers through Workspace Events often carry only a person's ID. Switch reads the name from the space's member list once and remembers it. Someone it could not name appears under their `users/...` ID until their next message, when the name is filled in. An answered approval card names the person who answered it, and names nobody when Google would not give their name.
 - **The working card**:

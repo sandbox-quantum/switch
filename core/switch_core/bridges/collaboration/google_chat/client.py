@@ -55,6 +55,8 @@ MAX_THROTTLE_WAIT_SECONDS = 5.0
 # The most pages one listing follows, so a page token Google keeps handing
 # back cannot hold a listing forever.
 MAX_LIST_PAGES = 200
+# How many memberships one page of a space's member list asks for.
+MEMBERS_PAGE_SIZE = 1000
 # How many spaces' last write is remembered for pacing card redraws.
 SPACES_PACED = 5000
 # How many times an unfinished Workspace Events operation is asked about
@@ -521,6 +523,29 @@ class GoogleChatClient:
                 resp,
             )
         return cast(dict[str, Any], resp.json())
+
+    async def list_members(self, space_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """The memberships of a space, up to `limit` of them. With the app's
+        own credentials Google leaves out every Chat app, this one included."""
+        space_name = self._normalize_space_name(space_id)
+        url = f"{self.chat_api_base}/{space_name}/members"
+        memberships: list[dict[str, Any]] = []
+        page_token: str | None = None
+        for _ in range(MAX_LIST_PAGES):
+            params: dict[str, Any] = {"pageSize": MEMBERS_PAGE_SIZE}
+            if page_token:
+                params["pageToken"] = page_token
+            resp = await self._request("GET", url, params=params)
+            if resp.status_code != 200:
+                raise _refused(
+                    f"Google Chat could not list the members of {space_name}", resp
+                )
+            data = cast(dict[str, Any], resp.json())
+            memberships.extend(data.get("memberships", []))
+            page_token = data.get("nextPageToken")
+            if not page_token or len(memberships) >= limit:
+                break
+        return memberships[:limit]
 
     async def find_direct_message(self, user_name: str) -> dict[str, Any] | None:
         """The direct chat between the app and `user_name`, or None when the

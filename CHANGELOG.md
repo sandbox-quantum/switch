@@ -53,6 +53,10 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Find yourself by name when linking a Google Chat account.** The account
+  search now lists the members of the spaces the Switch app is in, by the
+  name Google Chat shows. It used to list only people who had already written
+  in a connected space.
 - **Questions are answered on the Google Chat card.** A question that takes
   several options, a written answer, or a card asking several questions now
   has checkboxes, radio buttons and text boxes on the card, with a Submit

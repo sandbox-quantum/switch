@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -66,6 +67,7 @@ from switch_core.bridges.collaboration.models import (
     ChannelType,
     CreatedChannel,
     DirectMessageUnavailable,
+    DirectoryUser,
     DirectPrompt,
     FailureReason,
     InboundAgentJoin,
@@ -112,6 +114,12 @@ _NO_CHAT_APP = "chat app not found"
 
 # How long a throttled card waits when Google Chat names no wait of its own.
 _DEFAULT_THROTTLE_WAIT_SECONDS = 30.0
+# People in connected spaces, as an account search finds them: how long one
+# reading of the spaces' members is kept, and the most spaces and people one
+# reading takes in, so a search costs a bounded number of calls.
+DIRECTORY_TTL_SECONDS = 300.0
+DIRECTORY_MAX_SPACES = 100
+DIRECTORY_MAX_PEOPLE = 5000
 # The least time between a write to a space and a card's redraw there: Google
 # documents about one write a second for each space.
 SPACE_WRITE_SPACING_SECONDS = 1.0
@@ -248,7 +256,10 @@ class GoogleChatAdapter(PlatformAdapter):
     removes_finished_status: ClassVar[bool] = True
     keeps_stopped_status: ClassVar[bool] = True
     supports_channel_creation: ClassVar[bool] = False
-    supports_directory_search: ClassVar[bool] = False
+    #: An app cannot search the organization's directory, so the search
+    #: covers the people in the spaces this app is in, by the name Chat shows.
+    supports_directory_search: ClassVar[bool] = True
+    directory_search_hint: ClassVar[str] = "Your name"
     renders_custom_url_schemes: ClassVar[bool] = False
     relays_files: ClassVar[bool] = False
     supports_activity_reactions: ClassVar[bool] = False
@@ -294,6 +305,11 @@ class GoogleChatAdapter(PlatformAdapter):
         # Until when, on the monotonic clock, no card is redrawn for its
         # clock alone, after Google Chat answered a redraw with a rate limit.
         self._redraws_held_until = 0.0
+        # The people in this app's spaces, by `users/…` name, and when that
+        # reading goes stale on the monotonic clock.
+        self._directory: dict[str, str] = {}
+        self._directory_stale_at = 0.0
+        self._directory_lock = asyncio.Lock()
 
     def set_outbound_policy(self, policy: OutboundPolicy) -> None:
         super().set_outbound_policy(policy)
@@ -1232,6 +1248,82 @@ class GoogleChatAdapter(PlatformAdapter):
     ) -> None:
         pass
 
+    async def search_directory_users(self, query: str) -> list[DirectoryUser]:
+        """Find people by the name Chat shows, among the members of the
+        spaces this app is in.
+
+        Google gives an app no directory to search and no email addresses,
+        so someone in no connected space is not found until they are in one
+        or have written to the app. Spaces are ignored on both sides, so
+        "anasilva" finds "Ana Silva". The name is also the handle Switch
+        files a person under when they first write.
+        """
+        needle = _spaceless(query)
+        if not needle:
+            return []
+        people = await self._people_in_spaces()
+        matches = [
+            DirectoryUser(
+                external_user_id=user_id,
+                username=name,
+                display_name=name,
+                has_handle=False,
+            )
+            for user_id, name in people.items()
+            if needle in _spaceless(name)
+        ]
+        matches.sort(key=lambda person: person.display_name.lower())
+        return matches
+
+    async def _people_in_spaces(self) -> dict[str, str]:
+        """Everyone in this app's spaces, by `users/…` name, read at most
+        once every `DIRECTORY_TTL_SECONDS`.
+
+        A space whose members Google will not list is warned about and
+        skipped. A reading cut short by its bounds says so in the log.
+        """
+        async with self._directory_lock:
+            if time.monotonic() < self._directory_stale_at:
+                return self._directory
+            try:
+                spaces = await self.client.list_spaces()
+            except (BridgeOperationError, httpx.HTTPError) as exc:
+                raise RuntimeError(
+                    f"Google Chat would not list this app's spaces: {exc}"
+                ) from exc
+            people: dict[str, str] = {}
+            names = [str(space["name"]) for space in spaces if space.get("name")]
+            for space_name in names[:DIRECTORY_MAX_SPACES]:
+                room = DIRECTORY_MAX_PEOPLE - len(people)
+                if room <= 0:
+                    break
+                try:
+                    memberships = await self.client.list_members(space_name, limit=room)
+                except (BridgeOperationError, httpx.HTTPError) as exc:
+                    logger.warning(
+                        "Could not list the members of %s for an account "
+                        "search; people only in that space are not found: %s",
+                        space_name,
+                        exc,
+                    )
+                    continue
+                for membership in memberships:
+                    member = membership.get("member") or {}
+                    user_id, name = member.get("name"), member.get("displayName")
+                    if member.get("type") == "HUMAN" and user_id and name:
+                        people.setdefault(str(user_id), str(name))
+            if len(names) > DIRECTORY_MAX_SPACES or len(people) >= DIRECTORY_MAX_PEOPLE:
+                logger.warning(
+                    "An account search read %d of this app's %d Google Chat "
+                    "spaces and %d people; anyone past that is not found.",
+                    min(len(names), DIRECTORY_MAX_SPACES),
+                    len(names),
+                    len(people),
+                )
+            self._directory = people
+            self._directory_stale_at = time.monotonic() + DIRECTORY_TTL_SECONDS
+            return people
+
     async def add_users_to_channel(
         self,
         channel_id: str,
@@ -1266,6 +1358,11 @@ class GoogleChatAdapter(PlatformAdapter):
         its `<` leaves it legible and unresolved, so text an agent echoed
         cannot notify a person, or the whole space with `<users/all>`."""
         return _defuse_raw_mentions(text)
+
+
+def _spaceless(text: str) -> str:
+    """`text` for matching a name: case folded, with every space dropped."""
+    return "".join(text.casefold().split())
 
 
 def _defuse_raw_mentions(text: str) -> str:
