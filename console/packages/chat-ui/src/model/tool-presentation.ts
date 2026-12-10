@@ -328,8 +328,7 @@ export function presentTool(item: ToolItem, detail: ToolDetail | null): ToolPres
         const inputName = field(input, 'name');
         const inputPath = field(input, 'path');
         const skillSubject =
-          fromTitle ||
-          (inputName ? (inputPath ? `${inputName}/${inputPath}` : inputName) : null);
+          fromTitle || (inputName ? (inputPath ? `${inputName}/${inputPath}` : inputName) : null);
         if (skillSubject) {
           return {
             ...base,

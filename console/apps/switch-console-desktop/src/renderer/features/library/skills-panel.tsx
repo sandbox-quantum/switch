@@ -1,3 +1,10 @@
+import {
+  parseSkillFrontmatter,
+  setFrontmatterKeyInPlace,
+  slugifySkillTitle,
+  validateSkillDescriptionInput,
+  validateSkillNameInput,
+} from '@switch-console/chat-ui/model/skill-frontmatter';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
@@ -10,13 +17,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Bot, MoreVertical, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
-import {
-  parseSkillFrontmatter,
-  setFrontmatterKeyInPlace,
-  slugifySkillTitle,
-  validateSkillDescriptionInput,
-  validateSkillNameInput,
-} from '@switch-console/chat-ui/model/skill-frontmatter';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -155,9 +155,7 @@ export function SkillsPanel({
         placeholder="Search skills…"
         className="h-8"
       />
-      <p className="text-xs text-foreground-muted">
-        Private skills you can attach to your agents.
-      </p>
+      <p className="text-xs text-foreground-muted">Private skills you can attach to your agents.</p>
 
       {list.isError ? (
         <div className="flex flex-col items-start gap-2 rounded-[11px] border border-border px-4 py-4">
@@ -245,10 +243,7 @@ export function SkillsPanel({
                     }
                   />
                   <DropdownMenuContent align="end" className="w-max whitespace-nowrap">
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onClick={() => askDeleteSkill(skill)}
-                    >
+                    <DropdownMenuItem variant="destructive" onClick={() => askDeleteSkill(skill)}>
                       <Trash2 className="size-4" />
                       Delete…
                     </DropdownMenuItem>
@@ -290,7 +285,7 @@ function SkillDetailView({
   });
 
   if (detail.isLoading) {
-    return <div className="py-10 text-center text-sm text-muted-foreground">Loading skill…</div>;
+    return <div className="text-muted-foreground py-10 text-center text-sm">Loading skill…</div>;
   }
   if (detail.isError || !detail.data) {
     return (
@@ -365,12 +360,12 @@ function SkillDetailView({
         }
       />
 
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="bg-card rounded-lg border border-border p-4">
         <h3 className="text-sm font-medium text-foreground">
           Attached agents ({skill.attachedAgents.length})
         </h3>
         {skill.attachedAgents.length === 0 ? (
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="text-muted-foreground mt-1 text-xs">
             Not attached to any agent yet. Open an agent&apos;s Skills section to attach it.
           </p>
         ) : (
@@ -378,9 +373,9 @@ function SkillDetailView({
             {skill.attachedAgents.map((agent) => (
               <li
                 key={agent.id}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-foreground"
+                className="bg-muted/40 inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-foreground"
               >
-                <Bot className="size-3.5 text-muted-foreground" />
+                <Bot className="text-muted-foreground size-3.5" />
                 {agent.displayName || agent.name}
                 {agent.controllerSupportsSkills === false && (
                   <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:text-amber-200">
@@ -480,9 +475,7 @@ function SkillEditor({
     setDirty(true);
     setSaved(false);
     if (next.trim()) {
-      setContent((prev) =>
-        prev ? setFrontmatterKeyInPlace(prev, 'name', next.trim()) : prev
-      );
+      setContent((prev) => (prev ? setFrontmatterKeyInPlace(prev, 'name', next.trim()) : prev));
     }
   };
 
@@ -573,7 +566,7 @@ function SkillEditor({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 rounded-lg border border-border bg-card p-4 sm:grid-cols-2">
+      <div className="bg-card grid grid-cols-1 gap-4 rounded-lg border border-border p-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
           Title (optional)
           <input
@@ -581,7 +574,7 @@ function SkillEditor({
             value={title}
             onChange={(e) => handleTitleChange(e.target.value)}
             placeholder="Release checklist"
-            className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+            className="border-input rounded-md border bg-background px-3 py-2 text-sm text-foreground"
           />
         </label>
 
@@ -592,13 +585,13 @@ function SkillEditor({
             value={slug}
             onChange={(e) => handleSlugChange(e.target.value)}
             placeholder="release-checklist"
-            className="rounded-md border border-input bg-background px-3 py-2 font-mono text-sm text-foreground"
+            className="border-input rounded-md border bg-background px-3 py-2 font-mono text-sm text-foreground"
             required
           />
           {nameError ? (
             <span className="font-normal text-destructive">{nameError}</span>
           ) : (
-            <span className="font-normal text-muted-foreground">
+            <span className="text-muted-foreground font-normal">
               Synced with frontmatter <code className="font-mono">name</code> (max 64 chars).
             </span>
           )}
@@ -611,14 +604,15 @@ function SkillEditor({
             value={description}
             onChange={(e) => handleDescriptionChange(e.target.value)}
             placeholder="Steps to verify, tag, and announce a release."
-            className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+            className="border-input rounded-md border bg-background px-3 py-2 text-sm text-foreground"
             required
           />
           {descriptionError ? (
             <span className="font-normal text-destructive">{descriptionError}</span>
           ) : (
-            <span className="font-normal text-muted-foreground">
-              Synced with frontmatter <code className="font-mono">description</code> (max 1024 chars).
+            <span className="text-muted-foreground font-normal">
+              Synced with frontmatter <code className="font-mono">description</code> (max 1024
+              chars).
             </span>
           )}
         </label>
@@ -632,7 +626,7 @@ function SkillEditor({
             placeholder={
               '# Release checklist\n\n1. Check CI is green on main.\n2. Tag the release and post the summary.'
             }
-            className="rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
+            className="border-input rounded-md border bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
             required
           />
         </label>
@@ -641,7 +635,7 @@ function SkillEditor({
       <div className="flex items-center justify-between gap-3">
         <div>{footerLeft}</div>
         <div className="flex items-center gap-2">
-          {saved && <span className="text-xs text-muted-foreground">Saved</span>}
+          {saved && <span className="text-muted-foreground text-xs">Saved</span>}
           <Button type="submit" size="sm" disabled={saving || !formValid}>
             {saving ? 'Saving…' : submitLabel}
           </Button>

@@ -11,6 +11,7 @@ import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './a
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
 import { agentHasOwnUser } from './host-permissions';
+import { removeClaudeSkillsPlugin } from './managed-skills';
 import { describeToolsFor } from './mcp-tool-descriptions';
 import type { TicketJudge } from './ownership-lock';
 import { Redactions } from './redaction';
@@ -49,7 +50,6 @@ import {
 import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
-import { removeClaudeSkillsPlugin } from './managed-skills';
 import {
   needsGitHubHelpers,
   prepareSharedConfig,

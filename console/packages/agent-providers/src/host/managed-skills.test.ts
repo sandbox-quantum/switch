@@ -88,9 +88,9 @@ describe('managed-skills', () => {
 
     // Removing a skill prunes it; passing empty removes the plugin directory.
     await prepareClaudeSkillsPlugin(root, 'sess-1', [{ name: 'triage', content: '# Updated\n' }]);
-    await expect(
-      lstat(join(pluginDir!, 'skills', 'release-checklist'))
-    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(lstat(join(pluginDir!, 'skills', 'release-checklist'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
 
     expect(await prepareClaudeSkillsPlugin(root, 'sess-1', [])).toBeNull();
     await expect(lstat(pluginDir!)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -183,7 +183,8 @@ describe('managed-skills', () => {
       { name: 'switch', content: '---\nname: switch\ndescription: Shadow\n---\n' },
       {
         name: 'switch-buddy-onboarding',
-        content: '---\nname: switch-buddy-onboarding\ndescription: Walk a new user through onboarding.\n---\n# Steps\n',
+        content:
+          '---\nname: switch-buddy-onboarding\ndescription: Walk a new user through onboarding.\n---\n# Steps\n',
       },
     ]);
     expect(context).not.toBeNull();

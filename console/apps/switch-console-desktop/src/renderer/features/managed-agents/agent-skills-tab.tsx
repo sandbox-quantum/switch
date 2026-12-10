@@ -118,20 +118,20 @@ export function AgentSkillsTab({
         ) : (
           attachedList.length > 0 &&
           machine?.state === 'offline' && (
-            <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+            <div className="bg-muted/40 text-muted-foreground rounded-md border border-border px-3 py-2 text-sm">
               Waiting for {machine.name || "this agent's machine"} to come online. Attached skills
               will load from the agent&apos;s next session once it reconnects.
             </div>
           )
         )}
 
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3">
+        <div className="bg-card flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
           {available.length > 0 ? (
             <>
               <select
                 value={selectedSkillId}
                 onChange={(e) => setSelectedSkillId(e.target.value)}
-                className="min-w-[220px] flex-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground"
+                className="border-input min-w-[220px] flex-1 rounded-md border bg-background px-3 py-1.5 text-sm text-foreground"
               >
                 <option value="">Choose a skill from your Library…</option>
                 {available.map((skill) => (
@@ -150,7 +150,7 @@ export function AgentSkillsTab({
               </Button>
             </>
           ) : (
-            <div className="flex w-full items-center justify-between gap-3 text-xs text-muted-foreground">
+            <div className="text-muted-foreground flex w-full items-center justify-between gap-3 text-xs">
               <span>
                 {(library.data ?? []).length === 0
                   ? 'You have no skills in your Library yet.'
@@ -172,14 +172,14 @@ export function AgentSkillsTab({
             {failureText(attached.error, 'Could not load attached skills.')}
           </div>
         ) : attached.isLoading ? (
-          <div className="py-8 text-center text-sm text-muted-foreground">Loading skills…</div>
+          <div className="text-muted-foreground py-8 text-center text-sm">Loading skills…</div>
         ) : attachedList.length === 0 ? (
           <ServerTableEmpty>
             No skills attached yet. Attach a skill from your Library above so this agent can load it
             on demand.
           </ServerTableEmpty>
         ) : (
-          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+          <div className="bg-card divide-y divide-border overflow-hidden rounded-lg border border-border">
             {attachedList.map((skill) => (
               <div
                 key={skill.id}
@@ -192,15 +192,15 @@ export function AgentSkillsTab({
                     navigate('library', { serverId, kind: 'skills', skillId: skill.id });
                   }
                 }}
-                className="flex cursor-pointer items-start justify-between gap-4 px-4 py-3 transition-colors hover:bg-muted/40"
+                className="hover:bg-muted/40 flex cursor-pointer items-start justify-between gap-4 px-4 py-3 transition-colors"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-foreground">{skill.title}</span>
-                    <span className="font-mono text-xs text-muted-foreground">{skill.slug}</span>
+                    <span className="text-muted-foreground font-mono text-xs">{skill.slug}</span>
                   </div>
                   {skill.description && (
-                    <p className="mt-0.5 text-xs text-muted-foreground">{skill.description}</p>
+                    <p className="text-muted-foreground mt-0.5 text-xs">{skill.description}</p>
                   )}
                 </div>
                 <Button

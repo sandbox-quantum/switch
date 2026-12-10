@@ -72,7 +72,9 @@ const LibraryPanel = observer(function LibraryPanel() {
   const showNew = useShowModal('newLibraryItemModal');
   const showDelete = useShowModal('deleteLibraryItemModal');
   const showType = useShowModal('referenceTypeModal');
-  const skillsSupported = serverSupportsSkills(switchServersStore.statusFor(serverId)?.user?.server);
+  const skillsSupported = serverSupportsSkills(
+    switchServersStore.statusFor(serverId)?.user?.server
+  );
   const offeredKinds = skillsSupported ? KINDS : KINDS.filter((k) => k.value !== 'skills');
   const [tab, setTab] = useState<LibraryTab>(
     initialKind === 'skills' && !skillsSupported ? 'references' : (initialKind ?? 'references')
@@ -153,10 +155,14 @@ const LibraryPanel = observer(function LibraryPanel() {
             }}
             onReselect={(current) => {
               if (current !== 'skills') return;
-              void appState.navigation.whenLeaveAllowed('library', { serverId, kind: 'skills' }, () => {
-                setSkillResetNonce((n) => n + 1);
-                if (skillId) navigate('library', { serverId, kind: 'skills' });
-              });
+              void appState.navigation.whenLeaveAllowed(
+                'library',
+                { serverId, kind: 'skills' },
+                () => {
+                  setSkillResetNonce((n) => n + 1);
+                  if (skillId) navigate('library', { serverId, kind: 'skills' });
+                }
+              );
             }}
             options={offeredKinds}
             className="w-max"

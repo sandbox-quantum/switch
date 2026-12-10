@@ -37,13 +37,13 @@ import { serverSupportsSkills } from '@shared/core/switch-servers/gateway-compat
 import { AgentConnectionsTab, useAgentServiceGrants } from './agent-connections-tab';
 import { AgentProfile, managedAgentMachineLine } from './agent-profile';
 import { AgentProfileActions } from './agent-profile-actions';
-import { AgentSkillsTab } from './agent-skills-tab';
 import {
   type AgentSection,
   agentSections,
   shownAgentRoom,
   shownAgentSection,
 } from './agent-sections';
+import { AgentSkillsTab } from './agent-skills-tab';
 import { shouldAutoStartChat } from './auto-start-chat';
 import { ManagedAgentPage } from './managed-agent-page';
 import { managedAgentLabel } from './managed-agent-state';
@@ -65,7 +65,9 @@ export function useAgentSection(
     agent?.workspaceId ?? null,
     agent?.agentId ?? ''
   );
-  const skillsSupported = serverSupportsSkills(switchServersStore.statusFor(serverId)?.user?.server);
+  const skillsSupported = serverSupportsSkills(
+    switchServersStore.statusFor(serverId)?.user?.server
+  );
   const isOwner = agent !== null && agent.canEdit !== false;
   const sections = agentSections(flags.service_connections, grants.data, skillsSupported, isOwner);
   return { sections, section: shownAgentSection(chosen, sections) };

@@ -1,21 +1,5 @@
 import { managedAgentLocator } from '@main/core/agent-migration/managed-agent-location';
 import { appService } from '@main/core/app/service';
-import {
-  attachSkillToAgent,
-  createSkill,
-  deleteSkill,
-  detachSkillFromAgent,
-  fetchAgentSkills,
-  fetchSkill,
-  fetchSkills,
-  updateSkill,
-} from '@main/core/switch-servers/skills-client';
-import type {
-  LibrarySkillChanges,
-  LibrarySkillDetail,
-  LibrarySkillInput,
-  LibrarySkillSummary,
-} from '@shared/core/switch-servers/skills';
 import { backfillAgentIcons } from '@main/core/switch-servers/backfill-agent-icons';
 import { withResolvedHomeUrls } from '@main/core/switch-servers/bridge-home-url';
 import { createBridgeOnServer } from '@main/core/switch-servers/create-bridge';
@@ -159,6 +143,16 @@ import {
   getServiceBrowserFlow,
   startServiceBrowserFlow,
 } from '@main/core/switch-servers/service-browser-flow';
+import {
+  attachSkillToAgent,
+  createSkill,
+  deleteSkill,
+  detachSkillFromAgent,
+  fetchAgentSkills,
+  fetchSkill,
+  fetchSkills,
+  updateSkill,
+} from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
 import { updateBridgeOnServer } from '@main/core/switch-servers/update-bridge';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
@@ -203,6 +197,12 @@ import type {
 } from '@shared/core/switch-servers/own-app-setup';
 import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
 import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
+import type {
+  LibrarySkillChanges,
+  LibrarySkillDetail,
+  LibrarySkillInput,
+  LibrarySkillSummary,
+} from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
   AddressingPolicy,
@@ -1318,9 +1318,7 @@ export const workspacesController = createRPCController({
     workspaceId: string;
     agentId: string;
   }): Promise<LibrarySkillSummary[]> =>
-    withWorkspaceSession(params.workspaceId, (server) =>
-      fetchAgentSkills(server, params.agentId)
-    ),
+    withWorkspaceSession(params.workspaceId, (server) => fetchAgentSkills(server, params.agentId)),
 
   attachAgentSkill: (params: {
     workspaceId: string;

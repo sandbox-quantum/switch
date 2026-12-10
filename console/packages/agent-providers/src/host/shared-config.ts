@@ -221,7 +221,11 @@ export async function prepareSharedConfig(
     }
     let fallbackSkillsContext: string | null = null;
     if (config.start.provider === 'claude') {
-      const pluginDir = await prepareClaudeSkillsPlugin(root, config.session.sessionId, agentSkills);
+      const pluginDir = await prepareClaudeSkillsPlugin(
+        root,
+        config.session.sessionId,
+        agentSkills
+      );
       if (pluginDir) pluginDirs = [pluginDir];
     } else if (config.start.provider !== 'codex' && config.start.provider !== 'opencode') {
       fallbackSkillsContext = buildFallbackSkillsContext(agentSkills);

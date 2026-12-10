@@ -115,9 +115,7 @@ export function toolTitle(toolName: string, input: Record<string, unknown>): str
     const name = stringField(input, 'name');
     const path = stringField(input, 'path');
     if (name) {
-      return path
-        ? `read_skill: ${truncate(`${name}/${path}`)}`
-        : `read_skill: ${truncate(name)}`;
+      return path ? `read_skill: ${truncate(`${name}/${path}`)}` : `read_skill: ${truncate(name)}`;
     }
   }
   return toolName;
