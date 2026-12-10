@@ -651,6 +651,11 @@ class TestManagedAgents:
                 "label",
                 "advanced_fields",
                 "supports_auto_mode",
+                "new_agent_auto_mode",
+                "login_kinds",
+                "browser_sign_in",
+                "cloud",
+                "local_sign_in",
             }
             assert (
                 entry["supports_auto_mode"]
