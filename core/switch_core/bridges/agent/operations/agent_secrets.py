@@ -83,7 +83,11 @@ async def request_secret(name: str, purpose: str, delivery: str) -> dict[str, An
 
     The room you are connected to (connect to one first) is told that you
     asked your owner for a secret, with no name and no purpose; only your
-    owner sees those, and only your owner can answer, in Switch Console. When
+    owner sees those, and only your owner can answer. They answer in Switch
+    Console, or, on Slack and Discord, in a form opened from the Answer button
+    on the request notice (`visible` requests only; a `hidden` secret is given
+    in Console). The form is weaker than Console: the value passes through the
+    chat platform and Switch's server before it is sealed. When
     they answer, you get a message addressed to you naming the request id;
     then call `list_my_secrets`. A secret given while a session runs reaches
     your next session. Asking again for the same name while a request waits

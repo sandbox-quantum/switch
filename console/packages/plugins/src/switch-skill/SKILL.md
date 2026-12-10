@@ -1463,8 +1463,11 @@ ui-avatars.com is not accepted.
   `"hidden"` (sent only to an MCP server your owner sets up). It only asks:
   no tool takes or returns a value, and never ask anyone to paste one into a
   room. The room is told only that you asked, with no name and no purpose;
-  only your owner can answer, in Switch Console (or a chat platform's form
-  where Switch offers one). It returns `pending` with a `request_id`, or
+  only your owner can answer: in Switch Console, or on Slack and Discord in a
+  form opened from the notice's Answer button (`visible` requests only; a
+  `hidden` secret is given in Console). The form is weaker than Console: the
+  value passes through the chat platform and Switch's server before it is
+  sealed. It returns `pending` with a `request_id`, or
   `granted` when you already hold it; asking again while one waits returns
   the same request. When your owner answers you get a message addressed to
   you naming the request id: then call `list_my_secrets`, or poll it. A
