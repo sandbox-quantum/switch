@@ -176,14 +176,35 @@ async function pick(label: string, choice: string) {
 const CALLBACK = 'https://switch.example.test/gateway/service-connections/example/flows/callback';
 
 /**
- * Starts a sign-in, returning to the server's `callbackUrl` where one is given;
- * the flow then reads whatever `getServiceFlow` answers.
+ * Opens a step with nothing to ask first, which starts the sign-in at once,
+ * returning to the server's `callbackUrl` where one is given; the flow then
+ * reads whatever `getServiceFlow` answers.
  */
-async function signIn(callbackUrl: string | null = null): Promise<void> {
+async function signIn(step: ReactNode, callbackUrl: string | null = null): Promise<void> {
   switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl });
-  await vi.waitFor(() => expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined());
-  await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
-  expect(switchServers.startServiceConnection).toHaveBeenCalledWith('server', 'example', {}, null);
+  await render(step);
+  await vi.waitFor(() =>
+    expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
+      'server',
+      'example',
+      {},
+      null
+    )
+  );
+}
+
+function reconnectStep() {
+  return (
+    <ServiceConnectStep
+      levels={[]}
+      calls={serverServiceCalls('server')}
+      connection={{ ...EXAMPLE, status: 'connected' }}
+      reconnecting
+      agentsOn={[]}
+      startOn={null}
+      onBack={() => {}}
+    />
+  );
 }
 
 it('says what limits agent access before the sign-in starts', async () => {
@@ -224,17 +245,22 @@ it('says before the sign-in that the vendor will warn of an app it is still veri
 });
 
 it('says nothing of a review for an app the vendor has verified', async () => {
-  await render(connectStep());
+  await render(reconnectStep());
 
   expect(dialog().textContent).not.toContain("isn't verified");
 });
 
-it('says nothing more for a service without such a limit', async () => {
-  await render(connectStep());
+it('goes straight to the sign-in for a service with nothing to ask first', async () => {
+  switchServers.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
+  await signIn(connectStep());
 
-  expect([...dialog().querySelectorAll('p')].map((p) => p.textContent)).toEqual([
-    'Choose which agents can access Example after connecting.',
-  ]);
+  await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
+  expect(button(/^(connect|continue to) example/i, dialog())).toBeUndefined();
 });
 
 it('still says what limits agent access once the service is connected', async () => {
@@ -395,6 +421,7 @@ it('asks which level to sign in at, and signs in at the one picked', async () =>
     {},
     'read'
   );
+  expect(switchServers.startServiceConnection).toHaveBeenCalledOnce();
 });
 
 it('signs in again at the level connected at before', async () => {
@@ -451,13 +478,12 @@ it('names the agents that moving a Read connection to Read and write lets write'
 });
 
 it('asks no level where there is one to sign in at', async () => {
-  await render(connectStep());
+  await render(reconnectStep());
   expect(dialog().querySelector('[data-testid="connect-level-choice"]')).toBeNull();
 });
 
 it('asks nothing first of a service whose sign-in takes no choice', async () => {
-  await render(connectStep());
-  await vi.waitFor(() => expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined());
+  await render(reconnectStep());
   expect(dialog().querySelector('[data-slot="select-trigger"]')).toBeNull();
   expect(button(/^(connect|continue to) example/i, dialog())!.disabled).toBe(false);
 });
@@ -470,8 +496,7 @@ it('connects through the sign-in as soon as the server has kept the account', as
     warning: 'Access stays a while.',
   });
   const onConnected = vi.fn();
-  await render(connectStep(onConnected));
-  await signIn();
+  await signIn(connectStep(onConnected));
 
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Example connected/));
   expect(onConnected).toHaveBeenCalledWith('Access stays a while.');
@@ -487,8 +512,7 @@ it('waits on the browser, and cannot be closed meanwhile', async () => {
     error: null,
     warning: null,
   });
-  await render(connectStep());
-  await signIn();
+  await signIn(connectStep());
 
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
   expect(closable()).toBe(false);
@@ -503,8 +527,7 @@ it('names the server’s callback to allow-list while a sign-in returns through 
     error: null,
     warning: null,
   });
-  await render(connectStep());
-  await signIn(CALLBACK);
+  await signIn(connectStep(), CALLBACK);
 
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
   const help = dialog().querySelector('details');
@@ -524,8 +547,7 @@ it('suggests what to check once the browser has been away a minute', async () =>
       error: null,
       warning: null,
     });
-    await render(connectStep());
-    await signIn();
+    await signIn(connectStep());
 
     await act(async () => vi.advanceTimersByTimeAsync(59_000));
     expect(dialog().textContent).toMatch(/Finish signing in in your browser/);
@@ -549,8 +571,7 @@ it('waits a new minute for a sign-in started again after Cancel', async () => {
       error: null,
       warning: null,
     });
-    await render(connectStep());
-    await signIn();
+    await signIn(connectStep());
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(dialog().textContent).toContain('showed an error');
 
@@ -574,8 +595,7 @@ it('suggests nothing for a sign-in that came back before the minute', async () =
       error: null,
       warning: null,
     });
-    await render(connectStep());
-    await signIn();
+    await signIn(connectStep());
 
     await act(async () => vi.advanceTimersByTimeAsync(61_000));
     expect(dialog().textContent).toMatch(/Connecting Example/);
@@ -594,8 +614,7 @@ it("shows the server's reason when it refuses the account, and lets the dialog c
     warning: null,
   });
   const onConnected = vi.fn();
-  await render(connectStep(onConnected));
-  await signIn();
+  await signIn(connectStep(onConnected));
 
   await vi.waitFor(() =>
     expect(dialog().querySelector('[role="alert"]')?.textContent).toContain(
@@ -610,19 +629,10 @@ it("shows the server's reason when it refuses the account, and lets the dialog c
 });
 
 it('offers a new sign-in on a connected service when it is opened to reconnect', async () => {
-  await render(
-    <ServiceConnectStep
-      levels={[]}
-      calls={serverServiceCalls('server')}
-      connection={{ ...EXAMPLE, status: 'connected' }}
-      reconnecting
-      agentsOn={[]}
-      startOn={null}
-      onBack={() => {}}
-    />
-  );
+  await render(reconnectStep());
 
   expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined();
+  expect(switchServers.startServiceConnection).not.toHaveBeenCalled();
   expect(dialog().textContent).not.toContain('replaces this one');
   expect(dialog().textContent).toContain(
     'Switching Example accounts disables all agent access until re-enabled.'
@@ -636,8 +646,7 @@ it('stops waiting on the browser once the vendor refused the sign-in', async () 
     error: 'Example refused the sign-in: Your identity provider refused this app.',
     warning: null,
   });
-  await render(connectStep());
-  await signIn();
+  await signIn(connectStep());
 
   await vi.waitFor(() =>
     expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
@@ -657,8 +666,7 @@ it('counts a cancel of a sign-in the server already dropped as cancelled', async
     warning: null,
   });
   switchServers.cancelServiceConnection.mockRejectedValue(refusal(410, 'Sign-in not found.'));
-  await render(connectStep());
-  await signIn();
+  await signIn(connectStep());
 
   await vi.waitFor(() => expect(button(/^cancel$/i, dialog())).toBeDefined());
   await act(async () => button(/^cancel$/i, dialog())!.click());

@@ -231,6 +231,28 @@ export function ServiceConnectStep({
     connection.app_in_review === true && connection.connectable && !connected
       ? (connection.publisher ?? name)
       : null;
+  // A first sign-in with nothing to pick, warn of or note goes straight to
+  // the vendor, as the dashboard's does: a step that only says Continue
+  // would be one more click for nothing.
+  const asksNothing =
+    !connected &&
+    !reconnecting &&
+    !needsReconnect &&
+    connection.connectable &&
+    !picksLevel &&
+    !choosing &&
+    pasting === null &&
+    (connection.sign_in_choices ?? []).length === 0 &&
+    inReview === null &&
+    !connection.agent_access_note &&
+    !connection.unavailable_reason;
+  const startedAtOnce = useRef(false);
+  useEffect(() => {
+    if (!asksNothing || startedAtOnce.current) return;
+    startedAtOnce.current = true;
+    void start({});
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- runs once, as the step opens
+  }, []);
   return (
     <>
       <DialogHeader showCloseButton={closable} className="gap-3">
