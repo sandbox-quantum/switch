@@ -228,6 +228,7 @@ const CONNECTOR_APP = {
   redirect_uris: ['https://switch.example.com/gateway/provider-connections/github/callback'],
   needs_public_url: true,
   scopes: [],
+  serves: [],
   setup_blocked: null,
   read_only: false,
   lacks_write: [],
@@ -1664,6 +1665,7 @@ describe('GitHub connection transport', () => {
         consent: 'write',
         connect_levels: ['read', 'write'],
         replaced_by: [],
+        access_limit: null,
         // A server without the workspace switch: no workspace layer.
         workspace_enabled: null,
         organization_locked: false,
@@ -1880,6 +1882,7 @@ describe('GitHub connection transport', () => {
         consent: null,
         connect_levels: [],
         replaced_by: [],
+        access_limit: null,
         workspace_enabled: null,
         organization_locked: false,
         sign_in_app: null,
