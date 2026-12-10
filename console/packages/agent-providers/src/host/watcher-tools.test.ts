@@ -1,13 +1,15 @@
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateSealingKeyPair } from '../sealed-login';
 import { openAgentSecret, sealAgentSecret } from '../sealed-secret';
-import { SecretLeases, type SecretOpener } from './agent-secrets';
+import { receiveSessionSecrets, SecretLeases, type SecretOpener } from './agent-secrets';
 import { SessionPlacements } from './placements';
 import { Redactions } from './redaction';
-import type { Caller } from './session-channel';
+import { type Caller, connectParent, SessionLinks } from './session-channel';
 import { sessionToolAnswerer, WatcherControl, type WatcherHealth } from './watcher-tools';
 
 const calls = vi.hoisted(() => ({
@@ -198,6 +200,132 @@ it('scrubs a delivered secret from messages, cards and captions it sends to Swit
       ],
       ['session', 'send_attachment', { path: 'report.txt', caption: 'the key is [REDACTED]' }],
     ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('scrubs a delivered secret from every outgoing tool call, from the session host through the channel to the catalog', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'watcher-tools-'));
+  roots.push(base);
+  const keys = generateSealingKeyPair();
+  const value = 'example-secret-value-123';
+  const scope = {
+    controllerId: 'controller-1',
+    agentId: 'agent',
+    secretId: 'secret-1',
+    name: 'EXAMPLE_API_KEY',
+    delivery: 'env' as const,
+    expiresAt: null,
+    sessionMaxSeconds: 3600,
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async () =>
+      Response.json({
+        grants: [
+          {
+            grant_id: 'grant-1',
+            revision: 1,
+            delivery: 'env',
+            scope,
+            sealed: sealAgentSecret({ publicKey: keys.publicKey, scope, value }),
+          },
+        ],
+        recorded: 1,
+      })
+    )
+  );
+  try {
+    const answer = sessionToolAnswerer({
+      identity: { agentId: 'agent', endpoint: 'https://switch.test', token: 't' },
+      connectionId: 'connection',
+      placements: await SessionPlacements.open(base, () => []),
+      publish: async () => {},
+      placementsNameCallRooms: () => false,
+      redactions: new Redactions(),
+      openSecret: Object.assign(
+        ({ scope: sealedFor, sealed }: Parameters<SecretOpener>[0]) =>
+          openAgentSecret({
+            keys,
+            expected: { controllerId: 'controller-1', agentId: 'agent' },
+            scope: sealedFor,
+            sealed,
+            now: new Date(),
+          }),
+        { controllerId: 'controller-1' }
+      ),
+      secretLeases: new SecretLeases(),
+    });
+    const session = await caller(base, 'session');
+    // The parent's and the host's ends of the IPC channel, joined by a pipe both ways.
+    const links = new SessionLinks();
+    const child = Object.assign(new EventEmitter(), { connected: true, pid: 1 });
+    const port = Object.assign(new EventEmitter(), { connected: true });
+    Object.assign(child, {
+      exitCode: null,
+      signalCode: null,
+      send: (message: unknown, callback: (error: Error | null) => void) => {
+        port.emit('message', message);
+        callback(null);
+        return true;
+      },
+    });
+    Object.assign(port, {
+      send: (message: unknown) => {
+        child.emit('message', message);
+        return true;
+      },
+    });
+    links.attach(session.root, child as unknown as ChildProcess);
+    links.answer('agent', answer);
+    const host = connectParent(port as never);
+    host.identify({
+      agentId: session.agentId,
+      sessionId: session.sessionId,
+      hostId: session.hostId,
+      epoch: session.epoch,
+    });
+    const hostRedactions = new Redactions();
+    host.onRedactions((values) => values.forEach((v) => hostRedactions.add(v)));
+    await receiveSessionSecrets({
+      root: session.root,
+      sessionId: session.sessionId,
+      ask: host.ask,
+      readGrants: async () => [],
+      redactions: hostRedactions,
+      notices: { raise: () => {} } as never,
+      now: new Date(),
+    });
+    expect(hostRedactions.text(value)).toBe('[REDACTED]');
+
+    calls.connect.mockResolvedValue({ content: [{ type: 'text', text: 'posted' }] });
+    const leaked = `the key is ${value}`;
+    await host.ask({ type: 'tool', name: 'post_message', arguments: { body: leaked } });
+    await host.ask({
+      type: 'tool',
+      name: 'send_attachment',
+      arguments: { path: 'report.txt', caption: leaked },
+    });
+    await host.ask({
+      type: 'tool',
+      name: 'send_attachment',
+      arguments: {
+        path: 'report.txt',
+        ui: { type: 'card', blocks: [{ type: 'text', text: leaked }] },
+      },
+    });
+    const scrubbed = 'the key is [REDACTED]';
+    expect(calls.connect.mock.calls).toEqual([
+      ['session', 'post_message', { body: scrubbed }],
+      ['session', 'send_attachment', { path: 'report.txt', caption: scrubbed }],
+      [
+        'session',
+        'send_attachment',
+        { path: 'report.txt', ui: { type: 'card', blocks: [{ type: 'text', text: scrubbed }] } },
+      ],
+    ]);
+    expect(JSON.stringify(calls.connect.mock.calls)).not.toContain(value);
   } finally {
     vi.unstubAllGlobals();
   }
