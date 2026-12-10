@@ -299,7 +299,8 @@ it('opens a not-connected service from its chip, and back on the tab opens its d
   expect(back.querySelector('ul[aria-label="Not connected"]')).toBeNull();
 });
 
-it('offers to reconnect a connection made at Read with Read and write, opening the sign-in there', async () => {
+it('says a connection made at Read holds the agent to Read, and opens its page to change it', async () => {
+  const navigate = vi.spyOn(appState.navigation, 'navigate').mockImplementation(() => {});
   const setModal = vi.spyOn(modalStore, 'setModal').mockImplementation(() => {});
   const docs = entry('docs', { consent: 'read', connect_levels: ['read', 'write'] });
   const el = await render(
@@ -309,28 +310,30 @@ it('offers to reconnect a connection made at Read with Read and write, opening t
   const drawer = await openDrawer(el, 'Docs');
 
   expect(drawer.textContent).toContain('Your Docs connection allows only Read.');
-  expect(drawer.textContent).toContain('Then every agent with Docs on can write as you.');
-  await act(async () => button(drawer, 'Reconnect with Read and write')!.click());
-  expect(setModal).toHaveBeenCalledWith(
-    'connectServiceModal',
-    expect.objectContaining({ connection: docs, startAt: 'raise' })
-  );
-  // The dialog opens over the tab, so nothing is kept to open a drawer later.
-  expect(sessionStorage.getItem('switch.agent-connections.followed-chip')).toBeNull();
+  // Raising the connection reaches every agent with it on, so it is not offered from one agent's tab.
+  expect(button(drawer, 'Reconnect with Read and write')).toBeUndefined();
+  await act(async () => button(drawer, 'Change it on the Docs page')!.click());
+  expect(setModal).not.toHaveBeenCalled();
+  expect(navigate).toHaveBeenCalledWith('connectors', {
+    serverId: 'server',
+    connector: 'docs',
+    back: { label: 'helper', view: appState.navigation.currentViewId },
+  });
+  navigate.mockRestore();
   setModal.mockRestore();
 });
 
-it('offers no reconnect where the connection already allows writing', async () => {
+it('says nothing of the level where the connection already allows writing', async () => {
   const docs = entry('docs', { consent: 'write', connect_levels: ['read', 'write'] });
   const el = await render(
     [docs],
     [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
   );
   const drawer = await openDrawer(el, 'Docs');
-  expect(button(drawer, 'Reconnect with Read and write')).toBeUndefined();
+  expect(drawer.textContent).not.toContain('allows only Read');
 });
 
-it('offers no reconnect on a connection others replace', async () => {
+it('says nothing of the level on a connection others replace', async () => {
   const docs = entry('docs', {
     consent: 'read',
     connect_levels: ['read', 'write'],
@@ -341,5 +344,5 @@ it('offers no reconnect on a connection others replace', async () => {
     [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
   );
   const drawer = await openDrawer(el, 'Docs');
-  expect(button(drawer, 'Reconnect with Read and write')).toBeUndefined();
+  expect(drawer.textContent).not.toContain('allows only Read');
 });

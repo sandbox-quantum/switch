@@ -138,7 +138,7 @@ function connectStep(
       calls={serverServiceCalls('server')}
       connection={connection}
       reconnecting={false}
-      startLevel={null}
+      agentsOn={[]}
       startOn={startOn}
       onBack={() => {}}
       onConnected={onConnected}
@@ -196,7 +196,7 @@ it('says what limits agent access before the sign-in starts', async () => {
         agent_access_note: 'Agents have Example for the hour after each sign-in.',
       }}
       reconnecting={false}
-      startLevel={null}
+      agentsOn={[]}
       startOn={null}
       onBack={() => {}}
       onConnected={() => {}}
@@ -213,7 +213,7 @@ it('says before the sign-in that the vendor will warn of an app it is still veri
       calls={serverServiceCalls('server')}
       connection={{ ...EXAMPLE, publisher: 'Google', sign_in_app: 'server', app_in_review: true }}
       reconnecting={false}
-      startLevel={null}
+      agentsOn={[]}
       startOn={null}
       onBack={() => {}}
       onConnected={() => {}}
@@ -248,7 +248,7 @@ it('still says what limits agent access once the service is connected', async ()
         agent_access_note: 'Agents have Example for up to an hour after each sign-in.',
       }}
       reconnecting={false}
-      startLevel={null}
+      agentsOn={[]}
       startOn={null}
       onBack={() => {}}
       onConnected={() => {}}
@@ -378,7 +378,7 @@ it('asks which level to sign in at, and signs in at the one picked', async () =>
       calls={serverServiceCalls('server')}
       connection={EXAMPLE}
       reconnecting={false}
-      startLevel={null}
+      agentsOn={[]}
       startOn={null}
       onBack={() => {}}
     />
@@ -411,7 +411,7 @@ it('signs in again at the level connected at before', async () => {
       calls={serverServiceCalls('server')}
       connection={{ ...EXAMPLE, status: 'needs_reauthorization', consent: 'read' }}
       reconnecting={false}
-      startLevel={null}
+      agentsOn={[]}
       startOn={null}
       onBack={() => {}}
     />
@@ -428,34 +428,25 @@ it('signs in again at the level connected at before', async () => {
   );
 });
 
-it('starts on Read and write when opened to raise a connection made at Read', async () => {
-  switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
-  switchServers.getServiceFlow.mockResolvedValue({
-    status: 'pending',
-    account: null,
-    error: null,
-    warning: null,
-  });
+it('names the agents that moving a Read connection to Read and write lets write', async () => {
   await render(
     <ServiceConnectStep
       levels={['read', 'write']}
       calls={serverServiceCalls('server')}
       connection={{ ...EXAMPLE, status: 'connected', consent: 'read' }}
       reconnecting
-      startLevel="write"
+      agentsOn={['helper', 'builder']}
       startOn={null}
       onBack={() => {}}
     />
   );
 
   const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
-  expect(button(/^read and write$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
-  await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
-  expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
-    'server',
-    'example',
-    {},
-    'write'
+  expect(button(/^read only$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
+  expect(choice.querySelector('[data-testid="connect-level-raises"]')).toBeNull();
+  await act(async () => button(/^read and write$/i, choice)!.click());
+  expect(choice.querySelector('[data-testid="connect-level-raises"]')?.textContent).toBe(
+    'helper and builder will be able to write as you too. Turn it off for an agent first if it should only read.'
   );
 });
 
@@ -625,7 +616,7 @@ it('offers a new sign-in on a connected service when it is opened to reconnect',
       calls={serverServiceCalls('server')}
       connection={{ ...EXAMPLE, status: 'connected' }}
       reconnecting
-      startLevel={null}
+      agentsOn={[]}
       startOn={null}
       onBack={() => {}}
     />
@@ -633,6 +624,9 @@ it('offers a new sign-in on a connected service when it is opened to reconnect',
 
   expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined();
   expect(dialog().textContent).not.toContain('replaces this one');
+  expect(dialog().textContent).toContain(
+    'Sign in with the same Example account to keep agent access. Switching accounts disables access for all agents until re-enabled.'
+  );
 });
 
 it('stops waiting on the browser once the vendor refused the sign-in', async () => {

@@ -1,14 +1,5 @@
 import "@switch-console/chat-ui/theme.css";
-import {
-  Alert,
-  Box,
-  Button,
-  CircularProgress,
-  Link,
-  Stack,
-  Tooltip,
-  Typography,
-} from "@mui/material";
+import { Alert, Box, Button, CircularProgress, Link, Stack, Tooltip, Typography } from "@mui/material";
 import { ConnectorTile } from "@switch-console/chat-ui/components/connector-tile";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { useCallback, useState } from "react";
@@ -39,11 +30,7 @@ function plural(count: number, one: string, many: string): string {
 function unavailableText(service: WorkspaceService): string {
   const code = service.unavailable_code;
   if (code === null) throw new Error(`${service.slug} is not unavailable`);
-  return (
-    (code in UNAVAILABLE
-      ? UNAVAILABLE[code as UnavailableCode]
-      : service.unavailable_reason) ?? "Unavailable"
-  );
+  return (code in UNAVAILABLE ? UNAVAILABLE[code as UnavailableCode] : service.unavailable_reason) ?? "Unavailable";
 }
 
 /** Whether nobody here can use it whatever the switch says (its app isn't set
@@ -52,9 +39,7 @@ function unavailableText(service: WorkspaceService): string {
  * configuration having it off is said as "Off for everyone" instead. */
 function unusable(service: WorkspaceService): boolean {
   const code = service.unavailable_code;
-  return (
-    code !== null && code !== "switched_off" && code !== "not_fully_set_up"
-  );
+  return code !== null && code !== "switched_off" && code !== "not_fully_set_up";
 }
 
 function lockedOff(service: WorkspaceService): boolean {
@@ -64,19 +49,14 @@ function lockedOff(service: WorkspaceService): boolean {
 /** Why the switch can't decide it here, said in its place: Switch's own
  * configuration or the organization has it off, or nobody here can use it
  * anyway. Null where the switch decides. */
-export function blockedText(
-  service: WorkspaceService,
-  organization: string,
-): string | null {
+export function blockedText(service: WorkspaceService, organization: string): string | null {
   if (service.unavailable_code === "switched_off") return "Off for everyone";
   if (lockedOff(service)) return `Off for ${organization}`;
   return unusable(service) ? unavailableText(service) : null;
 }
 
 /** What a connector nobody has set is left as, for the page's info tip. */
-export function defaultsTip(
-  data: Pick<WorkspaceServices, "on_by_default" | "organization_name">,
-): string {
+export function defaultsTip(data: Pick<WorkspaceServices, "on_by_default" | "organization_name">): string {
   const state = data.on_by_default ? "on" : "off";
   const org = data.organization_name;
   if (org === null) return `Connectors nobody has set here are ${state}.`;
@@ -95,9 +75,7 @@ function deciderText(service: WorkspaceService, organization: string): string {
     case "organization_default":
       return `${organization}'s default`;
     case "workspace":
-      return service.updated_by_name
-        ? `Set here by ${service.updated_by_name}`
-        : "Set here";
+      return service.updated_by_name ? `Set here by ${service.updated_by_name}` : "Set here";
     case "workspace_default":
       return service.enabled ? "On by default" : "Off by default";
   }
@@ -106,41 +84,26 @@ function deciderText(service: WorkspaceService, organization: string): string {
 /** "Set by Acme · Your organization's app · 2 people, 1 agent": one line,
  * so who it reaches is said only when anyone is reached. What stops anyone
  * using it is said here unless it is said in place of the switch. */
-export function metaText(
-  service: WorkspaceService,
-  organization: string,
-): string {
+export function metaText(service: WorkspaceService, organization: string): string {
   const parts = [deciderText(service, organization)];
   if (service.unavailable_code !== null) {
-    if (!unusable(service) || lockedOff(service))
-      parts.push(unavailableText(service));
+    if (!unusable(service) || lockedOff(service)) parts.push(unavailableText(service));
   } else if (service.auth_type === "oauth") {
-    parts.push(
-      service.app_source === "organization"
-        ? "Your organization's app"
-        : "Switch's app",
-    );
+    parts.push(service.app_source === "organization" ? "Your organization's app" : "Switch's app");
   }
   const members = service.connected_members ?? 0;
   const agents = service.granted_agents ?? 0;
   if (members > 0 || agents > 0)
-    parts.push(
-      `${plural(members, "person", "people")}, ${plural(agents, "agent", "agents")}`,
-    );
+    parts.push(`${plural(members, "person", "people")}, ${plural(agents, "agent", "agents")}`);
   return parts.filter(Boolean).join(" · ");
 }
 
 /** Who loses a connector a change would leave off, for the confirmation; null
  * when nobody does, or the change leaves it on. */
-function offConfirmation(
-  service: WorkspaceService,
-  enabled: boolean,
-  workspace: string,
-) {
+function offConfirmation(service: WorkspaceService, enabled: boolean, workspace: string) {
   const members = service.connected_members ?? 0;
   const agents = service.granted_agents ?? 0;
-  if (enabled || !service.enabled || (members === 0 && agents === 0))
-    return null;
+  if (enabled || !service.enabled || (members === 0 && agents === 0)) return null;
   return {
     title: `Turn ${service.name} off for ${workspace}?`,
     description:
@@ -152,15 +115,9 @@ function offConfirmation(
 
 /** Where dropping the workspace's own setting leaves a connector: its
  * organization's unlocked default where it has one, else the workspace's. */
-function defaultOf(
-  service: WorkspaceService,
-  data: WorkspaceServices,
-): { enabled: boolean; whose: string } {
+function defaultOf(service: WorkspaceService, data: WorkspaceServices): { enabled: boolean; whose: string } {
   if (service.organization_default !== null)
-    return {
-      enabled: service.organization_default,
-      whose: `${data.organization_name ?? "your organization"}'s`,
-    };
+    return { enabled: service.organization_default, whose: `${data.organization_name ?? "your organization"}'s` };
   return { enabled: data.on_by_default, whose: "this workspace's" };
 }
 
@@ -229,34 +186,19 @@ export default function WorkspaceConnectorsPage() {
   };
 
   const switchTo = (service: WorkspaceService, enabled: boolean) =>
-    request({
-      service,
-      enabled,
-      run: () => setWorkspaceService(service.slug, enabled),
-    });
+    request({ service, enabled, run: () => setWorkspaceService(service.slug, enabled) });
 
   const goBackToDefault = (service: WorkspaceService, enabled: boolean) =>
-    request({
-      service,
-      enabled,
-      run: () => clearWorkspaceService(service.slug),
-    });
+    request({ service, enabled, run: () => clearWorkspaceService(service.slug) });
 
-  const confirmation =
-    confirming &&
-    offConfirmation(confirming.service, confirming.enabled, workspace);
+  const confirmation = confirming && offConfirmation(confirming.service, confirming.enabled, workspace);
 
   return (
     <Box>
       <Typography variant="h5" sx={{ mb: 1 }}>
         Connectors
       </Typography>
-      <Stack
-        direction="row"
-        spacing={0.5}
-        useFlexGap
-        sx={{ mb: 3, alignItems: "center", flexWrap: "wrap" }}
-      >
+      <Stack direction="row" spacing={0.5} useFlexGap sx={{ mb: 3, alignItems: "center", flexWrap: "wrap" }}>
         <Typography variant="body2" color="text.secondary">
           {administers
             ? `Choose which connectors ${workspace} can use.`
@@ -290,11 +232,7 @@ export default function WorkspaceConnectorsPage() {
                 connectors={data.services}
                 query={query}
                 onQueryChange={setQuery}
-                emptyMessage={
-                  query.trim()
-                    ? "No connectors match that search."
-                    : "No connectors are offered here yet."
-                }
+                emptyMessage={query.trim() ? "No connectors match that search." : "No connectors are offered here yet."}
                 renderCard={(service) => {
                   const blocked = blockedText(service, organization);
                   // A way back to a default would decide no more than the switch.
@@ -314,26 +252,14 @@ export default function WorkspaceConnectorsPage() {
                         inert={false}
                         onOpen={() =>
                           navigate(`/connectors/${service.slug}`, {
-                            state: {
-                              back: {
-                                label: "Settings",
-                                to: "/settings/connectors",
-                              },
-                            },
+                            state: { back: { label: "Settings", to: "/settings/connectors" } },
                           })
                         }
                         control={
                           <Stack spacing={0.5} sx={{ alignItems: "flex-end" }}>
-                            <Stack
-                              direction="row"
-                              spacing={1}
-                              sx={{ alignItems: "center" }}
-                            >
+                            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                               {pending === service.slug && (
-                                <CircularProgress
-                                  size={16}
-                                  aria-label={`Changing ${service.name}`}
-                                />
+                                <CircularProgress size={16} aria-label={`Changing ${service.name}`} />
                               )}
                               <ConnectorAvailability
                                 available={service.enabled}
@@ -348,18 +274,14 @@ export default function WorkspaceConnectorsPage() {
                               />
                             </Stack>
                             {fallback && (
-                              <Tooltip
-                                title={`Use ${fallback.whose} default: ${fallback.enabled ? "on" : "off"}`}
-                              >
+                              <Tooltip title={`Use ${fallback.whose} default: ${fallback.enabled ? "on" : "off"}`}>
                                 {/* A disabled button fires no events, so the tooltip listens on this. */}
                                 <span>
                                   <Button
                                     size="small"
                                     variant="text"
                                     disabled={pending !== null}
-                                    onClick={() =>
-                                      goBackToDefault(service, fallback.enabled)
-                                    }
+                                    onClick={() => goBackToDefault(service, fallback.enabled)}
                                     aria-label={`Use ${fallback.whose} default for ${service.name}: ${
                                       fallback.enabled ? "on" : "off"
                                     }`}

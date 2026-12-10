@@ -17,13 +17,21 @@ export function ConnectLevelChoice({
   name,
   levels,
   value,
+  connectedAt,
+  agentsOn,
   onChange,
 }: {
   name: string;
   levels: readonly ConnectLevel[];
   value: ConnectLevel;
+  /** The level it is connected at now; null while not connected. */
+  connectedAt: ConnectLevel | null;
+  /** The names of the person's agents that have it on. */
+  agentsOn: readonly string[];
   onChange: (level: ConnectLevel) => void;
 }) {
+  // Agents with it on take the connection's level, so raising it raises them.
+  const raises = connectedAt === 'read' && value === 'write' && agentsOn.length > 0;
   return (
     <div className="flex flex-col items-start gap-2" data-testid="connect-level-choice">
       <p className="text-sm text-foreground-muted">Access level</p>
@@ -38,8 +46,37 @@ export function ConnectLevelChoice({
           ? `Agents can view what you can in ${name}, but not change it.`
           : `Agents can view and change what you can in ${name}.`}
       </p>
+      {raises && (
+        <p className="text-sm text-foreground-warning" data-testid="connect-level-raises">
+          {raisedAgentsText(agentsOn)}
+        </p>
+      )}
     </div>
   );
+}
+
+/** Who a move from Read to Read and write lets write, in one sentence. */
+export function raisedAgentsText(agents: readonly string[]): string {
+  const names =
+    agents.length === 1
+      ? agents[0]
+      : `${agents.slice(0, -1).join(', ')} and ${agents[agents.length - 1]}`;
+  return `${names} will be able to write as you too. Turn it off for an agent first if it should only read.`;
+}
+
+/**
+ * What a sign-in over a connection keeps, said before it starts: agents keep
+ * their access only if it is the same account (a Notion workspace), since
+ * their grants were made for that one.
+ */
+export function sameAccountNote(connection: {
+  slug: string;
+  name: string;
+  publisher?: string | null;
+}): string {
+  const account = connection.slug === 'notion' ? 'workspace' : 'account';
+  const vendor = connection.publisher ?? connection.name;
+  return `Sign in with the same ${vendor} ${account} to keep agent access. Switching ${account}s disables access for all agents until re-enabled.`;
 }
 
 /**

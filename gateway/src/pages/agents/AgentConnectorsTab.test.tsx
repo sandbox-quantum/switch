@@ -224,7 +224,7 @@ describe("AgentConnectorsTab", () => {
     ).toBeTruthy();
   });
 
-  it("opens a connection made at Read on its page, to sign in again at Read and write", async () => {
+  it("says a connection made at Read holds the agent to Read, and opens its page to change it", async () => {
     mockServer(
       {
         grants: [
@@ -285,23 +285,22 @@ describe("AgentConnectorsTab", () => {
     expect(drawer.textContent).toContain(
       "Your Example connection allows only Read.",
     );
+    expect(
+      within(drawer).queryByRole("button", {
+        name: "Reconnect with Read and write",
+      }),
+    ).toBeNull();
     fireEvent.click(
       within(drawer).getByRole("button", {
-        name: "Reconnect with Read and write",
+        name: "Change it on the Example page",
       }),
     );
 
     expect(
       await screen.findByText(
-        '/connectors/example with {"back":{"label":"helper","to":"/agents/a1?tab=connectors"},"raise":true}',
+        '/connectors/example with {"back":{"label":"helper","to":"/agents/a1?tab=connectors"}}',
       ),
     ).toBeTruthy();
-    expect(
-      JSON.parse(
-        sessionStorage.getItem("switch.agent-connections.followed-chip") ??
-          "{}",
-      ),
-    ).toMatchObject({ agent: "a1", slug: "example" });
   });
 
   it("opens no drawer for a service followed from the tab long ago", async () => {

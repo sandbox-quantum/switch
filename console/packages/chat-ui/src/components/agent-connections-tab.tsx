@@ -41,8 +41,8 @@ type Access = 'read' | 'write';
 const DRAWER_WIDTH = 480;
 
 /**
- * The service followed out of an agent's tab, by its chip or, on the web,
- * its reconnect button: back on that tab, its drawer opens once the service
+ * The service followed out of an agent's tab, by its chip or the link to
+ * its page: back on that tab, its drawer opens once the service
  * is a card there, so turning it on is the next step. Kept for the browser
  * tab, since a web sign-in leaves the page and loads it again. It is taken
  * when it opens the drawer, and forgotten after `FOLLOWED_FOR_MS`, so a visit
@@ -54,7 +54,7 @@ const FOLLOWED_FOR_MS = 10 * 60 * 1000;
 type Followed = { agent: string; slug: string; at: number };
 
 /** Notes that `slug` was followed out of the tab of the agent `agentId`. */
-export function keepFollowedConnector(agentId: string, slug: string): void {
+function keepFollowedConnector(agentId: string, slug: string): void {
   const followed: Followed = { agent: agentId, slug, at: Date.now() };
   sessionStorage.setItem(FOLLOWED_CHIP, JSON.stringify(followed));
 }
@@ -117,7 +117,6 @@ export function AgentConnectionsTab({
   makeOwnerOnly,
   openConnectors,
   openConnector,
-  reconnectForWrite,
   renderGitHubForm,
   fixAccess,
   readToolLevels,
@@ -139,14 +138,8 @@ export function AgentConnectionsTab({
   removeGrant: (service: string) => Promise<string | null>;
   makeOwnerOnly: () => Promise<void>;
   openConnectors: () => void;
-  /** Opens one service's page in Connectors, to connect it. */
+  /** Opens one service's page in Connectors, to connect it or change its connection. */
   openConnector: (slug: string) => void;
-  /**
-   * Signs in to one service again at Read and write, from its connection at
-   * Read. An app that leaves the tab for it notes it with
-   * `keepFollowedConnector`, so the drawer opens again on the way back.
-   */
-  reconnectForWrite: (slug: string) => void;
   renderGitHubForm: (form: GitHubGrantFormProps) => ReactNode;
   fixAccess: ((grant: ServiceGrant) => void) | null;
   /** What each level of a service offers, read from its vendor. */
@@ -335,10 +328,7 @@ export function AgentConnectionsTab({
             />
           )}
           {opened.kind === 'on-off' && opened.service && canReconnectForWrite(opened.service) && (
-            <ReadOnlyConnection
-              name={opened.name}
-              onReconnect={() => reconnectForWrite(opened.slug)}
-            />
+            <ReadOnlyConnection name={opened.name} onOpen={() => follow(opened.slug)} />
           )}
           {opened.kind === 'github' && (
             <>
@@ -408,20 +398,22 @@ export function AgentConnectionsTab({
 }
 
 /**
- * A connection made at Read holds every agent with the service on to Read:
- * connecting again at Read and write is the way to let them write.
+ * A connection made at Read holds every agent with the service on to Read.
+ * Its level is the connection's, changed on its page, where the change is
+ * said to reach every such agent: never from one agent's tab.
  */
-function ReadOnlyConnection({ name, onReconnect }: { name: string; onReconnect: () => void }) {
+function ReadOnlyConnection({ name, onOpen }: { name: string; onOpen: () => void }) {
   return (
-    <div className="flex flex-col items-start gap-2 rounded-lg border border-border p-3">
-      <p className="text-sm">Your {name} connection allows only Read.</p>
-      <Button size="sm" variant="outline" onClick={onReconnect}>
-        Reconnect with Read and write
-      </Button>
-      <p className="text-xs text-foreground-muted">
-        Then every agent with {name} on can write as you.
-      </p>
-    </div>
+    <p className="text-sm text-foreground-muted">
+      Your {name} connection allows only Read.{' '}
+      <button
+        type="button"
+        onClick={onOpen}
+        className="text-foreground underline underline-offset-2"
+      >
+        Change it on the {name} page
+      </button>
+    </p>
   );
 }
 

@@ -307,7 +307,8 @@ export default function ConnectorsPage() {
         <ConnectLevelDialog
           connection={levelFor}
           levels={connectLevels(levelFor)}
-          startLevel={null}
+          agentsOn={[]}
+          reconnecting={isConnected(levelFor)}
           onClose={() => setLevelFor(null)}
           onContinue={(level) => {
             setPicked({ slug: levelFor.slug, level });

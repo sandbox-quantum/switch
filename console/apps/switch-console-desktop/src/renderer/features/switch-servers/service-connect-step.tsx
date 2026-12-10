@@ -1,6 +1,7 @@
 import {
   ConnectLevelChoice,
   initialConnectLevel,
+  sameAccountNote,
 } from '@switch-console/chat-ui/components/connect-level-choice';
 import { AppInReviewNotice } from '@switch-console/chat-ui/components/connector-profile';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -71,7 +72,7 @@ export function ServiceConnectStep({
   connection,
   levels,
   reconnecting,
-  startLevel,
+  agentsOn,
   startOn,
   onBack,
   onConnected,
@@ -82,8 +83,8 @@ export function ServiceConnectStep({
   levels: ConnectLevel[];
   /** Opened to sign in again, so it offers a new sign-in even while one is connected. */
   reconnecting: boolean;
-  /** The level to start the choice on; null for the one connected at before, else the highest. */
-  startLevel: ConnectLevel | null;
+  /** The names of the person's agents that have it on, for what a higher level reaches. */
+  agentsOn: readonly string[];
   /** The paste step to open on, to paste a new credential the way it was; null for the sign-in. */
   startOn: PasteMethodName | null;
   onBack: () => void;
@@ -103,8 +104,8 @@ export function ServiceConnectStep({
   const allowHint = allowListHint(state, vendor);
   const [picked, setPicked] = useState(() => initialSignInChoices(connection));
   const picksLevel = levels.length > 1;
-  // The level picked; until one is, the one it starts on, the one connected at before, else the highest.
-  const [pickedLevel, setLevel] = useState<ConnectLevel | null>(startLevel);
+  // The level picked; until one is, the one connected at before, else the highest.
+  const [pickedLevel, setLevel] = useState<ConnectLevel | null>(null);
   const level = pickedLevel ?? initialConnectLevel(levels, connection.consent);
   const choices = signInChoicesReady(connection.sign_in_choices, picked);
   const pasteMethod =
@@ -318,6 +319,9 @@ export function ServiceConnectStep({
                   `Switch can no longer use your ${name} sign-in. Connect again.`}
               </p>
             )}
+            {reconnecting && !connected && (
+              <p className="text-sm text-foreground-muted">{sameAccountNote(connection)}</p>
+            )}
             {connected && (
               <p className="text-xs text-foreground-muted">
                 {pastedReach
@@ -328,7 +332,14 @@ export function ServiceConnectStep({
             {offersConnect && inReview && <AppInReviewNotice vendor={inReview} />}
             {offersConnect && pickers}
             {offersConnect && picksLevel && way === 'sign_in' && level !== null && (
-              <ConnectLevelChoice name={name} levels={levels} value={level} onChange={setLevel} />
+              <ConnectLevelChoice
+                name={name}
+                levels={levels}
+                value={level}
+                connectedAt={connection.status === 'not_connected' ? null : connection.consent}
+                agentsOn={agentsOn}
+                onChange={setLevel}
+              />
             )}
             {offersConnect && choosing && (
               <ConnectWayList service={name} ways={ways} picked={way} busy={busy} onPick={setWay} />
