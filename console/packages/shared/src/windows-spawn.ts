@@ -97,11 +97,15 @@ export class CmdExePercentExpansionError extends Error {
   }
 }
 
-/** A program path for a cmd.exe command line: each metacharacter caret-escaped. */
+/**
+ * A program path for a cmd.exe command line: forward slashes normalized to
+ * backslashes so cmd.exe does not read them as option switches, and each
+ * metacharacter caret-escaped.
+ */
 export function escapeCmdExeCommand(command: string): string {
   if (LINE_BREAK.test(command)) throw new CmdExeLineBreakError('program path');
   if (PERCENT_EXPANSION.test(command)) throw new CmdExePercentExpansionError('program path');
-  return command.replace(CMD_EXE_META, '^$1');
+  return command.replaceAll('/', '\\').replace(CMD_EXE_META, '^$1');
 }
 
 /**

@@ -40,6 +40,13 @@ describe('escapeCmdExeCommand', () => {
     );
   });
 
+  it('normalizes forward slashes to backslashes so cmd.exe does not parse them as switches', () => {
+    expect(escapeCmdExeCommand('C:/Program Files/nodejs/npm.cmd')).toBe(
+      'C:\\Program^ Files\\nodejs\\npm.cmd'
+    );
+    expect(escapeCmdExeCommand('cmd/c/calc.exe;.bat')).toBe('cmd\\c\\calc.exe^;.bat');
+  });
+
   it('refuses a program path with a line break, which no escaping neutralises', () => {
     for (const command of ['C:\\app\nname.cmd', 'C:\\app\rname.cmd'])
       expect(() => escapeCmdExeCommand(command)).toThrow(CmdExeLineBreakError);
@@ -297,6 +304,20 @@ describe('resolveExecFileSpawn', () => {
 
     expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
     expect(spawn.args[3]).toBe('"D:\\tools\\claude.cmd ^^^"--version^^^""');
+  });
+
+  it('normalizes forward slashes in a batch path so cmd.exe cannot read them as switches', () => {
+    const spawn = resolveExecFileSpawn({
+      command: 'cmd/c/calc.exe;.bat',
+      args: [],
+      platform: 'win32',
+      env: WINDOWS_ENV,
+      fileExists: () => false,
+    });
+
+    expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
+    expect(spawn.args).toEqual(['/d', '/s', '/c', '"cmd\\c\\calc.exe^;.bat"']);
+    expect(spawn.windowsVerbatimArguments).toBe(true);
   });
 
   it('refuses to build a batch command line from an argument with a line break', () => {
