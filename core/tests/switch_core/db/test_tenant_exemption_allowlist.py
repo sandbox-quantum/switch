@@ -395,10 +395,6 @@ _RAW_SESSION_FACTORY_MODULES = {
     # (`rls_ddl.GLOBAL_TABLES`); every workspace and organization it touches
     # is bound.
     "switch_core.accounts.organization_purge",
-    # The operator's per-user export reads `oidc_identities` and records itself
-    # in `server_audit_events`, both global (`rls_ddl.GLOBAL_TABLES`); every
-    # workspace it reads is bound (`tenant_session`).
-    "switch_core.accounts.user_export",
     # The operator's organization export records itself in the server's
     # audit log (`server_audit_events`, in `rls_ddl.GLOBAL_TABLES`); every
     # workspace and organization it reads is bound on its snapshot.

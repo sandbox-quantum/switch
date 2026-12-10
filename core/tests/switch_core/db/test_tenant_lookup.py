@@ -46,7 +46,10 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 import switch_core
-from switch_core.db.audit_history_ddl import PURGE_FUNCTION_NAME
+from switch_core.db.audit_history_ddl import (
+    ORG_AUDIT_PURGE_FUNCTION_NAME,
+    PURGE_FUNCTION_NAME,
+)
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -367,7 +370,8 @@ class TestTheCatalogueIsWhatIsInstalled:
             ).scalars()
             installed = set(rows)
         assert installed == {lookup.name for lookup in TENANT_LOOKUPS} | {
-            PURGE_FUNCTION_NAME
+            PURGE_FUNCTION_NAME,
+            ORG_AUDIT_PURGE_FUNCTION_NAME,
         }
 
     async def test_each_one_is_stable_and_cannot_have_its_tables_shadowed(

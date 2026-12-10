@@ -28,15 +28,11 @@ expand_only: bool = True
 def upgrade() -> None:
     op.add_column(
         "rooms",
-        sa.Column(
-            "bridge_disconnected_at", sa.DateTime(timezone=True), nullable=True
-        ),
+        sa.Column("bridge_disconnected_at", sa.DateTime(timezone=True), nullable=True),
     )
     op.add_column(
         "rooms",
-        sa.Column(
-            "messages_purge_after", sa.DateTime(timezone=True), nullable=True
-        ),
+        sa.Column("messages_purge_after", sa.DateTime(timezone=True), nullable=True),
     )
 
 

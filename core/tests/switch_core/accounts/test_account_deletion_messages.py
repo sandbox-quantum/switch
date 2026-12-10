@@ -76,7 +76,9 @@ def _deletion(session_factory: async_sessionmaker[AsyncSession]) -> AccountDelet
         clients=client_lifecycle,
         machines=machines,
         admin_notices=OrganizationAdminNotices(
-            session_factory, mailer=None, dashboard_base_url="https://app.example.invalid"
+            session_factory,
+            mailer=None,
+            dashboard_base_url="https://app.example.invalid",
         ),
         admin_email="admin@example.invalid",
     )
@@ -125,7 +127,21 @@ async def test_delete_account_with_delete_messages_erases_console_and_claimed_me
             display_name="Alice Slack",
             type="external_user",
         )
-        db.add_all([room, alice_member, bob_member, bridge_client, ext_client])
+        unverified_ext_client = Client(
+            transport_user_id="@slack-u999:test",
+            display_name="Charlie Slack",
+            type="external_user",
+        )
+        db.add_all(
+            [
+                room,
+                alice_member,
+                bob_member,
+                bridge_client,
+                ext_client,
+                unverified_ext_client,
+            ]
+        )
         await db.flush()
 
         bridge = CollaborationBridge(
@@ -142,9 +158,28 @@ async def test_delete_account_with_delete_messages_erases_console_and_claimed_me
             external_username="alice",
             client_id=ext_client.id,
         )
-        db.add(ext_user)
+        unverified_ext_user = ExternalUser(
+            bridge_id=bridge.id,
+            external_user_id="U999",
+            external_username="charlie",
+            client_id=unverified_ext_client.id,
+        )
+        db.add_all([ext_user, unverified_ext_user])
         await db.flush()
-        db.add(ExternalUserClaim(external_user_id=ext_user.id, user_id=alice.id))
+        db.add_all(
+            [
+                ExternalUserClaim(
+                    external_user_id=ext_user.id,
+                    user_id=alice.id,
+                    verified_at=now,
+                ),
+                ExternalUserClaim(
+                    external_user_id=unverified_ext_user.id,
+                    user_id=alice.id,
+                    verified_at=None,
+                ),
+            ]
+        )
 
         blob = MediaBlob(
             uri="switch://media/alice-file",
@@ -186,7 +221,17 @@ async def test_delete_account_with_delete_messages_erases_console_and_claimed_me
             sent_at=now,
             seq=3,
         )
-        db.add_all([msg_alice_console, msg_alice_slack, msg_bob])
+        msg_unverified = Message(
+            room_id=room.id,
+            transport_event_id="$charlie-unverified-1",
+            sender_id=unverified_ext_client.transport_user_id,
+            sender_name="Charlie Slack",
+            event_type="m.room.message",
+            content={"body": "must stay because claim unverified"},
+            sent_at=now,
+            seq=4,
+        )
+        db.add_all([msg_alice_console, msg_alice_slack, msg_bob, msg_unverified])
         await db.flush()
         db.add(
             MessageAttachment(
@@ -217,6 +262,6 @@ async def test_delete_account_with_delete_messages_erases_console_and_claimed_me
             assert await session.get(User, alice.id) is None
 
     async with tenant_session(session_factory, TENANT_ZERO_ID) as db:
-        remaining = list((await db.scalars(select(Message.transport_event_id))).all())
-        assert remaining == ["$bob-1"]
+        remaining = sorted((await db.scalars(select(Message.transport_event_id))).all())
+        assert remaining == ["$bob-1", "$charlie-unverified-1"]
         assert (await db.scalar(select(func.count()).select_from(MediaBlob))) == 0

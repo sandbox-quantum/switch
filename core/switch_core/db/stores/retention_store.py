@@ -40,19 +40,14 @@ from switch_core.db.models import (
     Invitation,
     Message,
     MessagingInstallState,
-    Package,
     PendingAttachmentGroup,
     PendingDecision,
-    Reference,
     Room,
     Task,
     TenantRetentionPolicy,
     package_documents,
-    package_references,
     require_tenant_id,
     room_documents,
-    room_packages,
-    room_references,
 )
 from switch_core.db.stores.agent_controller_operation_store import OPEN_STATES
 
@@ -185,65 +180,14 @@ class RetentionStore:
         )
         return int(result.scalar_one())
 
-    async def count_artifacts_before(
-        self, session: AsyncSession, cutoff: datetime
-    ) -> tuple[int, int, int, int]:
-        """How many tasks, documents, references, and packages of the bound
-        tenant a cutoff would delete."""
-        tenant_id = require_tenant_id()
-        tasks = int(
-            (
-                await session.execute(
-                    select(func.count())
-                    .select_from(Task)
-                    .where(Task.tenant_id == tenant_id, Task.created_at < cutoff)
-                )
-            ).scalar_one()
-        )
-        documents = int(
-            (
-                await session.execute(
-                    select(func.count())
-                    .select_from(Document)
-                    .where(
-                        Document.tenant_id == tenant_id, Document.created_at < cutoff
-                    )
-                )
-            ).scalar_one()
-        )
-        references = int(
-            (
-                await session.execute(
-                    select(func.count())
-                    .select_from(Reference)
-                    .where(
-                        Reference.tenant_id == tenant_id,
-                        Reference.created_at < cutoff,
-                    )
-                )
-            ).scalar_one()
-        )
-        packages = int(
-            (
-                await session.execute(
-                    select(func.count())
-                    .select_from(Package)
-                    .where(
-                        Package.tenant_id == tenant_id, Package.created_at < cutoff
-                    )
-                )
-            ).scalar_one()
-        )
-        return tasks, documents, references, packages
-
-    async def delete_tasks_before(
-        self, session: AsyncSession, cutoff: datetime
-    ) -> int:
-        """Delete tasks of the bound tenant created before `cutoff`."""
+    async def delete_tasks_before(self, session: AsyncSession, cutoff: datetime) -> int:
+        """Delete finalized tasks of the bound tenant finalised before `cutoff`.
+        Open/in-progress tasks are never deleted by the message retention window."""
         result = await session.execute(
             delete(Task).where(
                 Task.tenant_id == require_tenant_id(),
-                Task.created_at < cutoff,
+                Task.finalised_at.is_not(None),
+                Task.finalised_at < cutoff,
             )
         )
         return _rowcount(result)
@@ -251,14 +195,16 @@ class RetentionStore:
     async def delete_documents_before(
         self, session: AsyncSession, cutoff: datetime
     ) -> int:
-        """Delete documents of the bound tenant created before `cutoff`,
-        detaching their room and package join rows first."""
+        """Delete room-scoped documents of the bound tenant created before
+        `cutoff`, detaching their room and package join rows first. Workspace
+        library documents (`room_id IS NULL`) are left untouched."""
         tenant_id = require_tenant_id()
         doc_ids = list(
             (
                 await session.execute(
                     select(Document.id).where(
                         Document.tenant_id == tenant_id,
+                        Document.room_id.is_not(None),
                         Document.created_at < cutoff,
                     )
                 )
@@ -282,88 +228,6 @@ class RetentionStore:
             delete(Document).where(
                 Document.tenant_id == tenant_id,
                 Document.id.in_(doc_ids),
-            )
-        )
-        return _rowcount(result)
-
-    async def delete_references_before(
-        self, session: AsyncSession, cutoff: datetime
-    ) -> int:
-        """Delete references of the bound tenant created before `cutoff`,
-        detaching their room and package join rows first."""
-        tenant_id = require_tenant_id()
-        ref_ids = list(
-            (
-                await session.execute(
-                    select(Reference.id).where(
-                        Reference.tenant_id == tenant_id,
-                        Reference.created_at < cutoff,
-                    )
-                )
-            ).scalars()
-        )
-        if not ref_ids:
-            return 0
-        await session.execute(
-            delete(room_references).where(
-                room_references.c.tenant_id == tenant_id,
-                room_references.c.reference_id.in_(ref_ids),
-            )
-        )
-        await session.execute(
-            delete(package_references).where(
-                package_references.c.tenant_id == tenant_id,
-                package_references.c.reference_id.in_(ref_ids),
-            )
-        )
-        result = await session.execute(
-            delete(Reference).where(
-                Reference.tenant_id == tenant_id,
-                Reference.id.in_(ref_ids),
-            )
-        )
-        return _rowcount(result)
-
-    async def delete_packages_before(
-        self, session: AsyncSession, cutoff: datetime
-    ) -> int:
-        """Delete packages of the bound tenant created before `cutoff`,
-        detaching their room, reference, and document join rows first."""
-        tenant_id = require_tenant_id()
-        pkg_ids = list(
-            (
-                await session.execute(
-                    select(Package.id).where(
-                        Package.tenant_id == tenant_id,
-                        Package.created_at < cutoff,
-                    )
-                )
-            ).scalars()
-        )
-        if not pkg_ids:
-            return 0
-        await session.execute(
-            delete(room_packages).where(
-                room_packages.c.tenant_id == tenant_id,
-                room_packages.c.package_id.in_(pkg_ids),
-            )
-        )
-        await session.execute(
-            delete(package_references).where(
-                package_references.c.tenant_id == tenant_id,
-                package_references.c.package_id.in_(pkg_ids),
-            )
-        )
-        await session.execute(
-            delete(package_documents).where(
-                package_documents.c.tenant_id == tenant_id,
-                package_documents.c.package_id.in_(pkg_ids),
-            )
-        )
-        result = await session.execute(
-            delete(Package).where(
-                Package.tenant_id == tenant_id,
-                Package.id.in_(pkg_ids),
             )
         )
         return _rowcount(result)
@@ -654,17 +518,18 @@ class RetentionStore:
 
     async def rooms_due_for_disconnect_purge(
         self, session: AsyncSession, now: datetime
-    ) -> list[str]:
+    ) -> list[tuple[str, datetime | None]]:
         """Rooms whose messaging app was uninstalled/disconnected and whose
-        grace period (`messages_purge_after`) has elapsed."""
+        grace period (`messages_purge_after`) has elapsed, with each room's
+        `bridge_disconnected_at` timestamp."""
         result = await session.execute(
-            select(Room.id).where(
+            select(Room.id, Room.bridge_disconnected_at).where(
                 Room.tenant_id == require_tenant_id(),
                 Room.messages_purge_after.is_not(None),
                 Room.messages_purge_after <= now,
             )
         )
-        return list(result.scalars().all())
+        return [(row[0], row[1]) for row in result.all()]
 
     async def clear_room_disconnect_purge(
         self, session: AsyncSession, room_id: str
@@ -677,27 +542,26 @@ class RetentionStore:
         )
 
     async def delete_room_artifacts(
-        self, session: AsyncSession, room_id: str
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        created_before: datetime | None = None,
     ) -> tuple[int, int]:
-        """Delete room-scoped tasks and documents belonging to `room_id`."""
+        """Delete room-scoped tasks and documents belonging to `room_id`.
+        When `created_before` is given, only artifacts created before that
+        timestamp are deleted (preserving work created after disconnect)."""
         tenant_id = require_tenant_id()
-        tasks = _rowcount(
-            await session.execute(
-                delete(Task).where(
-                    Task.tenant_id == tenant_id,
-                    Task.room_id == room_id,
-                )
-            )
-        )
+        task_cond = (Task.tenant_id == tenant_id) & (Task.room_id == room_id)
+        if created_before is not None:
+            task_cond = task_cond & (Task.created_at < created_before)
+        tasks = _rowcount(await session.execute(delete(Task).where(task_cond)))
+
+        doc_cond = (Document.tenant_id == tenant_id) & (Document.room_id == room_id)
+        if created_before is not None:
+            doc_cond = doc_cond & (Document.created_at < created_before)
         doc_ids = list(
-            (
-                await session.execute(
-                    select(Document.id).where(
-                        Document.tenant_id == tenant_id,
-                        Document.room_id == room_id,
-                    )
-                )
-            ).scalars()
+            (await session.execute(select(Document.id).where(doc_cond))).scalars()
         )
         docs = 0
         if doc_ids:

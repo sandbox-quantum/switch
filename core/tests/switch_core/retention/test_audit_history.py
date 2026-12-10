@@ -279,7 +279,10 @@ async def test_the_runtime_role_purges_org_audit_rows_older_than_five_years(
         purged = await purge_expired_organization_audit_history(rls_harness.restricted)
 
     assert purged == 1
-    assert f"Purged 1 organization audit rows of organization {ORGANIZATION}" in caplog.text
+    assert (
+        f"Purged 1 organization audit rows of organization {ORGANIZATION}"
+        in caplog.text
+    )
     assert await _count(rls_harness.owner, OrganizationAuditEvent) == 1
     assert await purge_expired_organization_audit_history(rls_harness.restricted) == 0
 

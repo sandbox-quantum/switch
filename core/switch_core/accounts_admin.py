@@ -803,7 +803,9 @@ async def run_delete(
     plan = await plan_deletion(deletion, session_factory, email)
     print_plan(plan)
     if delete_messages:
-        print("\nMode: --delete-messages enabled (will erase everything the person sent).")
+        print(
+            "\nMode: --delete-messages enabled (will erase everything the person sent)."
+        )
     reason = plan.blocked
     if reason is not None:
         if not execute:
@@ -864,7 +866,9 @@ async def run_export(
     if not execute:
         plan = await exporter.plan(user)
         print_export_plan(plan)
-        print("\nDry run: no archive written. Add --execute --output PATH --request REF to export.")
+        print(
+            "\nDry run: no archive written. Add --execute --output PATH --request REF to export."
+        )
         return 0
     if output is None or not request:
         raise CommandRefused(
@@ -1201,7 +1205,7 @@ async def _delete(
     *,
     execute: bool,
     yes: bool,
-    delete_messages: bool = False,
+    delete_messages: bool,
 ) -> int:
     try:
         async with (

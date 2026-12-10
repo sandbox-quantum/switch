@@ -164,7 +164,7 @@ class OwnOrganizationsDeletion:
         *,
         with_organizations: bool,
         actor_id: str,
-        delete_messages: bool = False,
+        delete_messages: bool,
     ) -> list[AdminChange]:
         """Delete the account, with its own organizations when
         `with_organizations`, then leave at WorkOS the organizations other
@@ -207,7 +207,7 @@ class OwnOrganizationsDeletion:
         workspaces: list[Workspace],
         actor_id: str,
         *,
-        delete_messages: bool = False,
+        delete_messages: bool,
     ) -> list[AdminChange]:
         planned = await self._plan(user, workspaces)
         # First, as a deletion's always is: the account's machine rows must

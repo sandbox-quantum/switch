@@ -120,22 +120,42 @@ class UserExport:
         member = await ErasureStore().member_client_of(session, user_id)
         if member is not None:
             sender_ids.append(member.transport_user_id)
-        ext_rows = list(
+        claimed_ext_ids = list(
             (
                 await session.scalars(
-                    select(ExternalUser)
-                    .join(
-                        ExternalUserClaim,
-                        (ExternalUserClaim.tenant_id == ExternalUser.tenant_id)
-                        & (ExternalUserClaim.external_user_id == ExternalUser.id),
-                    )
-                    .where(
+                    select(ExternalUserClaim.external_user_id).where(
                         ExternalUserClaim.tenant_id == tenant_id,
                         ExternalUserClaim.user_id == user_id,
+                        ExternalUserClaim.verified_at.is_not(None),
                     )
                 )
             ).all()
         )
+        ext_rows: list[ExternalUser] = []
+        if claimed_ext_ids:
+            other_claimed = set(
+                (
+                    await session.scalars(
+                        select(ExternalUserClaim.external_user_id).where(
+                            ExternalUserClaim.tenant_id == tenant_id,
+                            ExternalUserClaim.external_user_id.in_(claimed_ext_ids),
+                            ExternalUserClaim.user_id != user_id,
+                        )
+                    )
+                ).all()
+            )
+            sole_ext_ids = [eid for eid in claimed_ext_ids if eid not in other_claimed]
+            if sole_ext_ids:
+                ext_rows = list(
+                    (
+                        await session.scalars(
+                            select(ExternalUser).where(
+                                ExternalUser.tenant_id == tenant_id,
+                                ExternalUser.id.in_(sole_ext_ids),
+                            )
+                        )
+                    ).all()
+                )
         if ext_rows:
             client_ids = [e.client_id for e in ext_rows]
             ext_senders = list(
@@ -308,13 +328,12 @@ class UserExport:
         }
 
         destination.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(
-            str(destination), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-        )
+        fd = os.open(str(destination), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            with os.fdopen(fd, "wb") as raw, zipfile.ZipFile(
-                raw, "w", compression=zipfile.ZIP_DEFLATED
-            ) as zf:
+            with (
+                os.fdopen(fd, "wb") as raw,
+                zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_DEFLATED) as zf,
+            ):
                 zf.writestr(
                     "account.json",
                     json.dumps(account_payload, indent=2, default=_iso),

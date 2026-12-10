@@ -699,6 +699,8 @@ class RoomStore:
         room.bridge_id = bridge_id
         room.channel_type = channel_type
         room.external_channel_id = external_channel_id
+        room.bridge_disconnected_at = None
+        room.messages_purge_after = None
         await session.flush()
 
     async def correct_channel_type(

@@ -109,8 +109,6 @@ class RetentionPass:
     failed: tuple[RetentionJob, ...]
     tasks: int = 0
     documents: int = 0
-    references: int = 0
-    packages: int = 0
     disconnected_rooms_purged: int = 0
 
 
@@ -147,7 +145,7 @@ class RetentionService:
         failed: list[RetentionJob] = []
 
         messages, message_backlog = 0, False
-        tasks = documents = references = packages = 0
+        tasks = documents = 0
         try:
             async with tenant_session(self._sessions, tenant_id) as db:
                 policy = await self._retention.get_policy(db)
@@ -163,40 +161,55 @@ class RetentionService:
                     documents = await self._retention.delete_documents_before(
                         db, cutoff
                     )
-                    references = await self._retention.delete_references_before(
-                        db, cutoff
-                    )
-                    packages = await self._retention.delete_packages_before(db, cutoff)
         except Exception:
             logger.exception(
-                "Retention could not delete messages and artifacts in tenant %s",
+                "Retention could not delete messages and room artifacts in tenant %s",
                 tenant_id,
             )
             failed.append("messages")
 
         disconnected_rooms_purged = 0
+        disconnected_room_failed = False
         try:
             async with tenant_session(self._sessions, tenant_id) as db:
                 due_rooms = await self._retention.rooms_due_for_disconnect_purge(
                     db, now
                 )
-            if due_rooms:
-                deleter = PlatformDeletions()
-                for room_id in due_rooms:
+        except Exception:
+            logger.exception(
+                "Retention could not list disconnected rooms in tenant %s", tenant_id
+            )
+            disconnected_room_failed = True
+            due_rooms = []
+
+        if due_rooms:
+            deleter = PlatformDeletions()
+            for room_id, disconnected_at in due_rooms:
+                try:
                     await deleter.delete_room_messages(
-                        self._sessions, tenant_id, room_id
+                        self._sessions,
+                        tenant_id,
+                        room_id,
+                        sent_before=disconnected_at,
                     )
                     async with (
                         tenant_session(self._sessions, tenant_id) as db,
                         db.begin(),
                     ):
+                        await self._retention.delete_room_artifacts(
+                            db, room_id, created_before=disconnected_at
+                        )
                         await self._retention.clear_room_disconnect_purge(db, room_id)
                     disconnected_rooms_purged += 1
-        except Exception:
-            logger.exception(
-                "Retention could not purge disconnected rooms in tenant %s", tenant_id
-            )
-            failed.append("messages")
+                except Exception:
+                    logger.exception(
+                        "Retention could not purge disconnected room %s in tenant %s",
+                        room_id,
+                        tenant_id,
+                    )
+                    disconnected_room_failed = True
+        if disconnected_room_failed:
+            failed.append("disconnected_rooms")
 
         uploads, upload_backlog = 0, False
         try:
@@ -258,8 +271,6 @@ class RetentionService:
             failed=tuple(failed),
             tasks=tasks,
             documents=documents,
-            references=references,
-            packages=packages,
             disconnected_rooms_purged=disconnected_rooms_purged,
         )
         if result.backlog:
@@ -273,8 +284,6 @@ class RetentionService:
             messages
             or tasks
             or documents
-            or references
-            or packages
             or disconnected_rooms_purged
             or uploads
             or media
@@ -397,9 +406,7 @@ async def retain_once(
         await purge_deleted_workspace_history(session_factory)
         await purge_expired_organization_audit_history(session_factory)
     except Exception:
-        logger.exception(
-            "Data retention could not purge expired audit history"
-        )
+        logger.exception("Data retention could not purge expired audit history")
         failed.add("audit_history")
     try:
         await prune_identity_sessions(session_factory, now)

@@ -115,3 +115,62 @@ async def test_trial_lifecycle_warns_schedules_and_purges_unpaid_orgs_only(
         assert paid is not None
         assert paid.trial_converted_at is not None
         assert paid.trial_purge_scheduled_at is None
+
+
+@pytest.mark.asyncio
+async def test_trial_lifecycle_never_schedules_without_delivery_or_purges_in_same_pass(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    with no_tenant():
+        async with session_factory() as db, db.begin():
+            admin = User(
+                name="Backfilled Admin", email="backfill@example.invalid", role="user"
+            )
+            org = Organization(
+                slug="trial-backfill",
+                name="Trial Backfill",
+                trial_ends_at=TRIAL_END,
+            )
+            db.add_all([admin, org])
+            await db.flush()
+            org_id = org.id
+            db.add(
+                OrganizationMember(
+                    organization_id=org_id,
+                    user_id=admin.id,
+                    role=ORGANIZATION_ADMIN_ROLE,
+                )
+            )
+
+    # 60 days past trial_ends_at with no mailer: must NOT record warning or schedule purge
+    late_now = TRIAL_END + timedelta(days=60)
+    no_mail = await TrialLifecycleService(session_factory, mailer=None).sweep(
+        late_now, execute_purge=True
+    )
+    assert no_mail.warned_org_ids == ()
+    assert no_mail.due_for_purge_org_ids == ()
+    assert no_mail.purged_org_ids == ()
+
+    # Failing mailer: must NOT record warning or schedule purge
+    failing_mailer = AsyncMock()
+    failing_mailer.send_plain_notice.side_effect = RuntimeError("smtp down")
+    failed = await TrialLifecycleService(session_factory, mailer=failing_mailer).sweep(
+        late_now, execute_purge=True
+    )
+    assert failed.warned_org_ids == ()
+    assert failed.due_for_purge_org_ids == ()
+
+    # Working mailer on already-expired trial: warns and schedules 30d from delivery,
+    # NOT due in the same pass
+    ok_mailer = AsyncMock()
+    warned = await TrialLifecycleService(session_factory, mailer=ok_mailer).sweep(
+        late_now, execute_purge=True
+    )
+    assert warned.warned_org_ids == (org_id,)
+    assert warned.due_for_purge_org_ids == ()
+    assert warned.purged_org_ids == ()
+    async with organization_session(session_factory, org_id) as db:
+        row = await db.get(Organization, org_id)
+        assert row is not None
+        assert row.trial_warning_sent_at == late_now
+        assert row.trial_purge_scheduled_at == late_now + TRIAL_PURGE_GRACE

@@ -1129,7 +1129,7 @@ class AccountDeletion:
         workspace: Workspace,
         actor_id: str | None,
         *,
-        delete_messages: bool = False,
+        delete_messages: bool,
     ) -> None:
         user_id = user.id
         tenant_id = workspace.id
@@ -1175,8 +1175,7 @@ class AccountDeletion:
                 user_id,
                 workspace,
                 "Their agents there are already deleted, their chats archived "
-                "and their messages "
-                + ("deleted" if delete_messages else "renamed"),
+                "and their messages " + ("deleted" if delete_messages else "renamed"),
             )
             if delete_messages:
                 erased_messages += await self._finish_erase_messages(
@@ -1328,6 +1327,7 @@ class AccountDeletion:
                     select(ExternalUserClaim.external_user_id).where(
                         ExternalUserClaim.tenant_id == tenant_id,
                         ExternalUserClaim.user_id == user_id,
+                        ExternalUserClaim.verified_at.is_not(None),
                     )
                 )
             ).scalars()
@@ -1345,9 +1345,7 @@ class AccountDeletion:
                     )
                 ).scalars()
             )
-            sole_ext_ids = [
-                eid for eid in claimed_ext_ids if eid not in other_claimed
-            ]
+            sole_ext_ids = [eid for eid in claimed_ext_ids if eid not in other_claimed]
             if sole_ext_ids:
                 ext_senders = list(
                     (

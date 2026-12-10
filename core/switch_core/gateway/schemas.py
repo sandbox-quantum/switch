@@ -3145,10 +3145,6 @@ class RetentionPreviewResponse(BaseModel):
 
     message_retention_days: int
     messages_to_delete: int
-    tasks_to_delete: int = 0
-    documents_to_delete: int = 0
-    references_to_delete: int = 0
-    packages_to_delete: int = 0
 
 
 class PrivateChannelRoom(BaseModel):

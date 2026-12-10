@@ -135,6 +135,9 @@ _AFTER_SEVENTEENTH = (
     "b4e8c2d7f915",  # service_grants.chosen_resources and reach_checked_at
     "e6b3d9a2c418",  # box_update_records idle stops, rollout_target_since
     "c7d2e9a4f816",  # card_answers
+    "c3f7e8a1b204",  # purge_expired_organization_audit_history
+    "d4e8f9a2c305",  # rooms.bridge_disconnected_at, messages_purge_after
+    "e5f9a0b3d406",  # organizations trial lifecycle columns
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
