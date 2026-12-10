@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import mimetypes
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +23,7 @@ from switch_core.db.stores.skill_blob_store import (
     SkillBlobStore,
 )
 
+logger = logging.getLogger(__name__)
 SKILL_MAIN_PATH = "SKILL.md"
 
 
@@ -284,9 +286,19 @@ class SkillStore:
         return list(result.scalars().all())
 
     async def list_bundles_for_agents(
-        self, session: AsyncSession, agent_ids: list[str]
+        self,
+        session: AsyncSession,
+        agent_ids: list[str],
+        *,
+        skip_invalid: bool = True,
     ) -> dict[str, list[SkillBundle]]:
-        """Batch-load Library skill bundles attached to any of ``agent_ids``."""
+        """Batch-load Library skill bundles attached to any of ``agent_ids``.
+
+        When ``skip_invalid`` is True (the default, used by controller
+        assignments and ``read_skill``), an unreadable or non-text skill is
+        logged and skipped so one bad skill cannot stall other skills or other
+        agents on the same controller.
+        """
         if not agent_ids:
             return {}
         rows = await session.execute(
@@ -312,14 +324,27 @@ class SkillStore:
             all_hashes.append(entry.content_sha256)
 
         blobs = await self._blobs.get_blobs(session, all_hashes)
-        bundle_by_id: dict[str, SkillBundle] = {}
+        bundle_by_id: dict[str, SkillBundle | None] = {}
         grouped: dict[str, list[SkillBundle]] = {}
         for agent_id, skill in pairs:
-            bundle = bundle_by_id.get(skill.id)
-            if bundle is None:
-                bundle = _decode_bundle(skill, by_skill.get(skill.id, []), blobs)
-                bundle_by_id[skill.id] = bundle
-            grouped.setdefault(agent_id, []).append(bundle)
+            if skill.id not in bundle_by_id:
+                try:
+                    bundle_by_id[skill.id] = _decode_bundle(
+                        skill, by_skill.get(skill.id, []), blobs
+                    )
+                except ValueError as exc:
+                    if not skip_invalid:
+                        raise
+                    logger.warning(
+                        "Skipping unreadable skill %s (%s) while loading agent assignments: %s",
+                        skill.id,
+                        skill.slug,
+                        exc,
+                    )
+                    bundle_by_id[skill.id] = None
+            bundle = bundle_by_id[skill.id]
+            if bundle is not None:
+                grouped.setdefault(agent_id, []).append(bundle)
         return grouped
 
     async def list_skill_agents(

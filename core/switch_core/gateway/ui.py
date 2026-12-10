@@ -113,6 +113,9 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/org/devices",
     "/settings/org/audit-log",
     "/settings/org/billing",
+    # A link to a Switch Console page, which `/deeplink/open/…` sends a
+    # browser to: any path under it.
+    "/open/*",
     # Pages the dashboard no longer has, which it redirects.
     "/users",
     "/operator/workspaces",
@@ -124,11 +127,16 @@ PAGE_PATHS: tuple[str, ...] = (
 
 _PARAM = re.compile(r"\{[^/}]+\}")
 
+# A `{param}` segment is one segment; a final `*` is any path under its parent.
 _PAGE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(
         "^"
         + "/".join(
-            "[^/]+" if _PARAM.fullmatch(segment) else re.escape(segment)
+            "[^/]+"
+            if _PARAM.fullmatch(segment)
+            else ".+"
+            if segment == "*"
+            else re.escape(segment)
             for segment in path.split("/")
         )
         + "$"

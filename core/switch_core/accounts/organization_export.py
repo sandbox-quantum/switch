@@ -147,6 +147,7 @@ EXPORTED: dict[str, Scope] = {
     "client_rooms": "workspace",
     "messages": "workspace",
     "message_attachments": "workspace",
+    "card_answers": "workspace",
     "media_blobs": "workspace",
     "chat_hidden": "workspace",
     "chat_owner_grants": "workspace",

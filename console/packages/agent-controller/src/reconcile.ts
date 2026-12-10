@@ -872,8 +872,14 @@ export async function reconcile(
  * What `ensureCredentials` changed for an agent: nothing (`false`), or the
  * reason its host must pick up new credentials. Box only for now: the box
  * tells a login change, a withdrawn login and a moved relay apart.
+ *
+ * - `'login'`: a login replaced by another; the host restarts once its turn ends.
+ * - `'given'`: a login where the agent had none, so no turn can be using one:
+ *   the host restarts at once, as for a moved relay.
+ * - `'withdrawn'`: the login taken back; the host restarts at once.
+ * - `'relay'`: a new relay endpoint or token.
  */
-export type CredentialChange = false | 'login' | 'withdrawn' | 'relay' | boolean;
+export type CredentialChange = false | 'login' | 'given' | 'withdrawn' | 'relay' | boolean;
 
 export { syncDefinitionSkills } from './skills';
 

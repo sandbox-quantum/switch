@@ -342,6 +342,26 @@ class PlatformThrottled(Exception):
         self.retry_after = retry_after
 
 
+class PlatformRefused(Exception):
+    """The platform declined a post, and would decline the same post again:
+    none of it is on the platform.
+
+    Raised by `send_message`, `admin_message` and the attachment sends of an
+    adapter that can tell a lasting refusal from an outage. `reason` says why
+    in words for the room, completing "it didn't reach <platform>: …" as one
+    or more sentences. `channel_reachable` is whether the channel takes posts
+    at all: True when only this post was refused (too large, malformed), so
+    the bridge posts a short stand-in in its place for replies to sit under;
+    False when nothing can be posted there (the app is not in the channel),
+    so it does not try.
+    """
+
+    def __init__(self, message: str, *, reason: str, channel_reachable: bool) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.channel_reachable = channel_reachable
+
+
 class PrivateNoticeRefused(Exception):
     """The platform would not let the bot reach this person privately, as it
     refuses for someone who never opened a chat with the bot, blocked it, or
@@ -353,6 +373,17 @@ class CardRejectedError(Exception):
     """The platform refused a card, or it could not be drawn there, before
     anything was posted: the caller posts the message's text instead. Any other
     failure leaves it unknown whether the card landed."""
+
+
+class CardRefused(CardRejectedError):
+    """The platform answered a card with a refusal: `status` is the HTTP
+    status it answered with, and `code` its own name for why where it gave
+    one, so the caller can say what went wrong."""
+
+    def __init__(self, message: str, *, status: int, code: str | None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
 
 
 class ChannelNotBindable(ValueError):
@@ -811,6 +842,14 @@ class PlatformAdapter(ABC):
     #: False, `translate_outbound` also rewrites links an agent writes to
     #: Switch Console pages (`switchdash://open/…`).
     renders_custom_url_schemes: ClassVar[bool] = True
+
+    #: Whether a file an agent sends reaches this platform as a file.
+    #:
+    #: False for an adapter whose `send_attachments` posts a notice naming the
+    #: files instead. Known before anything is sent, so an agent's own send is
+    #: answered with what did not reach the platform (`AgentCore.send_media`)
+    #: rather than reported as delivered.
+    relays_files: ClassVar[bool] = True
 
     #: Whether `find_request_card` can actually search this platform.
     #:
@@ -1726,14 +1765,16 @@ class PlatformAdapter(ABC):
         """
         return f"<@{token}>"
 
-    def slash_invite_hint(self) -> str | None:
-        """How to run `invite-agent` as a native slash command here, if at all.
+    def slash_invite_hint(self, channel_id: str) -> str | None:
+        """How to run `invite-agent` as a native slash command in this
+        channel, if at all.
 
         The `/` form is per-platform: Slack declares its commands in the app
-        manifest, Discord registers them per guild, and Telegram and Teams
-        accept `/` as an ordinary message prefix, while Mattermost has nothing —
-        so the no-agents notice must not advertise a `/` form on a bridge that
-        has none to offer.
+        manifest, Discord registers them per guild, and Telegram accepts `/` as
+        an ordinary message prefix, while Mattermost has nothing — so the
+        no-agents notice must not advertise a `/` form on a bridge that has none
+        to offer. On Teams it is picked from Teams' own `/` menu, which offers
+        it in a channel or group chat but not in a one-to-one chat.
         The invocation differs too, since Slack and Telegram take a free-text
         tail where Discord names each argument as its own field, so each adapter
         spells out its own.
@@ -1761,7 +1802,36 @@ class PlatformAdapter(ABC):
         without native support: a text message that names the attachment instead
         of silently dropping it.
         """
-        note = f"_sent an attachment that couldn't be relayed: {filename}_"
+        return await self.send_unrelayed_attachment(
+            channel_id,
+            sender_name,
+            filename,
+            len(data),
+            caption=caption,
+            thread_root_id=thread_root_id,
+        )
+
+    async def send_unrelayed_attachment(
+        self,
+        channel_id: str,
+        sender_name: str,
+        filename: str,
+        size: int | None,
+        *,
+        caption: str | None,
+        thread_root_id: str | None,
+    ) -> str | None:
+        """Post, as `sender_name`, a message naming a file that is not being
+        relayed, with its caption, returning the platform message ref.
+
+        The bridge calls this for a file whose bytes it could not fetch or that
+        is over the relay cap; `size` is None when nothing says how big it is.
+        The filename is the sender's, so its markup is defused like a label's.
+        """
+        note = (
+            "_sent an attachment that couldn't be relayed: "
+            f"{self.escape_label_for_body(filename)}_"
+        )
         body = f"{caption}\n{note}" if caption else note
         return await self.send_message(
             channel_id, sender_name, self.translate_outbound(body), thread_root_id
@@ -2496,13 +2566,23 @@ class PlatformAdapter(ABC):
         Only `render_room_wide_mention` does that, for a message the server
         marked.
 
-        A Markdown link to a Switch Console page is rewritten first, on a
-        platform that cannot open `switchdash://` (`rewrite_console_links`),
-        so the platform renders an https link like any other.
+        A link to a Switch Console page is rewritten first, on a platform
+        that cannot open `switchdash://` (`with_openable_console_links`), so
+        the platform renders an https link like any other.
         """
-        if not self.renders_custom_url_schemes:
-            content = rewrite_console_links(content, self._gateway_public_url)
-        return self.defuse_mass_mentions(self._render_outbound(content))
+        return self.defuse_mass_mentions(
+            self._render_outbound(self.with_openable_console_links(content))
+        )
+
+    def with_openable_console_links(self, content: str) -> str:
+        """`content` with its links to Switch Console pages made openable
+        here: as written on a platform that opens `switchdash://`, rewritten
+        elsewhere (`rewrite_console_links`). The one part of
+        `translate_outbound` that renders no markup, for text a platform
+        draws itself (a Teams card's)."""
+        if self.renders_custom_url_schemes:
+            return content
+        return rewrite_console_links(content, self.gateway_public_url)
 
     @abstractmethod
     def _render_outbound(self, content: str) -> str:

@@ -99,6 +99,7 @@ export const chatsStore = new ChatsStore(
           ...input,
           toBuddy: await sentToBuddy(serverId, roomId),
         }),
+      press: (roomId, input) => rpc.chats.press({ serverId, roomId, ...input }),
       newId: () => crypto.randomUUID(),
     }),
     rename: (serverId, roomId, name) => rpc.chats.rename(serverId, roomId, name),

@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify';
 import { cn } from '@renderer/utils/utils';
 import { useTheme } from '../hooks/useTheme';
 import { useAgentIcon } from '../stores/use-agents';
+import { decodeNumericEntities, isSafeSvgAttrValue } from '../svg-sanitizer';
 import { pickIconVariant } from './agent-icon-variant';
 
 interface AgentIconProps {
@@ -208,48 +209,6 @@ const DANGEROUS_BLOCK_TAGS = new Set([
   'audio',
   'video',
 ]);
-
-function decodeNumericEntities(value: string): string {
-  return value
-    .replace(/&#x([0-9a-fA-F]+);?/g, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/&#([0-9]+);?/g, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/&(colon|tab|newline);/gi, ':');
-}
-
-function isSafeSvgAttrValue(rawValue: string): boolean {
-  const decoded = decodeNumericEntities(rawValue);
-  const normalized = decoded.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-  if (
-    normalized.includes('javascript:') ||
-    normalized.includes('vbscript:') ||
-    normalized.includes('data:') ||
-    normalized.includes('expression(') ||
-    normalized.includes('-moz-binding') ||
-    normalized.includes('behavior:') ||
-    normalized.includes('@import')
-  ) {
-    return false;
-  }
-  const urlMatches = decoded.match(/url\s*\(([^)]*)\)/gi);
-  if (urlMatches) {
-    for (const match of urlMatches) {
-      if (!/^url\(\s*['"]?#[a-zA-Z0-9_.:-]+['"]?\s*\)$/i.test(match.trim())) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
 
 function escapeHtml(value: string): string {
   return value

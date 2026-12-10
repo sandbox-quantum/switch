@@ -529,7 +529,10 @@ async def signup(
             machine = await _prewarm(
                 session, session_factory, user.id, config, settings
             )
-    if mailer is None:
+    if config.deployment_kind != "switch_cloud":
+        # Only Switch Cloud asks for a confirmed address (`require_verified_email`).
+        pass
+    elif mailer is None:
         logger.warning(
             "Signed-up user %s can't be sent a link to confirm their address: "
             "no mail relay is configured (GATEWAY_SMTP_HOST)",

@@ -1,11 +1,13 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import type { ServerEvent, Session } from '@switch-console/shared/session-v1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { LocalExecutionContext } from '@main/core/execution-context/local-execution-context';
-import { HostJournals, JournalTail, JournalUnavailableError } from './host-journal';
+import { HostJournals, JournalTail, JournalUnavailableError, TAIL_SCRIPT } from './host-journal';
 
 vi.mock('@main/core/agents/connect-remote-agent', () => ({ connectRemoteAgent: vi.fn() }));
 vi.mock('@main/core/agents/agent-location', () => ({ getAgentLocation: vi.fn() }));
@@ -138,4 +140,32 @@ it('says so when the session was never hosted there', async () => {
   const journal = new HostJournals(async () => new LocalExecutionContext(), base);
   journals.push(journal);
   await expect(journal.tail('agent', 'elsewhere')).rejects.toThrow(JournalUnavailableError);
+});
+
+it('refuses path traversal and flag-like session ids without reading outside the base directory', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'host-journal-'));
+  const outside = await mkdtemp(join(tmpdir(), 'host-journal-outside-'));
+  roots.push(base, outside);
+  const evalRoot = await hostRoot(outside, '[eval]');
+  await writeFile(join(evalRoot, 'supervisor', 'owner.json'), JSON.stringify({ pid: process.pid }));
+  await writeFile(
+    join(evalRoot, 'events.jsonl'),
+    JSON.stringify(event(1, { type: 'session.upsert', session })) + '\n'
+  );
+  const journal = new HostJournals(async () => new LocalExecutionContext(), base);
+  journals.push(journal);
+
+  for (const malicious of [
+    '../../../../tmp/malicious_session',
+    outside,
+    '--eval=process.exit(1)',
+  ]) {
+    await expect(journal.tail('agent', malicious)).rejects.toThrow(JournalUnavailableError);
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      ['-e', TAIL_SCRIPT, '--', malicious, ''],
+      { env: { ...process.env, HOME: base } }
+    );
+    expect(JSON.parse(stdout.trim())).toEqual({ missing: true });
+  }
 });

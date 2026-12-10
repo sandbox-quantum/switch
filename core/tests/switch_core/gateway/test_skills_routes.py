@@ -643,3 +643,52 @@ class TestSkillsCRUDAndAttachments:
             assert bundle_b is not None
             assert bundle_b.files == shared_extra
             assert "# Body" in bundle_b.content
+
+    async def test_corrupt_skill_blob_is_skipped_without_stalling_other_agents(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from sqlalchemy import select, update
+        from switch_core.db.models import SkillBlob, SkillFile
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice8")
+            agent_bad = await add_agent(session, name="bad-agent", owner_id=alice.id)
+            agent_good = await add_agent(session, name="good-agent", owner_id=alice.id)
+            bad_skill = await create_skill(
+                SkillCreateRequest(slug="bad-skill", content="# Bad"),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            good_skill = await create_skill(
+                SkillCreateRequest(slug="good-skill", content="# Good"),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            await attach_skill_to_agent(
+                agent_bad.id, bad_skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+            await attach_skill_to_agent(
+                agent_good.id, good_skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+            # Corrupt bad_skill's blob directly in Postgres with invalid UTF-8 bytes.
+            sha = (
+                await session.execute(
+                    select(SkillFile.content_sha256).where(
+                        SkillFile.skill_id == bad_skill.id
+                    )
+                )
+            ).scalar_one()
+            await session.execute(
+                update(SkillBlob)
+                .where(SkillBlob.content_sha256 == sha)
+                .values(data=b"\xff\xfe\x00invalid")
+            )
+            await session.flush()
+
+            loaded = await _SKILL_STORE.list_bundles_for_agents(
+                session, [agent_bad.id, agent_good.id]
+            )
+            assert agent_bad.id not in loaded
+            assert [b.skill.slug for b in loaded[agent_good.id]] == ["good-skill"]

@@ -13,6 +13,20 @@ const DISCORD: RemoteBridge = {
   displayName: 'Acme Discord',
   status: 'active',
   directorySearchSupported: true,
+  channelCreationBlocker: null,
+  teamPlacementSupported: false,
+};
+
+const NO_TEAM = 'No default team is set for this Teams messaging app.';
+
+const TEAMS: RemoteBridge = {
+  id: 'b-teams',
+  type: 'teams',
+  displayName: 'Acme Teams',
+  status: 'active',
+  directorySearchSupported: true,
+  channelCreationBlocker: NO_TEAM,
+  teamPlacementSupported: true,
 };
 
 const CHANNEL = { roomId: 'r2', name: 'dm' } as unknown as ChatSummary;
@@ -20,14 +34,18 @@ const CHANNEL = { roomId: 'r2', name: 'dm' } as unknown as ChatSummary;
 function services({
   identities,
   resumed,
+  bridges = [DISCORD],
+  manageTeams = null,
 }: {
   identities: LinkedIdentity[];
   resumed: ChatSummary | null;
+  bridges?: RemoteBridge[];
+  manageTeams?: ((bridge: RemoteBridge) => void) | null;
 }): BuddySetupServices {
   return {
     scope: 't1',
     canConnect: true,
-    useBridges: () => ({ data: [DISCORD], isError: false, refetch: async () => undefined }),
+    useBridges: () => ({ data: bridges, isError: false, refetch: async () => undefined }),
     useIdentities: () => ({ identities, error: null, refresh: () => {} }),
     resume: async () => resumed,
     handOff: async () => CHANNEL,
@@ -53,6 +71,7 @@ function services({
     platformLabel: (bridgeType) => bridgeType,
     info: null,
     inviteCommand: () => null,
+    manageTeams,
     checklist: () => null,
     useTalking: () => ({ inGroup: false, inChannel: false }),
     createdSince: () => null,
@@ -122,5 +141,62 @@ describe('BuddySetupCards', () => {
 
     expect(await screen.findByText('Link your Discord account')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  describe('on a Teams connection Switch is in no team on', () => {
+    const LINKED_TEAMS: LinkedIdentity[] = [{ bridgeId: 'b-teams', externalUserId: 'aad-1' }];
+
+    it('says why beside the invite, with the way to fix it for an admin', async () => {
+      const manageTeams = vi.fn();
+      renderCards(
+        services({ identities: LINKED_TEAMS, resumed: null, bridges: [TEAMS], manageTeams }),
+        null
+      );
+
+      expect(await screen.findByText(NO_TEAM)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Manage Microsoft Teams…' }));
+      expect(manageTeams).toHaveBeenCalledWith(TEAMS);
+    });
+
+    it('tells someone who may not fix it who to ask', async () => {
+      renderCards(services({ identities: LINKED_TEAMS, resumed: null, bridges: [TEAMS] }), null);
+
+      expect(await screen.findByText(NO_TEAM)).toBeTruthy();
+      expect(screen.getByText('Ask a workspace admin to add Switch to a team.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Manage Microsoft Teams…' })).toBeNull();
+    });
+
+    it('closes the walk-through before opening where teams are managed', async () => {
+      const manageTeams = vi.fn();
+      renderCards(
+        services({ identities: LINKED_TEAMS, resumed: null, bridges: [TEAMS], manageTeams }),
+        'b-teams'
+      );
+
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(
+        await within(dialog).findByRole('button', { name: 'Manage Microsoft Teams…' })
+      );
+
+      expect(manageTeams).toHaveBeenCalledWith(TEAMS);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    it('says nothing once Switch is in a team', async () => {
+      renderCards(
+        services({
+          identities: LINKED_TEAMS,
+          resumed: null,
+          bridges: [{ ...TEAMS, channelCreationBlocker: null }],
+          manageTeams: vi.fn(),
+        }),
+        null
+      );
+
+      // Teams hands off to the person's chat with the Switch app instead.
+      expect(await screen.findByText('Continue in a Microsoft Teams chat')).toBeTruthy();
+      expect(screen.queryByText(NO_TEAM)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Manage Microsoft Teams…' })).toBeNull();
+    });
   });
 });
