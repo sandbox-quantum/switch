@@ -10,6 +10,7 @@ import {
   type ToolResult,
 } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
+import { secretInstantNow } from '../sealed-secret';
 import { deliverAgentSecrets, type SecretLeases, type SecretOpener } from './agent-secrets';
 import type { HeldReplies } from './box/held-replies';
 import type { HubTickets } from './box/watcher-box';
@@ -338,7 +339,7 @@ export function sessionToolAnswerer(deps: {
         openSecret: deps.openSecret,
         redactions: deps.redactions,
         leases: deps.secretLeases,
-        now: () => new Date(),
+        now: secretInstantNow,
         fetch,
       });
     if (ask.type === 'tools') return (await tools(true)).tools();

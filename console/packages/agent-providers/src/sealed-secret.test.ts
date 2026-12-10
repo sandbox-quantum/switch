@@ -9,16 +9,16 @@ import {
   DEFAULT_SECRET_SESSION_MAX_SECONDS,
   MAX_SECRET_CIPHERTEXT_BYTES,
   MAX_SECRET_VALUE_BYTES,
-  offlineDeadline,
   openAgentSecret,
   recordSecretCheck,
+  type SecretLease,
+  secretLeaseEnded,
   SECRET_OFFLINE_GRACE_MS,
   type SecretScope,
   sealAgentSecret,
   secretDeliveryDeadline,
   secretNameProblem,
   secretOrigin,
-  secretUsableUntil,
   validateSecretScope,
 } from './sealed-secret';
 
@@ -365,21 +365,54 @@ describe('secret lifetime', () => {
     ).toEqual(new Date('2026-06-01T06:00:00Z'));
   });
 
+  /** `minutes` into the session on the monotonic clock, with the wall clock moved by `shift` minutes. */
+  const at = (minutes: number, shift = 0) => ({
+    wall: new Date(delivered.getTime() + (minutes + shift) * 60_000),
+    mono: minutes * 60_000,
+  });
+  const lease: SecretLease = {
+    deliveredAt: delivered,
+    heldSince: at(0),
+    lastConfirmedMono: 0,
+  };
+
   it('stops an offline machine an hour after its last confirmed check', () => {
     expect(SECRET_OFFLINE_GRACE_MS).toBe(60 * 60 * 1000);
-    expect(offlineDeadline(delivered)).toEqual(new Date('2026-06-01T01:00:00Z'));
+    expect(secretLeaseEnded(lease, FILE, at(59))).toBeNull();
+    expect(secretLeaseEnded(lease, FILE, at(60))).toBe('offline');
   });
 
   it('moves the last confirmation only on a confirmed check, and never the delivery', () => {
-    const lease = { deliveredAt: delivered, lastConfirmedAt: delivered };
-    const later = new Date('2026-06-01T00:30:00Z');
-    expect(recordSecretCheck(lease, { confirmed: false, at: later })).toEqual(lease);
-    const confirmed = recordSecretCheck(lease, { confirmed: true, at: later });
-    expect(confirmed).toEqual({ deliveredAt: delivered, lastConfirmedAt: later });
-    expect(secretUsableUntil(confirmed, FILE)).toEqual(new Date('2026-06-01T01:30:00Z'));
-    const muchLater = new Date('2026-06-01T23:59:00Z');
-    const rechecked = recordSecretCheck(confirmed, { confirmed: true, at: muchLater });
+    expect(recordSecretCheck(lease, { confirmed: false, at: at(30) })).toEqual(lease);
+    const confirmed = recordSecretCheck(lease, { confirmed: true, at: at(30) });
+    expect(confirmed).toEqual({ ...lease, lastConfirmedMono: at(30).mono });
+    expect(secretLeaseEnded(confirmed, FILE, at(89))).toBeNull();
+    expect(secretLeaseEnded(confirmed, FILE, at(90))).toBe('offline');
+    const rechecked = recordSecretCheck(confirmed, { confirmed: true, at: at(23 * 60 + 59) });
     expect(rechecked.deliveredAt).toEqual(delivered);
-    expect(secretUsableUntil(rechecked, FILE)).toEqual(new Date('2026-06-02T00:00:00Z'));
+    expect(secretLeaseEnded(rechecked, FILE, at(24 * 60))).toBe('session-limit');
+  });
+
+  it('ends at the session limit counted from the first delivery, across hosts', () => {
+    // A host started 23 h into the session has an hour of it left.
+    const later: SecretLease = {
+      ...lease,
+      heldSince: at(23 * 60),
+      lastConfirmedMono: at(23 * 60 + 30).mono,
+    };
+    expect(secretLeaseEnded(later, FILE, at(23 * 60 + 59))).toBeNull();
+    expect(secretLeaseEnded(later, FILE, at(24 * 60))).toBe('session-limit');
+  });
+
+  it('is not extended by setting the clock back', () => {
+    const short = { ...FILE, sessionMaxSeconds: 600 };
+    expect(secretLeaseEnded(lease, short, at(10, -60))).toBe('session-limit');
+    expect(secretLeaseEnded(lease, FILE, at(60, -60))).toBe('offline');
+  });
+
+  it('still ends at the stored expiry when the clock is set forward', () => {
+    const expiring = { ...FILE, expiresAt: '2026-06-01T00:30:00Z' };
+    expect(secretLeaseEnded(lease, expiring, at(5))).toBeNull();
+    expect(secretLeaseEnded(lease, expiring, at(5, 30))).toBe('expired');
   });
 });

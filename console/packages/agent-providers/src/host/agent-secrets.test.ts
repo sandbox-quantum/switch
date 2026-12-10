@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateSealingKeyPair, type SealingKeyPair } from '../sealed-login';
-import { openAgentSecret, type SecretScope, sealAgentSecret } from '../sealed-secret';
+import {
+  openAgentSecret,
+  type SecretInstant,
+  type SecretScope,
+  sealAgentSecret,
+} from '../sealed-secret';
 import {
   type AgentSecretsAnswer,
   deliverAgentSecrets,
@@ -105,7 +110,7 @@ async function deliver(
   openSecret: SecretOpener | null = opener(),
   redactions = new Redactions(),
   leases = new SecretLeases(),
-  now = NOW
+  now: SecretInstant = { wall: NOW, mono: 0 }
 ): Promise<AgentSecretsAnswer> {
   return deliverAgentSecrets({
     endpoint: ENDPOINT,
@@ -398,7 +403,11 @@ describe('a session host receiving its secrets', () => {
 });
 
 describe('rechecking the secrets running sessions hold', () => {
-  const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+  /** `minutes` after the delivery at NOW on the monotonic clock, with the wall clock moved by `shift` minutes. */
+  const at = (minutes: number, shift = 0): SecretInstant => ({
+    wall: new Date(NOW.getTime() + (minutes + shift) * 60_000),
+    mono: minutes * 60_000,
+  });
   const live = () => true;
 
   /** Delivers `grants` into session-1 at NOW and returns the leases holding them. */
@@ -409,7 +418,7 @@ describe('rechecking the secrets running sessions hold', () => {
     return leases;
   }
 
-  function recheck(leases: SecretLeases, grants: unknown[] | Error, now: Date) {
+  function recheck(leases: SecretLeases, grants: unknown[] | Error, now: SecretInstant) {
     const read = vi.fn(async () => {
       if (grants instanceof Error) throw grants;
       return grants as ReturnType<typeof grant>[];
@@ -509,11 +518,34 @@ describe('rechecking the secrets running sessions hold', () => {
   });
 
   it('ends a session when its secret’s stored expiry passes', async () => {
-    const scope: SecretScope = { ...ENV, expiresAt: at(5).toISOString() };
+    const expiry = at(5).wall.toISOString();
+    const scope: SecretScope = { ...ENV, expiresAt: expiry };
     const leases = await delivered([grant('grant-env', scope)]);
     const ended = await recheck(leases, [grant('grant-env', scope)], at(5)).ended;
     expect(ended.get('session-1')).toEqual([
-      expect.stringMatching(new RegExp(`it expired at ${at(5).toISOString()}`)),
+      expect.stringMatching(new RegExp(`it expired at ${expiry}`)),
     ]);
+  });
+
+  it('is not kept longer by setting the clock back, and still ends at the expiry when it is set forward', async () => {
+    const scope: SecretScope = { ...ENV, sessionMaxSeconds: 600 };
+    const limited = await delivered([grant('grant-env', scope)]);
+    const back = await recheck(limited, [grant('grant-env', scope)], at(10, -60)).ended;
+    expect(back.get('session-1')).toEqual([
+      expect.stringMatching(/its time in this session is up/),
+    ]);
+
+    const offline = await delivered([grant('grant-env', ENV)]);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const unreachable = await recheck(offline, new Error('connect ECONNREFUSED'), at(60, -60))
+      .ended;
+    expect(unreachable.get('session-1')).toEqual([
+      expect.stringMatching(/Switch could not be reached to confirm it for an hour/),
+    ]);
+
+    const expiring: SecretScope = { ...ENV, expiresAt: at(30).wall.toISOString() };
+    const forward = await delivered([grant('grant-env', expiring)]);
+    const ended = await recheck(forward, [grant('grant-env', expiring)], at(5, 30)).ended;
+    expect(ended.get('session-1')).toEqual([expect.stringMatching(/it expired at/)]);
   });
 });

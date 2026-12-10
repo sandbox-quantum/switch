@@ -11,6 +11,7 @@ import {
 import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
 import { isProcessAlive } from '../process-alive';
+import { secretInstantNow } from '../sealed-secret';
 import { readSecretGrants, SecretLeases, type SecretOpener } from './agent-secrets';
 import type { AdmitKind, BoxValve, LetGoReason } from './box/box-valve';
 import type { HostValve, ValveChannel } from './box/box-valve-client';
@@ -3101,7 +3102,7 @@ export async function runAgentHost(
       const ended = await secretLeases.recheck({
         live: (sessionId) => links.live().includes(sharedSessionRoot(sessionId)),
         read: () => readSecretGrants(identity),
-        now: () => new Date(),
+        now: secretInstantNow,
       });
       for (const [sessionId, notices] of ended) {
         try {

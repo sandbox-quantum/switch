@@ -258,31 +258,57 @@ export function secretDeliveryDeadline(input: { deliveredAt: Date; scope: Secret
   return new Date(Math.min(limit, expiry));
 }
 
-/** When a machine that last confirmed a grant with Core at `lastConfirmedAt` stops using it. */
-export function offlineDeadline(lastConfirmedAt: Date): Date {
-  return new Date(lastConfirmedAt.getTime() + SECRET_OFFLINE_GRACE_MS);
+/**
+ * A moment on two clocks: the wall clock, which Switch's times are in, and a
+ * monotonic one (milliseconds, `performance.now()`), which setting the
+ * machine's clock does not move.
+ */
+export type SecretInstant = { wall: Date; mono: number };
+
+export function secretInstantNow(): SecretInstant {
+  return { wall: new Date(), mono: performance.now() };
 }
 
-/** A secret delivered in one session: when it first was, and when Core last confirmed its grant. */
-export type SecretLease = { deliveredAt: Date; lastConfirmedAt: Date };
+/** A secret delivered in one session's running host. */
+export type SecretLease = {
+  /** When it was first delivered into the session, by the wall clock: kept across the session's hosts. */
+  deliveredAt: Date;
+  /** When this host of the session was delivered it. */
+  heldSince: SecretInstant;
+  /** When Core last confirmed its grant, on the monotonic clock. */
+  lastConfirmedMono: number;
+};
 
-/** The lease after a grant check at `at`: only one Core confirmed moves `lastConfirmedAt`, and none moves `deliveredAt`. */
+/** The lease after a grant check at `at`: only one Core confirmed moves the last confirmation, and none moves the delivery. */
 export function recordSecretCheck(
   lease: SecretLease,
-  check: { confirmed: boolean; at: Date }
+  check: { confirmed: boolean; at: SecretInstant }
 ): SecretLease {
-  if (!check.confirmed || check.at <= lease.lastConfirmedAt) return lease;
-  return { ...lease, lastConfirmedAt: check.at };
+  if (!check.confirmed || check.at.mono <= lease.lastConfirmedMono) return lease;
+  return { ...lease, lastConfirmedMono: check.at.mono };
 }
 
-/** When the session must stop using a leased secret: its delivery deadline or offline deadline, whichever is first. */
-export function secretUsableUntil(lease: SecretLease, scope: SecretScope): Date {
-  return new Date(
-    Math.min(
-      secretDeliveryDeadline({ deliveredAt: lease.deliveredAt, scope }).getTime(),
-      offlineDeadline(lease.lastConfirmedAt).getTime()
-    )
-  );
+/**
+ * Which bound ends a leased secret at `now`, or null while none has. The
+ * hour without Core and the time this host has held it are measured on the
+ * monotonic clock, so turning the wall clock back extends neither; the
+ * stored expiry and the session limit from the first delivery are wall-clock
+ * times and are checked as such too, so the first bound reached ends it.
+ */
+export function secretLeaseEnded(
+  lease: SecretLease,
+  scope: SecretScope,
+  now: SecretInstant
+): 'offline' | 'expired' | 'session-limit' | null {
+  if (now.mono - lease.lastConfirmedMono >= SECRET_OFFLINE_GRACE_MS) return 'offline';
+  if (scope.expiresAt !== null && Date.parse(scope.expiresAt) <= now.wall.getTime())
+    return 'expired';
+  const limit = lease.deliveredAt.getTime() + scope.sessionMaxSeconds * 1000;
+  // What was left of the limit when this host was delivered it, counted down monotonically.
+  const left = limit - lease.heldSince.wall.getTime();
+  if (now.wall.getTime() >= limit || now.mono - lease.heldSince.mono >= left)
+    return 'session-limit';
+  return null;
 }
 
 function secretAad(scope: SecretScope): Buffer {

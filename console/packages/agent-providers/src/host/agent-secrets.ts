@@ -4,11 +4,11 @@ import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime
 import { z } from 'zod';
 import { type SealedLogin, sealedLoginSchema } from '../sealed-login';
 import {
-  offlineDeadline,
   recordSecretCheck,
+  type SecretInstant,
   type SecretLease,
+  secretLeaseEnded,
   type SecretScope,
-  secretUsableUntil,
 } from '../sealed-secret';
 import type { Redactions } from './redaction';
 import type { ServiceEndpoint } from './service-access';
@@ -206,13 +206,17 @@ function withoutCaseCollisions<T>(
 }
 
 /** Why a leased secret may no longer be used at `at`, or null while it may. */
-function leaseEndedWhy(lease: SecretLease, scope: SecretScope, at: Date): string | null {
-  if (at < secretUsableUntil(lease, scope)) return null;
-  if (at >= offlineDeadline(lease.lastConfirmedAt))
-    return 'Switch could not be reached to confirm it for an hour';
-  if (scope.expiresAt !== null && Date.parse(scope.expiresAt) <= at.getTime())
-    return `it expired at ${scope.expiresAt}`;
-  return 'its time in this session is up';
+function leaseEndedWhy(lease: SecretLease, scope: SecretScope, at: SecretInstant): string | null {
+  switch (secretLeaseEnded(lease, scope, at)) {
+    case null:
+      return null;
+    case 'offline':
+      return 'Switch could not be reached to confirm it for an hour';
+    case 'expired':
+      return `it expired at ${scope.expiresAt}`;
+    case 'session-limit':
+      return 'its time in this session is up';
+  }
 }
 
 /** A secret delivered into a running session, at the revision read for it. */
@@ -256,7 +260,7 @@ export class SecretLeases {
   async recheck(input: {
     live: (sessionId: string) => boolean;
     read: () => Promise<RawGrant[]>;
-    now: () => Date;
+    now: () => SecretInstant;
   }): Promise<Map<string, string[]>> {
     for (const sessionId of [...this.sessions.keys()])
       if (!input.live(sessionId)) this.sessions.delete(sessionId);
@@ -331,7 +335,7 @@ export async function deliverAgentSecrets(input: {
   openSecret: SecretOpener | null;
   redactions: Redactions;
   leases: SecretLeases;
-  now: () => Date;
+  now: () => SecretInstant;
   fetch: typeof fetch;
 }): Promise<AgentSecretsAnswer> {
   // A new host of the session holds nothing its last host was delivered until this delivery says so.
@@ -369,8 +373,9 @@ export async function deliverAgentSecrets(input: {
       name = scope.name;
       const first = deliveredAt[grant.grant_id];
       const lease = {
-        deliveredAt: first === undefined ? readAt : new Date(first),
-        lastConfirmedAt: readAt,
+        deliveredAt: first === undefined ? readAt.wall : new Date(first),
+        heldSince: readAt,
+        lastConfirmedMono: readAt.mono,
       };
       const ended = leaseEndedWhy(lease, scope, readAt);
       if (ended !== null) throw new Error(ended);
@@ -410,7 +415,7 @@ export async function deliverAgentSecrets(input: {
   await keepDeliveredAt(
     input.sessionRoot,
     opened.map((secret) => secret.grantId),
-    readAt
+    readAt.wall
   );
   input.leases.hold(
     input.sessionId,
