@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -20,7 +20,6 @@ from switch_core.gateway.dependencies import (
     get_session,
     get_user_store,
 )
-from switch_core.management.dependencies import get_management_optional
 from switch_core.skill_validation import (
     MAX_SKILLS,
     extract_frontmatter_description,
@@ -42,20 +41,37 @@ def get_skill_store() -> SkillStore:
     return _skill_store
 
 
+class SkillsChangeNotifier(Protocol):
+    async def agent_skills_changed(
+        self, session: AsyncSession, tenant_id: str, agent_ids: list[str]
+    ) -> dict[str, int]: ...
+
+    def nudge_controllers(self, tenant_id: str, revisions: dict[str, int]) -> None: ...
+
+
+_skills_change_notifier: SkillsChangeNotifier | None = None
+
+
+def set_skills_change_notifier(notifier: SkillsChangeNotifier | None) -> None:
+    """Register the management-layer notifier for skill attachment/edit changes."""
+    global _skills_change_notifier
+    _skills_change_notifier = notifier
+
+
 async def _notify_agent_skills_changed(
     session: AsyncSession, agent_ids: list[str]
 ) -> dict[str, int]:
     """Bump managed agent definitions + controller revisions before commit."""
-    mgmt = get_management_optional()
-    if mgmt is None or not agent_ids:
+    if _skills_change_notifier is None or not agent_ids:
         return {}
-    return await mgmt.agent_skills_changed(session, require_tenant_id(), agent_ids)
+    return await _skills_change_notifier.agent_skills_changed(
+        session, require_tenant_id(), agent_ids
+    )
 
 
 def _nudge_after_commit(revisions: dict[str, int]) -> None:
-    mgmt = get_management_optional()
-    if mgmt is not None and revisions:
-        mgmt.nudge_controllers(require_tenant_id(), revisions)
+    if _skills_change_notifier is not None and revisions:
+        _skills_change_notifier.nudge_controllers(require_tenant_id(), revisions)
 
 
 class SkillAttachedAgent(BaseModel):
@@ -203,9 +219,7 @@ def _to_detail(
         content=bundle.content,
         files=dict(bundle.files),
         attached_agents=[
-            SkillAttachedAgent(
-                id=a.id, name=a.name, display_name=a.display_name
-            )
+            SkillAttachedAgent(id=a.id, name=a.name, display_name=a.display_name)
             for a in attached_agents
         ],
     )
@@ -396,9 +410,7 @@ async def update_skill(
                         f"skill named '{next_slug}'"
                     ),
                 )
-    next_title = (
-        (body.title.strip() or next_slug) if body.title is not None else None
-    )
+    next_title = (body.title.strip() or next_slug) if body.title is not None else None
     try:
         updated = await store.update_fields(
             session,
@@ -410,9 +422,7 @@ async def update_skill(
             files=body.files,
         )
         agents = await store.list_skill_agents(session, updated.skill.id)
-        revisions = await _notify_agent_skills_changed(
-            session, [a.id for a in agents]
-        )
+        revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
@@ -484,11 +494,15 @@ async def attach_skill_to_agent(
         def_row = await _definition_store.get_for_agent(
             session, require_tenant_id(), agent_id
         )
-        system_names = {
-            str(s.get("name") or "")
-            for s in (def_row.definition.get("skills") or [])
-            if isinstance(s, dict) and s.get("name")
-        } if def_row is not None else set()
+        system_names = (
+            {
+                str(s.get("name") or "")
+                for s in (def_row.definition.get("skills") or [])
+                if isinstance(s, dict) and s.get("name")
+            }
+            if def_row is not None
+            else set()
+        )
         if skill.slug in system_names:
             raise HTTPException(
                 status_code=409,
@@ -501,9 +515,7 @@ async def attach_skill_to_agent(
                 detail=f"An agent can have at most {MAX_SKILLS} skills total (including built-in template skills)",
             )
     added = await store.attach_to_agent(session, agent_id, skill.id)
-    revisions = (
-        await _notify_agent_skills_changed(session, [agent_id]) if added else {}
-    )
+    revisions = await _notify_agent_skills_changed(session, [agent_id]) if added else {}
     await session.commit()
     _nudge_after_commit(revisions)
     counts = await store.attached_agent_counts(session, [skill.id])

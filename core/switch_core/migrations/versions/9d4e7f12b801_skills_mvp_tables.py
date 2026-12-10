@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "9d4e7f12b801"
-down_revision = "e6b3d9a2c418"
+down_revision = "c7d2e9a4f816"
 branch_labels = None
 depends_on = None
 
@@ -88,7 +88,9 @@ def upgrade() -> None:
 
     op.create_table(
         "skill_blobs",
-        sa.Column("tenant_id", sa.Text(), sa.ForeignKey("tenants.id"), primary_key=True),
+        sa.Column(
+            "tenant_id", sa.Text(), sa.ForeignKey("tenants.id"), primary_key=True
+        ),
         sa.Column("content_sha256", sa.Text(), primary_key=True),
         sa.Column("data", sa.LargeBinary(), nullable=False),
         sa.Column("size_bytes", sa.Integer(), nullable=False),

@@ -177,6 +177,48 @@ ROUTES: dict[str, Case] = {
     "DELETE /gateway/agents/{agent_id}/service-grants/{service}": delete(
         f"{G}/agents/{{granted_agent}}/service-grants/github", owner()
     ),
+    "GET /gateway/agents/{agent_id}/skills": get(
+        f"{G}/agents/{{agent}}/skills",
+        owner(refused=403),
+        "Only the agent's owner may inspect or manage its skills.",
+    ),
+    "POST /gateway/agents/{agent_id}/skills/{skill_id}": post(
+        f"{G}/agents/{{agent}}/skills/{{skill}}",
+        owner(refused=403),
+        why="Only the agent's owner may attach a skill to their agent.",
+    ),
+    "DELETE /gateway/agents/{agent_id}/skills/{skill_id}": delete(
+        f"{G}/agents/{{agent}}/skills/{{attached_skill}}",
+        owner(refused=403),
+        "Only the agent's owner may detach a skill from their agent.",
+    ),
+    # ── Skills ───────────────────────────────────────────────────────────
+    "GET /gateway/skills": get(f"{G}/skills", SELF),
+    "POST /gateway/skills": post(
+        f"{G}/skills",
+        SELF,
+        json={
+            "slug": "{skill_slug}",
+            "description": "Matrix created skill.",
+            "content": "# Matrix",
+        },
+    ),
+    "GET /gateway/skills/{skill_id}": get(
+        f"{G}/skills/{{skill}}",
+        owner(),
+        "Skills are private to their owner; others are told 404.",
+    ),
+    "PATCH /gateway/skills/{skill_id}": patch(
+        f"{G}/skills/{{skill}}",
+        owner(),
+        json={"description": "Updated matrix skill."},
+        why="Skills are private to their owner; others are told 404.",
+    ),
+    "DELETE /gateway/skills/{skill_id}": delete(
+        f"{G}/skills/{{skill}}",
+        owner(),
+        "Skills are private to their owner; others are told 404.",
+    ),
     "POST /gateway/agents/register": post(
         f"{G}/agents/register",
         SELF,
@@ -1598,6 +1640,12 @@ ROUTES.update(
             f"{CHAT}/messages",
             MEMBERS_OF_IT,
             json={"requestId": "{tag}-message", "body": "hello"},
+        ),
+        "POST /gateway/chats/{room_id}/cards/{card_id}/press": post(
+            f"{CHAT}/cards/no-such-card/press",
+            hidden(owner(ok=404, refused=403)),
+            json={"requestId": "{tag}-press", "buttonId": "ok"},
+            why="The people in it; there is no card with that id.",
         ),
         "POST /gateway/chats/{room_id}/controls": post(
             f"{CHAT}/controls",

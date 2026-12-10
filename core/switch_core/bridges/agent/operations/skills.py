@@ -11,8 +11,8 @@ from switch_core.bridges.agent.operations.registry import operation
 from switch_core.db.models import AgentDefinition, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
-from switch_core.management.schemas import _merge_assignment_skills
 from switch_core.skill_validation import (
+    merge_assignment_skills,
     normalize_skill_file_path,
     render_skill_markdown,
     validate_skill_name,
@@ -48,9 +48,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
     agent_id = get_agent_id()
     protocol = get_protocol()
 
-    async with tenant_session(
-        protocol.session_factory, require_tenant_id()
-    ) as session:
+    async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
         def_row = (
             await session.execute(
                 select(AgentDefinition).where(
@@ -60,17 +58,13 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             )
         ).scalar_one_or_none()
         base_skills = (
-            [
-                s
-                for s in (def_row.definition.get("skills") or [])
-                if isinstance(s, dict)
-            ]
+            [s for s in (def_row.definition.get("skills") or []) if isinstance(s, dict)]
             if def_row is not None and isinstance(def_row.definition, dict)
             else []
         )
-        bundles = (
-            await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])
-        ).get(agent_id, [])
+        bundles = (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
+            agent_id, []
+        )
         wire_attached = [
             {
                 "name": b.skill.slug,
@@ -81,7 +75,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             }
             for b in bundles
         ]
-        merged = _merge_assignment_skills(base_skills, wire_attached)
+        merged = merge_assignment_skills(base_skills, wire_attached)
         for entry in merged:
             if not isinstance(entry, dict) or entry.get("name") != slug:
                 continue
@@ -103,9 +97,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                     "files": sorted(extra_files.keys()),
                 }
             if target_path not in extra_files:
-                raise ValueError(
-                    f"File {target_path!r} not found in skill {slug!r}"
-                )
+                raise ValueError(f"File {target_path!r} not found in skill {slug!r}")
             return {
                 "name": slug,
                 "path": target_path,

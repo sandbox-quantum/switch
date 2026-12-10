@@ -26,7 +26,9 @@ class SkillBlobStore(Protocol):
         """Store raw bytes idempotently and return ``(sha256_hex, size_bytes)``."""
         ...
 
-    async def get_blob(self, session: AsyncSession, content_sha256: str) -> bytes | None:
+    async def get_blob(
+        self, session: AsyncSession, content_sha256: str
+    ) -> bytes | None:
         """Fetch raw bytes for ``content_sha256`` in the active tenant, or None."""
         ...
 
@@ -62,7 +64,9 @@ class PostgresSkillBlobStore:
         await session.execute(stmt)
         return digest, size
 
-    async def get_blob(self, session: AsyncSession, content_sha256: str) -> bytes | None:
+    async def get_blob(
+        self, session: AsyncSession, content_sha256: str
+    ) -> bytes | None:
         result = await session.execute(
             select(SkillBlob.data).where(SkillBlob.content_sha256 == content_sha256)
         )

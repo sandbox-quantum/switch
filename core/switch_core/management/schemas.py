@@ -14,7 +14,6 @@ same files.
 
 from __future__ import annotations
 
-import logging
 import re
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
@@ -58,6 +57,9 @@ from switch_core.skill_validation import (
     validate_skill_files,
     validate_skill_name,
     validate_skill_total_bytes,
+)
+from switch_core.skill_validation import (
+    merge_assignment_skills as _merge_assignment_skills,
 )
 from switch_core.text_limits import bytes_refusal, json_bytes, length_refusal
 from switch_core.working_directory import check_directory
@@ -148,7 +150,6 @@ class Platform(_StatusBody):
     os: str
     arch: str
     os_version: str
-
 
 
 class SkillV1(_GatewayBody):
@@ -796,39 +797,6 @@ def stored_definition(definition: dict[str, Any]) -> dict[str, Any]:
     """A stored v1 definition with the fields it may predate filled in as they
     read: a definition saved before `auto_mode` existed has it off."""
     return {**definition, "auto_mode": definition.get("auto_mode", False)}
-
-
-_logger = logging.getLogger(__name__)
-
-
-def _merge_assignment_skills(
-    base_skills: list[dict[str, Any]],
-    attached_skills: list[dict[str, Any]] | None,
-) -> list[dict[str, Any]]:
-    """Combine template/system skills with attached Library skills, deduping by
-    `name` (system/template first) and capping at `MAX_SKILLS`."""
-    merged: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for skill in base_skills:
-        name = str(skill.get("name") or "")
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        merged.append(skill)
-    for skill in attached_skills or []:
-        name = str(skill.get("name") or "")
-        if not name or name in seen:
-            continue
-        if len(merged) >= MAX_SKILLS:
-            _logger.warning(
-                "Dropping attached skill %r: agent already at MAX_SKILLS (%d)",
-                name,
-                MAX_SKILLS,
-            )
-            continue
-        seen.add(name)
-        merged.append(skill)
-    return merged
 
 
 def assignment_entry(

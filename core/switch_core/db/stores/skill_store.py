@@ -62,9 +62,7 @@ def _decode_bundle(
     for entry in sorted(manifest, key=lambda f: f.path):
         raw = blobs.get(entry.content_sha256)
         if raw is None:
-            raise ValueError(
-                f"Missing blob for skill {skill.id} file {entry.path!r}"
-            )
+            raise ValueError(f"Missing blob for skill {skill.id} file {entry.path!r}")
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -72,9 +70,7 @@ def _decode_bundle(
                 f"Binary skill file {entry.path!r} is not supported yet"
             ) from exc
         if "\x00" in text:
-            raise ValueError(
-                f"Binary skill file {entry.path!r} is not supported yet"
-            )
+            raise ValueError(f"Binary skill file {entry.path!r} is not supported yet")
         if entry.path == SKILL_MAIN_PATH:
             content = text
         else:
@@ -208,7 +204,9 @@ class SkillStore:
                 delete(SkillFile).where(SkillFile.skill_id == skill.id)
             )
             await session.flush()
-            manifest = await self._write_files(session, skill.id, next_content, next_files)
+            manifest = await self._write_files(
+                session, skill.id, next_content, next_files
+            )
             await self._blobs.delete_unreferenced_blobs(session, old_hashes)
             file_count = len(manifest)
         else:

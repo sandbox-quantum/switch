@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import posixpath
 import re
+from typing import Any
 
 import yaml
+
+_logger = logging.getLogger(__name__)
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 RESERVED_SKILL_NAMES = frozenset({"switch"})
@@ -82,9 +86,7 @@ def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
     normalized_files: dict[str, str] = {}
     for rel_path, file_content in value.items():
         if "\x00" in file_content:
-            raise ValueError(
-                f"binary skill file {rel_path!r} is not supported yet"
-            )
+            raise ValueError(f"binary skill file {rel_path!r} is not supported yet")
         normalized = normalize_skill_file_path(rel_path, allow_main=False)
         if normalized in normalized_files:
             raise ValueError(f"duplicate skill file path: {normalized!r}")
@@ -209,4 +211,36 @@ def render_skill_markdown(slug: str, description: str, content: str) -> str:
         return f"---{nl}{new_header}{nl}---{nl}"
     header = f"name: {_yaml_scalar(slug)}\ndescription: {_yaml_scalar(effective_desc)}"
     body_clean = content.lstrip("\r\n")
-    return f"---\n{header}\n---\n\n{body_clean}" if body_clean else f"---\n{header}\n---\n"
+    return (
+        f"---\n{header}\n---\n\n{body_clean}" if body_clean else f"---\n{header}\n---\n"
+    )
+
+
+def merge_assignment_skills(
+    base_skills: list[dict[str, Any]],
+    attached_skills: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Combine template/system skills with attached Library skills, deduping by
+    `name` (system/template first) and capping at `MAX_SKILLS`."""
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for skill in base_skills:
+        name = str(skill.get("name") or "")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        merged.append(skill)
+    for skill in attached_skills or []:
+        name = str(skill.get("name") or "")
+        if not name or name in seen:
+            continue
+        if len(merged) >= MAX_SKILLS:
+            _logger.warning(
+                "Dropping attached skill %r: agent already at MAX_SKILLS (%d)",
+                name,
+                MAX_SKILLS,
+            )
+            continue
+        seen.add(name)
+        merged.append(skill)
+    return merged

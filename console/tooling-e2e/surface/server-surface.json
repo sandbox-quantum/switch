@@ -51,6 +51,7 @@
     "pause_room_schedule",
     "post_message",
     "read_context",
+    "read_skill",
     "release_role",
     "remove_agent_from_room",
     "remove_agent_service",
@@ -83,6 +84,11 @@
     },
     {
       "route": "DELETE /gateway/agents/{agent_id}/service-grants/{service}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/agents/{agent_id}/skills/{skill_id}",
       "auth": "session",
       "flags": []
     },
@@ -312,6 +318,11 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "DELETE /gateway/templates/{template_id}",
       "auth": "session",
       "flags": []
@@ -393,6 +404,11 @@
     },
     {
       "route": "GET /gateway/agents/{agent_id}/service-grants",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agents/{agent_id}/skills",
       "auth": "session",
       "flags": []
     },
@@ -1033,6 +1049,16 @@
       ]
     },
     {
+      "route": "GET /gateway/skills",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/template-runs",
       "auth": "session",
       "flags": []
@@ -1238,6 +1264,11 @@
       "flags": []
     },
     {
+      "route": "PATCH /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "PATCH /gateway/templates/{template_id}",
       "auth": "session",
       "flags": []
@@ -1284,6 +1315,11 @@
     },
     {
       "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/drop",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/skills/{skill_id}",
       "auth": "session",
       "flags": []
     },
@@ -1384,6 +1420,11 @@
     },
     {
       "route": "POST /gateway/chats/{room_id}/attachments",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/chats/{room_id}/cards/{card_id}/press",
       "auth": "session",
       "flags": []
     },
@@ -1940,6 +1981,11 @@
       "flags": [
         "box_cluster"
       ]
+    },
+    {
+      "route": "POST /gateway/skills",
+      "auth": "session",
+      "flags": []
     },
     {
       "route": "POST /gateway/support/requests",

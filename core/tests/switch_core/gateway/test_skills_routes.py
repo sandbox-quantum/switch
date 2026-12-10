@@ -40,7 +40,14 @@ class TestSkillValidation:
                 SkillCreateRequest(slug=bad, content="# hi")
 
     def test_rejects_bad_and_normalized_collision_extra_file_paths(self) -> None:
-        for bad_path in ["./SKILL.md", "SKILL.md", "../escape.md", "/etc/passwd", "a\\b.md", "."]:
+        for bad_path in [
+            "./SKILL.md",
+            "SKILL.md",
+            "../escape.md",
+            "/etc/passwd",
+            "a\\b.md",
+            ".",
+        ]:
             with pytest.raises(ValidationError):
                 SkillCreateRequest(
                     slug="release-checklist",
@@ -230,7 +237,8 @@ class TestSkillsCRUDAndAttachments:
             alice = await add_user(session, name="alice3")
             agent = await add_agent(session, name="buddy-like", owner_id=alice.id)
             system_skills = [
-                {"name": f"sys-{i}", "content": f"# Sys {i}"} for i in range(MAX_SKILLS - 1)
+                {"name": f"sys-{i}", "content": f"# Sys {i}"}
+                for i in range(MAX_SKILLS - 1)
             ]
             row = AgentDefinition(
                 tenant_id=require_tenant_id(),
@@ -324,11 +332,12 @@ class TestSkillsCRUDAndAttachments:
             assert lib_entry["files"] == {"templates/slack.md": "Slack template"}
 
             # Bumping definition revisions increments revision cleanly.
+            before_rev = row.revision
             bumped = await def_store.bump_revisions(
                 session, require_tenant_id(), [agent.id]
             )
             assert len(bumped) == 1
-            assert bumped[0].revision == 2
+            assert bumped[0].revision == before_rev + 1
 
     async def test_frontmatter_hybrid_preserves_comments_and_extra_keys_and_enforces_limits(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -385,9 +394,9 @@ class TestSkillsCRUDAndAttachments:
             assert updated.content.index("name: pasted-skill") < updated.content.index(
                 "allowed-tools: Read, Grep"
             )
-            assert updated.content.index("allowed-tools: Read, Grep") < updated.content.index(
-                "description: Updated summary."
-            )
+            assert updated.content.index(
+                "allowed-tools: Read, Grep"
+            ) < updated.content.index("description: Updated summary.")
 
             # Deleting the skill prunes its unreferenced blob row.
             before_blobs = (
@@ -648,6 +657,7 @@ class TestSkillsCRUDAndAttachments:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         from sqlalchemy import select, update
+
         from switch_core.db.models import SkillBlob, SkillFile
 
         async with session_factory() as session:
