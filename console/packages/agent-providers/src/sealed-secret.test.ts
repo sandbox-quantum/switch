@@ -410,6 +410,12 @@ describe('secret lifetime', () => {
     expect(secretLeaseEnded(lease, FILE, at(60, -60))).toBe('offline');
   });
 
+  it('ends at the stored expiry when the clock is set back, before the session limit or the hour', () => {
+    const expiring = { ...FILE, expiresAt: '2026-06-01T00:05:00Z' };
+    expect(secretLeaseEnded(lease, expiring, at(4, -60))).toBeNull();
+    expect(secretLeaseEnded(lease, expiring, at(5, -60))).toBe('expired');
+  });
+
   it('still ends at the stored expiry when the clock is set forward', () => {
     const expiring = { ...FILE, expiresAt: '2026-06-01T00:30:00Z' };
     expect(secretLeaseEnded(lease, expiring, at(5))).toBeNull();

@@ -291,23 +291,23 @@ export function recordSecretCheck(
 /**
  * Which bound ends a leased secret at `now`, or null while none has. The
  * hour without Core and the time this host has held it are measured on the
- * monotonic clock, so turning the wall clock back extends neither; the
- * stored expiry and the session limit from the first delivery are wall-clock
- * times and are checked as such too, so the first bound reached ends it.
+ * monotonic clock, as is what was left until the stored expiry and the
+ * session limit when this host was delivered it, so turning the wall clock
+ * back extends none of them; those two are wall-clock times and are checked
+ * as such too, so the first bound reached ends it.
  */
 export function secretLeaseEnded(
   lease: SecretLease,
   scope: SecretScope,
   now: SecretInstant
 ): 'offline' | 'expired' | 'session-limit' | null {
+  // A wall-clock time reached by the wall clock, or by counting down monotonically what was left of it when this host was delivered it.
+  const reached = (time: number) =>
+    now.wall.getTime() >= time ||
+    now.mono - lease.heldSince.mono >= time - lease.heldSince.wall.getTime();
   if (now.mono - lease.lastConfirmedMono >= SECRET_OFFLINE_GRACE_MS) return 'offline';
-  if (scope.expiresAt !== null && Date.parse(scope.expiresAt) <= now.wall.getTime())
-    return 'expired';
-  const limit = lease.deliveredAt.getTime() + scope.sessionMaxSeconds * 1000;
-  // What was left of the limit when this host was delivered it, counted down monotonically.
-  const left = limit - lease.heldSince.wall.getTime();
-  if (now.wall.getTime() >= limit || now.mono - lease.heldSince.mono >= left)
-    return 'session-limit';
+  if (scope.expiresAt !== null && reached(Date.parse(scope.expiresAt))) return 'expired';
+  if (reached(lease.deliveredAt.getTime() + scope.sessionMaxSeconds * 1000)) return 'session-limit';
   return null;
 }
 
