@@ -18,6 +18,9 @@ import { type Tone, TonePill } from '../primitives/tone-pill';
 import type { OperationOutcome } from './give-machine-login';
 import { RemoveProviderLoginDialog, removeLoginDescription } from './remove-provider-login';
 
+/** How long a removed login's row says "Checking…" at most, waiting for the machine's next check. */
+const REMOVE_RECHECK_WAIT_MS = 2 * 60_000;
+
 /** How often a recheck is asked about while the machine works on it. */
 const RECHECK_POLL_MS = 1_500;
 
@@ -34,7 +37,8 @@ export type MachineProviderRow = {
   source: string | null;
   /** More about where the sign-in comes from, for the source's hover title. */
   sourceDetail?: string;
-  checked: { label: string; title: string } | null;
+  /** When the machine last checked it: in a few words, in full for its hover title, and as an ISO time (`at`). */
+  checked: { label: string; title: string; at?: string } | null;
   canGive: boolean;
   canRecheck: boolean;
   /** Switch holds a login for it on this machine, which can be taken back from here. */
@@ -193,7 +197,24 @@ function ProviderRow({
     announced.current = operationId;
     void queryClient.invalidateQueries({ queryKey: host.queryKey });
   }, [done, operationId, queryClient, host.queryKey]);
-  const checking = recheck.isPending || (operationId !== null && !done);
+  // Removed: the machine checks the provider again, which can take a minute.
+  // Until a report checked after the removal arrives, the row says so rather
+  // than showing the sign-in it last reported.
+  const [removedAt, setRemovedAt] = useState<number | null>(null);
+  const checkedAt = row.checked?.at ? Date.parse(row.checked.at) : NaN;
+  const awaitingRecheck =
+    removedAt !== null &&
+    !(checkedAt >= removedAt) &&
+    Date.now() - removedAt < REMOVE_RECHECK_WAIT_MS;
+  useEffect(() => {
+    if (!awaitingRecheck || removedAt === null) return;
+    const timer = setTimeout(
+      () => setRemovedAt(null),
+      REMOVE_RECHECK_WAIT_MS - (Date.now() - removedAt)
+    );
+    return () => clearTimeout(timer);
+  }, [awaitingRecheck, removedAt]);
+  const checking = recheck.isPending || (operationId !== null && !done) || awaitingRecheck;
 
   const go = (action: ProviderAction) => {
     if (action === 'give') {
@@ -338,7 +359,9 @@ function ProviderRow({
               title={`Remove ${name}'s login from ${machineName}?`}
               description={removeLoginDescription(name, machineName)}
               remove={async () => {
+                const asked = Date.now();
                 await host.removeLogin!(row.provider);
+                setRemovedAt(asked);
                 // The machine checks the provider again: read its report afresh.
                 await queryClient.invalidateQueries({ queryKey: host.queryKey });
               }}

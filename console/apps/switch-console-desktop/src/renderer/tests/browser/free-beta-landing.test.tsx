@@ -151,6 +151,9 @@ function welcome(): ChatTimeline {
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
   };
   timeline.apply(message);
   return timeline;

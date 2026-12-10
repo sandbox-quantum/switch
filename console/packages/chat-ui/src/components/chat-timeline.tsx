@@ -11,6 +11,7 @@ import {
   liveSessionStartingNotices,
   turnEndNotice,
 } from '../contracts/chats';
+import type { ChatCardAnswer } from '../contracts/ui-spec';
 import { AgentAvatar, BridgePlatformLabel, useChatHost } from '../host';
 import {
   foldTurnEndNotices,
@@ -54,6 +55,7 @@ import { requestAsker } from './chat-approval-card';
 import { ChatAttachments } from './chat-attachments';
 import { type ChatEntrance, Entrance, useEntranceHeld } from './chat-entrance';
 import { MentionMark } from './mention-mark';
+import { MessageCard } from './message-card';
 import { TypedMessage } from './typed-message';
 
 /**
@@ -379,6 +381,17 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         message.threadRootId,
         (agentChangeAnswers.get(message.threadRootId) ?? 0) + 1
       );
+  /**
+   * Each card's answer, by card, from the first press posted under it: the
+   * press reaches the timeline before the card's own read says it is answered.
+   */
+  const cardPresses = new Map<string, ChatCardAnswer>();
+  for (const message of timeline.messages)
+    if (message.uiPress && !cardPresses.has(message.uiPress.cardId))
+      cardPresses.set(message.uiPress.cardId, {
+        by: message.sender.name,
+        label: message.uiPress.label,
+      });
   // Open requests whose turn shows under no loaded message still need an answer.
   const shownRequests = new Set(
     [...blocksByAnchor.values()].flatMap((blocks) =>
@@ -594,6 +607,15 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                           <ChatMarkdown>{messageText(message)}</ChatMarkdown>
                         )}
                       </div>
+                    )}
+                    {message.ui && (
+                      <MessageCard
+                        spec={message.ui}
+                        answer={message.uiAnswer ?? cardPresses.get(message.messageId) ?? null}
+                        press={timeline.cardPresses.get(message.messageId) ?? null}
+                        disabled={disabled}
+                        onPress={(button) => timeline.press(message.messageId, button.id)}
+                      />
                     )}
                     <ChatAttachments
                       serverId={serverId}

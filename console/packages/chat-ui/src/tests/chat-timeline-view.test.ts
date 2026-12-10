@@ -35,6 +35,9 @@ function message(seq: number, userId: string, name: string): ChatMessage {
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
   };
 }
 

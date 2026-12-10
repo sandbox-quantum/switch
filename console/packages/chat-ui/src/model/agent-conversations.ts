@@ -22,6 +22,12 @@ export function isConsoleGroupChatSummary(
   return chat.bridgeType === null && !isConsoleDirectChatSummary(chat);
 }
 
+/** Whether the viewer may add agents and people to the chat: anyone in it may; a server
+ * older than that lets only its manager. */
+export function canAddToChat(chat: Pick<ChatSummary, 'canManage' | 'canAddMembers'>): boolean {
+  return chat.canAddMembers ?? chat.canManage;
+}
+
 /**
  * An agent's conversations, in two lists that never share a room: its 1-1
  * chats made in Console (see `isConsoleDirectChat`), newest first, and every other room it is in,

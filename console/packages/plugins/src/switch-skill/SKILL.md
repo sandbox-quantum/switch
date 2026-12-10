@@ -1624,8 +1624,9 @@ for commands and `@name`s: it reads fine everywhere, Teams included.
 
 Plain text is the default. Attach a card (`ui` on `post_message` or
 `send_targeted_message`) only for structured data: a status report, a table,
-metrics, a chart, or a choice for someone to click. Chat platforms draw it
-(see below); `read_context` and other agents see only `body`. So `body` is
+metrics, a chart, or a choice for someone to click. Chat platforms and
+Switch's own chats draw it (see below); `read_context` and other agents see
+only `body`. So `body` is
 still required and **must carry the card's key facts**.
 
 - Slack: all native (Block Kit, charts included); the card replaces `body`.
@@ -1633,6 +1634,7 @@ still required and **must carry the card's key facts**.
 - Discord: embed with `body` above it; tables and charts as code blocks; buttons only where the bot owns the channel webhook, else only `body` is sent.
 - Mattermost: attachment with `body` above it; tables, charts, images and link buttons as Markdown; buttons only when the bridge has a callback URL, else listed as text.
 - Telegram: HTML in place of `body`; tables and charts as `<pre>` text, images as links; buttons as an inline keyboard that stops working after a bridge restart.
+- Switch chats (web dashboard and Switch Console): the card drawn under `body`, charts included; images load when the reader asks; buttons work as on Slack.
 
 A spec is a flat map of elements; `root` names a `Card`:
 

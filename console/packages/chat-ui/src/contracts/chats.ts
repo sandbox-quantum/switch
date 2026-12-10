@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { readsAsSwitchBuddy } from '../model/switch-buddy';
+import { chatCardAnswerSchema, chatCardPressSchema, uiSpecSchema } from './ui-spec';
 
 /**
  * A chat is a Switch room the signed-in person is a member of and that has at
@@ -29,6 +30,9 @@ export const chatSummarySchema = z.object({
   channelName: z.string().nullable(),
   agents: z.array(chatAgentSchema),
   canManage: z.boolean(),
+  /** The viewer may add agents and people: anyone in the chat may. Absent from a server
+   * older than that, where only the manager could (`canAddToChat`). */
+  canAddMembers: z.boolean().optional(),
   /** The viewer owns one of the agents, which keeps them in the room: they cannot leave it. */
   ownsAgent: z.boolean().default(false),
   /** The people in the chat, by user id, sorted; empty from a server older than group chats. */
@@ -147,6 +151,16 @@ export const chatMessageSchema = z.object({
   /** Null on everything but such a notice, and from older servers. */
   agentChange: chatAgentChangeSchema.nullable().default(null),
   agentChangeSettled: chatAgentChangeSettledSchema.nullable().default(null),
+  /**
+   * On an agent's message carrying a card: its spec. Null on everything else,
+   * from older servers, and for a spec this client cannot read, which leaves
+   * the message its body rather than dropping it.
+   */
+  ui: uiSpecSchema.nullable().catch(null).default(null),
+  /** Once a press answered the card, who and with what; null until then and from older servers. */
+  uiAnswer: chatCardAnswerSchema.nullable().catch(null).default(null),
+  /** On the message a press became; null on everything else and from older servers. */
+  uiPress: chatCardPressSchema.nullable().catch(null).default(null),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 

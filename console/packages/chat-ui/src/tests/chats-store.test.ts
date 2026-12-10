@@ -59,6 +59,9 @@ function message(roomId: string, seq: number): ChatMessage {
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
   };
 }
 

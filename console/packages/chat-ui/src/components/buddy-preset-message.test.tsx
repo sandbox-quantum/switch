@@ -187,6 +187,7 @@ describe('BuddyPresetMessage', () => {
         throw new Error('No uploads in this test.');
       },
       send,
+      press: async () => [],
       newId: () => 'req-fallback',
     };
     const timeline = new ChatTimeline('room-1', api);
@@ -216,6 +217,9 @@ describe('BuddyPresetMessage', () => {
       kickoff: null,
       agentChange: null,
       agentChangeSettled: null,
+      ui: null,
+      uiAnswer: null,
+      uiPress: null,
     });
 
     const host = stubChatHost({

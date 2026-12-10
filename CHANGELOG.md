@@ -52,6 +52,39 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Changed
+- **A critical box update reaches every box straight away.** The box operator
+  now knows the update's urgency (`rollout.urgency`, the same word Core gets in
+  `HOSTED_BOX_UPDATE`; `low` when unset). A critical update moves every asleep
+  box on each pass, canaries or not, without waiting for the boxes moved before
+  it. A box that doesn't come ready still stops the rollout. High and low
+  updates drop the 10% step: boxes on a dropped image, then the canaries, then
+  everyone else.
+- **Boxes waiting their turn are left alone.** The operator tells Core which
+  boxes it would move now (`rollout_movable` in its claim), and Core only puts
+  those to sleep for an update. A box waiting behind the canaries is no longer
+  stopped, then woken again on its old image, at every quiet spell. An operator
+  that doesn't say keeps today's behaviour.
+- **Rollout metric stages.** `switch.hosted.rollout_stage` and
+  `switch.hosted.rollout_boxes` now use `dropped`, `canary`, `rest` and
+  `critical`. Core still takes an older operator's `ten_percent` and counts it
+  as `rest`, and a new operator falls back to the older words (and drops
+  `rollout_movable`) at once when an older Core refuses them, keeping its box
+  report. So Core and the operator can be deployed in either order. Dashboards
+  or monitors reading `ten_percent` need updating.
+
+#### Added
+- **Dev box images on every merge.** A new workflow builds and signs the box
+  images on each merge to `main` that touches the box or its workers, tagged
+  `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
+  `switch-box-v` releases for pilot and production are unchanged.
+
+### [0.33.3] - 2026-12-09
+
+#### Changed
+- **Rooms you're not in are hidden**, and **email confirmation is asked only on
+  Switch Cloud** — elsewhere it isn't required.
+
 #### Added
 - **switch-buddy's setup card hands off on Microsoft Teams, as on Slack and
   Discord.** Once Teams is connected and your Teams account is linked, Switch
@@ -6795,9 +6828,22 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.42.1] - 2026-12-09
+
 #### Added
+- **Switch chats draw agents' rich cards**, with working buttons — a card an
+  agent attaches to a message renders below the body in the chat UI.
 - **switch-buddy's setup card hands off on Microsoft Teams**, opening your
   chat with the Switch app, as it does on Slack and Discord.
+
+#### Changed
+- **Anyone in a chat can add agents and people to it** (removing stays
+  manager-only).
+- **Rooms and workspaces you're not in are no longer listed** — the sidebar
+  Rooms list, the Rooms page, an agent's rooms and the workspace switcher show
+  only what you're in.
+- **On Switch Cloud, an agent stops answering once its provider login is
+  removed**, and an OpenCode session won't start on a box with no login.
 - **A Teams messaging app that is in no team says so**, on Messaging apps and
   on switch-buddy's Teams step, with Manage Microsoft Teams… for admins. New
   room leaves it out until a default team is set, and says why.

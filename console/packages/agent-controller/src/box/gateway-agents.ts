@@ -24,8 +24,11 @@ export type GatewayDeps = LoginCaches & {
  *   the host's environment doesn't change, so it doesn't restart;
  * - a token saved before a controller restart is registered again, so a host
  *   that outlived the controller keeps working;
- * - a login given, or changed to another kind, gets a new token, and the host
- *   restarts for its new environment (`'login'`, which waits for a turn);
+ * - a login changed to another kind gets a new token, and the host restarts
+ *   for its new environment (`'login'`, which waits for a turn);
+ * - a login given where the agent had none gets a token too, and the host
+ *   restarts at once (`'given'`): no turn of its can be using a login, and
+ *   every one it starts until then would fail as not signed in;
  * - a gateway-backed login withdrawn stops working at once (`'withdrawn'`);
  * - a login the gateway can't front isn't handed to the agent at all
  *   (`refused`): with the gateway on, only gateway-backed providers are
@@ -58,7 +61,7 @@ export function resolveGateway(
     return {
       fileLogin: null,
       record: { token, provider: login.provider, kind: login.kind, revision: login.revision },
-      change: 'login',
+      change: saved ? 'login' : 'given',
     };
   }
   if (saved) {

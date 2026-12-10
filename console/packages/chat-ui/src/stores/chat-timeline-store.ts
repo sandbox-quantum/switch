@@ -92,7 +92,24 @@ export type TimelineApi = {
       mentionSpans?: ChatMentionSpan[];
     }
   ) => Promise<ChatMessage[]>;
+  /** Press a Button on an agent's card; the message the press was posted as. */
+  press: (
+    roomId: string,
+    input: { requestId: string; cardId: string; buttonId: string }
+  ) => Promise<ChatMessage[]>;
   newId: () => string;
+};
+
+/**
+ * A press on a card's button the room has not echoed yet: waiting for the
+ * server, or refused or unanswered (`error`). A press again of the same button
+ * reuses the request id, so a press that did land is posted once.
+ */
+export type CardPress = {
+  requestId: string;
+  buttonId: string;
+  state: 'pressing' | 'failed';
+  error: string | null;
 };
 
 /** A send that fails this way was in a chat the person had open and can no
@@ -122,6 +139,8 @@ export class ChatTimeline {
   accessLost = false;
   /** Thread reply counts by root message id, tracked from live events even if root not loaded. */
   threadReplyCounts = new Map<string, number>();
+  /** Presses on cards in flight or refused, by the card's message id. */
+  cardPresses = new Map<string, CardPress>();
 
   constructor(
     /** Changes once, from an unsaved chat's id to its room's when the room is made. */
@@ -302,6 +321,37 @@ export class ChatTimeline {
     void this.attempt(requestId);
   }
 
+  /** Press a Button on the agent's card `cardId`; the room's echo of it answers the card. */
+  press(cardId: string, buttonId: string): void {
+    const earlier = this.cardPresses.get(cardId);
+    if (earlier?.state === 'pressing') return;
+    const press: CardPress = {
+      requestId: earlier && earlier.buttonId === buttonId ? earlier.requestId : this.api.newId(),
+      buttonId,
+      state: 'pressing',
+      error: null,
+    };
+    this.cardPresses.set(cardId, press);
+    void this.api
+      .press(this.roomId, { requestId: press.requestId, cardId, buttonId })
+      .then((messages) =>
+        runInAction(() => {
+          for (const message of messages) this.apply(message);
+          this.cardPresses.delete(cardId);
+        })
+      )
+      .catch((error: unknown) => {
+        const failure = chatFailure(error);
+        runInAction(() => {
+          if (lostAccess(failure)) {
+            this.revoke();
+            return;
+          }
+          this.cardPresses.set(cardId, { ...press, state: 'failed', error: failure.message });
+        });
+      });
+  }
+
   discard(requestId: string): void {
     this.pending = this.pending.filter((send) => send.requestId !== requestId);
   }
@@ -312,6 +362,7 @@ export class ChatTimeline {
     this.messages = [];
     this.completeThrough = null;
     this.pending = [];
+    this.cardPresses.clear();
   }
 
   /** Access came back: read the room again from scratch. */

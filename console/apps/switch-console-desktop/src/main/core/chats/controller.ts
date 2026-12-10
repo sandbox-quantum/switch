@@ -58,6 +58,7 @@ import {
   removeChatAgent,
   removeChatMember,
   markChatRead,
+  pressChatCard,
   renameChat,
   sendChatControl,
   sendChatMessage,
@@ -333,6 +334,21 @@ export const chatsController = createRPCController({
       (outcome, _result, about) => trackEvent('chat_message_sent', { ...outcome, ...shape }, about)
     );
   },
+  /** Press a Button on an agent's card; the message the press was posted as. */
+  press: (params: {
+    serverId: string;
+    roomId: string;
+    requestId: string;
+    cardId: string;
+    buttonId: string;
+  }): Promise<ChatMessage[]> =>
+    onServer(params.serverId, (server) =>
+      pressChatCard(server, params.roomId, {
+        requestId: params.requestId,
+        cardId: params.cardId,
+        buttonId: params.buttonId,
+      })
+    ),
   threadMessages: (params: {
     serverId: string;
     roomId: string;

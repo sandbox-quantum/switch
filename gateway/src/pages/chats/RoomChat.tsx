@@ -12,7 +12,7 @@ import {
   type Participant,
   personParticipant,
 } from "@switch-console/chat-ui/model/participant-search";
-import { isConsoleGroupChatSummary } from "@switch-console/chat-ui/model/agent-conversations";
+import { canAddToChat, isConsoleGroupChatSummary } from "@switch-console/chat-ui/model/agent-conversations";
 import { AgentAvatar, useChatHost } from "@switch-console/chat-ui/host";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import {
@@ -199,6 +199,7 @@ const WebRoomRoster = observer(function WebRoomRoster({
   const detail = room.data ?? null;
   const agentIds = inSwitch ? chat.agents.map((agent) => agent.id) : (detail?.agent_ids ?? []);
   const manageChat = isConsoleGroupChatSummary(chat) && chat.canManage;
+  const addToChat = isConsoleGroupChatSummary(chat) && canAddToChat(chat);
   const manageRoom = !inSwitch && detail?.can_manage === true;
 
   const refresh = async () => {
@@ -293,7 +294,7 @@ const WebRoomRoster = observer(function WebRoomRoster({
 
   return (
     <RoomRoster
-      addParticipants={manageChat ? () => setAdding(true) : null}
+      addParticipants={addToChat ? () => setAdding(true) : null}
       agents={{
         title: "Agents",
         count: agentIds.length,

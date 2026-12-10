@@ -374,7 +374,7 @@ async def _refuse_organization_admin(
 
 
 def _require_invitation_usable(
-    invitation: Invitation, caller: AuthenticatedCaller
+    config: SwitchConfig, invitation: Invitation, caller: AuthenticatedCaller
 ) -> None:
     """Raise 403 unless `invitation` may still be accepted by `caller`.
 
@@ -405,7 +405,7 @@ def _require_invitation_usable(
     if invitation.organization_link:
         # It adds the person to the organization's directory, so the address
         # it judges them by has to be theirs, whatever domains it names.
-        require_verified_email(caller.email_verified_at)
+        require_verified_email(config, caller.email_verified_at)
         if invitation.allowed_domains and not _in_domains(
             caller.email, invitation.allowed_domains
         ):
@@ -418,7 +418,7 @@ def _require_invitation_usable(
             status_code=403,
             detail="This invitation is addressed to a different email",
         )
-    require_verified_email(caller.email_verified_at)
+    require_verified_email(config, caller.email_verified_at)
 
 
 LINK_DOMAIN_REFUSAL = (
@@ -2071,7 +2071,7 @@ async def accept_invitation(
         invitation = await invitation_store.get_by_token_hash(session, token_hash)
         if invitation is None:
             raise HTTPException(status_code=404, detail="Invitation not found")
-        _require_invitation_usable(invitation, caller)
+        _require_invitation_usable(config, invitation, caller)
 
         organization_link = invitation.organization_link
         maker_id = invitation.created_by
@@ -2125,6 +2125,7 @@ async def preview_invitation(
     organization_directory: Annotated[
         OrganizationDirectory, Depends(get_organization_directory)
     ],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> InvitationPreviewResponse:
     """What an invitation is to — the workspace, its organization and the
     role — for the person about to accept it, refused exactly as accepting
@@ -2143,7 +2144,7 @@ async def preview_invitation(
         invitation = await invitation_store.get_by_token_hash(session, token_hash)
         if invitation is None:
             raise HTTPException(status_code=404, detail="Invitation not found")
-        _require_invitation_usable(invitation, caller)
+        _require_invitation_usable(config, invitation, caller)
         await _refuse_unless_invitation_enters(
             session, organization_directory, invitation
         )
@@ -2488,6 +2489,7 @@ async def list_my_invitations(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     invitation_store: Annotated[InvitationStore, Depends(get_invitation_store)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> list[AddressedInvitation]:
     """The live invitations addressed to the caller's own e-mail, in
     workspaces they do not already belong to, or that would raise their role
@@ -2502,7 +2504,7 @@ async def list_my_invitations(
     until the account has proved it owns it (`require_verified_email`): an
     invitation addressed to it is theirs to see only then.
     """
-    require_verified_email(caller.email_verified_at)
+    require_verified_email(config, caller.email_verified_at)
     found: list[AddressedInvitation] = []
     for tenant_id in await tenants_with_invitations_for(session_factory, caller.email):
         async with tenant_session(session_factory, tenant_id) as session:
@@ -2577,7 +2579,7 @@ async def accept_my_invitation(
             or invitation.email.lower() != caller.email.lower()
         ):
             raise HTTPException(status_code=404, detail="Invitation not found")
-        _require_invitation_usable(invitation, caller)
+        _require_invitation_usable(config, invitation, caller)
         membership, user = await _join_through(
             session,
             invitation,
@@ -2646,6 +2648,7 @@ async def add_join_domain(
         OrganizationDirectory, Depends(get_organization_directory)
     ],
     user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> JoinDomainDetail:
     """Let anyone signed in with an address at a domain join the bound tenant
     as a member, without an invitation. Admins only.
@@ -2660,7 +2663,7 @@ async def add_join_domain(
     await _refuse_in_bound_linked_organization(
         session, organization_directory, tenant_id
     )
-    require_verified_email(user.email_verified_at)
+    require_verified_email(config, user.email_verified_at)
     domain = req.domain.strip().lower()
     own_domain = email_domain(user.email)
     if domain != own_domain:
@@ -2730,6 +2733,7 @@ async def list_joinable_tenants(
         async_sessionmaker[AsyncSession], Depends(get_session_factory)
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> list[JoinableTenant]:
     """The workspaces open to the domain of the caller's own address, that
     they do not already belong to and were not removed from
@@ -2741,7 +2745,7 @@ async def list_joinable_tenants(
     session. Refused until the caller's account has proved it owns its
     address (`require_verified_email`).
     """
-    require_verified_email(caller.email_verified_at)
+    require_verified_email(config, caller.email_verified_at)
     domain = email_domain(caller.email)
     found: list[JoinableTenant] = []
     for tenant_id in await tenants_open_to(session_factory, domain):
@@ -2802,7 +2806,7 @@ async def join_tenant_by_domain(
     Refused, 403, until the caller's account has proved it owns its address
     (`require_verified_email`).
     """
-    require_verified_email(caller.email_verified_at)
+    require_verified_email(config, caller.email_verified_at)
     domain = email_domain(caller.email)
     async with tenant_session(session_factory, tenant_id) as session:
         if not await join_domain_store.is_open_to(session, tenant_id, domain):
