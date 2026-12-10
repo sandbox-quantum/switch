@@ -1,0 +1,339 @@
+import { readFile, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
+import { z } from 'zod';
+import { type SealedLogin, sealedLoginSchema } from '../sealed-login';
+import type { SecretScope } from '../sealed-secret';
+import type { Redactions } from './redaction';
+import type { ServiceEndpoint } from './service-access';
+import type { ServiceNotices } from './service-notices';
+import type { HostAsk } from './session-channel';
+import { createSessionSecretsDir, writeSessionSecretFile } from './session-secret-files';
+
+/**
+ * A person's own secrets, delivered into an agent's session as it starts
+ * (`docs/design/agent-secrets-v1.md`).
+ *
+ * The watcher reads the agent's secret grants from Switch, opens each with
+ * the machine's key through `SecretOpener`, records the delivery with Switch
+ * and only then hands the values to the session host over its pipe. Switch
+ * unreachable, or the delivery not recorded, starts the session without its
+ * secrets, and the session says so. A machine with no opener (its sessions
+ * run outside the agent controller's process) cannot open a secret yet, and
+ * a session of an agent given some says that instead.
+ */
+
+/**
+ * Opens one sealed secret with this machine's key, for the controller and
+ * agent the controller itself runs, never for ones Switch names. Throws,
+ * saying why without the value, when it does not open.
+ */
+export type SecretOpener = (grant: { scope: SecretScope; sealed: SealedLogin }) => string;
+
+const grantsResponseSchema = z.object({
+  grants: z.array(
+    z.object({
+      grant_id: z.string().min(1),
+      revision: z.number().int(),
+      scope: z.unknown(),
+      sealed: z.unknown(),
+    })
+  ),
+});
+
+const scopeBase = {
+  controllerId: z.string(),
+  agentId: z.string(),
+  secretId: z.string(),
+  name: z.string(),
+  expiresAt: z.string().nullable(),
+  sessionMaxSeconds: z.number(),
+};
+export const secretScopeSchema: z.ZodType<SecretScope> = z.union([
+  z.strictObject({ ...scopeBase, delivery: z.enum(['env', 'file']) }),
+  z.strictObject({
+    ...scopeBase,
+    delivery: z.literal('hidden'),
+    url: z.string(),
+    headerName: z.string(),
+    headerTemplate: z.string(),
+  }),
+]);
+
+/** A secret as the session host is handed it. */
+const deliveredSecretSchema = z.object({
+  grantId: z.string().min(1),
+  scope: secretScopeSchema,
+  value: z.string().min(1),
+});
+export type DeliveredSecret = z.infer<typeof deliveredSecretSchema>;
+export type HiddenSecret = DeliveredSecret & {
+  scope: Extract<SecretScope, { delivery: 'hidden' }>;
+};
+
+/** The watcher's answer to a session host's `agent-secrets` ask. */
+export const agentSecretsAnswerSchema = z.object({
+  secrets: z.array(deliveredSecretSchema),
+  notices: z.array(z.string()),
+});
+export type AgentSecretsAnswer = z.infer<typeof agentSecretsAnswerSchema>;
+
+type RawGrant = z.infer<typeof grantsResponseSchema>['grants'][number];
+
+function agentUrl(switchEndpoint: ServiceEndpoint, route: string): string {
+  return (
+    switchEndpoint.endpoint.replace(/\/$/, '') +
+    `/agents/${encodeURIComponent(switchEndpoint.agentId)}/${route}`
+  );
+}
+
+async function callSwitch(
+  switchEndpoint: ServiceEndpoint,
+  route: string,
+  init: Parameters<typeof agentFetch>[2],
+  what: string,
+  fetchImpl: typeof fetch
+): Promise<Response> {
+  let response: Response;
+  try {
+    response = await agentFetch(
+      switchEndpoint,
+      agentUrl(switchEndpoint, route),
+      { ...init, redirect: 'error', signal: AbortSignal.timeout(15_000) },
+      fetchImpl
+    );
+  } catch (error) {
+    if (error instanceof RelayNotProvenError)
+      throw new Error(`${what} was not read: ${error.message}`);
+    throw new Error(
+      `Switch could not be reached for ${what}: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Switch refused ${what} (HTTP ${response.status}).`);
+  }
+  return response;
+}
+
+/** The agent's secret grants on the machine that runs it now, each sealed to its key. */
+export async function readSecretGrants(
+  switchEndpoint: ServiceEndpoint,
+  fetchImpl: typeof fetch = fetch
+): Promise<RawGrant[]> {
+  const response = await callSwitch(
+    switchEndpoint,
+    'secret-grants',
+    {},
+    "this agent's secret grants",
+    fetchImpl
+  );
+  return grantsResponseSchema.parse(await response.json()).grants;
+}
+
+/** Records with Switch that these grants, at these revisions, were delivered into `sessionId`. */
+export async function recordSecretDeliveries(
+  switchEndpoint: ServiceEndpoint,
+  sessionId: string,
+  deliveries: { grant_id: string; revision: number }[],
+  fetchImpl: typeof fetch = fetch
+): Promise<void> {
+  const response = await callSwitch(
+    switchEndpoint,
+    'secret-deliveries',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, deliveries }),
+    },
+    "the delivery of this agent's secrets",
+    fetchImpl
+  );
+  await response.body?.cancel();
+}
+
+export function secretsNotDeliveredNotice(reason: string): string {
+  return `This session started without its agent's secrets: ${reason.replace(/\.$/, '')}. They are delivered again when the session next starts.`;
+}
+
+function namesOf(grants: RawGrant[]): string {
+  const names = grants.map((grant) => {
+    const scope = secretScopeSchema.safeParse(grant.scope);
+    return scope.success ? scope.data.name : grant.grant_id;
+  });
+  return names.join(', ');
+}
+
+/**
+ * The secrets for one session start. Every value is added to `redactions`
+ * as it is opened, before the delivery is recorded or anything is answered.
+ */
+export async function deliverAgentSecrets(input: {
+  endpoint: ServiceEndpoint;
+  sessionId: string;
+  /** Null where this process holds no sealing key. */
+  openSecret: SecretOpener | null;
+  redactions: Redactions;
+  fetch: typeof fetch;
+}): Promise<AgentSecretsAnswer> {
+  let grants: RawGrant[];
+  try {
+    grants = await readSecretGrants(input.endpoint, input.fetch);
+  } catch (error) {
+    return {
+      secrets: [],
+      notices: [secretsNotDeliveredNotice(error instanceof Error ? error.message : String(error))],
+    };
+  }
+  if (grants.length === 0) return { secrets: [], notices: [] };
+  if (input.openSecret === null)
+    return {
+      secrets: [],
+      notices: [
+        `This session started without its agent's secrets (${namesOf(grants)}): this machine runs it where secrets cannot be opened yet.`,
+      ],
+    };
+  const notices: string[] = [];
+  const opened: (DeliveredSecret & { revision: number })[] = [];
+  for (const grant of grants) {
+    let name = grant.grant_id;
+    try {
+      const scope = secretScopeSchema.parse(grant.scope);
+      name = scope.name;
+      const sealed = sealedLoginSchema.parse(grant.sealed);
+      const value = input.openSecret({ scope, sealed });
+      input.redactions.add(value);
+      opened.push({ grantId: grant.grant_id, revision: grant.revision, scope, value });
+    } catch (error) {
+      const reason =
+        error instanceof z.ZodError
+          ? 'Switch sent it malformed'
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      notices.push(
+        `The secret ${name} was not delivered to this session: ${reason.replace(/\.$/, '')}.`
+      );
+    }
+  }
+  if (opened.length === 0) return { secrets: [], notices };
+  try {
+    await recordSecretDeliveries(
+      input.endpoint,
+      input.sessionId,
+      opened.map((secret) => ({ grant_id: secret.grantId, revision: secret.revision })),
+      input.fetch
+    );
+  } catch (error) {
+    return {
+      secrets: [],
+      notices: [
+        ...notices,
+        secretsNotDeliveredNotice(error instanceof Error ? error.message : String(error)),
+      ],
+    };
+  }
+  return {
+    secrets: opened.map(({ grantId, scope, value }) => ({ grantId, scope, value })),
+    notices,
+  };
+}
+
+const DELIVERED_FILE = 'secrets.json';
+const deliveredRecordSchema = z.strictObject({ deliveredAt: z.record(z.string(), z.string()) });
+
+/**
+ * When each grant was first delivered into the session at `sessionRoot`, ISO-8601:
+ * an earlier time already recorded is kept, so a host restarted, or started
+ * once without its secrets, does not move a secret's session limit.
+ * Timestamps only, never a value.
+ */
+export async function keepDeliveredAt(
+  sessionRoot: string,
+  grantIds: string[],
+  now: Date
+): Promise<Record<string, string>> {
+  const path = join(sessionRoot, DELIVERED_FILE);
+  let deliveredAt: Record<string, string> = {};
+  try {
+    deliveredAt = deliveredRecordSchema.parse(JSON.parse(await readFile(path, 'utf8'))).deliveredAt;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  for (const grantId of grantIds) deliveredAt[grantId] ??= now.toISOString();
+  const temporary = `${path}.next`;
+  await writeFile(temporary, JSON.stringify({ deliveredAt }), { mode: 0o600 });
+  await rename(temporary, path);
+  return deliveredAt;
+}
+
+/** A session's secrets as its host starts it. */
+export type SessionSecrets = {
+  env: Record<string, string>;
+  hidden: HiddenSecret[];
+  /** The session's private folder of file secrets; null when it has none. */
+  filesDir: string | null;
+  /** What the agent is told with its context: where its file secrets are, and any notice. */
+  context: string[];
+};
+
+/**
+ * The session host's half: asks its parent for the session's secrets, adds
+ * each value to `redactions` before anything else uses it, writes the file
+ * ones into the session's private folder and records when each was first
+ * delivered. A parent that cannot answer starts the session without them,
+ * and it says so. Removing the folder is the caller's, when the session ends.
+ */
+export async function receiveSessionSecrets(input: {
+  root: string;
+  sessionId: string;
+  ask: (ask: HostAsk) => Promise<unknown>;
+  redactions: Redactions;
+  notices: ServiceNotices;
+  now: Date;
+}): Promise<SessionSecrets> {
+  let answer: AgentSecretsAnswer;
+  try {
+    answer = agentSecretsAnswerSchema.parse(await input.ask({ type: 'agent-secrets' }));
+  } catch (error) {
+    answer = {
+      secrets: [],
+      notices: [secretsNotDeliveredNotice(error instanceof Error ? error.message : String(error))],
+    };
+  }
+  for (const secret of answer.secrets) input.redactions.add(secret.value);
+  const env: Record<string, string> = {};
+  const hidden: HiddenSecret[] = [];
+  const files: string[] = [];
+  let filesDir: string | null = null;
+  for (const secret of answer.secrets) {
+    const { scope } = secret;
+    if (scope.delivery === 'hidden') hidden.push({ ...secret, scope });
+    else if (scope.delivery === 'env') env[scope.name] = secret.value;
+    else {
+      filesDir ??= await createSessionSecretsDir(input.sessionId);
+      await writeSessionSecretFile(filesDir, scope.name, secret.value);
+      files.push(scope.name);
+    }
+  }
+  if (answer.secrets.length > 0)
+    await keepDeliveredAt(
+      input.root,
+      answer.secrets.map((secret) => secret.grantId),
+      input.now
+    );
+  for (const notice of answer.notices) input.notices.raise(notice);
+  return {
+    env,
+    hidden,
+    filesDir,
+    context: [
+      ...(filesDir === null
+        ? []
+        : [
+            `Secrets your owner gave you as files are in ${filesDir} (also $SWITCH_SECRETS_DIR): ${files.join(', ')}. Read one only when a task needs it, and never post, print or copy its value.`,
+          ]),
+      ...answer.notices,
+    ],
+  };
+}

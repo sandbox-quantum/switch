@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { generateSealingKeyPair } from '../sealed-login';
+import { openAgentSecret, sealAgentSecret } from '../sealed-secret';
 import { SessionPlacements } from './placements';
 import { Redactions } from './redaction';
 import type { Caller } from './session-channel';
@@ -58,6 +60,7 @@ it('moves rooms one at a time, so a refused move puts back only what it replaced
     publish: async () => {},
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
+    openSecret: null,
   });
   let refuseFirst!: () => void;
   calls.connect.mockImplementation((sessionId: string) =>
@@ -98,6 +101,7 @@ it('scrubs every service token handed out from what it sends to Switch', async (
     publish: async () => {},
     placementsNameCallRooms: () => false,
     redactions,
+    openSecret: null,
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: 'posted' }] });
   await answer(await caller(base, 'session'), {
@@ -109,6 +113,87 @@ it('scrubs every service token handed out from what it sends to Switch', async (
     body: 'my token is [REDACTED]',
     mentions: ['[REDACTED]'],
   });
+});
+
+it('scrubs a delivered secret from messages, cards and captions it sends to Switch', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'watcher-tools-'));
+  roots.push(base);
+  const keys = generateSealingKeyPair();
+  const value = 'example-secret-value-1234';
+  const scope = {
+    controllerId: 'controller-1',
+    agentId: 'agent',
+    secretId: 'secret-1',
+    name: 'EXAMPLE_API_KEY',
+    delivery: 'env' as const,
+    expiresAt: null,
+    sessionMaxSeconds: 3600,
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (url) =>
+      String(url).endsWith('/secret-grants')
+        ? Response.json({
+            grants: [
+              {
+                grant_id: 'grant-1',
+                revision: 1,
+                delivery: 'env',
+                scope,
+                sealed: sealAgentSecret({ publicKey: keys.publicKey, scope, value }),
+              },
+            ],
+          })
+        : Response.json({ recorded: 1 })
+    )
+  );
+  try {
+    const answer = sessionToolAnswerer({
+      identity: { agentId: 'agent', endpoint: 'https://switch.test', token: 't' },
+      connectionId: 'connection',
+      placements: await SessionPlacements.open(base, () => []),
+      publish: async () => {},
+      placementsNameCallRooms: () => false,
+      redactions: new Redactions(),
+      openSecret: ({ scope: sealedFor, sealed }) =>
+        openAgentSecret({
+          keys,
+          expected: { controllerId: 'controller-1', agentId: 'agent' },
+          scope: sealedFor,
+          sealed,
+          now: new Date(),
+        }),
+    });
+    const session = await caller(base, 'session');
+    expect(await answer(session, { type: 'agent-secrets' })).toMatchObject({
+      secrets: [{ value }],
+    });
+    calls.connect.mockResolvedValue({ content: [{ type: 'text', text: 'posted' }] });
+    const leaked = `the key is ${value}`;
+    await answer(session, {
+      type: 'tool',
+      name: 'post_message',
+      arguments: { body: leaked, ui: { type: 'card', blocks: [{ type: 'text', text: leaked }] } },
+    });
+    await answer(session, {
+      type: 'tool',
+      name: 'send_attachment',
+      arguments: { path: 'report.txt', caption: leaked },
+    });
+    expect(calls.connect.mock.calls).toEqual([
+      [
+        'session',
+        'post_message',
+        {
+          body: 'the key is [REDACTED]',
+          ui: { type: 'card', blocks: [{ type: 'text', text: 'the key is [REDACTED]' }] },
+        },
+      ],
+      ['session', 'send_attachment', { path: 'report.txt', caption: 'the key is [REDACTED]' }],
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('answers a service token ask from Switch, as the agent, and scrubs the token from then on', async () => {
@@ -134,6 +219,7 @@ it('answers a service token ask from Switch, as the agent, and scrubs the token 
       publish: async () => {},
       placementsNameCallRooms: () => false,
       redactions,
+      openSecret: null,
     });
     const answered = await answer(await caller(base, 'session'), {
       type: 'service-token',
@@ -208,6 +294,7 @@ it('posts a session’s room reply only into the room it still attends', async (
     publish: async () => {},
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
+    openSecret: null,
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: '{"event_id":"e"}' }] });
   const session = await caller(base, 'session');
@@ -245,6 +332,7 @@ it('reads the instructions of the room a session attends, without moving it', as
     publish: async () => {},
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
+    openSecret: null,
   });
   const session = await caller(base, 'session');
   await placements.place('session', 'room');
@@ -298,6 +386,7 @@ describe('a move behind an agent controller, whose relay names each call’s roo
       publish: () => publish(placements),
       placementsNameCallRooms: () => true,
       redactions: new Redactions(),
+      openSecret: null,
     });
     calls.connect.mockResolvedValue({
       content: [{ type: 'text', text: 'connected' }],
@@ -382,6 +471,7 @@ it('keeps a move Switch recorded itself when the stream does not take the placem
     },
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
+    openSecret: null,
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: 'connected' }] });
   const result = (await answer(await caller(base, 'session'), {
@@ -406,6 +496,7 @@ describe('the tool list', () => {
       publish: async () => {},
       placementsNameCallRooms: () => false,
       redactions: new Redactions(),
+      openSecret: null,
     });
     return { answer, who: await caller(base, 'session') };
   }

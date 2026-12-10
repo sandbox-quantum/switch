@@ -81,6 +81,7 @@ it('posts a restart line through the controller, keyed by its turn, and falls ba
     publish: async () => {},
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
+    openSecret: null,
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: '{"event_id":"e"}' }] });
   const session = await caller(base, 'session');
@@ -123,6 +124,7 @@ it('checks the room before a once reply, and posts it only when the line is not 
     publish: async () => {},
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
+    openSecret: null,
   });
   const session = await caller(base, 'session');
   await placements.place('session', 'room');
@@ -225,6 +227,7 @@ it('tells the room, in the thread, that a held reply was lost when Switch refuse
     publish: async () => {},
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
+    openSecret: null,
     box: box({ held }),
   });
   const switchBack = { now: false };

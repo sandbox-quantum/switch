@@ -10,6 +10,7 @@ import {
   type ToolResult,
 } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
+import { deliverAgentSecrets, type SecretOpener } from './agent-secrets';
 import type { HeldReplies } from './box/held-replies';
 import type { HubTickets } from './box/watcher-box';
 import type { PlacementMap, SessionPlacements } from './placements';
@@ -91,8 +92,10 @@ export function sessionToolAnswerer(deps: {
    * recorded by Switch on `connect_to_room` (`AgentEventStream`).
    */
   placementsNameCallRooms: () => boolean;
-  /** The service tokens handed out in this process, added to as more are. */
+  /** The service tokens and secrets handed out in this process, added to as more are. */
   redactions: Redactions;
+  /** Opens the agent's secrets with this machine's key; null where this process holds none. */
+  openSecret: SecretOpener | null;
 }): AskHandler {
   const services = new AgentServiceTokens({
     endpoint: deps.identity,
@@ -325,6 +328,14 @@ export function sessionToolAnswerer(deps: {
 
   return async (caller, ask) => {
     if (ask.type === 'service-token') return services.answer(ask.service, ask.rejected);
+    if (ask.type === 'agent-secrets')
+      return deliverAgentSecrets({
+        endpoint: deps.identity,
+        sessionId: caller.sessionId,
+        openSecret: deps.openSecret,
+        redactions: deps.redactions,
+        fetch,
+      });
     if (ask.type === 'tools') return (await tools(true)).tools();
     if (ask.type === 'room-reply') return roomReply(caller, await toolsFor('post_message'), ask);
     if (ask.type === 'room-instructions')

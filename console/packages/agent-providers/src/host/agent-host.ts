@@ -11,6 +11,7 @@ import {
 import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
 import { isProcessAlive } from '../process-alive';
+import type { SecretOpener } from './agent-secrets';
 import type { AdmitKind, BoxValve, LetGoReason } from './box/box-valve';
 import type { HostValve, ValveChannel } from './box/box-valve-client';
 import type { ParkCandidate } from './box/memory-pressure';
@@ -45,6 +46,7 @@ import {
   STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
   WAITING_FOR_A_SESSION_MESSAGE,
 } from './session-room';
+import { removeSessionSecrets } from './session-secret-files';
 import {
   currentServicesShape,
   GRANTS_CHECK_MS,
@@ -984,6 +986,12 @@ export type OpenAgentStream = ((deps: AgentStreamDeps) => AgentEventStream) & {
   valveChannel?: ValveChannel;
   /** A host in the controller's own process: the controller's box valve, directly. */
   boxValve?: BoxValve;
+  /**
+   * A host in the controller's own process: opens the agent's secrets with
+   * the controller's key, which never leaves that process. Absent elsewhere,
+   * where a session cannot be given its secrets.
+   */
+  openSecret?: SecretOpener;
 };
 
 /** The watcher's own connection to Switch, with the agent's credentials. */
@@ -1511,6 +1519,7 @@ export async function runAgentHost(
           // the session on either, so the move counts as not taken.
           placementsNameCallRooms: () => stream?.placementsNameCallRooms ?? true,
           redactions: links.redactions,
+          openSecret: openStream.openSecret ?? null,
         })
       )
     );
@@ -1559,8 +1568,16 @@ export async function runAgentHost(
       })
     );
     unbind.push(
-      links.onExit((_root, exited) => {
+      links.onExit((exitedRoot, exited) => {
         if (!exited || exited.agentId !== agentId) return;
+        // A host killed before its own cleanup leaves its secret files behind.
+        void (async () => {
+          if (!links.live().includes(exitedRoot)) await removeSessionSecrets(exited.sessionId);
+        })().catch((error: unknown) =>
+          console.warn(
+            `Could not remove the secret files of session ${exited.sessionId}: ${error instanceof Error ? error.message : String(error)}`
+          )
+        );
         pending = pending.then(async () => {
           if (placements.roomOf(exited.sessionId) === null) return;
           if (!(await stopped(exited.sessionId))) return;

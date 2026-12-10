@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serverEventSchema, type ServerEvent } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
+import { agentSecretsAnswerSchema } from './agent-secrets';
 import { killProcessTree } from './process-fence';
 import { hostReasoningListSchema, type HostReasoningList } from './reasoning-buffer';
 import { Redactions, tokenForms } from './redaction';
@@ -144,6 +145,11 @@ export const hostAskSchema = z.discriminatedUnion('type', [
     service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     rejected: z.string().nullable(),
   }),
+  /**
+   * The agent's secrets for this session, as it starts, answered with an
+   * `AgentSecretsAnswer`. Values travel only in that answer.
+   */
+  z.object({ type: z.literal('agent-secrets') }),
 ]);
 export type HostAsk = z.infer<typeof hostAskSchema>;
 
@@ -187,7 +193,7 @@ const toChildSchema = z.discriminatedUnion('kind', [
   answerSchema,
   /** Answer `busy` once every command queued before this has been taken or refused. */
   z.object({ kind: z.literal('busyBarrier'), id: z.number().int().nonnegative() }),
-  /** Service token values, in every form, that this agent's sessions were handed: scrub them too. */
+  /** Service token and secret values, in every form, that this agent's sessions were handed: scrub them too. */
   z.object({ kind: z.literal('redactions'), values: z.array(z.string()) }),
 ]);
 
@@ -292,7 +298,7 @@ const REASONING_TIMEOUT_MS = 5000;
  */
 export class SessionLinks {
   /**
-   * Every service token answered to these hosts. Their supervisor scrubs it
+   * Every service token and secret answered to these hosts. Their supervisor scrubs it
    * from what they log, and their parent from what it sends to Switch.
    */
   readonly redactions = new Redactions();
@@ -385,7 +391,18 @@ export class SessionLinks {
         this.answerAsk(root, asker, message.ask).then(
           (value) => {
             if (asker && message.ask.type === 'service-token' && isTokenAnswer(value))
-              this.shareToken(asker.agentId, value.token);
+              this.shareForms(
+                asker.agentId,
+                ServiceCredential.of(value.token).secrets.flatMap(tokenForms)
+              );
+            if (asker && message.ask.type === 'agent-secrets') {
+              const secrets = agentSecretsAnswerSchema.safeParse(value);
+              if (secrets.success)
+                this.shareForms(
+                  asker.agentId,
+                  secrets.data.secrets.flatMap((secret) => tokenForms(secret.value))
+                );
+            }
             answer({ ok: true, value: value ?? null });
           },
           (error: unknown) =>
@@ -466,13 +483,11 @@ export class SessionLinks {
     });
   }
 
-  /** Hand a token just answered to every host of the agent it was issued for. */
-  private shareToken(agentId: string, token: string): void {
+  /** Hand the forms of a token or secret just answered to every host of the agent it was issued for. */
+  private shareForms(agentId: string, given: string[]): void {
     const held = this.agentTokens.get(agentId) ?? new Set<string>();
     this.agentTokens.set(agentId, held);
-    const forms = [...new Set(ServiceCredential.of(token).secrets.flatMap(tokenForms))].filter(
-      (form) => !held.has(form)
-    );
+    const forms = [...new Set(given)].filter((form) => !held.has(form));
     if (!forms.length) return;
     for (const form of forms) held.add(form);
     for (const [root, link] of this.links)
