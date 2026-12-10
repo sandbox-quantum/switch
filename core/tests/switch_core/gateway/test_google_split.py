@@ -81,7 +81,13 @@ def _world(
     session_factory: async_sessionmaker[AsyncSession],
     catalog: dict[str, Connection],
 ) -> tuple[Harness, FakeGoogle]:
-    return _build(session_factory, catalog, workspace_gate=False, disabled={})
+    return _build(
+        session_factory,
+        catalog,
+        workspace_gate=False,
+        disabled={},
+        google=FakeGoogle(),
+    )
 
 
 def _build(
@@ -90,8 +96,8 @@ def _build(
     *,
     workspace_gate: bool,
     disabled: dict[str, str | None],
+    google: FakeGoogle,
 ) -> tuple[Harness, FakeGoogle]:
-    google = FakeGoogle()
     client = OAuthClientCredentials(
         STATIC_CLIENT_ID,
         STATIC_CLIENT_SECRET,
@@ -407,7 +413,11 @@ class TestTheReplacedEntrysSwitch:
         self, session_factory
     ) -> None:
         harness, _ = _build(
-            session_factory, SPLIT_CATALOG, workspace_gate=True, disabled={}
+            session_factory,
+            SPLIT_CATALOG,
+            workspace_gate=True,
+            disabled={},
+            google=FakeGoogle(),
         )
         ada = await add_member(session_factory, "ada")
         async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
@@ -429,7 +439,11 @@ class TestTheReplacedEntrysSwitch:
 
     async def test_a_products_own_switch_wins(self, session_factory) -> None:
         harness, _ = _build(
-            session_factory, SPLIT_CATALOG, workspace_gate=True, disabled={}
+            session_factory,
+            SPLIT_CATALOG,
+            workspace_gate=True,
+            disabled={},
+            google=FakeGoogle(),
         )
         ada = await add_member(session_factory, "ada")
         async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
@@ -451,6 +465,7 @@ class TestTheReplacedEntrysSwitch:
             SPLIT_CATALOG,
             workspace_gate=False,
             disabled={"google-workspace": "No Google here."},
+            google=FakeGoogle(),
         )
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
@@ -488,3 +503,26 @@ class TestTheFlag:
         for service in PRODUCTS:
             assert offered[service]["connect_levels"] == ["read", "write"]
             assert offered[service]["replaced_by"] == []
+
+    async def test_off_after_use_removing_the_member_still_revokes_at_google(
+        self, session_factory
+    ) -> None:
+        on, google = _world(session_factory, SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with on.client() as client:
+            await _connect(google, client, ada, "google-drive", "read")
+        off, _ = _build(
+            session_factory,
+            SERVER_CATALOG,
+            workspace_gate=False,
+            disabled={},
+            google=google,
+        )
+        broker = off.gateway_app.state.service_broker
+        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+            removed = await broker.remove_connections(session, ada.id)
+            await session.commit()
+            warning = await broker.finish_disconnect(session, ada.id, removed)
+        assert [service for service, _ in removed] == ["google-drive"]
+        assert len(google.revoked) == 1
+        assert warning is None
