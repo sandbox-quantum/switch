@@ -170,6 +170,34 @@ function namesOf(grants: RawGrant[]): string {
   return names.join(', ');
 }
 
+/**
+ * `items` without any whose names differ only in case: one MCP server name,
+ * and on Windows one variable, would take both, so neither is used and a
+ * notice names them. An item with no name (null) is kept.
+ */
+function withoutCaseCollisions<T>(
+  items: T[],
+  nameOf: (item: T) => string | null
+): { kept: T[]; notices: string[] } {
+  const named = new Map<string, string[]>();
+  for (const item of items) {
+    const name = nameOf(item);
+    if (name !== null)
+      named.set(name.toLowerCase(), [...(named.get(name.toLowerCase()) ?? []), name]);
+  }
+  const collided = [...named.values()].filter((names) => names.length > 1);
+  return {
+    kept: items.filter((item) => {
+      const name = nameOf(item);
+      return name === null || named.get(name.toLowerCase())!.length === 1;
+    }),
+    notices: collided.map(
+      (names) =>
+        `The secrets ${names.join(' and ')} were not delivered to this session: their names differ only in case. Rename one of them in Switch Console.`
+    ),
+  };
+}
+
 /** Why a leased secret may no longer be used at `at`, or null while it may. */
 function leaseEndedWhy(lease: SecretLease, scope: SecretScope, at: Date): string | null {
   if (at < secretUsableUntil(lease, scope)) return null;
@@ -321,9 +349,13 @@ export async function deliverAgentSecrets(input: {
       ],
     };
   const deliveredAt = await readDeliveredAt(input.sessionRoot);
-  const notices: string[] = [];
+  const distinct = withoutCaseCollisions(grants, (grant) => {
+    const scope = secretScopeSchema.safeParse(grant.scope);
+    return scope.success ? scope.data.name : null;
+  });
+  const notices: string[] = [...distinct.notices];
   const opened: (DeliveredSecret & { revision: number; lease: SecretLease })[] = [];
-  for (const grant of grants) {
+  for (const grant of distinct.kept) {
     let name = grant.grant_id;
     try {
       const scope = secretScopeSchema.parse(grant.scope);
@@ -452,6 +484,8 @@ export async function receiveSessionSecrets(input: {
     };
   }
   for (const secret of answer.secrets) input.redactions.add(secret.value);
+  const distinct = withoutCaseCollisions(answer.secrets, (secret) => secret.scope.name);
+  answer = { secrets: distinct.kept, notices: [...answer.notices, ...distinct.notices] };
   const env: Record<string, string> = {};
   const hidden: HiddenSecret[] = [];
   const files: string[] = [];

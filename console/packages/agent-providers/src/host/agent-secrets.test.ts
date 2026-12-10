@@ -176,6 +176,29 @@ describe('delivering an agent’s secrets at launch', () => {
     expect(deliveries).toEqual([]);
   });
 
+  it('delivers neither of two secrets whose names differ only in case, naming both', async () => {
+    const lower: SecretScope = {
+      ...HIDDEN,
+      secretId: 'secret-4',
+      name: 'example_mcp_key',
+      headerTemplate: 'Bearer {example_mcp_key}',
+    };
+    const { fetchImpl, deliveries } = core([
+      grant('grant-upper', HIDDEN),
+      grant('grant-lower', lower, OTHER_VALUE),
+      grant('grant-env', ENV),
+    ]);
+    const leases = new SecretLeases();
+    const answer = await deliver(fetchImpl, opener(), new Redactions(), leases);
+    expect(answer.secrets.map((secret) => secret.grantId)).toEqual(['grant-env']);
+    expect(answer.notices).toEqual([
+      'The secrets EXAMPLE_MCP_KEY and example_mcp_key were not delivered to this session: their names differ only in case. Rename one of them in Switch Console.',
+    ]);
+    expect(deliveries).toEqual([
+      { session_id: 'session-1', deliveries: [{ grant_id: 'grant-env', revision: 1 }] },
+    ]);
+  });
+
   it('says nothing on a machine that cannot open secrets when the agent has none', async () => {
     expect(await deliver(core([]).fetchImpl, null)).toEqual({ secrets: [], notices: [] });
   });
@@ -294,6 +317,25 @@ describe('a session host receiving its secrets', () => {
     expect(redactions.text(`${VALUE} ${OTHER_VALUE} example-hidden-value`)).toBe(
       '[REDACTED] [REDACTED] [REDACTED]'
     );
+  });
+
+  it('uses neither of two secrets whose names differ only in case, naming both', async () => {
+    const { received, shown } = receive({
+      secrets: [
+        { grantId: 'grant-upper', scope: HIDDEN, value: VALUE },
+        {
+          grantId: 'grant-lower',
+          scope: { ...HIDDEN, name: 'example_mcp_key' },
+          value: OTHER_VALUE,
+        },
+        { grantId: 'grant-env', scope: ENV, value: VALUE },
+      ],
+      notices: [],
+    });
+    const secrets = await received;
+    expect(secrets.hidden).toEqual([]);
+    expect(secrets.env).toEqual({ EXAMPLE_API_KEY: VALUE });
+    expect(shown).toEqual([expect.stringMatching(/EXAMPLE_MCP_KEY and example_mcp_key/)]);
   });
 
   it('makes no folder and names none without file secrets', async () => {
