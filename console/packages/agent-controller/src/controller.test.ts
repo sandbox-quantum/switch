@@ -493,7 +493,10 @@ describe('runController', () => {
       { agentId: 'agent-1', name: 'scout', displayName: null, bypass: true, directory: null },
     ]);
     await waitFor(
-      () => reportsFor('agent-1').some((entry) => entry.detail?.includes('has not allowed')),
+      () =>
+        reportsFor('agent-1').some((entry) =>
+          entry.detail?.includes('Allow it on this device: Switch Console asks, or run ')
+        ),
       'Switch told the agent asks'
     );
 
@@ -508,6 +511,30 @@ describe('runController', () => {
     await writeDevicePolicy(dir, emptyDevicePolicy());
     await waitFor(() => modes().length === 3, 'bypass taken back');
     expect(modes()[2]).toBe('approval-required');
+  });
+
+  it('drops Switch Console asks from allow refusals when no consent channel is wired', async () => {
+    const outsideDir = join(tmpdir(), 'switch-outside-workspaces');
+    const bypassing = agent(1, { definition: { ...agent(1).definition, auto_approve: true } });
+    const outside = agent(1, {
+      agent_id: 'agent-2',
+      definition: { ...agent(1).definition, name: 'builder', directory: outsideDir },
+    });
+    core.setAssignment({ revision: 1, agents: [bypassing, outside] });
+    running = runController(deps(), stop.signal);
+
+    await waitFor(
+      () =>
+        reportsFor('agent-1').some((entry) => entry.detail?.includes('has not allowed')) &&
+        reportsFor('agent-2').some((entry) => entry.detail?.includes('has not allowed')),
+      'both allow refusals reported'
+    );
+    const bypassDetail = reportsFor('agent-1').at(-1)?.detail ?? '';
+    const directoryDetail = reportsFor('agent-2').at(-1)?.detail ?? '';
+    for (const detail of [bypassDetail, directoryDetail]) {
+      expect(detail).not.toContain('Switch Console asks');
+      expect(detail).toMatch(/Run `.* allow '.*'` on the host to allow it\./);
+    }
   });
 
   it('runs pending operations when nudged', async () => {
