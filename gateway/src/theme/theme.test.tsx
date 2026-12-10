@@ -52,7 +52,9 @@ describe("theme", () => {
   it("lifts a menu off the card it opens over", () => {
     // The palette comes from tokens.css, which a test doesn't load.
     document.documentElement.style.setProperty("--sw-popover", "rgb(1, 2, 3)");
-    onTestFinished(() => document.documentElement.style.removeProperty("--sw-popover"));
+    onTestFinished(() => {
+      document.documentElement.style.removeProperty("--sw-popover");
+    });
     render(
       <ThemeProvider theme={APP_THEME()}>
         <Menu open anchorEl={document.body}>
