@@ -50,6 +50,7 @@ from switch_core.gateway.chats import router as chats_router
 from switch_core.gateway.collaborations import router as collaborations_router
 from switch_core.gateway.connection_catalog import router as connection_catalog_router
 from switch_core.gateway.connector_apps import router as connector_apps_router
+from switch_core.gateway.custom_connectors import router as custom_connectors_router
 from switch_core.gateway.decision_settings import router as decision_settings_router
 from switch_core.gateway.dependencies import init_dependencies
 from switch_core.gateway.documents import router as documents_router
@@ -291,6 +292,7 @@ def create_gateway_app(
     )
     app.include_router(service_connections_router, tags=["service-connections"])
     app.include_router(service_flows_router, tags=["service-connections"])
+    app.include_router(custom_connectors_router, tags=["service-connections"])
     app.include_router(workspace_services_router, tags=["service-connections"])
     app.include_router(connector_apps_router, tags=["connector-apps"])
     app.include_router(organization_connector_apps_router, tags=["connector-apps"])
