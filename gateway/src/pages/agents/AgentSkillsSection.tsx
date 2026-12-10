@@ -1,0 +1,204 @@
+import { Plus, X } from "lucide-react";
+import {
+  Alert,
+  Box,
+  Button,
+  CircularProgress,
+  FormControl,
+  IconButton,
+  InputLabel,
+  Link as MuiLink,
+  MenuItem,
+  Select,
+  Stack,
+  Typography,
+} from "@mui/material";
+import { useCallback, useEffect, useState } from "react";
+import { Link as RouterLink } from "react-router";
+import {
+  type SkillSummary,
+  attachAgentSkill,
+  detachAgentSkill,
+  loadAgentSkills,
+  loadSkills,
+} from "../../data/api";
+import { MONO_SX } from "../../theme/format";
+
+interface Props {
+  agentId: string;
+}
+
+/**
+ * Agent detail → Skills section (MVP, owner-only): lists Library skills
+ * attached to this agent and lets the owner attach or detach their own skills.
+ * System skills are intentionally omitted.
+ */
+export default function AgentSkillsSection({ agentId }: Props) {
+  const [attached, setAttached] = useState<SkillSummary[] | null>(null);
+  const [library, setLibrary] = useState<SkillSummary[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [agentSkills, mySkills] = await Promise.all([
+        loadAgentSkills(agentId),
+        loadSkills(),
+      ]);
+      setAttached(agentSkills);
+      setLibrary(mySkills);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load skills.");
+    } finally {
+      setLoading(false);
+    }
+  }, [agentId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const handleAttach = async () => {
+    if (!selectedId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await attachAgentSkill(agentId, selectedId);
+      setSelectedId("");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not attach skill.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDetach = async (skillId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await detachAgentSkill(agentId, skillId);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not detach skill.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const attachedList = attached ?? [];
+  const attachedIds = new Set(attachedList.map((s) => s.id));
+  const available = library.filter((s) => !attachedIds.has(s.id));
+
+  return (
+    <Stack spacing={2} id="skills">
+      <Typography variant="body2" color="text.secondary">
+        Skills attached here are installed only for Switch sessions and take effect from the next
+        session.
+      </Typography>
+
+      {error && <Alert severity="error">{error}</Alert>}
+
+      {loading ? (
+        <Box sx={{ py: 2 }}>
+          <CircularProgress size={20} />
+        </Box>
+      ) : (
+        <>
+          {available.length > 0 ? (
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems="center">
+              <FormControl size="small" sx={{ minWidth: 260, flexGrow: 1 }}>
+                <InputLabel id="attach-skill-label">Choose a skill from your Library</InputLabel>
+                <Select
+                  labelId="attach-skill-label"
+                  label="Choose a skill from your Library"
+                  value={selectedId}
+                  onChange={(e) => setSelectedId(e.target.value)}
+                >
+                  {available.map((skill) => (
+                    <MenuItem key={skill.id} value={skill.id}>
+                      {skill.title} ({skill.slug})
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+              <Button
+                variant="contained"
+                size="small"
+                startIcon={<Plus size="1em" />}
+                disabled={!selectedId || busy}
+                onClick={handleAttach}
+              >
+                Attach skill
+              </Button>
+            </Stack>
+          ) : (
+            <Typography variant="body2" color="text.secondary">
+              {library.length === 0
+                ? "You have no skills in your Library yet. "
+                : "All of your Library skills are attached to this agent. "}
+              <MuiLink component={RouterLink} to="/resources?tab=skills" underline="hover">
+                Open Resources → Skills
+              </MuiLink>
+            </Typography>
+          )}
+
+          {attachedList.length === 0 ? (
+            <Typography variant="body2" color="text.secondary">
+              No skills attached.
+            </Typography>
+          ) : (
+            <Stack
+              divider={<Box sx={{ borderBottom: 1, borderColor: "divider" }} />}
+              sx={{ border: 1, borderColor: "divider", borderRadius: 1 }}
+            >
+              {attachedList.map((skill) => (
+                <Stack
+                  key={skill.id}
+                  direction="row"
+                  alignItems="center"
+                  justifyContent="space-between"
+                  spacing={2}
+                  sx={{ px: 2, py: 1.25 }}
+                >
+                  <Box sx={{ minWidth: 0 }}>
+                    <Stack direction="row" spacing={1} alignItems="baseline">
+                      <MuiLink
+                        component={RouterLink}
+                        to={`/resources/skills/${skill.id}`}
+                        underline="hover"
+                        fontWeight={500}
+                      >
+                        {skill.title}
+                      </MuiLink>
+                      <Typography variant="caption" color="text.secondary" sx={MONO_SX}>
+                        {skill.slug}
+                      </Typography>
+                    </Stack>
+                    {skill.description && (
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        {skill.description}
+                      </Typography>
+                    )}
+                  </Box>
+                  <IconButton
+                    size="small"
+                    aria-label={`Detach ${skill.title}`}
+                    disabled={busy}
+                    onClick={() => handleDetach(skill.id)}
+                  >
+                    <X size={16} />
+                  </IconButton>
+                </Stack>
+              ))}
+            </Stack>
+          )}
+        </>
+      )}
+    </Stack>
+  );
+}

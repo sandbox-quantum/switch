@@ -39,6 +39,7 @@ import { sessionPlace, sessionRunner } from "./sessionLabels";
 import AgentAddressingSetting from "./AgentAddressingSetting";
 import MidTurnDeliverySection from "./MidTurnDeliverySection";
 import AgentManagementSection from "./AgentManagementSection";
+import AgentSkillsSection from "./AgentSkillsSection";
 import ServiceAccessSection from "./ServiceAccessSection";
 
 // Presence of an agent within a room — mirrors the room detail page so the two
@@ -207,6 +208,13 @@ export default function AgentDetailPage() {
           canGrant={agent.can_grant_services}
           onAgentUpdated={refetch}
         />
+        {agent.owner_id !== null && agent.owner_id === user?.id && (
+          <>
+            <Divider />
+            <Typography variant="h6">Skills</Typography>
+            <AgentSkillsSection agentId={agent.id} />
+          </>
+        )}
         {agent.known_agent_type && (
           <>
             <Divider />

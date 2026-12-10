@@ -3644,6 +3644,93 @@ export async function fetchDocumentRooms(id: string): Promise<ResourceRoom[] | n
   return fetchJson<ResourceRoom[]>(`/documents/${id}/rooms`);
 }
 
+// ── Skills (MVP) ────────────────────────────────────────────────────────────
+
+export interface SkillAttachedAgent {
+  id: string;
+  name: string;
+  display_name?: string | null;
+}
+
+export interface SkillSummary {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  owner_id: string;
+  owner_name?: string | null;
+  attached_agents_count: number;
+  file_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SkillDetail extends SkillSummary {
+  content: string;
+  files: Record<string, string>;
+  attached_agents: SkillAttachedAgent[];
+}
+
+export interface SkillCreateInput {
+  slug: string;
+  title?: string;
+  description: string;
+  content: string;
+}
+
+export interface SkillUpdateInput {
+  slug?: string;
+  title?: string;
+  description?: string;
+  content?: string;
+}
+
+export async function loadSkills(): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>("/skills", "GET");
+}
+
+export async function loadSkill(id: string): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "GET");
+}
+
+export async function createSkill(input: SkillCreateInput): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>("/skills", "POST", input);
+}
+
+export async function updateSkill(id: string, input: SkillUpdateInput): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "PATCH", input);
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+  const res = await gatewayFetch(`${BASE}/skills/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) throw await failure(res);
+}
+
+export async function loadAgentSkills(agentId: string): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>(`/agents/${encodeURIComponent(agentId)}/skills`, "GET");
+}
+
+export async function attachAgentSkill(agentId: string, skillId: string): Promise<SkillSummary> {
+  return jsonRequest<SkillSummary>(
+    `/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    "POST",
+  );
+}
+
+export async function detachAgentSkill(agentId: string, skillId: string): Promise<void> {
+  const res = await gatewayFetch(
+    `${BASE}/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    {
+      method: "DELETE",
+      credentials: "include",
+    },
+  );
+  if (!res.ok) throw await failure(res);
+}
+
 export async function loadDocumentRooms(id: string): Promise<ResourceRoom[]> {
   return jsonRequest<ResourceRoom[]>(`/documents/${id}/rooms`, "GET");
 }
