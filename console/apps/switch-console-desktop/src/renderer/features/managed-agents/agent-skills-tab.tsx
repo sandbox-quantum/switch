@@ -183,7 +183,16 @@ export function AgentSkillsTab({
             {attachedList.map((skill) => (
               <div
                 key={skill.id}
-                className="flex items-start justify-between gap-4 px-4 py-3"
+                role="button"
+                tabIndex={0}
+                onClick={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    navigate('library', { serverId, kind: 'skills', skillId: skill.id });
+                  }
+                }}
+                className="flex cursor-pointer items-start justify-between gap-4 px-4 py-3 transition-colors hover:bg-muted/40"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -198,7 +207,10 @@ export function AgentSkillsTab({
                   variant="ghost"
                   size="sm"
                   disabled={detach.isPending}
-                  onClick={() => detach.mutate(skill.id)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    detach.mutate(skill.id);
+                  }}
                   title="Detach skill"
                 >
                   <X className="size-4" />

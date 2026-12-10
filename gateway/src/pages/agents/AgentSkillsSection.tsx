@@ -203,18 +203,23 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
                   alignItems="center"
                   justifyContent="space-between"
                   spacing={2}
-                  sx={{ px: 2, py: 1.25 }}
+                  sx={{
+                    px: 2,
+                    py: 1.25,
+                    "&:hover": { bgcolor: "action.hover" },
+                  }}
                 >
-                  <Box sx={{ minWidth: 0 }}>
+                  <MuiLink
+                    component={RouterLink}
+                    to={`/resources/skills/${skill.id}`}
+                    underline="none"
+                    color="inherit"
+                    sx={{ minWidth: 0, flexGrow: 1 }}
+                  >
                     <Stack direction="row" spacing={1} alignItems="baseline">
-                      <MuiLink
-                        component={RouterLink}
-                        to={`/resources/skills/${skill.id}`}
-                        underline="hover"
-                        fontWeight={500}
-                      >
+                      <Typography variant="body2" fontWeight={500}>
                         {skill.title}
-                      </MuiLink>
+                      </Typography>
                       <Typography variant="caption" color="text.secondary" sx={MONO_SX}>
                         {skill.slug}
                       </Typography>
@@ -224,7 +229,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
                         {skill.description}
                       </Typography>
                     )}
-                  </Box>
+                  </MuiLink>
                   <IconButton
                     size="small"
                     aria-label={`Detach ${skill.title}`}

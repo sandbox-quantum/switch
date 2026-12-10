@@ -15,7 +15,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
-import { Link as RouterLink, useNavigate, useParams } from "react-router";
+import { Link as RouterLink, useBlocker, useNavigate, useParams } from "react-router";
 import PageHeader from "../../components/PageHeader";
 import { agentPath } from "../../data/agentPaths";
 import { type SkillDetail, deleteSkill, loadSkill, updateSkill } from "../../data/api";
@@ -135,11 +135,27 @@ export default function SkillDetailPage() {
     }
   };
 
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      dirty &&
+      !deleting &&
+      (currentLocation.pathname !== nextLocation.pathname ||
+        currentLocation.search !== nextLocation.search),
+  );
+
+  useEffect(() => {
+    if (!dirty) return;
+    const refuseUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", refuseUnload);
+    return () => window.removeEventListener("beforeunload", refuseUnload);
+  }, [dirty]);
+
   const handleDelete = async () => {
     if (!id) return;
     setDeleting(true);
     try {
       await deleteSkill(id);
+      setDirty(false);
       navigate("/resources?tab=skills", { replace: true });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Could not delete skill.");
@@ -292,6 +308,26 @@ export default function SkillDetailPage() {
           </Stack>
         )}
       </Stack>
+
+      <Dialog
+        open={blocker.state === "blocked"}
+        onClose={() => blocker.reset?.()}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>You have unsaved changes</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2">
+            If you leave now, your changes to this skill will be lost.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => blocker.reset?.()}>Stay</Button>
+          <Button color="error" variant="contained" onClick={() => blocker.proceed?.()}>
+            Discard and leave
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={deleteOpen} onClose={() => setDeleteOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>Delete skill</DialogTitle>

@@ -13,6 +13,8 @@ import {
 } from '@switch-console/chat-ui/model/skill-frontmatter';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+import { useShowModal } from '@renderer/lib/modal/modal-provider';
+import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
 
@@ -76,6 +78,7 @@ export function SkillsPanel({
         onSubmit={async (values) => {
           const created = await rpc.workspaces.createSkill({ workspaceId, input: values });
           await invalidateAll();
+          appState.navigation.setLeaveGuard(null);
           setCreating(false);
           navigate('library', { serverId, kind: 'skills', skillId: created.id });
         }}
@@ -194,6 +197,7 @@ function SkillDetailView({
     mutationFn: () => rpc.workspaces.deleteSkill({ workspaceId, skillId }),
     onSuccess: async () => {
       await onChanged();
+      appState.navigation.setLeaveGuard(null);
       onBack();
     },
   });
@@ -334,6 +338,34 @@ function SkillEditor({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  const confirm = useShowModal('confirmActionModal');
+  const isNew = initial === undefined;
+
+  useEffect(() => {
+    if (!dirty) return;
+    appState.navigation.setLeaveGuard(
+      () =>
+        new Promise((resolve) =>
+          confirm({
+            title: 'You have unsaved changes',
+            description: 'If you leave now, your changes to this skill will be lost.',
+            cancelLabel: 'Stay',
+            confirmLabel: 'Discard and leave',
+            onSuccess: () => {
+              setDirty(false);
+              resolve(true);
+            },
+            onClose: () => resolve(false),
+          })
+        )
+    );
+    const refuseUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', refuseUnload);
+    return () => {
+      appState.navigation.setLeaveGuard(null);
+      window.removeEventListener('beforeunload', refuseUnload);
+    };
+  }, [dirty, confirm]);
 
   const nameError = slug || dirty ? validateSkillNameInput(slug) : null;
   const descriptionError = description || dirty ? validateSkillDescriptionInput(description) : null;
@@ -398,7 +430,19 @@ function SkillEditor({
   };
 
   const handleBack = () => {
-    if (dirty && !window.confirm('Discard unsaved changes to this skill?')) return;
+    if (isNew && dirty) {
+      confirm({
+        title: 'You have unsaved changes',
+        description: 'If you leave now, your changes to this skill will be lost.',
+        cancelLabel: 'Stay',
+        confirmLabel: 'Discard and leave',
+        onSuccess: () => {
+          setDirty(false);
+          onBack();
+        },
+      });
+      return;
+    }
     onBack();
   };
 

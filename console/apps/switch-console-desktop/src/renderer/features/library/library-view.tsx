@@ -17,6 +17,7 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
+import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import { serverSupportsSkills } from '@shared/core/switch-servers/gateway-compatibility';
 import type { LibraryItem, LibraryKind } from '@shared/core/switch-servers/library';
@@ -112,8 +113,11 @@ const LibraryPanel = observer(function LibraryPanel() {
     navigate('libraryItem', { serverId, kind: item.kind, itemId: item.id });
   const create = () => {
     if (workspaceId === null) return;
-    if (onSkills) setSkillCreateNonce((n) => n + 1);
-    else if (onTypes) showType({ workspaceId, editing: null });
+    if (onSkills) {
+      void appState.navigation.whenLeaveAllowed('library', { serverId, kind: 'skills' }, () => {
+        setSkillCreateNonce((n) => n + 1);
+      });
+    } else if (onTypes) showType({ workspaceId, editing: null });
     else showNew({ workspaceId, kind, onSuccess: (created: LibraryItem) => open(created) });
   };
   const listLabel = onSkills ? 'skills' : onTypes ? 'reference types' : text.title.toLowerCase();
@@ -140,8 +144,11 @@ const LibraryPanel = observer(function LibraryPanel() {
             ariaLabel="References, documents, skills, packages or reference types"
             value={tab}
             onChange={(next) => {
-              setTab(next);
-              if (skillId) navigate('library', { serverId, kind: next });
+              if (next === tab) return;
+              void appState.navigation.whenLeaveAllowed('library', { serverId, kind: next }, () => {
+                setTab(next);
+                if (skillId) navigate('library', { serverId, kind: next });
+              });
             }}
             options={offeredKinds}
             className="w-max"
