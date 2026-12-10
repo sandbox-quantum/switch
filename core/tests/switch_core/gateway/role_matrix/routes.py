@@ -1599,6 +1599,12 @@ ROUTES.update(
             MEMBERS_OF_IT,
             json={"requestId": "{tag}-message", "body": "hello"},
         ),
+        "POST /gateway/chats/{room_id}/cards/{card_id}/press": post(
+            f"{CHAT}/cards/no-such-card/press",
+            hidden(owner(ok=404, refused=403)),
+            json={"requestId": "{tag}-card-press", "buttonId": "ok"},
+            why="The people in it; there is no such card.",
+        ),
         "POST /gateway/chats/{room_id}/controls": post(
             f"{CHAT}/controls",
             hidden(owner(ok=409, refused=403)),
@@ -1608,12 +1614,6 @@ ROUTES.update(
                 "command": "interrupt",
             },
             why="The people in it; nothing is running to interrupt.",
-        ),
-        "POST /gateway/chats/{room_id}/cards/{card_id}/press": post(
-            f"{CHAT}/cards/no-such-card/press",
-            hidden(owner(ok=404, refused=403)),
-            json={"requestId": "{tag}-press", "buttonId": "ok"},
-            why="The people in it; there is no such card.",
         ),
         "POST /gateway/chats/{room_id}/warm": post(
             f"{CHAT}/warm", MEMBERS_OF_IT, json={"agentId": "{agent}"}

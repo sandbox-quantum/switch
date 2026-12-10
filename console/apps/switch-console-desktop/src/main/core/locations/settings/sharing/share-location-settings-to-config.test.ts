@@ -331,6 +331,88 @@ describe('shareLocationSettingsToConfig', () => {
     });
   });
 
+  it('writes shareable settings to the matching location-runtime target', async () => {
+    const runtimeWrite = vi.fn().mockResolvedValue({ success: true, bytesWritten: 50 });
+    const patch = vi.fn().mockResolvedValue({ success: true });
+    mocks.runtimeGet.mockImplementation((id: string) =>
+      id === 'location-1'
+        ? {
+            id: 'location-1',
+            path: '/runtime/location-1',
+            fs: {
+              exists: vi.fn().mockResolvedValue(false),
+              write: runtimeWrite,
+            },
+          }
+        : undefined
+    );
+
+    const location = {
+      locationId: 'location-1',
+      settings: {
+        get: vi.fn().mockResolvedValue({
+          shellSetup: 'nvm use',
+        }),
+        patch,
+      },
+    };
+
+    const result = await shareLocationSettingsToConfig(
+      location as never,
+      {
+        target: { type: 'location-runtime', locationId: 'location-1' },
+        fields: ['shellSetup'],
+      },
+      []
+    );
+
+    expect(result.success).toBe(true);
+    expect(mocks.runtimeGet).toHaveBeenCalledWith('location-1');
+    expect(runtimeWrite).toHaveBeenCalledWith(
+      '.switchdash.json',
+      `${JSON.stringify({ shellSetup: 'nvm use' }, null, 2)}\n`
+    );
+  });
+
+  it('rejects location-runtime targets that belong to a different location', async () => {
+    const otherRuntimeWrite = vi.fn().mockResolvedValue({ success: true, bytesWritten: 50 });
+    mocks.runtimeGet.mockReturnValue({
+      id: 'location-2',
+      path: '/runtime/location-2',
+      fs: {
+        exists: vi.fn().mockResolvedValue(false),
+        write: otherRuntimeWrite,
+      },
+    });
+
+    const location = {
+      locationId: 'location-1',
+      settings: {
+        get: vi.fn(),
+        patch: vi.fn(),
+      },
+    };
+
+    const result = await shareLocationSettingsToConfig(
+      location as never,
+      {
+        target: { type: 'location-runtime', locationId: 'location-2' },
+        fields: ['preservePatterns'],
+      },
+      []
+    );
+
+    expect(result).toEqual({
+      success: false,
+      error: {
+        type: 'write-config-failed',
+        message: 'Could not resolve the selected working copy.',
+      },
+    });
+    expect(mocks.runtimeGet).not.toHaveBeenCalled();
+    expect(otherRuntimeWrite).not.toHaveBeenCalled();
+  });
+
   it('resolves only the location target and reads its override state', async () => {
     const locationRootFs = {
       exists: vi.fn().mockResolvedValue(true),

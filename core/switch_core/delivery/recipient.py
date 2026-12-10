@@ -105,6 +105,7 @@ from switch_core.events import (
     CommandEvent,
 )
 from switch_core.gateway.cloud_controllers import (
+    agent_addressed,
     wake_controller_machine,
     wake_lifted_machine,
 )
@@ -994,6 +995,7 @@ class AgentRecipient:
             has_attachment=has_attachment,
             asked=asked,
         )
+        await _note_addressed(self, event)
 
     async def _wake_for_follow_up(self) -> None:
         """Start the cloud machine of an agent run by a controller that is
@@ -1062,6 +1064,7 @@ class AgentRecipient:
             self._report_addressed(
                 meta, event, agent_live=agent_live, has_attachment=False, asked=asked
             )
+            await _note_addressed(self, event)
 
         if refusal is None and unavailable is None:
             return
@@ -1283,6 +1286,7 @@ class AgentRecipient:
             self._report_addressed(
                 meta, anchor, agent_live=agent_live, has_attachment=True, asked=asked
             )
+            await _note_addressed(self, anchor)
 
     # ── Arrivals ──────────────────────────────────────────────────────────────
 
@@ -1861,7 +1865,11 @@ class AgentRecipient:
                 tenant_session(self.session_factory, self.tenant_id) as session,
             ):
                 machine = await wake_controller_machine(
-                    session, controller_id, datetime.now(UTC), "message"
+                    session,
+                    controller_id,
+                    datetime.now(UTC),
+                    "message",
+                    self.agent.id,
                 )
                 state = None if machine is None else CloudMachineState.of(machine)
                 await session.commit()
@@ -1884,7 +1892,7 @@ class AgentRecipient:
                 tenant_session(self.session_factory, self.tenant_id) as session,
             ):
                 machine = await wake_lifted_machine(
-                    session, controller_id, datetime.now(UTC)
+                    session, controller_id, datetime.now(UTC), self.agent.id
                 )
                 state = None if machine is None else CloudMachineState.of(machine)
                 await session.commit()
@@ -2493,3 +2501,13 @@ def command_event(row: InboundCustomEvent) -> CommandEvent:
     command.room_seq = row.seq
     command.source_event_id = row.event_id
     return command
+
+
+async def _note_addressed(recipient: AgentRecipient, event: InboundMessage) -> None:
+    """Tell hosted agents the agent was asked something, for the first reply
+    of a box start (`cloud_controllers.agent_addressed`). Not an auto-reply,
+    as `_report_addressed` counts."""
+    if not recipient._triggered_by_auto_reply(event):
+        await agent_addressed(
+            recipient.tenant_id, recipient.agent.id, datetime.now(UTC)
+        )
