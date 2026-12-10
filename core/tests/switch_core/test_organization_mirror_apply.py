@@ -298,6 +298,35 @@ class TestTakingAway:
             "role": None,
         }
 
+    async def test_a_member_who_stays_in_a_workspace_is_left_as_they_are(
+        self, rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The service account stays in the default workspace whatever the
+        directory says, so the removal is refused and recorded, and nothing
+        changes. A rule keeping Ada in `joined` stands in for it here."""
+        owner = rls_harness.owner
+        world = await _World.make(owner)
+        monkeypatch.setattr(
+            organization_mirror,
+            "removal_refusal",
+            lambda user, tenant_id: (
+                "stays" if (user.id, tenant_id) == (world.ada, world.joined) else None
+            ),
+        )
+
+        await _apply(rls_harness, world, None)
+
+        assert await _role(owner, world.organization_id, world.ada) == "org_admin"
+        async with owner() as session:
+            assert await session.get(TenantMember, (world.joined, world.ada))
+        assert len(await _keys(owner, world.reached, world.ada)) == 1
+        assert await _organization_events(owner, world.organization_id) == [
+            (
+                OrganizationAuditAction.DIRECTORY_CONFLICT,
+                {"source": "directory_event", "kind": "service_account_stays"},
+            )
+        ]
+
     async def test_a_removal_is_reported_as_the_person_leaving(
         self, rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
     ) -> None:

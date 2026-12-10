@@ -119,6 +119,32 @@ version of their own to them without also giving them a release of their own.
 - An image in a chat that the reader agreed to load no longer lets a
   different image drawn in its place load without asking, and an image still
   arriving in a reply shows as a placeholder rather than an offer to load it.
+- **The agent-registration service account can't be deleted.** Agents added
+  with `AGENT_REGISTRATION_TOKEN` belong to it, and it keeps the record of
+  revoked registration tokens, so deleting it stopped token registration
+  until the next restart and then let a revoked token work again.
+  `switch-accounts delete` and account deletion refuse it, saying why, and an
+  organization purge keeps it, as it keeps the server's administrator
+  account. It can't be removed from the default workspace either: the
+  workspace's and the organization's Users pages say why instead of offering
+  Remove, and every member removal refuses it, 409, before deleting anything
+  it owns. It can still be removed from any other workspace, so every other
+  workspace can be emptied and deleted, and it no longer counts as someone
+  else in the default workspace, so its last admin can still delete their
+  account. An account something else put at its address is not protected:
+  deleting it is how to clear the way for the real one, and the startup error
+  now says when to do that and when to keep the account and mark it instead.
+- **Nobody can sign in as the agent-registration service account.** An
+  identity provider asserting its address as a verified email was linked to
+  it, and whoever signed in held every agent added with the shared token.
+  Signing in, and linking a WorkOS user, now refuse it.
+- **The registration bootstrap key belongs to the service account, not the
+  administrator.** Removing or deleting the administrator deleted it as a
+  side effect, and a key gone since the last start is revoked for good, so
+  shared-token registration stopped for good too; suspending them stopped it
+  until they were reinstated. Startup moves an existing key over, so it no
+  longer shows on the administrator's own API keys page in Switch Console. To
+  revoke it, change `AGENT_REGISTRATION_TOKEN` and restart.
 
 ### [0.33.3] - 2026-12-09
 
