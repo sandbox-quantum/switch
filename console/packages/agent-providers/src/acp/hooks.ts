@@ -188,6 +188,12 @@ export interface AcpProviderHooks {
    * updates itself.
    */
   selfUpdateOffEnv?: Readonly<Record<string, string>>;
+  /**
+   * Where the CLI keeps what one agent must not share with another on the
+   * same machine (Qwen Code's saved memory), as variables naming folders
+   * under the agent's own state root (the runtime's `agentEnvironment`).
+   */
+  agentEnvironment?(agentStateRoot: string): Record<string, string>;
   /** The platforms the agent cannot run on, each with the reason a person is told. */
   unsupportedPlatforms?: Partial<Record<NodeJS.Platform, string>>;
   /**

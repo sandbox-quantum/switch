@@ -283,6 +283,7 @@ export {
   acpProviderRuntime,
   isProviderRuntime,
   PROVIDER_RUNTIMES,
+  providerAgentEnvironment,
   providerRuntime,
   providerRuntimeIds,
   providerUnsupportedReason,

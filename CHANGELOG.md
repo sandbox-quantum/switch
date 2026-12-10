@@ -6879,6 +6879,11 @@ version of their own to them without also giving them a release of their own.
   organization's Copilot admin.
 
 #### Fixed
+- **Each Qwen Code agent keeps its saved memory to itself.** Qwen Code keeps
+  the memory it saves once per machine, so every Qwen agent on a computer read
+  what the others had saved. Each agent's sessions now keep it in a folder
+  under that agent's own state (`QWEN_CODE_MEMORY_BASE_DIR`), here or on its
+  SSH host. Qwen's settings, provider setup and sessions stay where they were.
 - **Copilot's saved login reads as signed in when Copilot keeps its token in
   its own `config.json`** (`storeTokenPlaintext`), where its sign-in check read
   it as "could not confirm". Copilot CLI 1.0.124 keeps it under `authTokens`.
@@ -10177,6 +10182,14 @@ tags; see RELEASING.md.
   own, set to keep the token in a file rather than a keychain the machine
   hasn't got, and gives the machine the token it ends with, as a GitHub token
   pasted would be. A request for a code GitHub refuses is asked once more.
+
+#### Fixed
+- **Each Qwen Code agent keeps its saved memory to itself.** Qwen Code keeps
+  the memory it saves once per machine, so every Qwen agent on a machine read
+  what the others had saved. Each agent's sessions now keep it in
+  `provider-memory` under the agent's state root (`watchers/<agent id>`),
+  removed with the agent. Qwen's settings, provider setup and sessions stay
+  where they were.
 
 #### Security
 - **An agent id must be a plain file name before it names a directory.**

@@ -1,3 +1,4 @@
+import { posix, win32 } from 'node:path';
 import { acpInitialize, createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks, AcpSessionContext } from '../acp/hooks';
 import type { AcpPermissionRequest, AcpSessionResult, AcpToolCall } from '../acp/protocol';
@@ -9,6 +10,9 @@ import { JsonRpcError, noopLogger, StdioJsonRpcClient } from '../transport/stdio
 // provider is set up; `/auth` inside it changes one that is. Qwen Code 0.26
 // has no sign-in subcommand (`qwen auth` was removed).
 const QWEN_LOGIN = 'qwen';
+
+/** The folder under an agent's state root its Qwen sessions keep their saved memory in. */
+export const QWEN_MEMORY_DIR = 'provider-memory';
 /**
  * What to do about a Qwen Code with no provider it can use: a model provider
  * key of one's own. Never Qwen OAuth, whose free tier ended on 2026-04-15.
@@ -163,6 +167,20 @@ export const qwenAcp: AcpProviderHooks = {
   // Despite its name, Qwen skips its startup update check (and the update
   // it installs) on every start while this is set.
   selfUpdateOffEnv: { QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true' },
+  // Qwen Code 0.29 keeps the memory it saves once per machine (its user
+  // memory in `<base>/memories`, project memory in `<base>/projects/<cwd
+  // key>/memory`, under QWEN_HOME or ~/.qwen), so every Qwen agent on a
+  // machine read what the others had saved. QWEN_CODE_MEMORY_BASE_DIR moves
+  // both and nothing else: its settings, provider setup and sessions stay
+  // where they are.
+  // The root may be another machine's (an SSH host's, from Console on
+  // Windows), so it is joined in its own style.
+  agentEnvironment: (agentStateRoot) => ({
+    QWEN_CODE_MEMORY_BASE_DIR: (agentStateRoot.includes('\\') ? win32 : posix).join(
+      agentStateRoot,
+      QWEN_MEMORY_DIR
+    ),
+  }),
   inheritEnv: [
     'QWEN_HOME',
     'QWEN_MODEL',

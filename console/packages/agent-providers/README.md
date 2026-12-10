@@ -400,6 +400,23 @@ tier ended on 2026-04-15, so a check that finds Qwen set up for it says so
 and points to a key, rather than passing on Qwen's advice to sign in there
 again.
 
+Each Qwen agent keeps its saved memory to itself. Qwen Code 0.29 keeps the
+memory it saves once per machine: user memory in `<base>/memories` and project
+memory in `<base>/projects/<working-directory key>/memory`, with `<base>`
+being `QWEN_HOME` or `~/.qwen`. So every Qwen agent on a machine read what the
+others had saved. Every session now gets `QWEN_CODE_MEMORY_BASE_DIR` set to
+`provider-memory` under its agent's own state root (the runtime's
+`agentEnvironment`). That is the agent controller's `watchers/<agent id>`, or
+Console's room watcher for the agent, here or on its SSH host. The variable
+moves memory and nothing else, so Qwen's settings, provider setup and
+sessions stay where they were, and removing the agent removes its memory.
+Checked with the real 0.29.7 through this adapter, using a scripted
+OpenAI-compatible model that saves a fact with `write_file`, as a model does.
+One agent saved a fact. A fresh session of a second agent, sharing the same
+Qwen home, got no memory catalog and answered "UNKNOWN". A fresh session of
+the first agent got its catalog back. Without the variable, the second agent
+read the first agent's fact.
+
 **Factory Droid** runs `droid exec --output-format acp`. The runtime modes
 map to its autonomy levels: approval-required is `normal`, auto-accept-edits
 `auto-low`, auto mode `auto-medium` and full access `auto-high`. The sign-in

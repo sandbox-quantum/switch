@@ -109,6 +109,15 @@ export interface ProviderRuntime extends ProviderSupport {
    * today; a Switch Cloud box image turns theirs off in its own environment.
    */
   selfUpdateOffEnv: Readonly<Record<string, string>>;
+  /**
+   * Variables naming folders under the agent's own state root
+   * (`agentStateRoot`, the agent host's root, where a login given to the
+   * machine is written too) for what the CLI otherwise keeps once per
+   * machine and one agent must not see of another: Qwen Code's saved memory.
+   * Put in every agent's configuration as its sessions' environment
+   * (`providerAgentEnvironment`). Absent for a CLI that keeps nothing so.
+   */
+  agentEnvironment?(agentStateRoot: string): Record<string, string>;
   /** The platforms the CLI cannot run on, each with the reason a person is told. */
   unsupportedPlatforms: Partial<Record<NodeJS.Platform, string>>;
   /**
@@ -211,6 +220,7 @@ export function acpProviderRuntime(
     terminalLogin: hooks.terminalLogin ?? false,
     inheritEnv: hooks.inheritEnv ?? [],
     selfUpdateOffEnv: hooks.selfUpdateOffEnv ?? {},
+    ...(hooks.agentEnvironment ? { agentEnvironment: hooks.agentEnvironment } : {}),
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
     createAdapter: ({ binaryPath, logger }) => createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input) => checkAcpSignIn(hooks, input),
@@ -363,6 +373,18 @@ export function withSelfUpdateOff(
   env: Record<string, string>
 ): Record<string, string> {
   return { ...env, ...providerRuntime(providerId).selfUpdateOffEnv };
+}
+
+/**
+ * The environment every session of an agent on `providerId` gets for what
+ * must stay that agent's own, under its state root `agentStateRoot` (the
+ * runtime's `agentEnvironment`); empty for most providers.
+ */
+export function providerAgentEnvironment(
+  providerId: string,
+  agentStateRoot: string
+): Record<string, string> {
+  return providerRuntime(providerId).agentEnvironment?.(agentStateRoot) ?? {};
 }
 
 export function providerRuntime(id: string): ProviderRuntime {

@@ -183,6 +183,28 @@ describe('reconcile', () => {
     });
   });
 
+  it('gives each Qwen Code agent a memory folder of its own, under its state root', async () => {
+    await reconcile(
+      assignment(
+        agent({ agent_id: 'agent-1' }, { provider: 'qwen', name: 'one' }),
+        agent({ agent_id: 'agent-2' }, { provider: 'qwen', name: 'two' })
+      ),
+      deps()
+    );
+    const memory = runtime
+      .launches()
+      .map((launch) => launch.template.start.input.env.QWEN_CODE_MEMORY_BASE_DIR);
+    expect(memory).toEqual([
+      '/data/watchers/agent-1/provider-memory',
+      '/data/watchers/agent-2/provider-memory',
+    ]);
+  });
+
+  it('gives an agent on a provider that keeps nothing once per machine no such folder', async () => {
+    await reconcile(assignment(agent()), deps());
+    expect(runtime.launches()[0]!.template.start.input.env).toEqual({});
+  });
+
   it('does nothing more once the revision is applied and running', async () => {
     await reconcile(assignment(agent()), deps());
     runtime.calls.length = 0;
