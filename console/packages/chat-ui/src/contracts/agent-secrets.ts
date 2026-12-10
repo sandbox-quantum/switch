@@ -57,3 +57,16 @@ export type GiveAgentSecretInput = {
   sessionMaxSeconds: number;
   hidden: { url: string; headerName: string; headerTemplate: string } | null;
 };
+
+/** A secret one of the owner's agents asked for (`request_secret`), waiting for an answer. */
+export type AgentSecretRequest = {
+  request_id: string;
+  agent_id: string;
+  agent_name: string;
+  name: string;
+  purpose: string;
+  /** What the agent asked for; the owner picks the delivery when giving it. */
+  delivery: 'visible' | 'hidden';
+  requested_at: string;
+  expires_at: string;
+};

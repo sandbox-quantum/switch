@@ -4,6 +4,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentSecret,
+  AgentSecretRequest,
   GiveAgentSecretInput,
   SecretExpiryChange,
 } from '../contracts/agent-secrets';
@@ -48,12 +49,14 @@ function renderTab(
     addressingOpen?: boolean;
     cloud?: boolean;
     secrets?: AgentSecret[];
+    requests?: AgentSecretRequest[];
   } = {}
 ) {
   const give = vi.fn(extra.give ?? (async () => {}));
   const revoke = vi.fn(extra.revoke ?? (async () => {}));
   const setExpiry = vi.fn(extra.setExpiry ?? (async () => ({ revoked_grants: 0, message: null })));
   const deleteSecret = vi.fn(async () => {});
+  const declineRequest = vi.fn(async () => {});
   render(
     <QueryClientProvider client={new QueryClient()}>
       <AgentSecretsTab
@@ -64,6 +67,7 @@ function renderTab(
         addressingOpen={extra.addressingOpen ?? false}
         secrets={read(extra.secrets ?? [])}
         deliveries={read([])}
+        requests={read(extra.requests ?? [])}
         sealing={{ ready: extra.ready ?? true, note: <p>Sealed to build-box’s key.</p> }}
         checkName={async (name) =>
           name.toUpperCase().startsWith('SWITCH_') ? 'is reserved for Switch' : null
@@ -73,10 +77,11 @@ function renderTab(
         setNote={vi.fn(async () => {})}
         setExpiry={setExpiry}
         deleteSecret={deleteSecret}
+        declineRequest={declineRequest}
       />
     </QueryClientProvider>
   );
-  return { give, revoke, setExpiry, deleteSecret };
+  return { give, revoke, setExpiry, deleteSecret, declineRequest };
 }
 
 const submit = () => screen.getByRole('button', { name: 'Give secret' });
@@ -92,6 +97,30 @@ describe("an agent's Secrets section", () => {
       within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke' })
     );
     expect(revoke).toHaveBeenCalledWith('secret-1');
+  });
+
+  it("lists the agent's requests, declines one, and gives one from the form prefilled", async () => {
+    const request: AgentSecretRequest = {
+      request_id: 'request-1',
+      agent_id: 'agent-1',
+      agent_name: 'Helper',
+      name: 'EXAMPLE_MCP_TOKEN',
+      purpose: 'to reach the example MCP server',
+      delivery: 'hidden',
+      requested_at: '2026-12-01T00:00:00+00:00',
+      expires_at: '2026-12-08T00:00:00+00:00',
+    };
+    const other = { ...request, request_id: 'request-2', agent_id: 'agent-2' };
+    const { declineRequest } = renderTab({ requests: [request, other] });
+
+    expect(screen.getAllByRole('button', { name: 'Decline' })).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Decline' }));
+    expect(declineRequest).toHaveBeenCalledWith('request-1');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Give' }));
+    expect(screen.getByLabelText('Name')).toHaveValue('EXAMPLE_MCP_TOKEN');
+    expect(screen.getByLabelText('Note')).toHaveValue('to reach the example MCP server');
+    expect(screen.getByLabelText('MCP server URL')).toBeInTheDocument();
   });
 
   it('blocks a reserved name as it is typed', async () => {

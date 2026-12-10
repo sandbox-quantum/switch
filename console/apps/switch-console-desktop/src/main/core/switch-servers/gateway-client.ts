@@ -19,6 +19,7 @@ import type {
   AgentSecret,
   AgentSecretDelivery,
   AgentSecretGrant,
+  AgentSecretRequest,
   SecretDelivery,
   SecretExpiryChange,
 } from '@switch-console/chat-ui/contracts/agent-secrets';
@@ -5585,6 +5586,34 @@ export async function fetchAgentSecretDeliveries(
     authenticated: true,
   });
   return ((await response.json()) as { deliveries: AgentSecretDelivery[] }).deliveries;
+}
+
+/**
+ * The secrets the signed-in person's agents asked for, waiting for an answer;
+ * null when the server takes no such requests (a 404: it predates them).
+ */
+export async function fetchAgentSecretRequests(
+  server: SwitchServer
+): Promise<AgentSecretRequest[] | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/agent-secrets/requests', { authenticated: true });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 404) return null;
+    throw cause;
+  }
+  return ((await response.json()) as { requests: AgentSecretRequest[] }).requests;
+}
+
+/** Declines a secret one of the signed-in person's agents asked for; Switch tells the agent. */
+export async function declineAgentSecretRequest(
+  server: SwitchServer,
+  requestId: string
+): Promise<void> {
+  await gatewayFetch(server, `/agent-secrets/requests/${encodeURIComponent(requestId)}/decline`, {
+    authenticated: true,
+    method: 'POST',
+  });
 }
 
 /** Names a new secret; its value goes with each grant, sealed. */

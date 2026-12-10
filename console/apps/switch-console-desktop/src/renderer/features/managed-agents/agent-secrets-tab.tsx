@@ -33,6 +33,11 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
     queryFn: () => rpc.managedAgents.agentSecretDeliveries(serverId),
     retry: false,
   });
+  const requests = useQuery({
+    queryKey: [...secretsKey(serverId), 'requests'],
+    queryFn: () => rpc.managedAgents.agentSecretRequests(serverId),
+    retry: false,
+  });
   const addressing = useQuery({
     queryKey: ['agent-addressing-policy', workspaceId, agentId],
     queryFn: () => rpc.workspaces.getAddressingPolicy({ workspaceId, agentId }),
@@ -66,6 +71,7 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
       addressingOpen={addressingModeOf(addressing.data?.policy ?? null) !== 'owner'}
       secrets={secrets}
       deliveries={deliveries}
+      requests={requests}
       sealing={{
         ready: sealTo !== null,
         note: machine && (
@@ -123,6 +129,10 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
         });
         await reread();
         return changed;
+      }}
+      declineRequest={async (requestId) => {
+        await rpc.managedAgents.declineAgentSecretRequest({ serverId, requestId });
+        await reread();
       }}
       deleteSecret={async (secretId) => {
         await rpc.managedAgents.deleteAgentSecret({ serverId, secretId });

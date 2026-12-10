@@ -5,6 +5,7 @@ import type {
   AgentSecret,
   AgentSecretDelivery,
   AgentSecretGrant,
+  AgentSecretRequest,
   GiveAgentSecretInput,
   SecretDelivery,
   SecretExpiryChange,
@@ -105,6 +106,7 @@ export function AgentSecretsTab({
   addressingOpen,
   secrets,
   deliveries,
+  requests,
   sealing,
   checkName,
   give,
@@ -112,6 +114,7 @@ export function AgentSecretsTab({
   setNote,
   setExpiry,
   deleteSecret,
+  declineRequest,
 }: {
   agentId: string;
   agentName: string;
@@ -123,6 +126,8 @@ export function AgentSecretsTab({
   /** Null when the server keeps no agent secrets. */
   secrets: AgentConnectionsRead<AgentSecret[] | null>;
   deliveries: AgentConnectionsRead<AgentSecretDelivery[]>;
+  /** The secrets the owner's agents asked for; null when the server takes no requests. */
+  requests: AgentConnectionsRead<AgentSecretRequest[] | null>;
   sealing: { ready: boolean; note: ReactNode };
   /** Why a name cannot carry a secret, or null. */
   checkName: (name: string) => Promise<string | null>;
@@ -131,8 +136,10 @@ export function AgentSecretsTab({
   setNote: (secretId: string, note: string) => Promise<void>;
   setExpiry: (secretId: string, expiresAt: string | null) => Promise<SecretExpiryChange>;
   deleteSecret: (secretId: string) => Promise<void>;
+  declineRequest: (requestId: string) => Promise<void>;
 }) {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [answering, setAnswering] = useState<AgentSecretRequest | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [expiry, setExpiryInput] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -239,11 +246,52 @@ export function AgentSecretsTab({
     secret.grants.filter((grant) => grant.agent_id === agentId).map((grant) => ({ secret, grant }))
   );
   const ungranted = owned.filter((secret) => secret.grants.length === 0);
+  const asked = (requests.data ?? []).filter((request) => request.agent_id === agentId);
   // shortcut: only this agent's among the owner's newest 200 deliveries; page the log when that is too few.
   const delivered = (deliveries.data ?? []).filter((delivery) => delivery.agent_id === agentId);
 
   return page(
     <>
+      {requests.isError && (
+        <p role="alert" className="text-sm text-destructive">
+          {failureText(requests.error, 'Could not load what your agents asked for.')}
+        </p>
+      )}
+      {asked.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">Requests</h3>
+          <ul className="divide-y divide-border rounded-lg border border-border">
+            {asked.map((request) => (
+              <li key={request.request_id} className="flex items-start gap-3 px-3 py-2 text-sm">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <code className="font-mono">{request.name}</code>
+                  <p className="[overflow-wrap:anywhere]">{request.purpose}</p>
+                  <p className="text-xs text-foreground-muted">
+                    Wants it {request.delivery} · asked{' '}
+                    <RelativeTime value={request.requested_at} />
+                  </p>
+                </div>
+                <Button size="sm" variant="outline" onClick={() => setAnswering(request)}>
+                  Give
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  onClick={() =>
+                    act(
+                      () => declineRequest(request.request_id),
+                      `Could not decline ${request.name}.`
+                    )
+                  }
+                >
+                  Decline
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section className="space-y-2">
         <h3 className="text-sm font-medium">Given to {agentName}</h3>
         {actionError && (
@@ -308,6 +356,8 @@ export function AgentSecretsTab({
       )}
 
       <GiveSecretForm
+        key={answering?.request_id ?? 'new'}
+        prefill={answering}
         agentName={agentName}
         machineName={machineName}
         cloud={cloud}
@@ -407,6 +457,7 @@ function NoteText({ note, onCommit }: { note: string; onCommit: (note: string) =
  * is never kept in a query or mutation cache.
  */
 function GiveSecretForm({
+  prefill,
   agentName,
   machineName,
   cloud,
@@ -416,6 +467,8 @@ function GiveSecretForm({
   checkName,
   give,
 }: {
+  /** The request this form answers, whose name, purpose and wanted delivery it starts from. */
+  prefill: AgentSecretRequest | null;
   agentName: string;
   machineName: string | null;
   cloud: boolean;
@@ -425,10 +478,12 @@ function GiveSecretForm({
   checkName: (name: string) => Promise<string | null>;
   give: (input: GiveAgentSecretInput) => Promise<void>;
 }) {
-  const [name, setName] = useState('');
+  const [name, setName] = useState(prefill?.name ?? '');
   const [value, setValue] = useState('');
-  const [note, setNoteText] = useState('');
-  const [delivery, setDelivery] = useState<SecretDelivery>('env');
+  const [note, setNoteText] = useState(prefill?.purpose ?? '');
+  const [delivery, setDelivery] = useState<SecretDelivery>(
+    prefill?.delivery === 'hidden' ? 'hidden' : 'env'
+  );
   const [url, setUrl] = useState('');
   const [headerName, setHeaderName] = useState('Authorization');
   const [template, setTemplate] = useState<string | null>(null);

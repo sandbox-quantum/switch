@@ -14,6 +14,7 @@ import {
 import type {
   AgentSecret,
   AgentSecretDelivery,
+  AgentSecretRequest,
   GiveAgentSecretInput,
   SecretExpiryChange,
 } from '@switch-console/chat-ui/contracts/agent-secrets';
@@ -30,8 +31,10 @@ import {
   createAgentSecret,
   deleteAgent,
   deleteAgentSecret,
+  declineAgentSecretRequest,
   deleteAgentSecretGrant,
   fetchAgentSecretDeliveries,
+  fetchAgentSecretRequests,
   fetchAgentSecrets,
   fetchAdvancedConfigSchema,
   fetchMachineBrowserSignIn,
@@ -384,6 +387,16 @@ export const managedAgentsController = createRPCController({
   /** The newest deliveries of the owner's secrets into agent sessions, newest first. */
   agentSecretDeliveries: (serverId: string): Promise<AgentSecretDelivery[]> =>
     withReachableServerWorkspaceSession(serverId, fetchAgentSecretDeliveries),
+
+  /** The secrets the owner's agents asked for; null when the server takes no requests. */
+  agentSecretRequests: (serverId: string): Promise<AgentSecretRequest[] | null> =>
+    withReachableServerWorkspaceSession(serverId, fetchAgentSecretRequests),
+
+  /** Declines a secret one of the owner's agents asked for; Switch tells the agent. */
+  declineAgentSecretRequest: (params: { serverId: string; requestId: string }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      declineAgentSecretRequest(server, params.requestId)
+    ),
 
   /** `machineSealingKey` for a secret: refused too where the machine cannot deliver one. */
   secretSealingKey: (params: { serverId: string; machineId: string }): Promise<MachineSealingKey> =>
