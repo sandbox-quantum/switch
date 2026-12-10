@@ -320,12 +320,31 @@ export function presentTool(item: ToolItem, detail: ToolDetail | null): ToolPres
     case 'mcp':
     case 'other': {
       const mcp = mcpParts(name);
+      const shown = pretty(detail?.input);
+      if (tool === 'read_skill') {
+        const fromTitle = item.title.startsWith('read_skill:')
+          ? item.title.slice('read_skill:'.length).trim()
+          : '';
+        const inputName = field(input, 'name');
+        const inputPath = field(input, 'path');
+        const skillSubject =
+          fromTitle ||
+          (inputName ? (inputPath ? `${inputName}/${inputPath}` : inputName) : null);
+        if (skillSubject) {
+          return {
+            ...base,
+            verb: running ? 'Reading skill' : 'Read skill',
+            subject: skillSubject,
+            code: false,
+            details: shown || output ? { kind: 'generic', input: shown, output } : null,
+          };
+        }
+      }
       const label = tool
         ? (SWITCH_LABELS[tool] ?? `Switch: ${humanize(tool)}`)
         : mcp
           ? `${humanize(mcp.server)}: ${humanize(mcp.tool)}`
           : item.title || name;
-      const shown = pretty(detail?.input);
       return {
         ...base,
         verb: label,
