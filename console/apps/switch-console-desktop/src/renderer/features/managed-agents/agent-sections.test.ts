@@ -13,8 +13,10 @@ describe("a managed agent's sections", () => {
     expect(agentSections(true, undefined)).toEqual(['connections', 'skills', 'settings']);
   });
 
-  it("hides Connections and Skills for an agent you don't own: the server answers its grants with null", () => {
-    expect(agentSections(true, null)).toEqual(['settings']);
+  it("hides Connections for an agent whose grants return null, and hides Skills when the viewer isn't the owner", () => {
+    expect(agentSections(true, null)).toEqual(['skills', 'settings']);
+    expect(agentSections(true, null, true, false)).toEqual(['settings']);
+    expect(agentSections(false, undefined, true, false)).toEqual(['settings']);
   });
 
   it('hides Connections when the server has service connections off', () => {

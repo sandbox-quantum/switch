@@ -367,12 +367,14 @@ function SkillEditor({
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={handleBack}>
-          <ArrowLeft className="size-4" />
-          Back to skills
-        </Button>
-        <span className="text-sm font-medium text-foreground">{heading}</span>
+      <div className="flex flex-col gap-1">
+        <div>
+          <Button type="button" variant="ghost" size="sm" onClick={handleBack}>
+            <ArrowLeft className="size-4" />
+            Back to skills
+          </Button>
+        </div>
+        <h2 className="text-base font-semibold text-foreground">{heading}</h2>
       </div>
 
       {error && (

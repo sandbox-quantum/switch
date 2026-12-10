@@ -20,6 +20,8 @@ export type ManagedAgentView = {
   machine: ManagedMachine | null;
   desiredState: 'running' | 'stopped';
   revision: number;
+  /** Whether the signed-in user owns and may edit this managed agent; undefined from older servers. */
+  canEdit?: boolean;
   /**
    * The template that created it, as the server's record of that run has it:
    * null for an agent no template run the server vouches for created, and

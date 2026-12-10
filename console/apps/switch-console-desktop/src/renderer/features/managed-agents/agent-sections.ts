@@ -19,11 +19,11 @@ export function isAgentSection(value: unknown): value is AgentSection {
 export function agentSections(
   serviceConnections: boolean,
   grants: ServiceGrants | null | undefined,
-  skillsSupported = true
+  skillsSupported = true,
+  isOwner = true
 ): readonly AgentSection[] {
-  const isOwner = grants !== null;
   const sections: AgentSection[] = [];
-  if (serviceConnections && isOwner) sections.push('connections');
+  if (serviceConnections && grants !== null) sections.push('connections');
   if (skillsSupported && isOwner) sections.push('skills');
   sections.push('settings');
   return sections;

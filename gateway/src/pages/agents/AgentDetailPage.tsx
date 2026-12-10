@@ -14,7 +14,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useNavigate, useParams, useSearchParams } from "react-router";
 import { agentPath } from "../../data/agentPaths";
 import {
   type AgentDetail,
@@ -24,6 +24,7 @@ import {
   updateAgentOptions,
 } from "../../data/api";
 import { useAgent, useKnownAgentTypes } from "../../data/hooks";
+import { useManagedAgent } from "../../data/useManagedAgent";
 import {
   EM_DASH,
   MONO_SX,
@@ -77,14 +78,26 @@ function StatusDot({ color, title }: { color: string; title?: string }) {
 
 export default function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { data: agent, loading, error, errorStatus, refetch } = useAgent(agentId);
-  const { user } = useAuth();
+  const { user, capabilities } = useAuth();
+  const ownedByViewer = Boolean(agent && agent.owner_id !== null && agent.owner_id === user?.id);
+  const { data: managedAgent } = useManagedAgent(
+    capabilities.features.agent_management && ownedByViewer && agent ? agent.id : null,
+  );
+  const showSkills = Boolean(ownedByViewer && managedAgent);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameNotice, setRenameNotice] = useState<{
     severity: "success" | "warning";
     lines: string[];
   } | null>(null);
+
+  useEffect(() => {
+    if (showSkills && searchParams.get("section") === "skills") {
+      document.getElementById("skills")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [showSkills, searchParams]);
 
   if (loading) {
     return (
@@ -208,7 +221,7 @@ export default function AgentDetailPage() {
           canGrant={agent.can_grant_services}
           onAgentUpdated={refetch}
         />
-        {agent.owner_id !== null && agent.owner_id === user?.id && (
+        {showSkills && (
           <>
             <Divider />
             <Typography variant="h6">Skills</Typography>

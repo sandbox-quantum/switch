@@ -222,6 +222,7 @@ export const managedAgentsController = createRPCController({
             : null,
           desiredState: agent.desiredState,
           revision: agent.revision,
+          ...(agent.canEdit !== undefined ? { canEdit: agent.canEdit } : {}),
           ...(agent.template !== undefined ? { template: agent.template } : {}),
           definition: {
             provider: agent.provider,
