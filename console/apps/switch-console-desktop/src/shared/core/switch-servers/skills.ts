@@ -7,6 +7,7 @@ export type LibrarySkillAttachedAgent = {
   id: string;
   name: string;
   displayName: string | null;
+  controllerSupportsSkills?: boolean | null;
 };
 
 export type LibrarySkillSummary = {

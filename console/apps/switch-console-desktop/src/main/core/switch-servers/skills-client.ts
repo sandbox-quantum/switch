@@ -23,7 +23,12 @@ type SkillSummaryJson = {
 type SkillDetailJson = SkillSummaryJson & {
   content: string;
   files?: Record<string, string>;
-  attached_agents?: { id: string; name: string; display_name?: string | null }[];
+  attached_agents?: {
+    id: string;
+    name: string;
+    display_name?: string | null;
+    controller_supports_skills?: boolean | null;
+  }[];
 };
 
 function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
@@ -50,6 +55,7 @@ function mapDetail(r: SkillDetailJson): LibrarySkillDetail {
       id: a.id,
       name: a.name,
       displayName: a.display_name ?? null,
+      controllerSupportsSkills: a.controller_supports_skills ?? null,
     })),
   };
 }

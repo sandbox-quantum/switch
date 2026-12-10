@@ -3650,6 +3650,7 @@ export interface SkillAttachedAgent {
   id: string;
   name: string;
   display_name?: string | null;
+  controller_supports_skills?: boolean | null;
 }
 
 export interface SkillSummary {

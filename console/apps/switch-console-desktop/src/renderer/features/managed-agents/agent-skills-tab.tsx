@@ -10,15 +10,21 @@ import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { isCloudMachine, type ManagedMachine } from '@shared/core/managed-agents/managed-agents';
 
-function outdatedControllerNotice(machine: ManagedMachine | null | undefined): string {
-  const label = machine?.name ? ` (${machine.name})` : '';
+function outdatedControllerNotice(
+  machine: ManagedMachine | null | undefined,
+  hasAttached: boolean
+): string {
+  const lead = hasAttached
+    ? "Attached skills aren't reaching this agent yet"
+    : "Skills attached here won't reach this agent yet";
+  const label = machine?.name ? ` on ${machine.name}` : '';
   if (machine && isCloudMachine(machine)) {
-    return 'Attached skills are not active yet because this Switch Cloud box is on an older image. They will be delivered automatically once the box updates.';
+    return `${lead}: your cloud machine is still on an older version. It updates by itself, and skills will load from the agent's next session once it has. There's nothing you need to do.`;
   }
   if (machine?.kind === 'console') {
-    return `Attached skills are not active yet because this agent's machine${label} is running an older Switch Console. Update Switch Console to deliver attached skills.`;
+    return `${lead}: Switch Console${label} is too old to deliver them. Update Switch Console there, and they'll load from the agent's next session.`;
   }
-  return `Attached skills are not active yet because this agent's machine${label} is running an older controller. Update the Switch controller on that machine to deliver attached skills.`;
+  return `${lead}: the agent controller${label} is too old to deliver them. Update it, and they'll load from the agent's next session.`;
 }
 
 export const agentSkillsKey = (workspaceId: string, agentId: string) =>
@@ -105,9 +111,9 @@ export function AgentSkillsTab({
           </div>
         )}
 
-        {attachedList.length > 0 && controllerSupportsSkills === false && (
+        {controllerSupportsSkills === false && (
           <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
-            {outdatedControllerNotice(machine)}
+            {outdatedControllerNotice(machine, attachedList.length > 0)}
           </div>
         )}
 

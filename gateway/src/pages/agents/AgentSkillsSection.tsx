@@ -22,23 +22,34 @@ import {
   loadAgentSkills,
   loadSkills,
 } from "../../data/api";
-import type { ManagedAgent } from "../../data/management";
 import { MONO_SX } from "../../theme/format";
+
+interface ManagedAgentSkillsInfo {
+  controller_name?: string | null;
+  controller_kind?: string | null;
+  controller_supports_skills?: boolean;
+}
 
 interface Props {
   agentId: string;
-  managedAgent?: ManagedAgent | null;
+  managedAgent?: ManagedAgentSkillsInfo | null;
 }
 
-function outdatedControllerNotice(managedAgent: ManagedAgent): string {
-  const machine = managedAgent.controller_name ? ` (${managedAgent.controller_name})` : "";
+function outdatedControllerNotice(
+  managedAgent: ManagedAgentSkillsInfo,
+  hasAttached: boolean,
+): string {
+  const lead = hasAttached
+    ? "Attached skills aren't reaching this agent yet"
+    : "Skills attached here won't reach this agent yet";
+  const machine = managedAgent.controller_name ? ` on ${managedAgent.controller_name}` : "";
   if (managedAgent.controller_kind === "console") {
-    return `Attached skills are not active yet because this agent's machine${machine} is running an older Switch Console. Update Switch Console to deliver attached skills.`;
+    return `${lead}: Switch Console${machine} is too old to deliver them. Update Switch Console there, and they'll load from the agent's next session.`;
   }
   if (managedAgent.controller_kind === "ec2") {
-    return "Attached skills are not active yet because this Switch Cloud box is on an older image. They will be delivered automatically once the box updates.";
+    return `${lead}: your cloud machine is still on an older version. It updates by itself, and skills will load from the agent's next session once it has. There's nothing you need to do.`;
   }
-  return `Attached skills are not active yet because this agent's machine${machine} is running an older controller. Update the Switch controller on that machine to deliver attached skills.`;
+  return `${lead}: the agent controller${machine} is too old to deliver them. Update it, and they'll load from the agent's next session.`;
 }
 
 /**
@@ -116,11 +127,11 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
 
       {error && <Alert severity="error">{error}</Alert>}
 
-      {!loading &&
-        attachedList.length > 0 &&
-        managedAgent?.controller_supports_skills === false && (
-          <Alert severity="warning">{outdatedControllerNotice(managedAgent)}</Alert>
-        )}
+      {!loading && managedAgent?.controller_supports_skills === false && (
+        <Alert severity="warning">
+          {outdatedControllerNotice(managedAgent, attachedList.length > 0)}
+        </Alert>
+      )}
 
       {loading ? (
         <Box sx={{ py: 2 }}>

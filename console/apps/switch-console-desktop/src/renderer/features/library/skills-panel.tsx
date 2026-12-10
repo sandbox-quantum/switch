@@ -291,6 +291,11 @@ function SkillDetailView({
               >
                 <Bot className="size-3.5 text-muted-foreground" />
                 {agent.displayName || agent.name}
+                {agent.controllerSupportsSkills === false && (
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:text-amber-200">
+                    not active yet
+                  </span>
+                )}
               </li>
             ))}
           </ul>

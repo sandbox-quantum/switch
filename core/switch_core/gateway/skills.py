@@ -6,10 +6,18 @@ from typing import Annotated, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import Agent, Skill, User, require_tenant_id
+from switch_core.db.models import (
+    Agent,
+    AgentController,
+    AgentDefinition,
+    Skill,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.skill_store import SkillBundle, SkillStore
@@ -74,10 +82,14 @@ def _nudge_after_commit(revisions: dict[str, int]) -> None:
         _skills_change_notifier.nudge_controllers(require_tenant_id(), revisions)
 
 
+_ISOLATED_SKILLS_FEATURE = "skills.isolated"
+
+
 class SkillAttachedAgent(BaseModel):
     id: str
     name: str
     display_name: str | None = None
+    controller_supports_skills: bool | None = None
 
 
 class SkillSummary(BaseModel):
@@ -198,13 +210,42 @@ def _to_summary(
     )
 
 
+async def _controller_skill_support(
+    session: AsyncSession, agent_ids: list[str]
+) -> dict[str, bool]:
+    """Map managed agent IDs to whether their controller advertises `skills.isolated`."""
+    if not agent_ids:
+        return {}
+    tenant_id = require_tenant_id()
+    rows = (
+        await session.execute(
+            select(AgentDefinition.agent_id, AgentController.features)
+            .outerjoin(
+                AgentController,
+                (AgentController.id == AgentDefinition.controller_id)
+                & (AgentController.tenant_id == AgentDefinition.tenant_id),
+            )
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id.in_(agent_ids),
+            )
+        )
+    ).all()
+    return {
+        agent_id: _ISOLATED_SKILLS_FEATURE in (features or [])
+        for agent_id, features in rows
+    }
+
+
 def _to_detail(
     bundle: SkillBundle,
     *,
     owner_name: str | None,
     attached_agents: list[Agent],
+    skill_support: dict[str, bool] | None = None,
 ) -> SkillDetail:
     skill = bundle.skill
+    support = skill_support or {}
     return SkillDetail(
         id=skill.id,
         slug=skill.slug,
@@ -219,7 +260,12 @@ def _to_detail(
         content=bundle.content,
         files=dict(bundle.files),
         attached_agents=[
-            SkillAttachedAgent(id=a.id, name=a.name, display_name=a.display_name)
+            SkillAttachedAgent(
+                id=a.id,
+                name=a.name,
+                display_name=a.display_name,
+                controller_supports_skills=support.get(a.id),
+            )
             for a in attached_agents
         ],
     )
@@ -331,10 +377,12 @@ async def get_skill(
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     owner = await user_store.get(session, bundle.skill.owner_id)
     agents = await store.list_skill_agents(session, bundle.skill.id)
+    support = await _controller_skill_support(session, [a.id for a in agents])
     return _to_detail(
         bundle,
         owner_name=owner.name if owner else None,
         attached_agents=agents,
+        skill_support=support,
     )
 
 
@@ -431,7 +479,10 @@ async def update_skill(
             detail=f"You already have a skill named '{next_slug}'",
         ) from exc
     _nudge_after_commit(revisions)
-    return _to_detail(updated, owner_name=user.name, attached_agents=agents)
+    support = await _controller_skill_support(session, [a.id for a in agents])
+    return _to_detail(
+        updated, owner_name=user.name, attached_agents=agents, skill_support=support
+    )
 
 
 @router.delete("/skills/{skill_id}", status_code=204)

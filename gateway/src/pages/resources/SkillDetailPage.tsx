@@ -280,7 +280,12 @@ export default function SkillDetailPage() {
                 component={RouterLink}
                 to={agentPath(agent.id)}
                 clickable
-                label={agent.display_name || agent.name}
+                label={
+                  agent.controller_supports_skills === false
+                    ? `${agent.display_name || agent.name} · not active yet`
+                    : agent.display_name || agent.name
+                }
+                color={agent.controller_supports_skills === false ? "warning" : "default"}
                 variant="outlined"
               />
             ))}
