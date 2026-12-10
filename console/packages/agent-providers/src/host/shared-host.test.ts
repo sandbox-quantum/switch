@@ -15,12 +15,16 @@ import {
 import type { ProviderRuntimeEvent } from '../events';
 import { stubSwitchFetch } from '../testing/agent-sessions-server';
 import { abandonWaits, announcing, changed, until } from '../testing/until';
+import { SDK_SESSIONS_DIR_ENV } from './launch';
 import type * as processFence from './process-fence';
 import { Redactions } from './redaction';
 import { ServiceNotices } from './service-notices';
 import { connectParent, type ParentChannel } from './session-channel';
+import { sessionSecretsDir } from './session-secret-files';
+import { sharedConfigSchema } from './shared-config';
 import {
   actedInSwitch,
+  hostSessionProcess,
   parkAfterMs,
   READ_ONLY_SWITCH_TOOLS,
   RESET_HOLD_MS,
@@ -53,6 +57,7 @@ const roots: string[] = [];
 afterEach(async () => {
   try {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
   } finally {
@@ -2009,3 +2014,80 @@ it('tells the room once when every post of a turn was refused, and not when one 
     expect(await host.stop()).toBeNull();
   }
 }, 20000);
+
+it('removes the session’s secret files when its launch fails after they were written', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'shared-host-secrets-'));
+  roots.push(base);
+  vi.stubEnv(SDK_SESSIONS_DIR_ENV, join(base, 'sdk-sessions'));
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const root = join(base, 'root');
+  await mkdir(root, { recursive: true });
+  const asked: unknown[] = [];
+  const port = Object.assign(new EventEmitter(), {
+    connected: true,
+    send: (message: unknown) => {
+      const sent = message as { kind: string; id: number; ask: { type: string } };
+      if (sent.kind === 'ask') {
+        asked.push(sent.ask);
+        queueMicrotask(() =>
+          port.emit('message', {
+            kind: 'answer',
+            id: sent.id,
+            ok: true,
+            value: {
+              secrets: [
+                {
+                  grantId: 'grant-file',
+                  scope: {
+                    controllerId: 'controller-1',
+                    agentId: 'agent',
+                    secretId: 'secret-1',
+                    name: 'EXAMPLE_DB_PASSWORD',
+                    delivery: 'file',
+                    expiresAt: null,
+                    sessionMaxSeconds: 3600,
+                  },
+                  value: 'example-secret-value',
+                },
+              ],
+              notices: [],
+            },
+          })
+        );
+      }
+      return true;
+    },
+  });
+  const config = sharedConfigSchema.parse({
+    session: { ...SESSION, provider: 'codex' },
+    start: {
+      provider: 'claude',
+      input: {
+        sessionId: 'session',
+        cwd: root,
+        runtimeMode: 'approval-required',
+        env: {},
+        mcpServers: {},
+      },
+    },
+  });
+  await expect(
+    hostSessionProcess({
+      root,
+      config,
+      adapter: {} as ProviderAdapter,
+      port,
+      authenticate: null,
+      services: { grants: [], unavailable: null },
+      servicesChange: null,
+      entrypoint: 'unused',
+      signal: new AbortController().signal,
+    })
+  ).rejects.toThrow('Shared SDK host provider mismatch.');
+  expect(asked).toEqual([{ type: 'agent-secrets' }]);
+  // Delivered and written before the launch failed: the record says so, and the files are gone.
+  expect(JSON.parse(await readFile(join(root, 'secrets.json'), 'utf8'))).toMatchObject({
+    deliveredAt: { 'grant-file': expect.any(String) },
+  });
+  await expect(access(sessionSecretsDir('session'))).rejects.toMatchObject({ code: 'ENOENT' });
+});

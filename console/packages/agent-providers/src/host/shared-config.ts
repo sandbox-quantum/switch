@@ -7,6 +7,7 @@ import { sessionSchema } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
 import type { CodexKeyringLogin, HttpMcpServerSpec, ProviderSessionStartInput } from '../adapter';
 import { codexSourceHome, managedCodexSandbox, prepareCodexSessionHome } from '../codex/home';
+import { secretNameProblem } from '../sealed-secret';
 import { codexKeyringReaderEnvironment } from './agent-env';
 import { agentHasOwnUser } from './host-permissions';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
@@ -158,10 +159,14 @@ export async function prepareSharedConfig(
   helpers: ServiceHelpers | null,
   vendors: Record<string, HttpMcpServerSpec>,
   redact: (secret: string) => void,
+  /** The agent's secrets delivered as environment variables. */
+  secretEnv: Record<string, string>,
   box?: SharedConfigBox
 ) {
   if (config.session.provider !== config.start.provider)
     throw new Error('Shared SDK host provider mismatch.');
+  if (!config.execution && Object.keys(secretEnv).length > 0)
+    throw new Error('A session with no execution settings is given no secrets.');
   // What the session's owner should see about its services, beyond the log.
   const notices: string[] = [];
   let agentApiUrl = process.env.SWITCH_API_ENDPOINT;
@@ -188,7 +193,15 @@ export async function prepareSharedConfig(
       execution.shellSetup,
       execution.inheritEnv
     );
-    input.env = { ...inherited, ...input.env };
+    const inheritedNames = new Set(execution.inheritEnv.map((name) => name.toUpperCase()));
+    for (const name of Object.keys(secretEnv)) {
+      const problem =
+        secretNameProblem(name) ??
+        (inheritedNames.has(name.toUpperCase()) ? 'is inherited from the host' : null);
+      if (problem)
+        throw new Error(`The secret ${name} cannot be an environment variable: it ${problem}.`);
+    }
+    input.env = { ...inherited, ...input.env, ...secretEnv };
     if (config.start.provider === 'codex') {
       const sourceHome = codexSourceHome(input.env);
       const prepared = await prepareCodexSessionHome({

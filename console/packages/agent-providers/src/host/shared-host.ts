@@ -7,6 +7,7 @@ import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/
 import { z } from 'zod';
 import type { ProviderAdapter, ProviderSessionStartInput } from '../adapter';
 import { ActivityReporter, type Report } from './activity-reporter';
+import { receiveSessionSecrets } from './agent-secrets';
 import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
@@ -48,6 +49,7 @@ import {
 } from './session-channel';
 import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
+import { removeSessionSecrets } from './session-secret-files';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
 import {
   needsGitHubHelpers,
@@ -71,6 +73,7 @@ import { startVendorClis } from './vendor-cli';
 import {
   CALL_TIMEOUT_MS,
   LIST_TIMEOUT_MS,
+  startSecretServers,
   startVendorServers,
   type VendorServers,
 } from './vendor-mcp';
@@ -1393,7 +1396,23 @@ export async function hostSessionProcess(input: {
   let endpoint: ServiceEndpointServer | null = null;
   let vendors: VendorServers | null = null;
   let clis: VendorServers | null = null;
+  let secretServers: VendorServers | null = null;
   try {
+    // The parent answers only a host that has said which session it runs.
+    parent.identify({
+      agentId: config.session.agentId,
+      sessionId: config.session.sessionId,
+      hostId: config.session.hostId,
+      epoch: config.session.epoch,
+    });
+    const secrets = await receiveSessionSecrets({
+      root: input.root,
+      sessionId: config.session.sessionId,
+      ask: parent.ask,
+      redactions,
+      notices: serviceNotices,
+      now: new Date(),
+    });
     const { grants, unavailable } = input.services;
     vendors = await startVendorServers({
       grants,
@@ -1423,6 +1442,19 @@ export async function hostSessionProcess(input: {
     });
     for (const name of Object.keys(clis.specs))
       if (name in vendors.specs) throw new Error(`Two granted services' tools are named ${name}.`);
+    secretServers = await startSecretServers({
+      secrets: secrets.hidden,
+      redactions,
+      listTimeoutMs: LIST_TIMEOUT_MS,
+      callTimeoutMs: CALL_TIMEOUT_MS,
+      fetch,
+      describe: describeTools,
+    });
+    for (const name of Object.keys(secretServers.specs))
+      if (name in vendors.specs || name in clis.specs)
+        throw new Error(
+          `A hidden secret's MCP server and a granted service's are both named ${name}.`
+        );
     if (unavailable !== null)
       serviceNotices.raise(
         serviceFallbackNotice('github', `its grants could not be read: ${unavailable}`, fallback)
@@ -1450,11 +1482,16 @@ export async function hostSessionProcess(input: {
       mcp.spec,
       input.services,
       endpoint && { endpoint, execPath: process.execPath, entrypoint: input.entrypoint },
-      { ...vendors.specs, ...clis.specs },
+      { ...vendors.specs, ...clis.specs, ...secretServers.specs },
       (secret) => redactions.add(secret),
+      secrets.env,
       box?.sharedConfigBox
     );
     for (const notice of prepared.notices) serviceNotices.raise(notice);
+    if (secrets.filesDir !== null) prepared.input.env.SWITCH_SECRETS_DIR = secrets.filesDir;
+    prepared.input.systemContext = [prepared.input.systemContext, ...secrets.context]
+      .filter(Boolean)
+      .join('\n\n');
     // The people watching see it as a notice; the agent reads it with the
     // context it resumes under, so it does not go looking for tools it no
     // longer has.
@@ -1488,6 +1525,8 @@ export async function hostSessionProcess(input: {
       input.signal
     );
   } finally {
+    await removeSessionSecrets(config.session.sessionId);
+    await secretServers?.close();
     await clis?.close();
     await vendors?.close();
     await endpoint?.close();
