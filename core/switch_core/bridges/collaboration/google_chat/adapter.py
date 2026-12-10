@@ -257,7 +257,8 @@ class GoogleChatAdapter(PlatformAdapter):
     """Collaboration bridge adapter for Google Chat via Cloud Pub/Sub and Workspace Events."""
 
     display_name: ClassVar[str] = "Google Chat"
-    docs_slug: ClassVar[str | None] = "google-chat"
+    # No page of its own on the docs site yet, so Console links the index.
+    docs_slug: ClassVar[str | None] = None
     receives_webhooks: ClassVar[bool] = False
     keeps_quiet_unless_listening: ClassVar[bool] = True
     draws_session_activity: ClassVar[bool] = True
