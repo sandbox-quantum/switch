@@ -61,7 +61,7 @@ export function raisedAgentsText(agents: readonly string[]): string {
     agents.length === 1
       ? agents[0]
       : `${agents.slice(0, -1).join(', ')} and ${agents[agents.length - 1]}`;
-  return `${names} will be able to write as you too. Turn it off for an agent first if it should only read.`;
+  return `${names} will be able to write as you. Turn it off for an agent first if it should only read.`;
 }
 
 /**

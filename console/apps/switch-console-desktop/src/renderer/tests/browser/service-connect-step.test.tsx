@@ -446,7 +446,7 @@ it('names the agents that moving a Read connection to Read and write lets write'
   expect(choice.querySelector('[data-testid="connect-level-raises"]')).toBeNull();
   await act(async () => button(/^read and write$/i, choice)!.click());
   expect(choice.querySelector('[data-testid="connect-level-raises"]')?.textContent).toBe(
-    'helper and builder will be able to write as you too. Turn it off for an agent first if it should only read.'
+    'helper and builder will be able to write as you. Turn it off for an agent first if it should only read.'
   );
 });
 

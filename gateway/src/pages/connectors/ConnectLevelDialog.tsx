@@ -54,6 +54,7 @@ export default function ConnectLevelDialog({
           <DialogDescription>
             Sign in with {vendor} to connect your account. You choose which agents can use it.
           </DialogDescription>
+          {reconnecting && <p className="text-sm text-foreground-muted">{sameAccountNote(connection)}</p>}
           {level !== null && (
             <ConnectLevelChoice
               name={connection.name}
@@ -64,7 +65,6 @@ export default function ConnectLevelDialog({
               onChange={setLevel}
             />
           )}
-          {reconnecting && <p className="text-sm text-foreground-muted">{sameAccountNote(connection)}</p>}
         </DialogContentArea>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>

@@ -1317,7 +1317,7 @@ describe("connecting from a connector's page", () => {
     expect(within(choice).queryByTestId("connect-level-raises")).toBeNull();
     fireEvent.click(within(choice).getByRole("button", { name: "Read and write" }));
     expect(within(choice).getByTestId("connect-level-raises").textContent).toBe(
-      "builder and helper will be able to write as you too. Turn it off for an agent first if it should only read.",
+      "builder and helper will be able to write as you. Turn it off for an agent first if it should only read.",
     );
   });
 
