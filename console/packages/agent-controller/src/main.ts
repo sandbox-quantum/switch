@@ -42,12 +42,14 @@ import {
   ControllerClient,
   enroll,
   exchangeToken,
+  isRevoked,
   normalizeServerUrl,
   nodeWebSocket,
 } from './api';
 import { type ControllerExit, DEFAULT_TIMING, runController } from './controller';
 import {
   controllerFlags,
+  type EnrolledDir,
   enrolledDataDirs,
   enrollTarget,
   locateDataDir,
@@ -393,9 +395,10 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
   // (`enrollTarget`). A box's data directory holds its one controller.
   const base = resolveDataDir(values['data-dir']);
   await ensureDataDir(base);
-  const found = box ? null : await enrolledDataDirs(base);
-  // Before the code is spent: a server address that cannot name a folder.
+  // Before the code is spent: a server address that cannot name a folder,
+  // and the workspace of each controller here that does not know its own.
   if (!box) serverSegment(server);
+  const found = box ? null : await withWorkspaces(await enrolledDataDirs(base), server);
   if (box) {
     const { store } = await openState(base);
     try {
@@ -436,14 +439,12 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
           controllerId: enrolled.controller_id,
           workspace,
         });
+  // Switch takes over the controller this machine already is in the
+  // workspace only once it is offline; while it runs, it adds another.
   const replaced = target.replaces;
-  if (
-    replaced &&
-    !replaced.revoked &&
-    (await serviceState(replaced.dataDir, runSecretCommand)) === 'running'
-  )
+  if (replaced && !replaced.revoked)
     throw new ConfigurationError(
-      `Switch enrolled controller ${enrolled.controller_id}, but this machine runs controller ${replaced.controllerId} for the same workspace as a service, from ${replaced.dataDir}, and enrolling would replace it. Nothing was changed here. Stop that service (switch-agent-controller uninstall-service${controllerFlags(replaced.dataDir)}), remove controller ${enrolled.controller_id} in the Devices page in Switch, and enroll again with a new code.`
+      `Switch enrolled controller ${enrolled.controller_id}, but ${replaced.dataDir} already holds controller ${replaced.controllerId} for the same workspace, which Switch did not take over because it is still connected. Nothing was changed here. Stop that controller (its service: switch-agent-controller uninstall-service${controllerFlags(replaced.dataDir)}), remove controller ${enrolled.controller_id} in the Devices page in Switch, and enroll again with a new code.`
     );
   const { dataDir, layout, store } = await openState(target.dataDir);
   const secrets = secretStoreFor(secretStore, { dir: layout.secrets, dataDir }, runSecretCommand);
@@ -487,6 +488,57 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
     const warning = secrets.startupWarning();
     if (warning) process.stderr.write(`Warning: ${warning}\n`);
     return EXIT_OK;
+  } finally {
+    store.close();
+  }
+}
+
+/**
+ * `found`, with the workspace of each live controller on `server` that does
+ * not know its own (enrolled before Switch said so) asked of Switch with its
+ * credential and recorded. A Switch that does not say, or a controller with
+ * no credential here, is refused as before workspace folders: another
+ * workspace's controller could not be told from this one's.
+ */
+async function withWorkspaces(found: EnrolledDir[], server: string): Promise<EnrolledDir[]> {
+  const known: EnrolledDir[] = [];
+  for (const enrolled of found)
+    known.push(
+      enrolled.revoked ||
+        enrolled.workspace !== null ||
+        serverSegment(enrolled.server) !== serverSegment(server)
+        ? enrolled
+        : await learnWorkspace(enrolled)
+    );
+  return known;
+}
+
+async function learnWorkspace(enrolled: EnrolledDir): Promise<EnrolledDir> {
+  const refusal = (why: string) =>
+    new ConfigurationError(
+      `${enrolled.dataDir} already belongs to controller ${enrolled.controllerId} on ${enrolled.server}, and ${why}. Use another --data-dir, or remove that directory to enroll this machine afresh.`
+    );
+  const { store, secrets } = await openState(enrolled.dataDir);
+  try {
+    const credential = await secrets.get(CONTROLLER_CREDENTIAL);
+    if (!credential)
+      throw refusal('it holds no credential here to ask Switch which workspace it is in');
+    let response: Awaited<ReturnType<typeof exchangeToken>>;
+    try {
+      response = await exchangeToken(fetch, enrolled.server, enrolled.controllerId, credential);
+    } catch (error) {
+      // Revoked, or deleted in Switch: nothing runs on that credential any more.
+      const gone =
+        isRevoked(error) ||
+        (error instanceof ControllerApiError && error.code === 'invalid_credential');
+      if (!gone) throw refusedEnrollment(error);
+      store.markRevoked(new Date().toISOString());
+      return { ...enrolled, revoked: true };
+    }
+    if (!response.workspace)
+      throw refusal('this Switch server does not say which workspace it is in');
+    store.saveWorkspace(response.workspace, store.agentsWorkspace() !== null);
+    return { ...enrolled, workspace: response.workspace };
   } finally {
     store.close();
   }

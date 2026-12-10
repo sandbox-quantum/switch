@@ -42,7 +42,8 @@ POST /v1/management/controllers/enroll               auth: one of the proofs bel
 
 POST /v1/management/controllers/{id}/token           auth: none (credential in body)
   { credential: string }
-  → 200 { access_token: string, expires_at: Time }    // about 1h. Claims: controller_id, owner_id, tenant_id
+  → 200 { access_token: string, expires_at: Time,     // about 1h. Claims: controller_id, owner_id, tenant_id
+           workspace: { id: string, name: string } } // the controller's workspace, for one enrolled before enroll named it
 
 POST /v1/management/controllers/{id}/credential/rotate   → 200 { credential: string }
 PATCH /v1/management/controllers/{id}                     auth: the controller's access token

@@ -1,4 +1,8 @@
 {
   "access_token": "swct_example_not_a_real_access_token",
-  "expires_at": "2026-01-01T01:00:00Z"
+  "expires_at": "2026-01-01T01:00:00Z",
+  "workspace": {
+    "id": "00000000-0000-4000-8000-0000000000a1",
+    "name": "Example workspace"
+  }
 }

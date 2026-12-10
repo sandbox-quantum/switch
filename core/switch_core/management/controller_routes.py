@@ -295,7 +295,10 @@ async def exchange_token(
     session_factory: Annotated[
         async_sessionmaker[AsyncSession], Depends(get_management_session_factory)
     ],
-) -> dict[str, str]:
+) -> dict[str, object]:
+    """Exchange a credential for an access token. `workspace` names the
+    controller's workspace, so a machine enrolled before enroll said so can
+    learn it."""
     tenant_id = await authenticator.tenant_of_secret(body.credential)
     if tenant_id is None:
         raise ManagementError(
@@ -308,7 +311,14 @@ async def exchange_token(
             controller_id=controller_id,
             credential=body.credential,
         )
-    return {"access_token": access_token, "expires_at": wire_time(expires_at)}
+        workspace_name = await session.scalar(
+            select(Tenant.name).where(Tenant.id == tenant_id)
+        )
+    return {
+        "access_token": access_token,
+        "expires_at": wire_time(expires_at),
+        "workspace": {"id": tenant_id, "name": workspace_name},
+    }
 
 
 # ── Controller access token ───────────────────────────────────────────────────
