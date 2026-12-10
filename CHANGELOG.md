@@ -57,7 +57,7 @@ version of their own to them without also giving them a release of their own.
   Switch Trust's: MUI 9 and Data Grid 9, TypeScript 6, React 19.3, React
   Router 8, Vite 8 and lucide icons 1.x. A few icons are drawn slightly
   differently, the Data Grid's filter panel says "Column", and long page
-  counts get a thousands separator. Building it needs Node 22.22 or 24.15 and
+  counts get a thousands separator. Building it needs Node 22.22.2 or 24.15 and
   later.
 - **A critical box update reaches every box straight away.** The box operator
   now knows the update's urgency (`rollout.urgency`, the same word Core gets in

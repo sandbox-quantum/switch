@@ -486,7 +486,7 @@ export default function LinkConfirmation({
             target="_blank"
             rel="noopener noreferrer"
             variant="body2"
-            sx={{ color: "text.secondary" }}
+            color="textSecondary"
           >
             or open in browser
           </Link>
