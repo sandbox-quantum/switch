@@ -1,8 +1,4 @@
 import {
-  ReadOnlyConnectionNote,
-  canReconnectForWrite,
-} from '@switch-console/chat-ui/components/connect-level-choice';
-import {
   ConnectorGeneral,
   ConnectorNotice,
   ConnectorProfileHeader,
@@ -216,12 +212,6 @@ export function ConnectorProfile({
           <p className="text-sm text-foreground-muted">{state.detail}</p>
         )}
         {limit !== null && <p className="text-sm text-foreground-muted">{limit}</p>}
-        {canReconnectForWrite(connection) && (
-          <ReadOnlyConnectionNote
-            disabled={!connection.connectable}
-            onReconnect={() => connect(connection, 'raise', () => {})}
-          />
-        )}
       </ConnectorProfileHeader>
 
       {connection.replaced_by.length > 0 && (

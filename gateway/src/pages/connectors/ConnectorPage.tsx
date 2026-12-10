@@ -21,7 +21,6 @@ import {
 } from "@switch-console/chat-ui/primitives/alert";
 import {
   type ConnectLevel,
-  ReadOnlyConnectionNote,
   canReconnectForWrite,
 } from "@switch-console/chat-ui/components/connect-level-choice";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
@@ -824,12 +823,6 @@ export default function ConnectorPage() {
           <p className="text-sm text-foreground-muted">
             {CONSOLE_CONNECT_NOTE}
           </p>
-        )}
-        {canReconnectForWrite(connection) && way === "web" && (
-          <ReadOnlyConnectionNote
-            disabled={leaving !== null}
-            onReconnect={() => connectFrom("write")}
-          />
         )}
       </ConnectorProfileHeader>
 

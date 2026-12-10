@@ -1937,53 +1937,6 @@ describe("connecting from a connector's page", () => {
     ).toBe("true");
   });
 
-  it("offers to reconnect a connection made at Read with Read and write, starting the choice there", async () => {
-    signedIn();
-    const calls = server(
-      serviceConnection({
-        web_sign_in: true,
-        connect_levels: ["read", "write"],
-        status: "active",
-        consent: "read",
-      }),
-      [],
-      null,
-      {
-        "POST /service-connections/example/flows/web": {
-          id: "flow-1",
-          url: "https://switch.example.test/authorize?state=flow-1",
-        },
-      },
-    );
-    renderPage();
-
-    expect(
-      await screen.findByText(
-        /Connected at Read only, so agents can't change anything\./,
-      ),
-    ).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Reconnect with Read and write" }),
-    );
-    const dialog = await screen.findByRole("dialog", {
-      name: "Connect Example",
-    });
-    const choice = within(dialog).getByTestId("connect-level-choice");
-    expect(
-      within(choice)
-        .getByRole("button", { name: "Read and write" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: /^Continue to / }),
-    );
-    await waitFor(() => expect(assign).toHaveBeenCalled());
-    expect(calls.find((call) => call.method === "POST")?.body).toEqual({
-      choices: {},
-      level: "write",
-    });
-  });
-
   it("asks at once to reconnect at Read and write when an agent's tab opened it to", async () => {
     signedIn();
     server(
@@ -2012,25 +1965,6 @@ describe("connecting from a connector's page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("button", { name: /helper/ })).toBeTruthy();
-  });
-
-  it("offers no reconnect for writing where the connection already allows it", async () => {
-    signedIn();
-    server(
-      serviceConnection({
-        web_sign_in: true,
-        connect_levels: ["read", "write"],
-        status: "active",
-        consent: "write",
-      }),
-      [],
-    );
-    renderPage();
-
-    await screen.findByRole("button", { name: "Reconnect" });
-    expect(
-      screen.queryByRole("button", { name: "Reconnect with Read and write" }),
-    ).toBeNull();
   });
 
   it("asks no level, and names none, where the connector offers none", async () => {
