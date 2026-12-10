@@ -1067,9 +1067,11 @@ describe('oidcLogin on AuthKit’s page in the app’s window', () => {
         off: (event: string) => hostListeners.delete(event),
       },
     });
-    const emit = (event: string, details: Record<string, unknown>) => {
+    const emit = (event: string, details: Record<string, unknown>, ...args: unknown[]) => {
       const preventDefault = vi.fn();
-      (listeners.get(event) ?? []).forEach((listener) => listener({ ...details, preventDefault }));
+      (listeners.get(event) ?? []).forEach((listener) =>
+        listener({ ...details, preventDefault }, ...args)
+      );
       return preventDefault;
     };
     return {
@@ -1087,6 +1089,9 @@ describe('oidcLogin on AuthKit’s page in the app’s window', () => {
       },
       redirect: (url: string) => emit('will-redirect', { url, isMainFrame: true }),
       navigate: (url: string) => emit('will-navigate', { url, isMainFrame: true }),
+      redirectPositional: (url: string, isMainFrame = true) =>
+        emit('will-redirect', {}, url, false, isMainFrame),
+      navigatePositional: (url: string) => emit('will-navigate', {}, url, false, true),
       windowOpen: (url: string) => openHandler?.({ url }),
       /** The headers the window's request to `url` goes with. */
       sent(url: string): Record<string, string> {
@@ -1266,6 +1271,31 @@ describe('oidcLogin on AuthKit’s page in the app’s window', () => {
 
     expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
     expect(electron.shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('enforces navigation policy when Electron passes URL and frame status as positional arguments', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+
+    expect(win.redirectPositional(AUTHORIZE)).not.toHaveBeenCalled();
+    expect(win.redirectPositional(AUTHKIT)).not.toHaveBeenCalled();
+    expect(
+      win.navigatePositional('https://auth.example.org/email-verification')
+    ).not.toHaveBeenCalled();
+    expect(
+      win.redirectPositional('https://evil-phishing-site.example.com/login', false)
+    ).not.toHaveBeenCalled();
+    expect(electron.shell.openExternal).not.toHaveBeenCalled();
+
+    expect(
+      win.redirectPositional('https://evil-phishing-site.example.com/login', true)
+    ).toHaveBeenCalledOnce();
+
+    const page = await browserPage();
+    expect(page.searchParams.get('authkit_provider')).toBeNull();
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
   });
 
   it("says its requests to the server are Console's, and leaves WorkOS's alone", async () => {

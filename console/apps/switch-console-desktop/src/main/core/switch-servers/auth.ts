@@ -971,18 +971,21 @@ async function oidcWindowLogin(
     win.webContents.on('did-frame-finish-load', () => void tryCapture());
 
     let leftStartHost = false;
-    win.webContents.on('will-redirect', (details) => {
-      if (leftStartHost || !details.isMainFrame) return;
-      if (new URL(details.url).hostname === new URL(startUrl).hostname) return;
-      leftStartHost = true;
-      const hop = callbackHostHop(startUrl, details.url);
-      if (hop === null) return;
-      details.preventDefault();
-      callbackOrigin = hop;
-      void win.loadURL(`${hop}/gateway${login}`).catch((cause) => {
-        finish(err({ kind: 'failed', message: `Could not open sign-in page: ${cause.message}` }));
-      });
-    });
+    win.webContents.on(
+      'will-redirect',
+      (details, url = details.url, _isInPlace, isMainFrame = details.isMainFrame ?? true) => {
+        if (leftStartHost || !isMainFrame) return;
+        if (new URL(url).hostname === new URL(startUrl).hostname) return;
+        leftStartHost = true;
+        const hop = callbackHostHop(startUrl, url);
+        if (hop === null) return;
+        details.preventDefault();
+        callbackOrigin = hop;
+        void win.loadURL(`${hop}/gateway${login}`).catch((cause) => {
+          finish(err({ kind: 'failed', message: `Could not open sign-in page: ${cause.message}` }));
+        });
+      }
+    );
 
     win.on('closed', () => {
       if (!settled) {
