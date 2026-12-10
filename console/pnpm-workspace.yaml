@@ -2,3 +2,6 @@ packages:
   - 'apps/*'
   - 'packages/**'
   - 'tooling-e2e'
+
+# Only install releases that have been out for a week (in minutes), as Renovate does.
+minimumReleaseAge: 10080
