@@ -414,7 +414,8 @@ function unavailableLabel(code: string | null): string {
  * apply, the first of these wins: not built yet, not usable here (except an
  * app not set up yet waits on the workspace's switch first), off in this
  * workspace, needing a fresh sign-in, connected, and otherwise ready to
- * connect where that can start from here.
+ * connect where that can start from here. One reaching less than the whole
+ * service says so beside the last two.
  */
 export function connectorCardView(
   connection: ServiceConnection,
@@ -463,8 +464,12 @@ export function connectorCardView(
     };
   if (connection.status === "needs_reauthorization")
     return { ...base, badge: { label: "Reconnect needed", tone: "problem" }, detail: brokenLine(connection), quick: null };
-  if (connection.status === "active") return { ...base, badge: null, detail: null, quick: "connected" };
+  // Reaches less than the service as a whole (an access profile's limit):
+  // said before connecting and after.
+  const limit = connection.access_limit ?? null;
+  const badge = limit === null ? null : { label: "Limited", tone: "muted" as const };
+  if (connection.status === "active") return { ...base, badge, detail: limit, quick: "connected" };
   const way = connectWay(connection);
-  if (way === "console") return { ...base, badge: null, detail: CONSOLE_CONNECT_CARD, quick: null };
-  return { ...base, badge: null, detail: null, quick: way === "web" || way === "key" || way === "paste" ? "connect" : null };
+  if (way === "console") return { ...base, badge, detail: CONSOLE_CONNECT_CARD, quick: null };
+  return { ...base, badge, detail: limit, quick: way === "web" || way === "key" || way === "paste" ? "connect" : null };
 }

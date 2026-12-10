@@ -97,6 +97,9 @@ What agents can do changes, and they are told so:
   for a link instead.
 - Calendar: as before.
 
+People see it too: Google Drive's card and page carry a Limited badge and
+say what it reaches.
+
 The setting covers every Google sign-in on the server, through the server's
 client and through [an organization's own](#an-organizations-own-google-client).
 An organization whose own client is Internal, which Google does not review,

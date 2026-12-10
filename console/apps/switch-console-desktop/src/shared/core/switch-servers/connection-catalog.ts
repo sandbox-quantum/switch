@@ -244,6 +244,12 @@ export const connectionCatalogEntrySchema = z.object({
    */
   replaced_by: z.array(z.string()),
   /**
+   * What its levels leave out, in one line for people to read (the server's
+   * access profile, such as Drive's own files only). Null for most, and from
+   * an older server.
+   */
+  access_limit: z.string().nullable(),
+  /**
    * Whether the workspace has the service switched on. Null from a server
    * with no workspace switch, which every page treats as on.
    */
@@ -302,6 +308,7 @@ export const connectionCatalogSchema = z.object({
         consent: true,
         connect_levels: true,
         replaced_by: true,
+        access_limit: true,
         workspace_enabled: true,
         organization_locked: true,
       })
@@ -347,6 +354,7 @@ export const serviceConnectionsSchema = z.object({
       consent: z.enum(['read', 'write']).nullable().default(null),
       connect_levels: z.array(z.enum(['read', 'write'])).default([]),
       replaced_by: z.array(z.string()).default([]),
+      access_limit: z.string().nullable().default(null),
       workspace_enabled: z.boolean().nullable().default(null),
       organization_locked: z.boolean().default(false),
       /**

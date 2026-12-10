@@ -1500,6 +1500,8 @@ agent needs, and Google's consent page lists only that product's scope.
 - **Drive on a server without Google's security assessment** takes the
   `drive-file` profile, which names the write level alone: `drive.file`
   reads and writes the same files, so a read level would only be a label.
+  The profile's `limit` line goes to clients as `access_limit`, which the
+  dashboard and Console show beside a Limited badge.
 - **Revocation.** Google revokes an account's whole grant to the client's
   project, so disconnecting one product must not revoke while the same account
   keeps another connected through the same project; that check compares across

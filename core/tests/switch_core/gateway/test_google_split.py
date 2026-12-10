@@ -315,6 +315,12 @@ class TestConnectingAProduct:
             e for e in listed.json()["connections"] if e["slug"] == "google-drive"
         ]
         assert drive["connect_levels"] == ["write"]
+        assert drive["access_limit"] == (
+            "Reaches only files and folders created through this connection, "
+            "not the rest of your Drive."
+        )
+        [docs] = [e for e in listed.json()["connections"] if e["slug"] == "google-docs"]
+        assert docs["access_limit"] is None
 
 
 class TestAReadSignIn:

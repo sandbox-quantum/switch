@@ -1101,6 +1101,11 @@ class ConnectionAccess(BaseModel):
     write: LevelAccess | None = None
     unscoped: bool = False
     consent: ConsentMarkers | None = None
+    # What these levels leave out that a person would expect them to reach,
+    # in one line for people to read; null where they reach the whole service.
+    limit: str | None = Field(
+        default=None, min_length=1, max_length=120, pattern=r"^[^\n]+$"
+    )
 
     @model_validator(mode="after")
     def _scopes_match_consent(self) -> "ConnectionAccess":
@@ -1126,6 +1131,15 @@ class AccessProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     access: ConnectionAccess
     skill: str = Field(pattern=SKILL_PATH_RE.pattern)
+
+    @model_validator(mode="after")
+    def _says_what_it_leaves_out(self) -> "AccessProfile":
+        if self.access.limit is None:
+            raise ValueError(
+                "an access profile reaches less than its entry: its access "
+                "names the limit, for people to read"
+            )
+        return self
 
 
 class ConnectionTools(BaseModel):

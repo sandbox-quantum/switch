@@ -301,6 +301,11 @@ async def list_service_connections(
                 # The entries that replace this one: it is not connected
                 # anew, and its connections keep working until moved.
                 "replaced_by": list(definition.replaced_by),
+                # What the levels offered leave out, in one line for people
+                # to read (an access profile's limit); null for most services.
+                "access_limit": (
+                    None if definition.access is None else definition.access.limit
+                ),
                 # What the vendor's admin must allow before a web sign-in can
                 # come back here, with this server's callback to allow; null
                 # where the vendor needs nothing, or the web can't sign in.

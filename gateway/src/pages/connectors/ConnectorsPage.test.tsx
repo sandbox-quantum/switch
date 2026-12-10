@@ -244,6 +244,22 @@ describe("the Connectors catalogue", () => {
     expect(screen.getByText("Now separate connectors. Yours keeps working.")).toBeTruthy();
   });
 
+  it("marks a connector that reaches less than the whole service, before and after connecting", async () => {
+    signedIn();
+    const limit = "Reaches only files created through this connection.";
+    const drive = serviceConnection({ slug: "drive", name: "Drive", web_sign_in: true, access_limit: limit });
+    answer({ "GET /service-connections": { connections: [drive] } });
+    renderPage();
+    expect(await screen.findByText("Limited")).toBeTruthy();
+    expect(screen.getByText(limit)).toBeTruthy();
+    cleanup();
+
+    answer({ "GET /service-connections": { connections: [{ ...drive, status: "active", can_revoke: true }] } });
+    renderPage();
+    expect(await screen.findByText("Limited")).toBeTruthy();
+    expect(screen.getByText(limit)).toBeTruthy();
+  });
+
   it("says Google will warn of an unverified app before leaving for it, from the card's plus", async () => {
     signedIn();
     answer({

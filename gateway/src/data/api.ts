@@ -4386,6 +4386,10 @@ export interface ServiceConnection {
    * and its connection keeps working until disconnected. Absent from older
    * servers. */
   replaced_by?: string[];
+  /** What its levels leave out, in one line for people to read (the server's
+   * access profile, such as Drive's own files only); null for most, absent
+   * from older servers. */
+  access_limit?: string | null;
   /** The account connected, as the vendor names it. */
   external_identity: string | null;
   /** Whether the person may disconnect it: their own, while they have one. */

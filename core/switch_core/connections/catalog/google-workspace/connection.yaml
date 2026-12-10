@@ -134,6 +134,7 @@ access_profiles:
   drive-file:
     skill: drive-file/SKILL.md
     access:
+      limit: Drive reaches only files and folders created through this connection.
       read:
         scopes:
           - openid

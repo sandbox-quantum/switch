@@ -1200,6 +1200,15 @@ describe("a connector's page", () => {
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
   });
 
+  it("says what a limited connector leaves out", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, access_limit: "Reaches only files created through this connection." }), []);
+    renderPage();
+
+    expect(await screen.findByText("Limited")).toBeTruthy();
+    expect(screen.getByText("Reaches only files created through this connection.")).toBeTruthy();
+  });
+
   it("says when there is no such connector", async () => {
     signedIn();
     server(serviceConnection());

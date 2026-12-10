@@ -1147,10 +1147,19 @@ def test_a_server_choosing_a_profile_offers_its_levels_and_skill():
     # were.
     drive = CATALOG["google-drive"].definition.access_profiles["drive-file"]
     assert offered["google-drive"].definition.access == drive.access
+    assert offered["google-drive"].definition.access.limit == (
+        "Reaches only files and folders created through this connection, "
+        "not the rest of your Drive."
+    )
     assert all(
         offered[slug] is CATALOG[slug]
         for slug in CATALOG
         if slug not in ("google-workspace", "google-drive")
+    )
+    # As shipped, nothing is limited.
+    assert all(
+        entry.definition.access is None or entry.definition.access.limit is None
+        for entry in CATALOG.values()
     )
     assert CATALOG["google-workspace"].skill_files["SKILL.md"].count("Find files") == 1
 
@@ -3305,6 +3314,17 @@ def test_rejects_a_profile_without_the_entrys_levels(catalog_copy):
         load_catalog(catalog_copy)
 
 
+def test_rejects_a_profile_that_does_not_say_what_it_leaves_out(catalog_copy):
+    path = catalog_copy / "google-workspace" / "connection.yaml"
+    text = path.read_text()
+    line = text.index("      limit: ", text.index("access_profiles:"))
+    path.write_text(text[:line] + text[text.index("\n", line) + 1 :])
+    with pytest.raises(
+        CatalogError, match="(?s)google-workspace is invalid.*names the limit"
+    ):
+        load_catalog(catalog_copy)
+
+
 def test_rejects_a_profile_on_a_disabled_entry(catalog_copy):
     _rewrite_google(catalog_copy, "enabled: true", "enabled: false")
     shutil.rmtree(catalog_copy / "google-workspace" / "skill")
@@ -3320,7 +3340,7 @@ def test_rejects_a_profile_on_an_entry_that_is_not_oauth(catalog_copy):
     path.write_text(
         path.read_text()
         + "access_profiles:\n  less:\n    skill: SKILL.md\n"
-        + "    access: { read: { scopes: [a] } }\n"
+        + "    access: { read: { scopes: [a] }, limit: Less. }\n"
     )
     with pytest.raises(
         CatalogError,
@@ -3334,7 +3354,7 @@ def test_rejects_a_profile_on_an_entry_that_takes_a_pasted_credential(catalog_co
     path.write_text(
         path.read_text()
         + "access_profiles:\n  less:\n    skill: SKILL.md\n"
-        + "    access:\n      read: { scopes: [mcp_all] }\n"
+        + "    access:\n      limit: Less.\n      read: { scopes: [mcp_all] }\n"
         + "      write: { scopes: [mcp_all] }\n"
     )
     with pytest.raises(

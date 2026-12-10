@@ -128,6 +128,7 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     consent: null,
     connect_levels: [],
     replaced_by: [],
+    access_limit: null,
     workspace_enabled: true,
     organization_locked: false,
     ...overrides,

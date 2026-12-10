@@ -134,7 +134,7 @@ def _with_profile(entry_access, profile_access):
     body = yaml.safe_load(OAUTH_ENTRY)
     body["access"] = entry_access
     body["access_profiles"] = {
-        "alt": {"skill": "alt/SKILL.md", "access": profile_access}
+        "alt": {"skill": "alt/SKILL.md", "access": {**profile_access, "limit": "Less."}}
     }
     return ConnectionDefinition.model_validate(body)
 

@@ -73,6 +73,7 @@ function keyed(
     consent: null,
     connect_levels: [],
     replaced_by: [],
+    access_limit: null,
     workspace_enabled: null,
     organization_locked: false,
     key: {

@@ -257,6 +257,10 @@ export function connectorCardView(
   // Listed only while connected, and not connected anew: it says so in
   // place of its state.
   const replaced = entry.replaced_by.length > 0;
+  const usable = state.kind === 'connect' || state.kind === 'connected';
+  // Reaches less than the service as a whole (an access profile's limit):
+  // said before connecting and after.
+  const limit = usable ? entry.access_limit : null;
   return {
     slug: entry.slug,
     name: entry.name,
@@ -266,10 +270,12 @@ export function connectorCardView(
     blocked: BLOCKED.has(state.kind),
     badge: replaced
       ? { label: 'Legacy', tone: 'muted' }
-      : state.kind !== 'connect' && state.kind !== 'connected'
+      : !usable
         ? { label: state.label, tone: state.tone }
-        : null,
-    detail: replaced ? 'Now separate connectors. Yours keeps working.' : state.detail,
+        : limit !== null
+          ? { label: 'Limited', tone: 'muted' }
+          : null,
+    detail: replaced ? 'Now separate connectors. Yours keeps working.' : (state.detail ?? limit),
     quick: cardQuickAction(entry, state),
     busy,
   };

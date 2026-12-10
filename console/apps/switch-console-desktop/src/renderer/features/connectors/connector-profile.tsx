@@ -144,7 +144,9 @@ export function ConnectorProfile({
         badge={
           state.kind !== 'connect' && state.kind !== 'connected'
             ? { label: state.label, tone: state.tone }
-            : null
+            : connection.access_limit !== null
+              ? { label: 'Limited', tone: 'muted' }
+              : null
         }
         description={connection.description}
         back={{ label: 'Connectors', onBack }}
@@ -195,6 +197,9 @@ export function ConnectorProfile({
         {/* The workspace's own notice below says it, with the switch for whoever may. */}
         {state.detail && state.kind !== 'workspace_off' && (
           <p className="text-sm text-foreground-muted">{state.detail}</p>
+        )}
+        {connection.access_limit && (
+          <p className="text-sm text-foreground-muted">{connection.access_limit}</p>
         )}
       </ConnectorProfileHeader>
 

@@ -278,6 +278,7 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     consent: null,
     connect_levels: [],
     replaced_by: [],
+    access_limit: null,
     workspace_enabled: true,
     organization_locked: false,
     ...overrides,
@@ -945,6 +946,22 @@ it('points a connection others replace at them, offering only to disconnect it',
   expect(button(/^Disconnect$/, page)).toBeDefined();
   await act(async () => button(/^Example$/, notice)!.click());
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Example'));
+});
+
+it('marks a connector that reaches less than the whole service, on its card and profile', async () => {
+  const limit = 'Reaches only files created through this connection.';
+  workspaces.getServiceConnections.mockResolvedValue(
+    CATALOG.map((item) => (item.slug === 'atlassian' ? { ...item, access_limit: limit } : item))
+  );
+  const page = await render();
+  await vi.waitFor(() => expect(button(/^Atlassian/, grid(page)!)).toBeDefined());
+  const card = button(/^Atlassian/, grid(page)!)!.closest('li, article, div')?.textContent;
+  expect(card).toContain('Limited');
+  expect(card).toContain(limit);
+  await act(async () => button(/^Atlassian/, grid(page)!)!.click());
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Atlassian'));
+  expect(page.textContent).toContain('Limited');
+  expect(page.textContent).toContain(limit);
 });
 
 /** The paragraphs under General on Atlassian's profile, with `note` as its agent access note. */
