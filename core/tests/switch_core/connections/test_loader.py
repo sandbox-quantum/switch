@@ -3579,6 +3579,18 @@ def test_rejects_an_app_shared_with_an_entry_that_differs(catalog_copy):
         load_catalog(catalog_copy)
 
 
+def test_rejects_an_app_shared_with_other_authorization_params(catalog_copy):
+    path = catalog_copy / "google-docs" / "connection.yaml"
+    path.write_text(
+        path.read_text().replace(
+            "authorization_params: { access_type: offline }",
+            "authorization_params: { access_type: offline, include_granted_scopes: 'true' }",
+        )
+    )
+    with pytest.raises(CatalogError, match="differs from it in authorization_params"):
+        load_catalog(catalog_copy)
+
+
 def test_rejects_an_app_shared_with_an_entry_that_shares_another(catalog_copy):
     path = catalog_copy / "google-sheets" / "connection.yaml"
     path.write_text(

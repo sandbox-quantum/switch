@@ -588,6 +588,19 @@ class ServiceFlows:
                         None if access.read is None else access.read.answered_scopes
                     ),
                     "write_scopes": asked.answered_scopes if consent == "write" else [],
+                    # What only the write level asks for: a read sign-in that
+                    # comes back with any of it is refused, as its token
+                    # would let agents write.
+                    "beyond_read": (
+                        sorted(
+                            set(access.write.answered_scopes)
+                            - set(access.read.answered_scopes)
+                        )
+                        if consent == "read"
+                        and access.read is not None
+                        and access.write is not None
+                        else []
+                    ),
                     "consent_markers": (
                         None
                         if access.consent is None
@@ -906,6 +919,12 @@ class ServiceFlows:
         details = exchange.flow.details
         if details.get("unscoped"):
             return "write"
+        if granted & set(details.get("beyond_read", [])):
+            raise FlowError(
+                f"{details['name']} granted more than read access, which was asked "
+                "for. Switch did not keep it, so agents can't write with it. "
+                "Connect again."
+            )
         markers = details.get("consent_markers")
         if markers is not None:
             if markers["write"] in granted:

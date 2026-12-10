@@ -1856,6 +1856,8 @@ def _check_shared_apps(catalog: dict[str, Connection]) -> None:
                 "revocation_ends_grant",
                 "revocation_ends_tokens",
                 "choices",
+                "prompt",
+                "authorization_params",
             )
             if getattr(oauth, name) != getattr(owner_oauth, name)
         ]

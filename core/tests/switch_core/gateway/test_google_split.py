@@ -307,6 +307,54 @@ class TestConnectingAProduct:
         assert drive["connect_levels"] == ["write"]
 
 
+class TestAReadSignIn:
+    async def test_one_that_comes_back_able_to_write_is_refused(
+        self, session_factory
+    ) -> None:
+        harness, google = _world(session_factory, SPLIT_CATALOG)
+        google.added = [f"{GOOGLE_SCOPE}documents"]
+        ada = await add_member(session_factory, "ada")
+        state = secrets.token_urlsafe(32)
+        secret = secrets.token_urlsafe(32)
+        async with harness.client() as client:
+            started = await client.post(
+                _flows("google-docs"),
+                json={
+                    "port": PORT,
+                    "state": state,
+                    "completion_secret": secret,
+                    "level": "read",
+                },
+                cookies=cookies_for(ada),
+            )
+            left = await client.get(started.json()["url"].removeprefix(PUBLIC))
+            cookie = {
+                f"switch_service_{state}": left.cookies[f"switch_service_{state}"]
+            }
+            back = urlsplit(google.authorize(left.headers["location"]))
+            await client.get(f"{back.path}?{back.query}", cookies=cookie)
+            completed = await client.post(
+                f"{_flows('google-docs')}/{state}/complete",
+                json={
+                    "completion_secret": secret,
+                    "code": parse_qs(back.query)["code"][0],
+                },
+                cookies=cookies_for(ada),
+            )
+        assert completed.status_code == 400
+        assert completed.json()["detail"].startswith(
+            "Google Docs granted more than read access, which was asked for."
+        )
+        async with session_factory() as session:
+            kept = await session.scalar(
+                select(ServiceConnection).where(
+                    ServiceConnection.user_id == ada.id,
+                    ServiceConnection.service == "google-docs",
+                )
+            )
+        assert kept is None
+
+
 class TestGoogleWorkspaceReplaced:
     async def test_it_is_not_connected_anew(self, session_factory) -> None:
         harness, _ = _world(session_factory, SPLIT_CATALOG)
