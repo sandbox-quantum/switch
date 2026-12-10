@@ -39,6 +39,13 @@ type Access = 'read' | 'write';
 
 const DRAWER_WIDTH = 480;
 
+/**
+ * The service whose chip was followed to Connectors, and from which agent's
+ * tab: back on that tab, its drawer opens if the service is now connected,
+ * so turning it on is the next step. Each app opens one tab at a time.
+ */
+let followedChip: { agent: string; slug: string } | null = null;
+
 /** A read the page waits on, as the app's query gives it. */
 export type AgentConnectionsRead<T> = {
   data: T | undefined;
@@ -81,6 +88,7 @@ export function AgentConnectionsTab({
   removeGrant,
   makeOwnerOnly,
   openConnectors,
+  openConnector,
   renderGitHubForm,
   fixAccess,
   readToolLevels,
@@ -100,6 +108,8 @@ export function AgentConnectionsTab({
   removeGrant: (service: string) => Promise<string | null>;
   makeOwnerOnly: () => Promise<void>;
   openConnectors: () => void;
+  /** Opens one service's page in Connectors, to connect it. */
+  openConnector: (slug: string) => void;
   renderGitHubForm: (form: GitHubGrantFormProps) => ReactNode;
   fixAccess: ((grant: ServiceGrant) => void) | null;
   /** What each level of a service offers, read from its vendor. */
@@ -129,6 +139,18 @@ export function AgentConnectionsTab({
     setEditing(false);
     setOpenSlug(slug);
   };
+  const follow = (slug: string) => {
+    followedChip = { agent: label, slug };
+    openConnector(slug);
+  };
+  useEffect(() => {
+    if (followedChip === null || followedChip.agent !== label) return;
+    if (!grants.data || services.isPending || services.isError) return;
+    const { slug } = followedChip;
+    followedChip = null;
+    const { cards } = agentConnectionCards(services.data ?? [], grants.data.grants);
+    if (cards.some((card) => card.slug === slug)) setOpenSlug(slug);
+  }, [label, grants.data, services.data, services.isPending, services.isError]);
 
   const page = (children: ReactNode) => (
     <ServerPage
@@ -226,7 +248,25 @@ export function AgentConnectionsTab({
               </Button>
             </div>
           ) : (
-            note && <p className="text-sm text-foreground-muted">{note}</p>
+            note && (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm text-foreground-muted">{note}</p>
+                <ul aria-label="Not connected" className="flex flex-wrap gap-2">
+                  {unconnected.map((service) => (
+                    <li key={service.slug}>
+                      <button
+                        type="button"
+                        onClick={() => follow(service.slug)}
+                        className="hover:bg-accent focus-visible:ring-ring inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs text-foreground focus-visible:ring-2 focus-visible:outline-none"
+                      >
+                        {service.name}
+                        <ChevronRight className="size-3 text-foreground-muted" aria-hidden />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )
           )}
         </>
       )}

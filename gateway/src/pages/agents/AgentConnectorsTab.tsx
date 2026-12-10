@@ -3,7 +3,7 @@ import type { GrantableService } from "@switch-console/chat-ui/contracts/service
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import {
   ApiError,
   fetchGitHubConnection,
@@ -46,6 +46,7 @@ export default function AgentConnectorsTab({
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const location = useLocation();
   const grantsKey = ["agent-service-grants", agentId];
   const grants = useQuery({
     queryKey: grantsKey,
@@ -112,6 +113,16 @@ export default function AgentConnectorsTab({
           await reread();
         }}
         openConnectors={() => navigate("/connectors")}
+        openConnector={(slug) =>
+          navigate(`/connectors/${encodeURIComponent(slug)}`, {
+            state: {
+              back: {
+                label: agentName,
+                to: `${location.pathname}${location.search}`,
+              },
+            },
+          })
+        }
         readToolLevels={fetchToolLevels}
         renderGitHubForm={(form) => (
           <GitHubGrantForm

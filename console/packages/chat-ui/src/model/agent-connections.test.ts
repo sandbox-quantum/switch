@@ -81,7 +81,7 @@ describe("an agent's connection cards", () => {
       []
     );
     expect(cards.map((card) => card.slug)).toEqual(['datadog']);
-    expect(unconnected).toEqual(['Atlassian']);
+    expect(unconnected).toEqual([{ slug: 'atlassian', name: 'Atlassian' }]);
   });
 
   it('names only what you could connect and then turn on here', () => {
@@ -114,7 +114,7 @@ describe("an agent's connection cards", () => {
       []
     );
     expect(cards).toEqual([]);
-    expect(unconnected).toEqual(['Atlassian']);
+    expect(unconnected).toEqual([{ slug: 'atlassian', name: 'Atlassian' }]);
   });
 
   it('leaves out coming-soon and switched-off placeholders, and services nothing here can grant', () => {
@@ -137,7 +137,7 @@ describe("an agent's connection cards", () => {
       []
     );
     expect(cards).toEqual([]);
-    expect(unconnected).toEqual(['Docs']);
+    expect(unconnected).toEqual([{ slug: 'docs', name: 'Docs' }]);
     expect(agentConnectionCards([suite], []).cards.map((card) => card.slug)).toEqual(['suite']);
   });
 
@@ -307,11 +307,12 @@ describe("an agent's connection cards", () => {
 
 describe('the note naming unconnected services', () => {
   it('sends them to Connectors', () => {
-    expect(unconnectedNote(['Atlassian'])).toBe(
-      'Not connected: Atlassian. Connect it from Connectors to turn it on here.'
+    const atlassian = { slug: 'atlassian', name: 'Atlassian' };
+    expect(unconnectedNote([atlassian])).toBe(
+      'Not connected yet. Connect it in Connectors to turn it on here.'
     );
-    expect(unconnectedNote(['Atlassian', 'Google Workspace'])).toBe(
-      'Not connected: Atlassian, Google Workspace. Connect them from Connectors to turn them on here.'
+    expect(unconnectedNote([atlassian, { slug: 'linear', name: 'Linear' }])).toBe(
+      'Not connected yet. Connect one in Connectors to turn it on here.'
     );
   });
 

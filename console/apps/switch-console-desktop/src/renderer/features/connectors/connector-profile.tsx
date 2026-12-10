@@ -62,7 +62,7 @@ export function ConnectorProfile({
   onOpen,
   viewer,
   justConnected,
-  onBack,
+  back,
 }: {
   serverId: string;
   workspaceId: string;
@@ -74,7 +74,8 @@ export function ConnectorProfile({
   viewer: ConnectorViewer;
   /** Set when the profile opens because the service was just connected, with the warning Switch gave. */
   justConnected: { warning: string | null } | null;
-  onBack: () => void;
+  /** Where the back button goes, and the page it names. */
+  back: { label: string; onBack: () => void };
 }) {
   const reload = useReloadConnectors(workspaceId);
   const { navigate } = useNavigate();
@@ -156,7 +157,7 @@ export function ConnectorProfile({
                 : null
         }
         description={connection.description}
-        back={{ label: 'Connectors', onBack }}
+        back={back}
         actions={
           <>
             {state.fix === 'set_up' && (

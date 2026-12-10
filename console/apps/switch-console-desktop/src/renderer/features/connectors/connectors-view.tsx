@@ -19,11 +19,13 @@ import {
   operatesServer,
 } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import { applyHistoryEntry } from '@renderer/lib/components/nav-buttons';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { openExternalUrl } from '@renderer/lib/open-external';
+import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import { runsOnThisComputer } from '@shared/core/switch-servers/switch-servers';
@@ -162,7 +164,7 @@ function Connectors({
   const [tab, setTab] = useState<ConnectorsTab>('discover');
   const [query, setQuery] = useState('');
   const { navigate } = useNavigate();
-  const open = useParams('connectors').params.connector ?? null;
+  const { connector: open = null, back: backTo = null } = useParams('connectors').params;
   const [justConnected, setJustConnected] = useState<{
     slug: string;
     warning: string | null;
@@ -249,7 +251,13 @@ function Connectors({
               justConnected={
                 justConnected?.slug === opened.slug ? { warning: justConnected.warning } : null
               }
-              onBack={() => navigate('connectors', { serverId })}
+              back={{
+                label: backTo ?? 'Connectors',
+                onBack: () =>
+                  backTo === null
+                    ? navigate('connectors', { serverId })
+                    : appState.history.back(applyHistoryEntry),
+              }}
             />
           </div>
         </div>
@@ -344,6 +352,8 @@ export const connectorsView = {
     serverId: string;
     /** The connector whose profile is open in front of the catalog. */
     connector?: string;
+    /** The page that opened the profile, named on its back button, which goes back there. */
+    back?: string;
   }) => <>{children}</>,
   TitlebarSlot: ConnectorsTitlebar,
   MainPanel: ConnectorsPanel,
@@ -355,4 +365,4 @@ export const connectorsView = {
     if (typeof serverId !== 'string') return homeRedirect();
     return { ok: true };
   },
-} satisfies ViewDefinition<{ serverId: string; connector?: string }>;
+} satisfies ViewDefinition<{ serverId: string; connector?: string; back?: string }>;

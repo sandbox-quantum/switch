@@ -25,6 +25,7 @@ vi.mock('@renderer/lib/ipc', () => ({
 }));
 
 import { AgentConnectionsTab } from '@renderer/features/managed-agents/agent-connections-tab';
+import { appState } from '@renderer/lib/stores/app-state';
 
 const GITHUB = {
   status: 'connected' as const,
@@ -268,4 +269,30 @@ it('says once why an on/off service does nothing, and can still turn it off', as
       service: 'example',
     })
   );
+});
+
+it('opens a not-connected service from its chip, and back on the tab opens its drawer once connected', async () => {
+  const navigate = vi.spyOn(appState.navigation, 'navigate').mockImplementation(() => {});
+  const linear = entry('linear', { status: 'not_connected' });
+  const el = await render([github({}), linear], [GITHUB_GRANT]);
+  await vi.waitFor(() => expect(el.querySelector('ul[aria-label="Not connected"]')).not.toBeNull());
+  const chips = el.querySelector('ul[aria-label="Not connected"]')!;
+  expect(el.textContent).toContain(
+    'Not connected yet. Connect it in Connectors to turn it on here.'
+  );
+  await act(async () => button(chips, 'Linear')!.click());
+  expect(navigate).toHaveBeenCalledWith('connectors', {
+    serverId: 'server',
+    connector: 'linear',
+    back: 'helper',
+  });
+  navigate.mockRestore();
+
+  await act(async () => root!.unmount());
+  container!.remove();
+  const back = await render([github({}), { ...linear, status: 'connected' }], [GITHUB_GRANT]);
+  await vi.waitFor(() =>
+    expect(back.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('Linear')
+  );
+  expect(back.querySelector('ul[aria-label="Not connected"]')).toBeNull();
 });

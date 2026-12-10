@@ -45,24 +45,24 @@ function connectableHere(service: GrantableService): boolean {
  * The cards on an agent's Connectors tab, in catalog order: every service
  * the owner has connected that a grant can be made on, and every grant the
  * agent holds, whatever its connection's state, so a grant is never hidden.
- * `unconnected` names the grantable services the owner has not connected and
+ * `unconnected` lists the grantable services the owner has not connected and
  * could connect to turn on here; one the server or the workspace stops, or
  * one other services replace, is left out, as it is not offered to connect.
  */
 export function agentConnectionCards(
   services: readonly GrantableService[],
   grants: readonly ServiceGrant[]
-): { cards: AgentConnectionCard[]; unconnected: string[] } {
+): { cards: AgentConnectionCard[]; unconnected: UnconnectedService[] } {
   const grantOf = (slug: string) => grants.find((grant) => grant.service === slug) ?? null;
   const cards: AgentConnectionCard[] = [];
-  const unconnected: string[] = [];
+  const unconnected: UnconnectedService[] = [];
   for (const service of services) {
     const grant = grantOf(service.slug);
     const offered = grantable(service);
     if (grant === null && !offered) continue;
     if (grant === null && service.status === 'not_connected') {
       if (connectableHere(service) && service.replaced_by.length === 0)
-        unconnected.push(service.name);
+        unconnected.push({ slug: service.slug, name: service.name });
       continue;
     }
     cards.push({
@@ -164,11 +164,15 @@ export function noConnectorsSetUp(services: readonly GrantableService[]): boolea
   );
 }
 
-/** The note under the cards naming the services not connected yet; null when there are none. */
-export function unconnectedNote(names: readonly string[]): string | null {
-  if (names.length === 0) return null;
-  const them = names.length === 1 ? 'it' : 'them';
-  return `Not connected: ${names.join(', ')}. Connect ${them} from Connectors to turn ${them} on here.`;
+/** A service the owner could connect to turn on here, shown as a chip that opens it in Connectors. */
+export type UnconnectedService = { slug: string; name: string };
+
+/** The line over the chips of the services not connected yet; null when there are none. */
+export function unconnectedNote(services: readonly UnconnectedService[]): string | null {
+  if (services.length === 0) return null;
+  return services.length === 1
+    ? 'Not connected yet. Connect it in Connectors to turn it on here.'
+    : 'Not connected yet. Connect one in Connectors to turn it on here.';
 }
 
 /** Whether to warn that anyone who can address the agent can use its grants. */

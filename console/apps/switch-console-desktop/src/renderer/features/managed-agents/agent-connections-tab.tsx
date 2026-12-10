@@ -103,6 +103,9 @@ export function AgentConnectionsTab({
         await reread();
       }}
       openConnectors={() => navigate('connectors', { serverId })}
+      openConnector={(slug) =>
+        navigate('connectors', { serverId, connector: slug, back: agentName })
+      }
       readToolLevels={(service) => rpc.workspaces.getToolLevels({ workspaceId, service })}
       renderGitHubForm={(form) => (
         <GitHubGrantForm github={github} agentName={agentName} {...form} />
