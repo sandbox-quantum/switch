@@ -200,7 +200,7 @@ class TestUnavailableReplyRouting:
             "codex": "codex login",
             "opencode": "opencode auth login",
             "antigravity": "agy acp --login",
-            "cursor": "agent login",
+            "cursor": "grok login",
             "deepseek-harness": "dsh web",
             "pi": "pi",
             "copilot": "copilot login",
