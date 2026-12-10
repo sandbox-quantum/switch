@@ -313,12 +313,17 @@ function dataDirOf(values: { 'data-dir'?: string; workspace?: string }): Promise
   });
 }
 
-/** The `--data-dir` and `--workspace` a command was given, to repeat in one it suggests. */
-function typedFlags(values: { 'data-dir'?: string; workspace?: string }): string {
-  return [
-    values['data-dir'] === undefined ? '' : ` --data-dir ${shellQuoted(values['data-dir'])}`,
-    values.workspace === undefined ? '' : ` --workspace ${shellQuoted(values.workspace)}`,
-  ].join('');
+/**
+ * The flags `update --check` suggests `update` with: the controller's, or a
+ * placeholder when the data directory holds several and none was named.
+ */
+async function updateFlags(values: { 'data-dir'?: string; workspace?: string }): Promise<string> {
+  try {
+    return controllerFlags(await dataDirOf(values));
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    return ' --workspace <server>/<workspace id>, once for each controller';
+  }
 }
 
 async function openState(dataDir: string) {
@@ -1577,7 +1582,7 @@ async function updateCommand(args: string[]): Promise<number> {
   }
   if (values.check) {
     process.stdout.write(
-      `${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update${typedFlags(values)}\n`
+      `${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update${await updateFlags(values)}\n`
     );
     return EXIT_OK;
   }

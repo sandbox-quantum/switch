@@ -155,7 +155,8 @@ export function chooseDataDir(
  * over the device it was), else the folder of a controller of the same
  * workspace, which the new one replaces, else a folder of the workspace's own
  * (of the controller's, with a server that does not say its workspace). A
- * controller `base` holds itself, from before workspace folders, stays there.
+ * controller `base` holds itself, from before workspace folders, stays there,
+ * and one revoked there gives its place to the new one on the same server.
  */
 export function enrollTarget(
   base: string,
@@ -171,6 +172,10 @@ export function enrollTarget(
   const sameWorkspace =
     workspace === null ? undefined : onServer.find((dir) => dir.workspace?.id === workspace.id);
   if (sameWorkspace) return { dataDir: sameWorkspace.dataDir, replaces: sameWorkspace };
+  // A revoked controller `base` holds itself would otherwise still answer for
+  // every command naming no workspace.
+  const revokedRoot = onServer.find((dir) => dir.dataDir === base && dir.revoked);
+  if (revokedRoot) return { dataDir: base, replaces: revokedRoot };
   return {
     dataDir: workspaceDataDir(
       base,

@@ -92,6 +92,24 @@ describe('enrollTarget', () => {
     });
   });
 
+  it('puts a new controller in place of a revoked one the data directory holds itself', () => {
+    const revokedRoot = { ...inA, workspace: null, revoked: true };
+    expect(
+      enrollTarget(base, [revokedRoot, inB], {
+        server: 'https://switch.example.com',
+        controllerId: 'controller-c',
+        workspace: { id: 'ws-c', name: 'Gamma' },
+      })
+    ).toEqual({ dataDir: base, replaces: revokedRoot });
+    expect(
+      enrollTarget(base, [revokedRoot], {
+        server: 'https://staging.example.com',
+        controllerId: 'controller-s',
+        workspace: { id: 'ws-c', name: 'Gamma' },
+      }).dataDir
+    ).toBe(join(base, WORKSPACE_DIRS, 'staging.example.com', 'workspace-ws-c'));
+  });
+
   it('replaces another controller of the same workspace, and says so', () => {
     expect(
       enrollTarget(base, [inA, inB], {

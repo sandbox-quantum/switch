@@ -521,6 +521,11 @@ export async function installSeparateUsers(
     input.dataDir ?? defaultDataDir({ platform: process.platform, env: {}, home: account.home })
   );
   const dataDir = chooseDataDir(base, await enrolledDataDirs(base), input.workspace);
+  const existing = await readSetup(account.uid);
+  if (existing && resolve(existing.dataDir) !== dataDir)
+    throw new ConfigurationError(
+      `Agents already run as users of their own for the controller in ${existing.dataDir}, and ${account.name} can have only one such setup. Remove it first (sudo switch-agent-controller uninstall-service --separate-users --user ${account.name}), or set this one up for another user.`
+    );
   await assertEnrolled(dataDir, account);
   await assertNoUserService(dataDir, account);
 
