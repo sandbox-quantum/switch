@@ -477,16 +477,67 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     });
   });
 
-  it('never tries one on a periodic check, and once each time a login is given or rechecked', async () => {
+  it('tries Claude’s login once on the first check after start, never on a periodic check, and once each time a login is given or rechecked', async () => {
     const { providers, tried, later } = build(() => works);
     expect((await providers.check('claude')).auth).toBe('ok');
+    expect(tried).toHaveLength(1);
     later(PROVIDER_TTL_MS);
     await providers.refreshStale();
-    expect(tried).toHaveLength(0);
-    await providers.check('claude', { verify: true });
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
     expect(tried).toHaveLength(1);
     await providers.check('claude', { verify: true });
     expect(tried).toHaveLength(2);
+    await providers.check('claude', { verify: true });
+    expect(tried).toHaveLength(3);
+  });
+
+  it('reports a Claude login refused on the first check after start, and keeps it so on periodic checks without trying again', async () => {
+    const { providers, tried, later } = build(() => fails);
+    expect(await providers.check('claude')).toMatchObject({
+      auth: 'missing',
+      auth_problem: fails.message,
+    });
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(providers.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('missing');
+    expect(tried).toHaveLength(1);
+  });
+
+  it('tries Claude’s login once when the first checks after start run at once', async () => {
+    const { providers, tried } = build(() => works);
+    await Promise.all([providers.check('claude'), providers.refreshStale()]);
+    expect(tried).toHaveLength(1);
+  });
+
+  it('does not try Claude’s login on start when Console already found it working', async () => {
+    const { providers, tried, later } = build(() => works);
+    providers.seed([
+      {
+        status: {
+          provider: 'claude',
+          installed: true,
+          version: '2.0.0',
+          auth: 'ok',
+          auth_source: 'local',
+          checked_at: new Date(0).toISOString(),
+        },
+        path: '/usr/local/bin/claude',
+      },
+    ]);
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(tried).toHaveLength(0);
+  });
+
+  it('tries no other provider’s login on start or on periodic checks', async () => {
+    const { providers, tried, later } = build(() => works, 'goose');
+    expect((await providers.check('goose')).auth).toBe('ok');
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(tried).toHaveLength(0);
+    await providers.check('goose', { verify: true });
+    expect(tried).toHaveLength(1);
   });
 
   it('never tries one with verify: false, so its own sign-in check is the whole answer', async () => {

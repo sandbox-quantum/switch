@@ -142,10 +142,20 @@ export interface ProviderRuntime extends ProviderSupport {
    * make. Only for providers whose `checkSignIn` can't tell (Claude Code's
    * says a login is there, not that it works; a key in the environment is
    * taken as given). It may cost a request, so it runs when a login is given
-   * or rechecked, never on a periodic check. Null when there is nothing to
+   * or rechecked (and, with `verifyOnStart`, once after the controller
+   * starts), never on a periodic check. Null when there is nothing to
    * try for this login, and the check's answer stands.
    */
   verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness | null>;
+  /**
+   * Whether the agent controller also runs `verifySignIn` once on its first
+   * check of the provider after it starts, unless the login is already known
+   * to work there. Only for a provider whose `checkSignIn` says a login is
+   * there but never whether it works (Claude Code's): every other provider
+   * is tried only when a login is given or rechecked, so no request is spent
+   * on start-up or periodic checks.
+   */
+  verifyOnStart?: boolean;
 }
 
 /** How auto mode stands for a provider, and what a new agent on it starts with. */
@@ -223,6 +233,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
       createClaudeAdapter({ claudeExecutablePath: binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkClaudeSignIn,
     verifySignIn: verifyClaudeSignIn,
+    verifyOnStart: true,
   },
   {
     ...CODEX_SUPPORT,

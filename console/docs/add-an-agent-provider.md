@@ -157,7 +157,9 @@ one-word prompt, or a free status call such as `droid doctor` with its
 connectivity checks), parsed from the CLI's machine-readable output. The
 agent controller runs it only when a login is given or rechecked, never on its
 periodic check, and keeps its verdict until the CLI's own check says something
-different. Return null when there is nothing to try. Test each parser against
+different. (Claude Code's runtime alone also sets `verifyOnStart`, so its login
+is tried once on the controller's first check after it starts; leave it off for
+a new provider.) Return null when there is nothing to try. Test each parser against
 output captured from the CLI's tested version, in
 `agent-providers/src/testing/fixtures/sign-in/` and `sign-in-fixtures.test.ts`.
 
