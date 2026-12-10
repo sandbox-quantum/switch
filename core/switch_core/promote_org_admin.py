@@ -22,11 +22,8 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.service_account import admin_refusal
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
-from switch_core.bridges.agent.registration_bootstrap import (
-    SERVICE_ACCOUNT_ADMIN_REFUSAL,
-    is_bootstrap_owner,
-)
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import (
     PLATFORM_OPERATOR_COMMAND,
@@ -98,8 +95,9 @@ async def plan_promotion(
             "Switch follows. Make them an organization admin there."
         )
     user = await account_by_email(session_factory, email)
-    if is_bootstrap_owner(user):
-        raise CommandRefused(SERVICE_ACCOUNT_ADMIN_REFUSAL)
+    refusal = admin_refusal(user)
+    if refusal is not None:
+        raise CommandRefused(refusal)
     workspaces = await workspaces_in_organization(
         session_factory, user.id, organization.id
     )
