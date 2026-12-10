@@ -392,7 +392,8 @@ START_STAGES = (
     "total",  # the click to ready: the stages above, added up
     "since_box_request",  # a first start's box request to ready
     "first_reply",  # the click to the agent's first message, after ready
-    "reply_after_ready",  # ready to the agent's first message
+    "reply_after_ready",  # ready to the agent's first message, typing included
+    "reply_after_message",  # the first message to the agent, or ready if later
 )
 # Whether a first start's box came from the warm pool: `yes`, `no` (made from
 # scratch), or `none` for a wake, or a start the claim didn't record.
