@@ -6898,7 +6898,8 @@ version of their own to them without also giving them a release of their own.
 #### Changed
 - **Console runs on the same versions of the libraries it shares with the
   dashboard**: mobx 7, motion 15, tailwind-merge 3, lucide icons 1.x and React
-  19.3. A few icons are drawn slightly differently.
+  19.3, and is built with Vite 8 and electron-vite 6. A few icons are drawn
+  slightly differently.
 
 #### Fixed
 - **More of the app's reports about a server count as the person using it.**
