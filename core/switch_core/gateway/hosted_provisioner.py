@@ -30,7 +30,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import Path as PathParam
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -109,8 +109,12 @@ class ProvisionClaim(BaseModel):
 
 
 # The rollout summary's fixed words: `observability.hosted.ROLLOUT_*`.
-RolloutStage = Literal["dropped", "canary", "ten_percent", "rest", "done", "idle"]
-RolloutMovingStage = Literal["dropped", "canary", "ten_percent", "rest"]
+# `ten_percent` is an older operator's batch between the canaries and the
+# rest: still taken from one, and counted as `rest`.
+RolloutStage = Literal[
+    "dropped", "canary", "ten_percent", "rest", "critical", "done", "idle"
+]
+RolloutMovingStage = Literal["dropped", "canary", "ten_percent", "rest", "critical"]
 RolloutBlocked = Literal[
     "paused", "stopped_box_not_ready", "no_boxes_asleep", "waiting_on_canaries"
 ]
@@ -143,6 +147,23 @@ class RolloutSummary(BaseModel):
     boxes: dict[RolloutMovingStage, RolloutCounts] = Field(default_factory=dict)
     blocked: list[RolloutBlocked] = Field(default_factory=list, max_length=4)
 
+    @model_validator(mode="after")
+    def _fold_old_stage(self) -> RolloutSummary:
+        """An older operator's `ten_percent` batch, counted as `rest`."""
+        if self.stage == "ten_percent":
+            self.stage = "rest"
+        old = self.boxes.pop("ten_percent", None)
+        if old is not None:
+            rest = self.boxes.get("rest", RolloutCounts())
+            self.boxes["rest"] = RolloutCounts(
+                moved=min(MAX_ROLLOUT_BOXES, rest.moved + old.moved),
+                waiting_to_wake=min(
+                    MAX_ROLLOUT_BOXES, rest.waiting_to_wake + old.waiting_to_wake
+                ),
+                ready=min(MAX_ROLLOUT_BOXES, rest.ready + old.ready),
+            )
+        return self
+
 
 class ClaimRequest(BaseModel):
     """What the operator says about itself with each claim. Optional: an
@@ -171,6 +192,24 @@ class ClaimRequest(BaseModel):
     # Its image update rollout, for the metrics. Optional: an operator from
     # before sends none, and then nothing is recorded for it.
     rollout: RolloutSummary | None = None
+    # The box namespaces its rollout would move now if they were asleep, so
+    # Core only puts those to sleep for the update (`box_updates`). Kept with
+    # the rollout, never in a metric. Optional: an operator from before
+    # doesn't say, and then every box behind is put to sleep.
+    rollout_movable: list[Annotated[str, Field(max_length=63)]] | None = Field(
+        default=None, max_length=20_000
+    )
+
+
+def _stored_rollout(report: ClaimRequest) -> dict | None:
+    """The rollout summary as kept with the operator's report, with the boxes
+    it would move now (`movable`) when it says."""
+    if report.rollout is None:
+        return None
+    stored = report.rollout.model_dump()
+    if report.rollout_movable is not None:
+        stored["movable"] = sorted(set(report.rollout_movable))
+    return stored
 
 
 class StepReport(BaseModel):
@@ -230,7 +269,7 @@ async def claim(
         now=datetime.now(UTC),
         boxes_live=report.boxes_live,
         box_ceiling=report.ceiling,
-        rollout=None if report.rollout is None else report.rollout.model_dump(),
+        rollout=_stored_rollout(report),
     )
     await session.commit()
     if report.boxes_live is not None and report.ceiling is not None:
