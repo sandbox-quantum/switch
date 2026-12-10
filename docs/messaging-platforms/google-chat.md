@@ -89,10 +89,10 @@ Without this step a space delivers only messages that mention the Switch app, sl
 
 ### 5. Configure the Google Chat App
 
-> **Clear "Build this Chat app as a Workspace add-on" first.** The Configuration page ticks it by default. Untick it, and confirm with **Disable** when Google asks. An add-on app is sent events in a different format, which Switch does not read, so nothing typed in Chat would reach Switch.
+> **"Build this Chat app as a Workspace add-on" can stay as you find it.** The Configuration page ticks it by default for a new app. Google sends an add-on app the same events in a different wrapping, and Switch reads both, so either setting works. If nothing typed in Chat reaches Switch, see the troubleshooting table.
 
 1. Navigate to **Google Chat API → Configuration** in the Cloud Console:
-   - **Build this Chat app as a Workspace add-on**: cleared, as above.
+   - **Build this Chat app as a Workspace add-on**: ticked or cleared, as above.
    - **App name**: `Switch` (or your bot's name).
    - **Avatar URL**: URL to your bot avatar image.
    - **Description**: AI Agent Orchestration with Switch.
@@ -223,7 +223,7 @@ Depending on your organization's Google Workspace policies, certain setup action
 | Edits and deletions in Google Chat do not reach the room. | The space has no Workspace Events subscription, or Google declined to add the new event types to an older subscription. | See the first row. For an older subscription, check the server log for "does not deliver edits". |
 | Verification fails on the Pub/Sub subscription. | The service account lacks the Pub/Sub Subscriber or Pub/Sub Viewer role on the subscription, or the subscription ID or project is wrong. | Grant both roles on the subscription (the check reads the subscription's metadata, which needs Viewer) and check `project_id` and `subscription_id`. |
 | Verification says the project has no Google Chat app yet ("Google Chat app not found"). | The Chat API is on, but its Configuration page was never saved. | Finish step 5 and click **Save**, then check again. |
-| Nothing typed in Google Chat reaches Switch, and nothing reports an error. | "Build this Chat app as a Workspace add-on" is still ticked, so Google sends events in the add-on format. | Clear it on the Chat API Configuration page and confirm with **Disable** (step 5). |
+| Nothing typed in Google Chat reaches Switch, and nothing reports an error. | The events are not reaching the Pub/Sub subscription, or Switch is not the one pulling it. The add-on setting is not the cause: Switch reads both event formats. | On the Chat API Configuration page, check that **Interactive features** is on, that the connection is **Cloud Pub/Sub**, and that the topic is the one your subscription is attached to. Check that `chat-api-push@system.gserviceaccount.com` has the Pub/Sub Publisher role on the topic. In the Pub/Sub console, look at the subscription's unacked message count after sending a message that mentions the app: if it stays at zero, Google is not publishing; if it grows, check `subscription_id` and the connection's status in Switch. |
 | The app cannot be found when adding it to a space. | The **Add members** dialog only finds people, or the app is not visible to you. | Use **Add apps** or **Find apps** (step 6), and add yourself under **Visibility** on the Configuration page. |
 | A service account key cannot be created. | The organization policy `iam.disableServiceAccountKeyCreation` is enforced. | Have an organization policy admin override it on this project, or use a key that already exists for the service account. |
 | Granting `chat-api-push@system.gserviceaccount.com` the Publisher role is refused with "not in permitted organization". | Domain restricted sharing (`iam.allowedPolicyMemberDomains`) only allows members of your own organization. | Have an organization policy admin allow that principal, or lift the restriction, on this project, then grant the role again. |

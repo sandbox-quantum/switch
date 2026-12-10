@@ -53,6 +53,11 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Google Chat events in the Workspace add-on format are read.** New Chat
+  apps are created as add-ons unless a box is cleared, and Google sends those
+  the same events in a different wrapping, which Switch did not read: nothing
+  typed in Chat arrived. Switch now reads both formats, and the setup guide
+  no longer asks for the box to be cleared.
 - **An agent's files on Google Chat come with a way to open them.** Google
   Chat takes no upload from an app, and the notice only said the files were
   in the Switch room. It is now a card listing each file and its size with an

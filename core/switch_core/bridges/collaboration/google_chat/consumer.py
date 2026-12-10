@@ -155,13 +155,9 @@ _QUOTE_PAIRS = (('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"))
 
 def _form_inputs(payload: dict[str, Any]) -> dict[str, Any]:
     """What was entered in a card's inputs when one of its buttons was
-    pressed: under `common` in a Chat app's event, under `commonEventObject`
-    in a Workspace add-on's."""
-    for key in ("common", "commonEventObject"):
-        inputs = (payload.get(key) or {}).get("formInputs")
-        if isinstance(inputs, dict):
-            return inputs
-    return {}
+    pressed (`common.formInputs`)."""
+    inputs = (payload.get("common") or {}).get("formInputs")
+    return inputs if isinstance(inputs, dict) else {}
 
 
 def _input_values(payload: dict[str, Any], name: str) -> list[str]:
@@ -200,6 +196,76 @@ def typed_answer(handle: str, payload: dict[str, Any]) -> str | None:
         return None
     parts = [f"q{position}={','.join(given[position])}" for position in sorted(given)]
     return f"{handle} {'; '.join(parts)}"
+
+
+# The interaction a Workspace add-on's event carries, by the key of `chat`
+# that holds it, and the Chat app event type it is handled as.
+_ADD_ON_PAYLOADS = (
+    ("messagePayload", "MESSAGE"),
+    ("addedToSpacePayload", "ADDED_TO_SPACE"),
+    ("removedFromSpacePayload", "REMOVED_FROM_SPACE"),
+    ("buttonClickedPayload", "CARD_CLICKED"),
+    ("appCommandPayload", "APP_COMMAND"),
+)
+
+
+def chat_app_event(payload: dict[str, Any]) -> dict[str, Any]:
+    """An interaction event in the shape a Chat app is sent, whichever of
+    Google's two formats it arrived in.
+
+    A Chat app built as a Workspace add-on, which is how the Configuration
+    page creates one unless a box is cleared, is sent the same interactions
+    wrapped: who acted under `chat.user`, the interaction under one of
+    `chat`'s payload keys, and a pressed button's parameters and the card's
+    inputs under `commonEventObject`. An event already in the Chat app's
+    shape is returned as it is, and so is a wrapped one whose interaction
+    is none of these, which is then handled as an event of no known type.
+
+    A slash command arrives wrapped as an app command that carries the typed
+    message, and is handled as that message, as the Chat app's own format
+    delivers it.
+    """
+    chat = payload.get("chat")
+    if not isinstance(chat, dict) or "type" in payload:
+        return payload
+    for key, event_type in _ADD_ON_PAYLOADS:
+        if isinstance(chat.get(key), dict):
+            body: dict[str, Any] = chat[key]
+            break
+    else:
+        return payload
+    common = payload.get("commonEventObject")
+    common = common if isinstance(common, dict) else {}
+    event: dict[str, Any] = {
+        "type": event_type,
+        "user": chat.get("user") or {},
+        "space": body.get("space") or chat.get("space") or {},
+    }
+    if chat.get("eventTime"):
+        event["eventTime"] = chat["eventTime"]
+    message = body.get("message")
+    if isinstance(message, dict):
+        event["message"] = message
+    if event_type == "CARD_CLICKED":
+        event["action"] = {
+            "actionMethodName": common.get("invokedFunction"),
+            "parameters": [
+                {"key": key, "value": value}
+                for key, value in (common.get("parameters") or {}).items()
+            ],
+        }
+        event["common"] = {"formInputs": common.get("formInputs") or {}}
+    elif event_type == "APP_COMMAND":
+        metadata = body.get("appCommandMetadata") or {}
+        if metadata.get("appCommandType") == "SLASH_COMMAND" and "message" in event:
+            event["type"] = "MESSAGE"
+            event["message"] = {
+                "slashCommand": {"commandId": metadata.get("appCommandId")},
+                **event["message"],
+            }
+        else:
+            event["appCommandMetadata"] = metadata
+    return event
 
 
 class InboundConsumer:
@@ -746,6 +812,7 @@ class InboundConsumer:
     async def _handle_interaction_event(
         self, payload: dict[str, Any], event_id: str
     ) -> bool:
+        payload = chat_app_event(payload)
         event_type = payload.get("type")
         space = payload.get("space", {})
         space_name = space.get("name", "")
@@ -784,14 +851,8 @@ class InboundConsumer:
                 event_id,
             )
 
-        # A quick command, picked from the app's menu with nothing typed. The
-        # metadata sits at the top of the event, or under `appCommandPayload`
-        # in the Workspace add-on form of it.
-        if (
-            event_type == "APP_COMMAND"
-            or "appCommandMetadata" in payload
-            or "appCommandPayload" in payload
-        ):
+        # A quick command, picked from the app's menu with nothing typed.
+        if event_type == "APP_COMMAND" or "appCommandMetadata" in payload:
             return await self._handle_claimed(
                 f"command:{event_id}",
                 lambda: self._dispatch_quick_command(
@@ -951,9 +1012,7 @@ class InboundConsumer:
         channel_type: ChannelType,
         channel_name: str | None,
     ) -> None:
-        metadata = payload.get("appCommandMetadata") or payload.get(
-            "appCommandPayload", {}
-        ).get("appCommandMetadata", {})
+        metadata = payload.get("appCommandMetadata") or {}
         user = payload.get("user", {})
         if self.on_command:
             await self.on_command(

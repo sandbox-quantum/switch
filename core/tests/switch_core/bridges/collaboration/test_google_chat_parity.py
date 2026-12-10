@@ -34,12 +34,14 @@ from switch_core.bridges.collaboration.google_chat.cards import (
 from switch_core.bridges.collaboration.google_chat.client import GoogleChatRefused
 from switch_core.bridges.collaboration.google_chat.consumer import (
     channel_type_of_space,
+    chat_app_event,
     typed_answer,
 )
 from switch_core.bridges.collaboration.models import (
     BridgeOperationError,
     ChannelType,
     InboundAppJoin,
+    InboundCommand,
     InboundInteraction,
     InboundMessage,
     OutboundAttachment,
@@ -378,7 +380,6 @@ def _submitted(
     *,
     action_id: str,
     handle: str = "A7",
-    where: str = "common",
 ) -> dict[str, Any]:
     """The CARD_CLICKED event a press on a card's Submit button delivers,
     with what its inputs held."""
@@ -405,7 +406,7 @@ def _submitted(
                 {"key": "handle", "value": handle},
             ],
         },
-        where: {
+        "common": {
             "formInputs": {
                 name: {"stringInputs": {"value": values}}
                 for name, values in inputs.items()
@@ -528,10 +529,7 @@ class TestSubmittedCardInputs:
         assert press.sender_id == "users/1085"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("where", ["common", "commonEventObject"])
-    async def test_a_submitted_form_reaches_core_as_the_typed_answer(
-        self, where: str
-    ) -> None:
+    async def test_a_submitted_form_reaches_core_as_the_typed_answer(self) -> None:
         adapter = GoogleChatAdapter(_make_config())
         heard: list[InboundMessage] = []
 
@@ -548,7 +546,6 @@ class TestSubmittedCardInputs:
                 "unrelated": ["x"],
             },
             action_id=FORM_ACTION,
-            where=where,
         )
 
         assert await adapter.consumer._handle_interaction_event(payload, "evt-9")
@@ -1014,3 +1011,253 @@ class TestFilesAsALink:
 def _plain_session(factory: Any, tenant_id: str) -> Any:
     """`tenant_session` without a database: the factory's own session."""
     return factory()
+
+
+_ADD_ON_SPACE = {
+    "name": "spaces/S1",
+    "type": "ROOM",
+    "spaceType": "SPACE",
+    "displayName": "Launch",
+    "accessSettings": {"accessState": "PRIVATE"},
+}
+_ADD_ON_USER = {"name": "users/1085", "displayName": "Ana", "type": "HUMAN"}
+
+
+def _add_on(payload_key: str, body: dict[str, Any], **common: Any) -> dict[str, Any]:
+    """An interaction as Google sends it to a Chat app built as a Workspace
+    add-on: the documented `EventObject`, with the interaction under one key
+    of `chat`."""
+    return {
+        "commonEventObject": {
+            "hostApp": "CHAT",
+            "platform": "WEB",
+            "userLocale": "en",
+            **common,
+        },
+        "chat": {
+            "user": _ADD_ON_USER,
+            "eventTime": "2026-12-10T10:00:00.000000Z",
+            payload_key: {"space": _ADD_ON_SPACE, **body},
+        },
+        "authorizationEventObject": {"systemIdToken": "redacted"},
+    }
+
+
+class TestWorkspaceAddOnEvents:
+    def test_an_event_in_the_chat_app_s_own_shape_is_left_alone(self) -> None:
+        event = {"type": "MESSAGE", "space": {"name": "spaces/S1"}, "message": {}}
+
+        assert chat_app_event(event) is event
+
+    def test_an_add_on_event_of_no_known_kind_is_left_alone(self) -> None:
+        event = _add_on("widgetUpdatedPayload", {})
+
+        assert chat_app_event(event) is event
+
+    @pytest.mark.asyncio
+    async def test_a_message_reaches_the_room(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        heard: list[InboundMessage] = []
+
+        async def on_message(message: InboundMessage) -> None:
+            heard.append(message)
+
+        adapter.consumer.set_callbacks(on_message=on_message)
+        event = _add_on(
+            "messagePayload",
+            {
+                "message": {
+                    "name": "spaces/S1/messages/M1.M1",
+                    "sender": _ADD_ON_USER,
+                    "text": "@Switch hello there",
+                    "argumentText": " hello there",
+                    "thread": {"name": "spaces/S1/threads/M1"},
+                    "space": _ADD_ON_SPACE,
+                    "annotations": [
+                        {
+                            "type": "USER_MENTION",
+                            "startIndex": 0,
+                            "length": 7,
+                            "userMention": {
+                                "user": {"name": "users/999", "type": "BOT"},
+                                "type": "MENTION",
+                            },
+                        }
+                    ],
+                }
+            },
+        )
+
+        assert await adapter.consumer._handle_interaction_event(event, "evt-1")
+
+        (message,) = heard
+        assert message.content == "hello there"
+        assert message.sender_id == "users/1085"
+        assert message.sender_name == "Ana"
+        assert message.channel_id == "spaces/S1"
+        assert message.channel_type == "channel_private"
+        assert message.channel_name == "Launch"
+        assert message.message_ref == "spaces/S1/messages/M1.M1"
+        assert message.self_mention_token == "bot"
+
+    @pytest.mark.asyncio
+    async def test_being_added_to_a_space_makes_its_room(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.workspace_events_mgr.ensure_space_subscription = AsyncMock()
+        joins: list[InboundAppJoin] = []
+
+        async def on_app_joined(join: InboundAppJoin) -> None:
+            joins.append(join)
+
+        adapter.consumer.set_callbacks(on_app_joined=on_app_joined)
+        event = _add_on("addedToSpacePayload", {"interactionAdd": False})
+
+        assert await adapter.consumer._handle_interaction_event(event, "evt-1")
+
+        (join,) = joins
+        assert join.channel_id == "spaces/S1"
+        assert join.channel_type == "channel_private"
+        assert join.channel_name == "Launch"
+        assert join.added_by_external_user_id == "users/1085"
+        adapter.workspace_events_mgr.ensure_space_subscription.assert_awaited_once_with(
+            "spaces/S1"
+        )
+
+    @pytest.mark.asyncio
+    async def test_being_removed_from_a_space_is_taken_without_a_lookup(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.get_space = AsyncMock()
+        event = _add_on("removedFromSpacePayload", {})
+        event["chat"]["removedFromSpacePayload"]["space"] = {"name": "spaces/S1"}
+
+        assert await adapter.consumer._handle_interaction_event(event, "evt-1")
+        adapter.client.get_space.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_button_press_reaches_core_with_its_parameters_and_inputs(
+        self,
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        pressed: list[InboundInteraction] = []
+
+        async def on_interaction(interaction: InboundInteraction) -> None:
+            pressed.append(interaction)
+
+        adapter.consumer.set_callbacks(on_interaction=on_interaction)
+        event = _add_on(
+            "buttonClickedPayload",
+            {
+                "message": {
+                    "name": "spaces/S1/messages/T1.CARD",
+                    "thread": {"name": "spaces/S1/threads/T1"},
+                },
+                "isDialogEvent": False,
+            },
+            invokedFunction="card_action",
+            parameters={"token": "tok-q", "action_id": PICKS_ACTION, "handle": "A7"},
+            formInputs={"q1_options": {"stringInputs": {"value": ["2", "3"]}}},
+        )
+
+        assert await adapter.consumer._handle_interaction_event(event, "evt-1")
+
+        (press,) = pressed
+        assert press.action_id == PICKS_ACTION
+        assert press.value == "tok-q"
+        assert press.picked == ["2", "3"]
+        assert press.sender_id == "users/1085"
+        assert press.sender_display_name == "Ana"
+        assert press.message_ref == "spaces/S1/messages/T1.CARD"
+
+    @pytest.mark.asyncio
+    async def test_a_submitted_form_is_read_from_the_common_event_object(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        heard: list[InboundMessage] = []
+
+        async def on_message(message: InboundMessage) -> None:
+            heard.append(message)
+
+        adapter.consumer.set_callbacks(on_message=on_message)
+        event = _add_on(
+            "buttonClickedPayload",
+            {"message": {"name": "spaces/S1/messages/T1.CARD"}},
+            parameters={"token": "tok-q", "action_id": FORM_ACTION, "handle": "A7"},
+            formInputs={"q1_text": {"stringInputs": {"value": ["staging"]}}},
+        )
+
+        assert await adapter.consumer._handle_interaction_event(event, "evt-1")
+
+        assert [m.content for m in heard] == ['A7 q1="staging"']
+
+    @pytest.mark.asyncio
+    async def test_a_slash_command_runs_with_what_was_typed_after_it(self) -> None:
+        adapter = GoogleChatAdapter(_make_config(slash_command_map=None))
+        commands: list[InboundCommand] = []
+
+        async def on_command(command: InboundCommand) -> None:
+            commands.append(command)
+
+        adapter.consumer.set_callbacks(on_command=on_command)
+        event = _add_on(
+            "appCommandPayload",
+            {
+                "appCommandMetadata": {
+                    "appCommandId": "1",
+                    "appCommandType": "SLASH_COMMAND",
+                },
+                "message": {
+                    "name": "spaces/S1/messages/M2.M2",
+                    "sender": _ADD_ON_USER,
+                    "text": "/invite-agent @scout",
+                    "argumentText": " @scout",
+                    "thread": {"name": "spaces/S1/threads/M2"},
+                    "annotations": [
+                        {
+                            "type": "SLASH_COMMAND",
+                            "startIndex": 0,
+                            "length": 13,
+                            "slashCommand": {
+                                "bot": {"name": "users/999", "type": "BOT"},
+                                "type": "INVOKE",
+                                "commandName": "/invite-agent",
+                                "commandId": "1",
+                            },
+                        }
+                    ],
+                },
+            },
+        )
+
+        assert await adapter.consumer._handle_interaction_event(event, "evt-1")
+
+        (command,) = commands
+        assert command.command == "invite-agent"
+        assert command.args == "@scout"
+        assert command.sender_id == "users/1085"
+        assert command.reply_ref == "users/1085"
+        assert command.channel_type == "channel_private"
+
+    @pytest.mark.asyncio
+    async def test_a_quick_command_runs_by_its_id(self) -> None:
+        adapter = GoogleChatAdapter(_make_config(slash_command_map={"3": "help"}))
+        commands: list[InboundCommand] = []
+
+        async def on_command(command: InboundCommand) -> None:
+            commands.append(command)
+
+        adapter.consumer.set_callbacks(on_command=on_command)
+        event = _add_on(
+            "appCommandPayload",
+            {
+                "appCommandMetadata": {
+                    "appCommandId": "3",
+                    "appCommandType": "QUICK_COMMAND",
+                }
+            },
+        )
+
+        assert await adapter.consumer._handle_interaction_event(event, "evt-1")
+
+        (command,) = commands
+        assert command.command == "help"
+        assert command.args == ""
+        assert command.sender_name == "Ana"
