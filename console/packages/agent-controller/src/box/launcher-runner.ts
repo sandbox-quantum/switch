@@ -99,7 +99,9 @@ const FAILURE_LINES: Record<HostFailure | ReplyCode | 'bad_observation', string>
 
 /** A failure code from the launcher, as the status line to show; an unknown code is `other`. */
 export function failureLine(code: string): string {
-  return FAILURE_LINES[(code in FAILURE_LINES ? code : 'other') as keyof typeof FAILURE_LINES];
+  return FAILURE_LINES[
+    (Object.hasOwn(FAILURE_LINES, code) ? code : 'other') as keyof typeof FAILURE_LINES
+  ];
 }
 
 const healthSchema = watcherHealthFileSchema.extend({ current: z.boolean() }).strict();
