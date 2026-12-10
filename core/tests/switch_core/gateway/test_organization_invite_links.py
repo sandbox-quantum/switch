@@ -178,7 +178,9 @@ def _with(
     workos: _WorkOS,
     mailer: _Mailer | None,
 ) -> FastAPI:
-    app = _app(session_factory)
+    # A WorkOS-linked organization's server, on Switch Cloud: the one kind of
+    # server that asks for a confirmed address (`require_verified_email`).
+    app = _app(session_factory, deployment_kind="switch_cloud")
     app.include_router(invite_links_router)
     directory = WorkOSDirectory(
         httpx.AsyncClient(transport=httpx.MockTransport(workos.api)),
