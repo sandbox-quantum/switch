@@ -157,7 +157,8 @@ def _answer_controls(card: RequestCard) -> list[dict[str, Any]]:
         {
             "textParagraph": {
                 "text": (
-                    "<i>Or reply in this thread: "
+                    "<i>Or reply in this thread, mentioning the Switch app "
+                    "first in a space: "
                     f"<b>{_shown_as_written(f'{handle} {example}')}</b></i>"
                 )
             }

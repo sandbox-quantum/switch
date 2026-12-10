@@ -471,7 +471,7 @@ class TestQuestionCardInputs:
         assert box["validation"] == {"characterLimit": 300}
         assert _parameters(_buttons(card)[0])["action_id"] == FORM_ACTION
         assert _paragraphs(card)[-1] == (
-            '<i>Or reply in this thread: <b>A7 "your answer"</b></i>'
+            '<i>Or reply in this thread, mentioning the Switch app first in a space: <b>A7 "your answer"</b></i>'
         )
 
     def test_several_questions_each_get_their_inputs_and_one_submit(self) -> None:

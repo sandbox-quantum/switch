@@ -1819,7 +1819,7 @@ class TestGoogleChatCardsV2AndInteractions:
             "q1_text"
         ]
         assert text_paragraphs[-1] == (
-            '<i>Or reply in this thread: <b>qhandle "your answer"</b></i>'
+            '<i>Or reply in this thread, mentioning the Switch app first in a space: <b>qhandle "your answer"</b></i>'
         )
 
 

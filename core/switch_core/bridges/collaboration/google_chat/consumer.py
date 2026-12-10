@@ -895,6 +895,12 @@ class InboundConsumer:
         is. The claim is on the Pub/Sub message, so only a redelivery of the
         same press is dropped.
         """
+        logger.info(
+            "Google Chat card press in %s on %s by %s",
+            space_name,
+            payload.get("message", {}).get("name"),
+            payload.get("user", {}).get("name"),
+        )
         action = payload.get("action", {})
         params = {p.get("key"): p.get("value") for p in action.get("parameters", [])}
 
