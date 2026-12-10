@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.agent_secrets.schemas import SecretDeliveriesRequest
 from switch_core.bridges.agent.auth import ControllerPrincipal, get_agent_from_scope
 from switch_core.bridges.agent.dependencies import get_session
 from switch_core.connections.broker import (
@@ -32,7 +33,6 @@ from switch_core.connections.broker import (
 )
 from switch_core.db.models import Agent
 from switch_core.db.stores.agent_secret_store import AgentSecretStore
-from switch_core.management.agent_secrets import SecretDeliveriesRequest
 
 NO_STORE = {"Cache-Control": "no-store"}
 SECRETS = AgentSecretStore()

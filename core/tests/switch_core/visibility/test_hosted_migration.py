@@ -1537,7 +1537,7 @@ async def test_no_login_is_given_to_the_machine_during_the_move(
     import base64
     import os
 
-    from switch_core.management.sealed_logins import key_id
+    from switch_core.sealed_envelope import key_id
     from tests.switch_core.management.harness import cookies_for, enroll_console
 
     factory = harness.session_factory

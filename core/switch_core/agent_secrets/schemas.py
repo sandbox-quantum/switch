@@ -29,7 +29,7 @@ from pydantic import (
     field_validator,
 )
 
-from switch_core.management.sealed_logins import SealedLogin, _decoded
+from switch_core.sealed_envelope import SealedLogin, _decoded
 
 MAX_SESSION_MAX_SECONDS = 30 * 24 * 60 * 60
 MAX_NAME_LENGTH = 128

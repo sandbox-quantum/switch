@@ -43,7 +43,7 @@ export const MAX_SECRET_VALUE_BYTES = 16384;
  * The most bytes a sealed secret's ciphertext can hold: the value as JSON,
  * where escaping writes a control character in 6 bytes, inside
  * `{"value":""}`, then the 16-byte tag. Must match `MAX_SECRET_CIPHERTEXT_BYTES`
- * in core/switch_core/management/agent_secrets.py.
+ * in core/switch_core/agent_secrets/schemas.py.
  */
 export const MAX_SECRET_CIPHERTEXT_BYTES = MAX_SECRET_VALUE_BYTES * 6 + 12 + 16;
 

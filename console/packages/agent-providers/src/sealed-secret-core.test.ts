@@ -7,7 +7,7 @@ import { openAgentSecret, type SecretScope } from './sealed-secret';
 /**
  * Envelopes Core sealed (`seal_agent_secret`, for a value typed in a chat
  * platform's modal), opened by the machine's own opener. The fixture is
- * written by core's `test_agent_secret_sealing.py`, which opens it too.
+ * written by core's `agent_secrets/test_sealing.py`, which opens it too.
  */
 const fixture = JSON.parse(
   readFileSync(join(import.meta.dirname, 'testing/fixtures/core-sealed-secret.json'), 'utf8')

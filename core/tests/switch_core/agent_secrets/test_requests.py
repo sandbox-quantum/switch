@@ -28,6 +28,12 @@ from cryptography.hazmat.primitives.serialization import (
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.agent_secrets.requests import (
+    ask_request,
+    take_request,
+    take_request_for,
+)
+from switch_core.agent_secrets.sealing import grant_from_value
 from switch_core.bridges.agent.operations import agent_secrets as secret_ops
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.clients.actor import SystemActor
@@ -50,12 +56,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway.agent_secrets import router as agent_secrets_router
-from switch_core.management.agent_secret_requests import (
-    ask_request,
-    take_request,
-    take_request_for,
-)
-from switch_core.management.agent_secret_sealing import grant_from_value
+from tests.switch_core.agent_secrets.test_sealing import _open
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import build_service_harness
 from tests.switch_core.management.harness import (
@@ -67,7 +68,6 @@ from tests.switch_core.management.harness import (
     enroll_console,
     place_agent,
 )
-from tests.switch_core.management.test_agent_secret_sealing import _open
 
 NAME = "EXAMPLE_API_KEY"
 PURPOSE = "to call the example API for the weekly report"

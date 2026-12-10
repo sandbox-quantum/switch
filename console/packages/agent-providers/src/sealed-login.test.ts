@@ -63,7 +63,7 @@ describe('sealed provider logins', () => {
   });
 
   it('names a key by the same id Core computes', () => {
-    // sha256 of 32 zero bytes, as core/switch_core/management/sealed_logins.key_id gives it.
+    // sha256 of 32 zero bytes, as core/switch_core/sealed_envelope.key_id gives it.
     expect(sealingKeyId(Buffer.alloc(32).toString('base64'))).toBe('66687aadf862bd77');
   });
 });

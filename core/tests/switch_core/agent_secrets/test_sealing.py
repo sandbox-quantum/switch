@@ -34,13 +34,13 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
-from switch_core.management.agent_secret_sealing import (
+from switch_core.agent_secrets.schemas import SecretScopeError
+from switch_core.agent_secrets.sealing import (
     INFO,
     _aad,
     seal_agent_secret,
 )
-from switch_core.management.agent_secrets import SecretScopeError
-from switch_core.management.sealed_logins import key_id
+from switch_core.sealed_envelope import key_id
 
 FIXTURE = (
     Path(__file__).parents[4]
@@ -151,7 +151,7 @@ def test_the_committed_fixture_is_what_this_construction_seals() -> None:
                     "about": (
                         "Envelopes Core's seal_agent_secret made, opened by "
                         "sealed-secret-core.test.ts. Written by "
-                        "core/tests/switch_core/management/test_agent_secret_sealing.py "
+                        "core/tests/switch_core/agent_secrets/test_sealing.py "
                         "for the RFC 7748 section 6.1 test keypair."
                     ),
                     "value": VALUE,

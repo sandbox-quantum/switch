@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from switch_core.agent_secrets.forms import answer_card
 from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
 from switch_core.bridges.collaboration.collaboration_core import (
     ADMIN_MARKER,
@@ -31,7 +32,6 @@ from switch_core.clients.admin_messages import (
     AGENT_CHANGE_SETTLED_KEY,
     SECRET_REQUEST_KEY,
 )
-from switch_core.management.agent_secret_forms import answer_card
 from switch_core.transport import InboundMessage, RoomRef
 from switch_core.ui_spec import UI_CONTENT_KEY, UISpec, parse_ui_spec
 from tests.switch_core.bridges.collaboration.outbound_fakes import (

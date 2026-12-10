@@ -4132,7 +4132,7 @@ class PendingAgentRequest(TenantScoped, Base):
     # agent_id for "delete"; agent_name.lower() for "change"; agent id and
     # the asking person, a line apart, for "person_delete"; agent id and the
     # secret's name lowered, a line apart, for "secret"
-    # (`management/agent_secret_requests.py`)
+    # (`agent_secrets/requests.py`)
     target_key: Mapped[str] = mapped_column(Text, nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
@@ -5712,7 +5712,7 @@ class SealedProviderLogin(TenantScoped, Base):
     provider: Mapped[str] = mapped_column(Text, primary_key=True)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     # `{alg, key_id, ephemeral_key, nonce, ciphertext}`; see
-    # `management/sealed_logins.py`.
+    # `sealed_envelope.py`.
     sealed: Mapped[dict] = mapped_column(JSONB, nullable=False)
     sealed_by: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -6482,7 +6482,7 @@ class AgentSecretGrant(TenantScoped, Base):
     delivery: Mapped[str] = mapped_column(Text, nullable=False)
     scope: Mapped[dict] = mapped_column(JSONB, nullable=False)
     # `{alg, key_id, ephemeral_key, nonce, ciphertext}`; see
-    # `management/sealed_logins.py`.
+    # `sealed_envelope.py`.
     sealed: Mapped[dict] = mapped_column(JSONB, nullable=False)
     revision: Mapped[int] = mapped_column(
         Integer,

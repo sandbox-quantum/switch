@@ -130,7 +130,7 @@ from switch_core.management.schemas import (
     sealed_login_view,
     workspaces_dir_of,
 )
-from switch_core.management.sealed_logins import PublicKey, SealedLogin, key_id
+from switch_core.management.sealed_logins import PublicKey
 from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLeases, read_leases
 from switch_core.providers.registry import (
@@ -145,6 +145,7 @@ from switch_core.quotas import (
     require_controller_room,
     require_enrollment_code_room,
 )
+from switch_core.sealed_envelope import SealedLogin, key_id
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach

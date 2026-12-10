@@ -32,6 +32,18 @@ from switch_core.accounts.suspension import (
     owner_is_suspended,
 )
 from switch_core.agent_display_name import defuse_label_markup
+from switch_core.agent_secrets.forms import (
+    ANSWER_ACTION,
+    DELIVERIES,
+    GONE,
+    HIDDEN_IN_CONSOLE,
+    answer_card,
+    answer_from_value,
+    consent_warnings,
+    deliverable_machine,
+    waiting_request,
+    warning,
+)
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.agent_change_requests import (
@@ -150,18 +162,6 @@ from switch_core.deeplinks import ConsoleLink
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.events import typed_command
 from switch_core.logging_context import log_context
-from switch_core.management.agent_secret_forms import (
-    ANSWER_ACTION,
-    DELIVERIES,
-    GONE,
-    HIDDEN_IN_CONSOLE,
-    answer_card,
-    answer_from_value,
-    consent_warnings,
-    deliverable_machine,
-    waiting_request,
-    warning,
-)
 from switch_core.observability.catalogue import (
     BRIDGE_CALL_DURATION,
     BRIDGE_ERRORS,
@@ -4784,7 +4784,7 @@ class CollaborationCore:
 
     async def _press_secret_answer(self, interaction: InboundInteraction) -> None:
         """Answer pressed on the notice that an agent asked its owner for a
-        secret (`agent_secret_forms`): the owner gets the form, anyone else
+        secret (`agent_secrets/forms.py`): the owner gets the form, anyone else
         is told privately who can answer. The request is the press's value,
         looked up afresh, so a press on a notice whose request was answered
         or lapsed opens nothing. Done inside the platform's few seconds for

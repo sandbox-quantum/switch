@@ -18,6 +18,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.agent_exposure import others_can_address
+from switch_core.agent_secrets.requests import (
+    KIND,
+    SecretRequest,
+    owner_requests,
+    take_request,
+    tell_answer,
+)
+from switch_core.agent_secrets.sealing import grant_from_value
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
@@ -29,14 +37,6 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_secret_store import AgentSecretStore
 from switch_core.gateway.agent_secrets import sealing_machine
-from switch_core.management.agent_secret_requests import (
-    KIND,
-    SecretRequest,
-    owner_requests,
-    take_request,
-    tell_answer,
-)
-from switch_core.management.agent_secret_sealing import grant_from_value
 from switch_core.ui_spec import UI_ACTION_PREFIX
 
 ANSWER_BUTTON = "secret-answer"

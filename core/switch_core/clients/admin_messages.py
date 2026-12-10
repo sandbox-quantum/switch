@@ -77,7 +77,7 @@ SECRET_REQUEST_FOR_KEY = "com.switch.secret_request_for"
 
 # On the `AGENT_SECRET_REQUEST` notice that an agent asked: the request's id,
 # which a platform that opens forms draws an Answer button for
-# (`management/agent_secret_forms.py`).
+# (`agent_secrets/forms.py`).
 SECRET_REQUEST_KEY = "com.switch.secret_request"
 
 
@@ -198,7 +198,7 @@ class AdminMessageType(StrEnum):
     # Switch has just made.
     CHANNEL_SETUP = "channel_setup"
     # An agent asked its owner for a secret, or the owner answered it
-    # (`management/agent_secret_requests.py`). Names no secret and no purpose.
+    # (`agent_secrets/requests.py`). Names no secret and no purpose.
     AGENT_SECRET_REQUEST = "agent_secret_request"
 
 

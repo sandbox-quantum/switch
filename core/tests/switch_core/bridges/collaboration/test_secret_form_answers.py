@@ -23,6 +23,15 @@ from sqlalchemy import func, select, update
 
 from switch_core.accounts.suspension import ACCOUNT_SUSPENDED_MESSAGE
 from switch_core.addressing import owner_only_policy
+from switch_core.agent_secrets import forms as agent_secret_forms
+from switch_core.agent_secrets.forms import (
+    ANSWER_ACTION,
+    CANNOT_DELIVER_SECRETS,
+    EXPIRY_NOTE,
+    GONE,
+    HIDDEN_IN_CONSOLE,
+    NEVER_EXPIRES,
+)
 from switch_core.bridges.agent.commands import LINK_YOUR_ACCOUNT
 from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -42,24 +51,15 @@ from switch_core.db.models import (
     PendingAgentRequest,
     User,
 )
-from switch_core.management import agent_secret_forms
-from switch_core.management.agent_secret_forms import (
-    ANSWER_ACTION,
-    CANNOT_DELIVER_SECRETS,
-    EXPIRY_NOTE,
-    GONE,
-    HIDDEN_IN_CONSOLE,
-    NEVER_EXPIRES,
-)
-from tests.switch_core.management.harness import add_member, cookies_for
-from tests.switch_core.management.test_agent_secret_requests import (  # noqa: F401
+from tests.switch_core.agent_secrets.test_requests import (  # noqa: F401
     NAME,
     PURPOSE,
     World,
     harness,
     world,
 )
-from tests.switch_core.management.test_agent_secret_sealing import _open
+from tests.switch_core.agent_secrets.test_sealing import _open
+from tests.switch_core.management.harness import add_member, cookies_for
 
 VALUE = "example-modal-secret-value"
 OWNER_ACCOUNT = "U-ada"

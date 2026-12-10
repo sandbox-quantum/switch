@@ -18,7 +18,7 @@ import { parseVertexLogin } from './vertex-login';
  * and relays only ciphertext. The controller makes an X25519 keypair and
  * gives Switch the public half; Console seals a login to it; only the
  * controller can open it. Switch Core checks the envelope's shape and the key
- * it names (`core/switch_core/management/sealed_logins.py`).
+ * it names (`core/switch_core/sealed_envelope.py`).
  *
  * - an ephemeral X25519 keypair, and its shared secret with the controller's key;
  * - `HKDF-SHA256(shared, salt = ephemeral public || controller public,

@@ -11,6 +11,7 @@ from typing import Any
 import discord
 from slack_sdk.socket_mode.request import SocketModeRequest
 
+from switch_core.agent_secrets.forms import ANSWER_ACTION
 from switch_core.bridges.collaboration.discord.adapter import (
     SECRET_FORM_PREFIX,
     submitted_fields,
@@ -25,7 +26,6 @@ from switch_core.bridges.collaboration.slack.adapter import (
     SECRET_FORM_CALLBACK,
     secret_form_view,
 )
-from switch_core.management.agent_secret_forms import ANSWER_ACTION
 
 from .test_discord_card_buttons import _answering, _Interaction, _message
 from .test_slack_ui_cards import _adapter as _slack_adapter

@@ -31,6 +31,7 @@ from pydantic import ConfigDict, Field, SecretStr, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from switch_core.agent_display_name import AI_AGENT_LABEL, with_ai_agent_label
+from switch_core.agent_secrets.forms import ANSWER_ACTION
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, HELP_HEADING
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import (
@@ -131,7 +132,6 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
 )
 from switch_core.chat_account_links import ACCOUNT_COMMANDS
 from switch_core.clients.mentions import sub_outside_inline_code
-from switch_core.management.agent_secret_forms import ANSWER_ACTION
 from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,

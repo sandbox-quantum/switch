@@ -6,6 +6,12 @@ from __future__ import annotations
 from typing import Any
 
 from switch_core.agent_display_name import agent_label_with_identifier
+from switch_core.agent_secrets.requests import (
+    ask_request,
+    post_notice,
+    requested_text,
+)
+from switch_core.agent_secrets.schemas import MAX_NOTE_LENGTH, secret_name_problem
 from switch_core.bridges.agent.operations.context import (
     get_agent_id,
     get_protocol,
@@ -16,12 +22,6 @@ from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_secret_store import AgentSecretStore
-from switch_core.management.agent_secret_requests import (
-    ask_request,
-    post_notice,
-    requested_text,
-)
-from switch_core.management.agent_secrets import MAX_NOTE_LENGTH, secret_name_problem
 from switch_core.room_read_only import require_postable
 
 _SECRETS = AgentSecretStore()

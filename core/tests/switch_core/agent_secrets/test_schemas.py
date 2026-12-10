@@ -21,6 +21,7 @@ import pytest
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.agent_secrets.schemas import MAX_SECRET_CIPHERTEXT_BYTES
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
@@ -35,8 +36,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.gateway.agent_secrets import router as agent_secrets_router
-from switch_core.management.agent_secrets import MAX_SECRET_CIPHERTEXT_BYTES
-from switch_core.management.sealed_logins import key_id
+from switch_core.sealed_envelope import key_id
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
     adopt,

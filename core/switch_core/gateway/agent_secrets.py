@@ -3,7 +3,7 @@
 Everything here is the secret's owner's alone: someone else's secret, or a
 grant to someone else's agent, answers 404 as a missing one does. Core never
 sees a value: the owner's client seals it to the machine that runs the agent
-(`management/agent_secrets.py`), and Core checks the envelope names that
+(`agent_secrets/schemas.py`), and Core checks the envelope names that
 machine's key and the scope names this grant before keeping it. The owner's
 own call takes effect at once.
 """
@@ -18,6 +18,23 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.agent_secrets.requests import (
+    owner_requests,
+    take_request,
+    take_request_for,
+    tell_answer,
+)
+from switch_core.agent_secrets.schemas import (
+    CreateSecretRequest,
+    Delivery,
+    PutSecretGrantRequest,
+    SealedSecret,
+    SecretExpiryRequest,
+    SecretNoteRequest,
+    SecretScopeError,
+    secret_name_problem,
+    validate_scope,
+)
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
@@ -32,24 +49,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.agent_secret_store import AgentSecretStore
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import get_client_lifecycle, get_session
-from switch_core.management.agent_secret_requests import (
-    owner_requests,
-    take_request,
-    take_request_for,
-    tell_answer,
-)
-from switch_core.management.agent_secrets import (
-    CreateSecretRequest,
-    Delivery,
-    PutSecretGrantRequest,
-    SealedSecret,
-    SecretExpiryRequest,
-    SecretNoteRequest,
-    SecretScopeError,
-    secret_name_problem,
-    validate_scope,
-)
-from switch_core.management.sealed_logins import key_id
+from switch_core.sealed_envelope import key_id
 
 router = APIRouter()
 STORE = AgentSecretStore()

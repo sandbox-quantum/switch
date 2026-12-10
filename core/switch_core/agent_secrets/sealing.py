@@ -6,7 +6,7 @@ stronger path. A chat platform's modal hands Core the value instead, so Core
 seals it at once to the agent's machine's enrolled key, byte-compatible with
 that function, and keeps only the envelope. The value lives in memory for the
 one call and is never logged or stored. The construction is
-`management/sealed_logins.py`'s, with the HKDF info and AAD of a secret.
+`sealed_envelope.py`'s, with the HKDF info and AAD of a secret.
 """
 
 from __future__ import annotations
@@ -28,15 +28,15 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.clients.client_lifecycle_service import ClientLifecycleService
-from switch_core.db.models import Agent, AgentSecret, User
-from switch_core.gateway.agent_secrets import give_secret, sealing_machine
-from switch_core.management.agent_secrets import (
+from switch_core.agent_secrets.schemas import (
     Delivery,
     SealedSecret,
     validate_scope,
 )
-from switch_core.management.sealed_logins import SEALED_LOGIN_ALG, _decoded, key_id
+from switch_core.clients.client_lifecycle_service import ClientLifecycleService
+from switch_core.db.models import Agent, AgentSecret, User
+from switch_core.gateway.agent_secrets import give_secret, sealing_machine
+from switch_core.sealed_envelope import SEALED_LOGIN_ALG, _decoded, key_id
 
 INFO = b"switch agent secret v1"
 AAD_LABEL = "switch-agent-secret-v1"
