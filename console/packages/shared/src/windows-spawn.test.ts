@@ -79,6 +79,11 @@ describe('escapeCmdExeArgument', () => {
       '%=C:%',
       '%=C:%\\..\\..\\windows\\system32\\calc.exe',
       '%=ExitCode%',
+      '%1%',
+      '% up 10%',
+      '50% & calc.exe & 50%',
+      '%~dp0%',
+      'https://host/a%20b%20c',
     ])
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
   });
@@ -87,10 +92,8 @@ describe('escapeCmdExeArgument', () => {
     for (const argument of [
       '50%',
       'https://host/pkg%20name.tgz',
-      'https://host/a%20b%20c',
       '--format=%s',
       '%1',
-      '%1%',
       '%*',
       '%~dp0',
     ])
@@ -314,8 +317,10 @@ describe('resolveExecFileSpawn', () => {
       ['%FOO:~0,5%'],
       ['%=C:%'],
       ['%=ExitCode%'],
+      ['%1%'],
       ['%PATH:~0,1', '%'],
       ['%COMSPEC', '~0,1%'],
+      ['100%', '200%'],
     ]) {
       expect(() =>
         resolveExecFileSpawn({

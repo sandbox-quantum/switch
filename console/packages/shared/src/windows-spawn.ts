@@ -75,7 +75,7 @@ const LINE_BREAK = /[\r\n]/;
  * substitutes isn't expanded again, so a lone `%` (`50%`, `%20`,
  * `--format=%s`, `%1`) is fine.
  */
-const PERCENT_EXPANSION = /%[A-Za-z_=][^%]*%/;
+const PERCENT_EXPANSION = /%[^%]*%/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -227,7 +227,7 @@ export function resolveExecFileSpawn({
   const commandLine = [escapeCmdExeCommand(resolved), ...args.map(escapeCmdExeArgument)].join(' ');
   // cmd.exe reads one line, so a `%` in one argument and a `%` in a later one
   // still delimit a variable reference.
-  if (PERCENT_EXPANSION.test(args.join(' '))) {
+  if (PERCENT_EXPANSION.test([resolved, ...args].join(' '))) {
     throw new CmdExePercentExpansionError('arguments');
   }
   return {
