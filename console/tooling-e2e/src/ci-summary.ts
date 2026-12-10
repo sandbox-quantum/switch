@@ -47,17 +47,25 @@ function unescapeXml(text: string): string {
 export function parseScenarioCases(xml: string, lane: Lane): ScenarioCase[] {
   const cases: ScenarioCase[] = [];
   const pattern =
-    /<testcase classname="([^"]*)" name="([^"]*)" time="([^"]*)"\s*(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+    /<testcase\b((?:\s+[\w:.-]+\s*=\s*"[^"]*")*)\s*(?:\/>|>([\s\S]*?)<\/testcase>)/g;
   for (const match of xml.matchAll(pattern)) {
-    const file = unescapeXml(match[1] ?? '');
+    // XML attributes are unordered, even when the reporter normally writes them in a fixed order.
+    const attributes = new Map<string, string>();
+    for (const attr of (match[1] ?? '').matchAll(/\s+([\w:.-]+)\s*=\s*"([^"]*)"/g)) {
+      attributes.set(attr[1]!, attr[2]!);
+    }
+    const file = unescapeXml(attributes.get('classname') ?? '');
+    const name = attributes.get('name');
+    const time = attributes.get('time');
+    if (name === undefined || time === undefined) continue;
     if (!file.startsWith(`src/${lane}/`) || !file.includes('.e2e.test.')) continue;
-    const body = match[4] ?? '';
+    const body = match[2] ?? '';
     const failed = /<(failure|error)\b/.exec(body);
     const failureMessage = /<(?:failure|error)\b[^>]*\bmessage="([^"]*)"/.exec(body)?.[1];
     cases.push({
       file,
-      name: unescapeXml(match[2] ?? ''),
-      seconds: Number(match[3] ?? 0),
+      name: unescapeXml(name),
+      seconds: Number(time),
       status: failed ? 'fail' : /<skipped\b/.test(body) ? 'skip' : 'pass',
       failure: failed
         ? unescapeXml(failureMessage ?? 'failed')
