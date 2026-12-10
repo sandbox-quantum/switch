@@ -479,12 +479,12 @@ it('names the server’s callback to allow-list while a sign-in returns through 
   await signIn(CALLBACK);
 
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
-  const hint = [...dialog().querySelectorAll('p')].find((p) =>
-    p.textContent?.startsWith('If Example shows an error')
-  );
-  expect(hint?.textContent).toBe(
-    `If Example shows an error, an admin must allow-list this URL at Example. ${CALLBACK}`
-  );
+  const help = dialog().querySelector('details');
+  expect(help?.open).toBe(false);
+  expect(help?.querySelector('summary')?.textContent).toBe('Example showed an error?');
+  expect(help?.textContent).toContain('An admin at Example may need to allow this address first:');
+  expect(help?.textContent).toContain(CALLBACK);
+  expect(help?.querySelector(`button[aria-label="Copy ${CALLBACK}"]`)).not.toBeNull();
 });
 
 it('suggests what to check once the browser has been away a minute', async () => {

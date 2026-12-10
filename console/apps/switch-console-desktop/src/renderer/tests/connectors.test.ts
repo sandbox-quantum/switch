@@ -1189,7 +1189,8 @@ describe('the sign-in flow', () => {
       { type: 'started', flowId: 'flow-1', callbackUrl: callback }
     );
     const hint = {
-      text: 'If Atlassian shows an error, an admin must allow-list this URL at Atlassian.',
+      summary: 'Atlassian showed an error?',
+      text: 'An admin at Atlassian may need to allow this address first:',
       url: callback,
     };
     expect(allowListHint(started, 'Atlassian')).toEqual(hint);

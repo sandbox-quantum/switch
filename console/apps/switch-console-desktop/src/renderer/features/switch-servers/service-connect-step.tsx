@@ -4,6 +4,7 @@ import {
 } from '@switch-console/chat-ui/components/connect-level-choice';
 import { AppInReviewNotice } from '@switch-console/chat-ui/components/connector-profile';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import { CopyButton } from '@switch-console/chat-ui/primitives/copy-button';
 import {
   DialogContentArea,
   DialogFooter,
@@ -18,7 +19,7 @@ import {
   SelectValue,
 } from '@switch-console/chat-ui/primitives/select';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { ExternalLink } from 'lucide-react';
+import { ChevronRight, ExternalLink } from 'lucide-react';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import {
   allowListHint,
@@ -240,10 +241,27 @@ export function ServiceConnectStep({
                 {progress}
               </p>
               {allowHint && (
-                <p className="text-xs text-foreground-muted">
-                  {allowHint.text}{' '}
-                  <span className="font-mono break-all select-all">{allowHint.url}</span>
-                </p>
+                <details className="group text-xs text-foreground-muted">
+                  <summary className="flex w-fit cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <ChevronRight
+                      className="size-3 transition-transform group-open:rotate-90"
+                      aria-hidden
+                    />
+                    {allowHint.summary}
+                  </summary>
+                  <div className="mt-2 space-y-1.5 pl-4">
+                    <p>{allowHint.text}</p>
+                    <div className="flex items-center gap-1 rounded-md border border-border bg-background-2 py-0.5 pr-0.5 pl-2">
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono select-all"
+                        title={allowHint.url}
+                      >
+                        {allowHint.url}
+                      </span>
+                      <CopyButton value={allowHint.url} />
+                    </div>
+                  </div>
+                </details>
               )}
               {hint && <p className="text-sm text-foreground-muted">{hint}</p>}
               {inReview && <AppInReviewNotice vendor={inReview} />}
