@@ -799,3 +799,24 @@ class TestGoogleChatCardText:
         shown = _paragraphs(self._post(adapter))[0]
         assert "&lt;directory&gt;" in shown
         assert "<a " not in shown and "<directory>" not in shown
+
+
+class TestGoogleChatAgentIconOnCards:
+    @pytest.mark.asyncio
+    async def test_a_card_carries_the_agent_s_own_icon(self) -> None:
+        """Chat shows every post under the app's avatar; a card's header is
+        the one place the agent's own face can go."""
+        from switch_core.bridges.collaboration.adapter import AgentPresentation
+
+        adapter = GoogleChatAdapter(_make_config())
+
+        async def resolver(name: str) -> AgentPresentation | None:
+            return AgentPresentation(
+                display_name="Scout", icon_url="https://icons.test/scout.png"
+            )
+
+        adapter.set_agent_presentation_resolver(resolver)
+        card = await adapter._card_of("scout", _approval("ls"))
+
+        assert card["card"]["header"]["imageUrl"] == "https://icons.test/scout.png"
+        assert card["card"]["header"]["imageType"] == "CIRCLE"

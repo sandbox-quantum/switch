@@ -996,11 +996,12 @@ class GoogleChatAdapter(PlatformAdapter):
         pass
 
     async def _card_of(self, agent_name: str, content: RichContent) -> dict[str, Any]:
-        label = (await self.agent_rendering(agent_name)).field_label
+        rendering = await self.agent_rendering(agent_name)
+        label, icon = rendering.field_label, rendering.icon_url
         if isinstance(content, TurnActivity):
-            return render_turn_activity_card(content, label)
+            return render_turn_activity_card(content, label, avatar_url=icon)
         if isinstance(content, RequestCard):
-            return render_request_card(content, label)
+            return render_request_card(content, label, avatar_url=icon)
         raise ValueError(f"Unknown RichContent type: {type(content)}")
 
     def _rich_failure(
