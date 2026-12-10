@@ -38,7 +38,7 @@ export function connectorsInTab(
       (entry.replaced_by.length === 0 || isYours(entry)) &&
       (tab === 'discover' || isYours(entry)) &&
       (!needle ||
-        [entry.name, entry.category, entry.description].some((text) =>
+        [entry.name, entry.publisher ?? '', entry.category, entry.description].some((text) =>
           text.toLocaleLowerCase().includes(needle)
         ))
   );

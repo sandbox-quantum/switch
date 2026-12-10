@@ -589,12 +589,16 @@ describe('the Yours and Discover tabs', () => {
     ]);
   });
 
-  it('searches within the tab by name, category or description', () => {
+  it('searches within the tab by name, publisher, category or description', () => {
     expect(names(connectorsInTab(catalog, 'discover', 'project'))).toEqual(['Atlassian', 'Linear']);
     expect(names(connectorsInTab(catalog, 'yours', 'project'))).toEqual(['Linear']);
     expect(names(connectorsInTab(catalog, 'yours', 'atlas'))).toEqual([]);
     expect(names(connectorsInTab(catalog, 'discover', ' NOTION '))).toEqual(['Notion']);
     expect(names(connectorsInTab(catalog, 'discover', 'incidents'))).toEqual(['Datadog']);
+    const bigquery = entry({ slug: 'bigquery', name: 'BigQuery', publisher: 'Google' });
+    expect(names(connectorsInTab([...catalog, bigquery], 'discover', 'google'))).toEqual([
+      'BigQuery',
+    ]);
   });
 
   it('knows whether Discover has more than Yours for a search, coming soon included', () => {
