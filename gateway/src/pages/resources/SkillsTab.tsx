@@ -3,9 +3,9 @@ import { useMemo } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
 import { type SkillSummary, loadSkills } from "../../data/api";
-import { EM_DASH, MONO_SX, formatDateTime } from "../../theme/format";
+import { MONO_SX, formatDateTime } from "../../theme/format";
 import { useLoad } from "../workspace/useLoad";
-import { ListBody, countColumn, useRefetchOnRefresh } from "./resourceList";
+import { ListBody, countColumn, descriptionColumn, useRefetchOnRefresh } from "./resourceList";
 
 interface Props {
   refreshKey: number;
@@ -34,7 +34,7 @@ export default function SkillsTab({ refreshKey }: Props) {
         flex: 1.2,
         minWidth: 200,
         renderCell: ({ row }) => (
-          <Box sx={{ py: 0.75, lineHeight: 1.35 }}>
+          <Box sx={{ display: "flex", flexDirection: "column", justifyContent: "center", height: "100%", lineHeight: 1.3 }}>
             <MuiLink
               component={RouterLink}
               to={skillPath(row)}
@@ -51,27 +51,15 @@ export default function SkillsTab({ refreshKey }: Props) {
           </Box>
         ),
       },
-      {
-        field: "description",
-        headerName: "Description",
-        flex: 2,
-        minWidth: 220,
-        renderCell: ({ row }) => (
-          <Typography variant="body2" color="text.secondary" noWrap>
-            {row.description || EM_DASH}
-          </Typography>
-        ),
-      },
+      descriptionColumn(),
       countColumn("attached_agents_count", "Agents", 90),
       {
         field: "updated_at",
         headerName: "Updated",
         width: 170,
-        renderCell: ({ row }) => (
-          <Typography variant="body2" color="text.secondary">
-            {formatDateTime(row.updated_at)}
-          </Typography>
-        ),
+        type: "date",
+        valueGetter: (value) => (value ? new Date(value as string) : null),
+        valueFormatter: (value) => formatDateTime(value as Date | null),
       },
     ],
     [],
