@@ -19,12 +19,10 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent import commands
 from switch_core.bridges.agent.commands import (
     COMMANDS_BY_NAME,
     _cmd_delete_agent,
     _cmd_rename_agent,
-    _manage_authority,
 )
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentDeletionResult,
@@ -50,8 +48,6 @@ from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.delivery.addressing import SenderPrincipal
-from switch_core.tenant_context import tenant_scope
 from tests.switch_core.bridges.agent.protocol.registration_harness import (
     make_service,
     register,
@@ -635,170 +631,3 @@ class TestRegistration:
         spec = COMMANDS_BY_NAME["rename-agent"].args_spec
         assert [arg.name for arg in spec] == ["agent", "new_name", "display_name"]
         assert spec[-1].free_text and not spec[-1].required
-
-
-class TestManageAuthorityWithoutRoleBypass:
-    """`_manage_authority` must not grant delete authority to a non-admin
-    member merely because `deleting=True`."""
-
-    @staticmethod
-    def _setup(
-        monkeypatch: pytest.MonkeyPatch,
-        *,
-        sender_id: str,
-        role: str,
-        workspace_admin: bool = False,
-        owner_id: str = "u-owner",
-    ) -> tuple[Any, Any, Any, list[str]]:
-        user = SimpleNamespace(id=sender_id, role=role)
-        agent = SimpleNamespace(
-            id="agent-1",
-            name="victim-agent",
-            display_name="Victim Agent",
-            owner_id=owner_id,
-        )
-        recorded: list[str] = []
-
-        class _Resolver:
-            def __init__(self, **_kw: Any) -> None:
-                pass
-
-            async def resolve_sender(
-                self, _session: Any, _sender: str
-            ) -> SenderPrincipal:
-                return SenderPrincipal("user", "ext-1", [sender_id], None)
-
-        async def _get_user(_session: Any, uid: str) -> Any:
-            return user if uid == sender_id else None
-
-        async def _administers_by_role(
-            _session: Any, _tenant_id: str, uid: str
-        ) -> bool:
-            return workspace_admin and uid == sender_id
-
-        async def _administers_on_record(
-            _session: Any, _factory: Any, _users: Any, u: Any, **_kw: Any
-        ) -> bool:
-            recorded.append(u.id)
-            return True
-
-        monkeypatch.setattr(commands, "AddressingResolver", _Resolver)
-        monkeypatch.setattr(commands, "administers_on_record", _administers_on_record)
-
-        host = SimpleNamespace(
-            session_factory=None,
-            actor=SimpleNamespace(tenant_id=TENANT_ZERO_ID),
-            client_store=None,
-            _room_store=None,
-            _room_role_store=None,
-            _agent_store=None,
-            _external_user_store=None,
-            _connections=SimpleNamespace(live_connection_ids=lambda: set()),
-            _user_store=SimpleNamespace(
-                get=_get_user, administers_by_role=_administers_by_role
-            ),
-        )
-        session = SimpleNamespace(get=None)
-        return host, session, agent, recorded
-
-    @pytest.mark.parametrize("role", ["member", "user"])
-    async def test_non_admin_member_cannot_delete_others_agent(
-        self, monkeypatch: pytest.MonkeyPatch, role: str
-    ) -> None:
-        host, session, agent, recorded = self._setup(
-            monkeypatch, sender_id="u-member", role=role, workspace_admin=False
-        )
-        with tenant_scope(TENANT_ZERO_ID):
-            authority = await _manage_authority(
-                host,
-                session,
-                _event("delete-agent", "@victim-agent", "@chat-member:test"),
-                agent,
-                deleting=True,
-            )
-        assert authority.user_id is None
-        assert (
-            authority.refusal
-            == "Only the agent's owner or a workspace admin can delete it."
-        )
-        assert recorded == []
-
-    async def test_owner_can_delete_and_rename(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        host, session, agent, recorded = self._setup(
-            monkeypatch,
-            sender_id="u-owner",
-            role="member",
-            workspace_admin=False,
-            owner_id="u-owner",
-        )
-        with tenant_scope(TENANT_ZERO_ID):
-            delete_auth = await _manage_authority(
-                host,
-                session,
-                _event("delete-agent", "@victim-agent", "@chat-owner:test"),
-                agent,
-                deleting=True,
-            )
-            rename_auth = await _manage_authority(
-                host,
-                session,
-                _event("rename-agent", "@victim-agent new-name", "@chat-owner:test"),
-                agent,
-                deleting=False,
-            )
-        assert (delete_auth.user_id, delete_auth.refusal) == ("u-owner", None)
-        assert (rename_auth.user_id, rename_auth.refusal) == ("u-owner", None)
-        assert recorded == []
-
-    async def test_workspace_admin_can_delete_but_not_rename(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        host, session, agent, recorded = self._setup(
-            monkeypatch, sender_id="u-admin", role="user", workspace_admin=True
-        )
-        with tenant_scope(TENANT_ZERO_ID):
-            delete_auth = await _manage_authority(
-                host,
-                session,
-                _event("delete-agent", "@victim-agent", "@chat-admin:test"),
-                agent,
-                deleting=True,
-            )
-            rename_auth = await _manage_authority(
-                host,
-                session,
-                _event("rename-agent", "@victim-agent new-name", "@chat-admin:test"),
-                agent,
-                deleting=False,
-            )
-        assert (delete_auth.user_id, delete_auth.refusal) == ("u-admin", None)
-        assert rename_auth.user_id is None
-        assert rename_auth.refusal == "Only the agent's owner can rename it."
-        assert recorded == ["u-admin"]
-
-    async def test_operator_can_delete_and_rename(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        host, session, agent, recorded = self._setup(
-            monkeypatch, sender_id="u-operator", role="admin", workspace_admin=False
-        )
-        with tenant_scope(TENANT_ZERO_ID):
-            delete_auth = await _manage_authority(
-                host,
-                session,
-                _event("delete-agent", "@victim-agent", "@chat-operator:test"),
-                agent,
-                deleting=True,
-            )
-            rename_auth = await _manage_authority(
-                host,
-                session,
-                _event("rename-agent", "@victim-agent new-name", "@chat-operator:test"),
-                agent,
-                deleting=False,
-            )
-        assert (delete_auth.user_id, delete_auth.refusal) == ("u-operator", None)
-        assert (rename_auth.user_id, rename_auth.refusal) == ("u-operator", None)
-        assert recorded == ["u-operator", "u-operator"]

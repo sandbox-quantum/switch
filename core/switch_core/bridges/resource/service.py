@@ -1866,7 +1866,7 @@ class ResourceService:
             f"Package not found: {package_id}",
         )
         affected = await self._packages.list_rooms_for_packages_containing_reference(
-            session, package_id, reference_id, reader=principal
+            session, package_id, reference_id
         )
         await self._packages.remove_reference(session, package_id, reference_id)
         return affected
@@ -1932,7 +1932,7 @@ class ResourceService:
             f"Package not found: {package_id}",
         )
         affected = await self._packages.list_rooms_for_packages_containing_document(
-            session, package_id, document_id, reader=principal
+            session, package_id, document_id
         )
         await self._packages.remove_document(session, package_id, document_id)
         return affected

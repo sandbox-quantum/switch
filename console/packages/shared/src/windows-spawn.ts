@@ -97,15 +97,11 @@ export class CmdExePercentExpansionError extends Error {
   }
 }
 
-/**
- * A program path for a cmd.exe command line: quoted so spaces cannot split the
- * executable token, then each metacharacter caret-escaped.
- */
+/** A program path for a cmd.exe command line: each metacharacter caret-escaped. */
 export function escapeCmdExeCommand(command: string): string {
   if (LINE_BREAK.test(command)) throw new CmdExeLineBreakError('program path');
   if (PERCENT_EXPANSION.test(command)) throw new CmdExePercentExpansionError('program path');
-  const quoted = `"${command.replace(/(\\*)"/g, '$1$1""').replace(/(\\*)$/, '$1$1')}"`;
-  return quoted.replace(CMD_EXE_META, '^$1');
+  return command.replace(CMD_EXE_META, '^$1');
 }
 
 /**

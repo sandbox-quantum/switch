@@ -417,16 +417,16 @@ class TestTheWriter:
         with pytest.raises(RuntimeError, match="tenant-a"):
             await writer.flush()
 
-        assert [(r.client_id, r.room_id, r.seq) for r in written_by_tenant["tenant-b"]] == [
-            ("default-agent", "room-main", 10)
-        ]
+        assert [
+            (r.client_id, r.room_id, r.seq) for r in written_by_tenant["tenant-b"]
+        ] == [("default-agent", "room-main", 10)]
         assert "tenant-a" not in written_by_tenant
         assert writer.pending == 1
 
         fail_tenants.clear()
         await writer.flush()
 
-        assert [(r.client_id, r.room_id, r.seq) for r in written_by_tenant["tenant-a"]] == [
-            ("default-agent", "room-main", 50)
-        ]
+        assert [
+            (r.client_id, r.room_id, r.seq) for r in written_by_tenant["tenant-a"]
+        ] == [("default-agent", "room-main", 50)]
         assert writer.pending == 0
