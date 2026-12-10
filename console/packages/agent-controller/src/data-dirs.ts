@@ -17,12 +17,13 @@ export type EnrolledDir = {
   controllerId: string;
   server: string;
   workspace: Workspace | null;
+  revoked: boolean;
 };
 
 /**
  * The controllers enrolled in the data directory `base`: the one it holds
  * itself, laid out before workspace folders, then one per workspace folder.
- * Revoked ones are left out.
+ * Revoked ones are included, so a command naming one can say it was revoked.
  */
 export async function enrolledDataDirs(base: string): Promise<EnrolledDir[]> {
   const found: EnrolledDir[] = [];
@@ -55,12 +56,13 @@ function enrolledIn(dataDir: string): EnrolledDir | null {
   const database = dataLayout(dataDir).database;
   if (!existsSync(database)) return null;
   const held = ControllerStore.peek(database);
-  if (!held || held.revoked) return null;
+  if (!held) return null;
   return {
     dataDir,
     controllerId: held.identity.controllerId,
     server: held.identity.server,
     workspace: held.workspace,
+    revoked: held.revoked,
   };
 }
 
@@ -71,7 +73,8 @@ export function describeEnrolled(enrolled: EnrolledDir): string {
     enrolled.workspace && argument
       ? `--workspace ${argument} (${enrolled.workspace.name})`
       : 'workspace not recorded';
-  return `${workspace}: controller ${enrolled.controllerId} on ${enrolled.server}, in ${enrolled.dataDir}`;
+  const revoked = enrolled.revoked ? ' (revoked)' : '';
+  return `${workspace}: controller ${enrolled.controllerId}${revoked} on ${enrolled.server}, in ${enrolled.dataDir}`;
 }
 
 /**
@@ -105,10 +108,12 @@ function matchesWorkspace(enrolled: EnrolledDir, value: string): boolean {
 
 /**
  * The data directory a command acts on, among the controllers `found` in
- * `base`: with `--workspace`, the one it names (`matchesWorkspace`); without,
- * the controller `base` holds itself, else the only one in its workspace
- * folders, else `base` when there is none. Anything else is a usage error
- * listing them.
+ * `base`: with `--workspace`, the one it names (`matchesWorkspace`), a live
+ * one before a revoked one; without, `base` when it holds a controller itself
+ * (revoked or not, so a service written before workspace folders never runs
+ * another workspace's controller), else the only live one in its workspace
+ * folders, else the only revoked one, else `base` when there is none.
+ * Anything else is a usage error listing them.
  */
 export function chooseDataDir(
   base: string,
@@ -116,7 +121,9 @@ export function chooseDataDir(
   workspace: string | undefined
 ): string {
   if (workspace !== undefined) {
-    const matches = found.filter((enrolled) => matchesWorkspace(enrolled, workspace));
+    const all = found.filter((enrolled) => matchesWorkspace(enrolled, workspace));
+    const live = all.filter((enrolled) => !enrolled.revoked);
+    const matches = live.length > 0 ? live : all;
     if (matches.length === 1) return matches[0]!.dataDir;
     if (matches.length > 1)
       throw new UsageError(
@@ -129,10 +136,12 @@ export function chooseDataDir(
     );
   }
   if (found.some((enrolled) => enrolled.dataDir === base)) return base;
-  if (found.length === 0) return base;
-  if (found.length === 1) return found[0]!.dataDir;
+  const live = found.filter((enrolled) => !enrolled.revoked);
+  const candidates = live.length > 0 ? live : found;
+  if (candidates.length === 0) return base;
+  if (candidates.length === 1) return candidates[0]!.dataDir;
   throw new UsageError(
-    `${base} holds controllers of more than one workspace. Pick one with --workspace <server>/<workspace id>:\n${list(found)}`
+    `${base} holds controllers of more than one workspace. Pick one with --workspace <server>/<workspace id>:\n${list(candidates)}`
   );
 }
 

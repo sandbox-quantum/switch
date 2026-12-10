@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   chooseDataDir,
@@ -13,18 +13,20 @@ import { UsageError } from './errors';
 import { dataLayout, deviceRoot, insideDataDir, WORKSPACE_DIRS } from './paths';
 import { ControllerStore } from './store';
 
-const base = '/state/agent-controller';
+const base = resolve('/state/agent-controller');
 const inA: EnrolledDir = {
   dataDir: base,
   controllerId: 'controller-a',
   server: 'https://switch.example.com',
   workspace: { id: 'ws-a', name: 'Alpha' },
+  revoked: false,
 };
 const inB: EnrolledDir = {
   dataDir: join(base, WORKSPACE_DIRS, 'switch.example.com', 'workspace-ws-b'),
   controllerId: 'controller-b',
   server: 'https://switch.example.com',
   workspace: { id: 'ws-b', name: 'Beta' },
+  revoked: false,
 };
 
 describe('enrollTarget', () => {
@@ -105,6 +107,7 @@ describe('chooseDataDir', () => {
     controllerId: 'controller-c',
     server: 'https://staging.example.com',
     workspace: { id: 'ws-b', name: 'Beta' },
+    revoked: false,
   };
 
   it('uses the root controller, else the only one, else the data directory', () => {
@@ -127,6 +130,16 @@ describe('chooseDataDir', () => {
     expect(chooseDataDir(base, [inA, inB, inC], 'Switch.Example.com/beta')).toBe(inB.dataDir);
   });
 
+  it('keeps to a root controller that was revoked, and finds a revoked one on its own', () => {
+    const revokedRoot = { ...inA, revoked: true };
+    expect(chooseDataDir(base, [revokedRoot, inB], undefined)).toBe(base);
+    const revokedB = { ...inB, revoked: true };
+    expect(chooseDataDir(base, [revokedB], undefined)).toBe(inB.dataDir);
+    expect(chooseDataDir(base, [revokedB, inC], undefined)).toBe(inC.dataDir);
+    expect(chooseDataDir(base, [revokedB], 'beta')).toBe(inB.dataDir);
+    expect(chooseDataDir(base, [revokedB, inC], 'beta')).toBe(inC.dataDir);
+  });
+
   it('refuses a value naming no controller or several, never falling back', () => {
     expect(() => chooseDataDir(base, [inA, inB], 'Gamma')).toThrow(/is in the workspace 'Gamma'/);
     expect(() => chooseDataDir(base, [inA, inB], 'other.example.com/ws-b')).toThrow(UsageError);
@@ -147,7 +160,7 @@ describe('deviceRoot', () => {
   it('is the default folder for each workspace folder, and any other folder itself', () => {
     expect(deviceRoot(inB.dataDir)).toBe(base);
     expect(deviceRoot(base)).toBe(base);
-    expect(deviceRoot('/elsewhere/controller')).toBe('/elsewhere/controller');
+    expect(deviceRoot(resolve('/elsewhere/controller'))).toBe(resolve('/elsewhere/controller'));
   });
 });
 
@@ -184,7 +197,7 @@ describe('enrolledDataDirs', () => {
     store.close();
   }
 
-  it('finds the default folder first, then each workspace folder, leaving out revoked ones', async () => {
+  it('finds the default folder first, then each workspace folder, revoked ones marked', async () => {
     enrollIn(dir, 'controller-a', null);
     enrollIn(
       join(dir, WORKSPACE_DIRS, 'switch.example.com', 'workspace-ws-c'),
@@ -212,7 +225,9 @@ describe('enrolledDataDirs', () => {
       'controller-a',
       'controller-b',
       'controller-c',
+      'controller-d',
     ]);
+    expect(found.map((enrolled) => enrolled.revoked)).toEqual([false, false, false, true]);
     expect(found[0]!.workspace).toBeNull();
     expect(found[1]!.workspace).toEqual({ id: 'ws-b', name: 'ws-b' });
   });

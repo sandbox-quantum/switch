@@ -198,7 +198,9 @@ if [ -n "$DATA_DIR" ]; then set -- "$@" --data-dir "$DATA_DIR"; fi
 # enroll puts each workspace's controller in a folder of its own in the data
 # directory. Its "Data:" line says which, and the service and doctor follow it.
 ENROLLED="$(mktemp)"
-if ! "$BIN" "$@" >"$ENROLLED"; then cat "$ENROLLED"; rm -f "$ENROLLED"; exit 1; fi
+STATUS=0
+"$BIN" "$@" >"$ENROLLED" || STATUS=$?
+if [ "$STATUS" -ne 0 ]; then cat "$ENROLLED"; rm -f "$ENROLLED"; exit "$STATUS"; fi
 cat "$ENROLLED"
 PLACED="$(sed -n 's/^Data: //p' "$ENROLLED" | tail -n 1)"
 if [ -n "$PLACED" ]; then DATA_DIR="$PLACED"; fi

@@ -81,6 +81,7 @@ import {
   ensureDataDir,
   expandHome,
   resolveDataDir,
+  serverSegment,
   serverWorkspacesDir,
 } from './paths';
 import { ProviderRechecks } from './provider-rechecks';
@@ -374,6 +375,8 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
   const base = resolveDataDir(values['data-dir']);
   await ensureDataDir(base);
   const found = box ? null : await enrolledDataDirs(base);
+  // Before the code is spent: a server address that cannot name a folder.
+  if (!box) serverSegment(server);
   if (box) {
     const { store } = await openState(base);
     try {
@@ -449,7 +452,7 @@ async function enrollCommand(args: string[], box: boolean): Promise<number> {
       '',
     ];
     process.stdout.write(lines.join('\n'));
-    if (target.replaces)
+    if (target.replaces && !target.replaces.revoked)
       process.stderr.write(
         `Warning: this replaces controller ${target.replaces.controllerId}, which this machine ran for the same workspace. Remove it in the Devices page in Switch, and restart this controller's service if one runs.\n`
       );
