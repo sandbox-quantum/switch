@@ -42,7 +42,7 @@ export function SkillsPanel({
   const { navigate } = useNavigate();
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(false);
-  const lastCreateNonceRef = useRef(0);
+  const lastCreateNonceRef = useRef(createNonce);
 
   useEffect(() => {
     if (createNonce > lastCreateNonceRef.current) {
