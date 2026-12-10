@@ -30,7 +30,8 @@ from switch_core.connections.loader import (
 )
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.connections.sign_in_flows import SignInFlows
-from switch_core.db.models import ServiceConnection, User
+from switch_core.db.models import TENANT_ZERO_ID, ServiceConnection, User
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.feature_flags import GOOGLE_SPLIT_CONNECTORS, KNOWN_FEATURE_FLAGS
@@ -80,6 +81,16 @@ def _world(
     session_factory: async_sessionmaker[AsyncSession],
     catalog: dict[str, Connection],
 ) -> tuple[Harness, FakeGoogle]:
+    return _build(session_factory, catalog, workspace_gate=False, disabled={})
+
+
+def _build(
+    session_factory: async_sessionmaker[AsyncSession],
+    catalog: dict[str, Connection],
+    *,
+    workspace_gate: bool,
+    disabled: dict[str, str | None],
+) -> tuple[Harness, FakeGoogle]:
     google = FakeGoogle()
     client = OAuthClientCredentials(
         STATIC_CLIENT_ID,
@@ -111,11 +122,11 @@ def _world(
         catalog=catalog,
         adapters=adapters,
         organization_apps=None,
-        disabled={},
+        disabled=disabled,
         store=STORE,
         token_retention=timedelta(days=30),
         workspace_services=WorkspaceServiceStore(),
-        workspace_gate=False,
+        workspace_gate=workspace_gate,
         public_url=PUBLIC,
         allow_non_expiring_keys=False,
     )
@@ -325,6 +336,63 @@ class TestGoogleWorkspaceReplaced:
         ]
         assert workspace["status"] == "active"
         assert workspace["replaced_by"] == PRODUCTS
+
+
+class TestTheReplacedEntrysSwitch:
+    async def test_switching_google_workspace_off_switches_the_products_off(
+        self, session_factory
+    ) -> None:
+        harness, _ = _build(
+            session_factory, SPLIT_CATALOG, workspace_gate=True, disabled={}
+        )
+        ada = await add_member(session_factory, "ada")
+        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+            await WorkspaceServiceStore().set_enabled(
+                session, "google-workspace", False, ada.id
+            )
+            await session.commit()
+        async with harness.client() as client:
+            refused = [
+                await _start(client, ada, product, {"level": "write"})
+                for product in PRODUCTS
+            ]
+        assert [response.status_code for response in refused] == [403] * 5
+        assert (
+            refused[1]
+            .json()["detail"]
+            .startswith("Google Docs is not enabled in this workspace.")
+        )
+
+    async def test_a_products_own_switch_wins(self, session_factory) -> None:
+        harness, _ = _build(
+            session_factory, SPLIT_CATALOG, workspace_gate=True, disabled={}
+        )
+        ada = await add_member(session_factory, "ada")
+        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+            store = WorkspaceServiceStore()
+            await store.set_enabled(session, "google-workspace", False, ada.id)
+            await store.set_enabled(session, "google-docs", True, ada.id)
+            await session.commit()
+        async with harness.client() as client:
+            docs = await _start(client, ada, "google-docs", {"level": "read"})
+            drive = await _start(client, ada, "google-drive", {})
+        assert docs.status_code == 200, docs.text
+        assert drive.status_code == 403
+
+    async def test_the_server_switching_google_workspace_off_switches_them_off(
+        self, session_factory
+    ) -> None:
+        harness, _ = _build(
+            session_factory,
+            SPLIT_CATALOG,
+            workspace_gate=False,
+            disabled={"google-workspace": "No Google here."},
+        )
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            refused = await _start(client, ada, "google-sheets", {"level": "read"})
+        assert refused.status_code == 403
+        assert refused.json()["detail"] == "No Google here."
 
 
 class TestTheFlag:

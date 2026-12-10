@@ -59,11 +59,11 @@ class TestSwitch:
             assert (
                 "datadog"
                 not in await STORE.disabled_services(
-                    session, ["datadog"], organizations=False
+                    session, ["datadog"], organizations=False, stand_ins={}
                 )
             ) is False
             assert await STORE.disabled_services(
-                session, SERVICES, organizations=False
+                session, SERVICES, organizations=False, stand_ins={}
             ) == set(SERVICES)
             assert await STORE.list_settings(session) == {}
 
@@ -75,11 +75,13 @@ class TestSwitch:
             assert (
                 "datadog"
                 not in await STORE.disabled_services(
-                    session, ["datadog"], organizations=False
+                    session, ["datadog"], organizations=False, stand_ins={}
                 )
             ) is True
             assert (
-                await STORE.disabled_services(session, SERVICES, organizations=False)
+                await STORE.disabled_services(
+                    session, SERVICES, organizations=False, stand_ins={}
+                )
                 == set()
             )
 
@@ -94,17 +96,17 @@ class TestSwitch:
             assert (
                 "datadog"
                 not in await STORE.disabled_services(
-                    session, ["datadog"], organizations=False
+                    session, ["datadog"], organizations=False, stand_ins={}
                 )
             ) is True
             assert (
                 "atlassian"
                 not in await STORE.disabled_services(
-                    session, ["atlassian"], organizations=False
+                    session, ["atlassian"], organizations=False, stand_ins={}
                 )
             ) is False
             assert await STORE.disabled_services(
-                session, SERVICES, organizations=False
+                session, SERVICES, organizations=False, stand_ins={}
             ) == {
                 "atlassian",
                 "github",
@@ -115,11 +117,11 @@ class TestSwitch:
             assert (
                 "datadog"
                 not in await STORE.disabled_services(
-                    session, ["datadog"], organizations=False
+                    session, ["datadog"], organizations=False, stand_ins={}
                 )
             ) is False
             assert await STORE.disabled_services(
-                session, SERVICES, organizations=False
+                session, SERVICES, organizations=False, stand_ins={}
             ) == set(SERVICES)
 
     async def test_off_then_on_round_trips_in_a_workspace_on_by_default(
@@ -132,17 +134,17 @@ class TestSwitch:
             assert (
                 "datadog"
                 not in await STORE.disabled_services(
-                    session, ["datadog"], organizations=False
+                    session, ["datadog"], organizations=False, stand_ins={}
                 )
             ) is False
             assert (
                 "atlassian"
                 not in await STORE.disabled_services(
-                    session, ["atlassian"], organizations=False
+                    session, ["atlassian"], organizations=False, stand_ins={}
                 )
             ) is True
             assert await STORE.disabled_services(
-                session, SERVICES, organizations=False
+                session, SERVICES, organizations=False, stand_ins={}
             ) == {"datadog"}
 
             await STORE.set_enabled(session, "datadog", True, admin)
@@ -150,11 +152,13 @@ class TestSwitch:
             assert (
                 "datadog"
                 not in await STORE.disabled_services(
-                    session, ["datadog"], organizations=False
+                    session, ["datadog"], organizations=False, stand_ins={}
                 )
             ) is True
             assert (
-                await STORE.disabled_services(session, SERVICES, organizations=False)
+                await STORE.disabled_services(
+                    session, SERVICES, organizations=False, stand_ins={}
+                )
                 == set()
             )
 
@@ -209,17 +213,19 @@ class TestIsolation:
             assert (
                 "datadog"
                 not in await STORE.disabled_services(
-                    session, ["datadog"], organizations=False
+                    session, ["datadog"], organizations=False, stand_ins={}
                 )
             ) is True
             assert (
-                await STORE.disabled_services(session, SERVICES, organizations=False)
+                await STORE.disabled_services(
+                    session, SERVICES, organizations=False, stand_ins={}
+                )
                 == set()
             )
 
         async with tenant_session(rls_harness.restricted, mine) as session:
             assert await STORE.disabled_services(
-                session, SERVICES, organizations=False
+                session, SERVICES, organizations=False, stand_ins={}
             ) == {"datadog"}
 
 
@@ -249,7 +255,9 @@ class TestTheOrganizationsSay:
     async def _switch(self, session_factory, *, organizations: bool) -> ServiceSwitch:
         async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
             return (
-                await STORE.switches(session, ["datadog"], organizations=organizations)
+                await STORE.switches(
+                    session, ["datadog"], organizations=organizations, stand_ins={}
+                )
             )["datadog"]
 
     async def test_locked_wins_over_the_workspaces_own(self, session_factory) -> None:
@@ -281,3 +289,37 @@ class TestTheOrganizationsSay:
         assert await self._switch(
             session_factory, organizations=False
         ) == ServiceSwitch(enabled=True, decided_by="workspace_default")
+
+    async def test_a_replacements_switch_follows_the_entry_it_replaces(
+        self, session_factory
+    ) -> None:
+        await self._organization(session_factory, enabled=False, locked=True)
+        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+            switches = await STORE.switches(
+                session,
+                ["datadog", "datadog-eu"],
+                organizations=True,
+                stand_ins={"datadog-eu": "datadog"},
+            )
+        assert switches["datadog-eu"] == ServiceSwitch(
+            enabled=False, decided_by="organization_locked"
+        )
+
+    async def test_a_replacements_own_switch_wins_over_the_replaced_ones(
+        self, session_factory
+    ) -> None:
+        await self._own(session_factory, False)
+        admin = await _user(session_factory, "another-admin")
+        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+            await STORE.set_enabled(session, "datadog-eu", True, admin)
+            await session.commit()
+        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+            switches = await STORE.switches(
+                session,
+                ["datadog-eu"],
+                organizations=True,
+                stand_ins={"datadog-eu": "datadog"},
+            )
+        assert switches["datadog-eu"] == ServiceSwitch(
+            enabled=True, decided_by="workspace"
+        )

@@ -140,7 +140,9 @@ async def _reach(
         workspace: Tenant,
     ) -> tuple[dict[str, tuple[ServiceSwitch, bool]], list[tuple[str, str]]]:
         async with tenant_session(session_factory, workspace.id) as session:
-            switches = await WORKSPACES.switches_under(session, services, settings)
+            switches = await WORKSPACES.switches_under(
+                session, services, settings, stand_ins=broker.stand_ins
+            )
             connections = list(
                 await session.scalars(
                     select(ServiceConnection).where(
@@ -199,17 +201,21 @@ async def _withdraw(
     now off, queue what was issued for it and revoke. A workspace that fails
     is logged and named; the upkeep finishes it. The warnings, once each, of
     what could not be taken back yet."""
-    issued_for_it = (ServiceTokenIssuance.service == service,)
 
     async def visit(workspace: Tenant) -> tuple[str | None, bool]:
         try:
             async with tenant_session(session_factory, workspace.id) as session:
-                switch = (
-                    await WORKSPACES.switches(session, [service], organizations=True)
-                )[service]
-                if switch.enabled:
+                switches = await WORKSPACES.switches(
+                    session,
+                    [service, *broker.replacements(service)],
+                    organizations=True,
+                    stand_ins=broker.stand_ins,
+                )
+                off = [slug for slug, switch in switches.items() if not switch.enabled]
+                if not off:
                     await session.commit()
                     return None, True
+                issued_for_it = (ServiceTokenIssuance.service.in_(off),)
                 await broker.queue_revocation(session, *issued_for_it)
                 await session.commit()
                 return await broker.revoke_withdrawn(session, issued_for_it), True

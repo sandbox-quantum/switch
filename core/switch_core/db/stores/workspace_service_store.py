@@ -12,7 +12,7 @@ settings are never read.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -94,15 +94,27 @@ class WorkspaceServiceStore:
         return on
 
     async def _sides(
-        self, session: AsyncSession, services: list[str], *, organizations: bool
+        self,
+        session: AsyncSession,
+        services: list[str],
+        *,
+        organizations: bool,
+        stand_ins: Mapping[str, str],
     ) -> dict[str, _Sides]:
         """Every side of each of `services`, in one query: it is on the path
-        of every token an agent is issued."""
+        of every token an agent is issued. A service named in `stand_ins`
+        takes the side of the service it replaces where it has none of its
+        own, so an admin's switch or an organization's lock on the replaced
+        one holds for its replacements too."""
         tenant_id = require_tenant_id()
         if not services:
             return {}
+        read = sorted(
+            set(services)
+            | {stand_ins[service] for service in services if service in stand_ins}
+        )
         wanted = values(column("service", Text), name="wanted").data(
-            [(service,) for service in services]
+            [(service,) for service in read]
         )
         own = aliased(WorkspaceServiceSetting)
         above = aliased(OrganizationServiceSetting)
@@ -142,19 +154,45 @@ class WorkspaceServiceStore:
                 await session.execute(query)
             ).tuples()
         }
-        if len(sides) != len(set(services)):
+        if len(sides) != len(read):
             raise LookupError(f"No workspace {tenant_id!r}.")
-        return sides
+        own_sides = {}
+        for service in services:
+            side = sides[service]
+            stand_in = stand_ins.get(service)
+            if stand_in is not None:
+                replaced = sides[stand_in]
+                side = _Sides(
+                    default=side.default,
+                    own=replaced.own if side.own is None else side.own,
+                    organization=(
+                        replaced.organization
+                        if side.organization is None
+                        else side.organization
+                    ),
+                )
+            own_sides[service] = side
+        return own_sides
 
     async def switches(
-        self, session: AsyncSession, services: Iterable[str], *, organizations: bool
+        self,
+        session: AsyncSession,
+        services: Iterable[str],
+        *,
+        organizations: bool,
+        stand_ins: Mapping[str, str],
     ) -> dict[str, ServiceSwitch]:
         """Each of `services`, on or off in the workspace, and whether its
         organization locked it."""
         return {
             service: resolve(side.default, side.own, side.organization)
             for service, side in (
-                await self._sides(session, list(services), organizations=organizations)
+                await self._sides(
+                    session,
+                    list(services),
+                    organizations=organizations,
+                    stand_ins=stand_ins,
+                )
             ).items()
         }
 
@@ -163,28 +201,51 @@ class WorkspaceServiceStore:
         session: AsyncSession,
         services: Iterable[str],
         organization: dict[str, OrganizationSetting],
+        *,
+        stand_ins: Mapping[str, str],
     ) -> dict[str, tuple[ServiceSwitch, bool]]:
         """Each of `services` in the workspace were its organization's
         settings `organization`, as one the organization already holds or is
         about to make; and whether the workspace's admin set it themselves."""
         return {
             service: (
-                resolve(side.default, side.own, organization.get(service)),
+                resolve(
+                    side.default,
+                    side.own,
+                    organization.get(service)
+                    or (
+                        organization.get(stand_ins[service])
+                        if service in stand_ins
+                        else None
+                    ),
+                ),
                 side.own is not None,
             )
             for service, side in (
-                await self._sides(session, list(services), organizations=False)
+                await self._sides(
+                    session, list(services), organizations=False, stand_ins=stand_ins
+                )
             ).items()
         }
 
     async def disabled_services(
-        self, session: AsyncSession, services: Iterable[str], *, organizations: bool
+        self,
+        session: AsyncSession,
+        services: Iterable[str],
+        *,
+        organizations: bool,
+        stand_ins: Mapping[str, str],
     ) -> set[str]:
         """Those of `services` that are off in the workspace."""
         return {
             service
             for service, switch in (
-                await self.switches(session, services, organizations=organizations)
+                await self.switches(
+                    session,
+                    services,
+                    organizations=organizations,
+                    stand_ins=stand_ins,
+                )
             ).items()
             if not switch.enabled
         }

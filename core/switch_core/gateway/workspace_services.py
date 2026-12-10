@@ -114,6 +114,7 @@ async def list_workspace_services(
         session,
         [entry.definition.slug for entry in broker.catalog.values()],
         organizations=organizations,
+        stand_ins=broker.stand_ins,
     )
     authors = {setting.updated_by for setting in settings.values()} | {
         setting.updated_by
@@ -226,6 +227,23 @@ class SwitchBody(BaseModel):
     enabled: bool
 
 
+async def _off_with(
+    session: AsyncSession, broker: ServiceBroker, service: str, organizations: bool
+) -> list[str]:
+    """`service`, and those of its replacements that its switch now turns
+    off too: switching off a replaced entry withdraws what they issued."""
+    replacements = broker.replacements(service)
+    if not replacements:
+        return [service]
+    switches = await STORE.switches(
+        session,
+        replacements,
+        organizations=organizations,
+        stand_ins=broker.stand_ins,
+    )
+    return [service, *(slug for slug in replacements if not switches[slug].enabled)]
+
+
 @router.put("/{service}")
 async def set_workspace_service(
     service: str,
@@ -247,16 +265,25 @@ async def set_workspace_service(
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     if organizations:
         await STORE.hold_organization_setting(session, service)
-    switch = (await STORE.switches(session, [service], organizations=organizations))[
-        service
-    ]
+    switch = (
+        await STORE.switches(
+            session,
+            [service],
+            organizations=organizations,
+            stand_ins=broker.stand_ins,
+        )
+    )[service]
     if switch.locked:
         raise HTTPException(
             status_code=409,
             detail=organization_locked(entry.definition.name, switch.enabled),
         )
     await STORE.set_enabled(session, service, body.enabled, user.id)
-    issued_for_it = (ServiceTokenIssuance.service == service,)
+    issued_for_it = (
+        ServiceTokenIssuance.service.in_(
+            await _off_with(session, broker, service, organizations)
+        ),
+    )
     if not body.enabled:
         await broker.queue_revocation(session, *issued_for_it)
     await record_audit_event(
@@ -303,9 +330,14 @@ async def clear_workspace_service(
         await STORE.hold_organization_setting(session, service)
     if service not in await STORE.list_settings(session):
         raise none_here
-    before = (await STORE.switches(session, [service], organizations=organizations))[
-        service
-    ]
+    before = (
+        await STORE.switches(
+            session,
+            [service],
+            organizations=organizations,
+            stand_ins=broker.stand_ins,
+        )
+    )[service]
     if before.locked:
         raise HTTPException(
             status_code=409,
@@ -313,10 +345,19 @@ async def clear_workspace_service(
         )
     if not await STORE.clear(session, service):
         raise none_here
-    switch = (await STORE.switches(session, [service], organizations=organizations))[
-        service
-    ]
-    issued_for_it = (ServiceTokenIssuance.service == service,)
+    switch = (
+        await STORE.switches(
+            session,
+            [service],
+            organizations=organizations,
+            stand_ins=broker.stand_ins,
+        )
+    )[service]
+    issued_for_it = (
+        ServiceTokenIssuance.service.in_(
+            await _off_with(session, broker, service, organizations)
+        ),
+    )
     if not switch.enabled:
         await broker.queue_revocation(session, *issued_for_it)
     await record_audit_event(
