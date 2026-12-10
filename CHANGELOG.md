@@ -114,6 +114,12 @@ version of their own to them without also giving them a release of their own.
   only an ID with a message, and the sender was then called "User". Switch
   now reads the name from the space's members, and corrects the people
   already recorded as "User" the next time they write.
+- **The working card on Google Chat counts the seconds and goes away when
+  the turn is done.** A running turn's card showed "Working…" until its first
+  full minute and stayed in the thread afterwards. It is now redrawn every
+  five seconds, gives way to anything posted in the space in the last second,
+  and is deleted when the turn finishes. A turn that failed or was stopped
+  keeps its card.
 - **A Google Chat card names who answered it.** An answered approval said
   "Decided: Allow once by users/1085…". It now gives the person's name, read
   from the space's members, and names nobody when Google will not say.

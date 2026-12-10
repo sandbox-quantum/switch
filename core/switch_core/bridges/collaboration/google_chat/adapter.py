@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
@@ -21,6 +22,7 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformThrottled,
     PrivateNoticeRefused,
     RefusalKind,
+    RemovalFailed,
     RequestCard,
     RichContent,
     RichContentFailed,
@@ -110,6 +112,9 @@ _NO_CHAT_APP = "chat app not found"
 
 # How long a throttled card waits when Google Chat names no wait of its own.
 _DEFAULT_THROTTLE_WAIT_SECONDS = 30.0
+# The least time between a write to a space and a card's redraw there: Google
+# documents about one write a second for each space.
+SPACE_WRITE_SPACING_SECONDS = 1.0
 
 
 class GoogleChatConnectionConfig(BridgeConnectionConfig):
@@ -231,6 +236,17 @@ class GoogleChatAdapter(PlatformAdapter):
     receives_webhooks: ClassVar[bool] = False
     keeps_quiet_unless_listening: ClassVar[bool] = True
     draws_session_activity: ClassVar[bool] = True
+    #: A running turn's card counts its seconds, so it reads as working and
+    #: not as stuck. One edit every five seconds a turn, where Google allows
+    #: a space about one write a second between every card and every answer.
+    redraws_for_elapsed_time: ClassVar[bool] = True
+    clock_redraw_seconds: ClassVar[float] = 5.0
+    #: A finished turn's card is deleted: the answer is in the space, and the
+    #: card would only sit beside it. One that failed or was stopped stays,
+    #: saying what did not happen. An app cannot react on Google Chat, so
+    #: nothing is left on the asking message in its place.
+    removes_finished_status: ClassVar[bool] = True
+    keeps_stopped_status: ClassVar[bool] = True
     supports_channel_creation: ClassVar[bool] = False
     supports_directory_search: ClassVar[bool] = False
     renders_custom_url_schemes: ClassVar[bool] = False
@@ -275,6 +291,9 @@ class GoogleChatAdapter(PlatformAdapter):
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
         self._tenant_id: str | None = None
         self._bridge_id: str | None = None
+        # Until when, on the monotonic clock, no card is redrawn for its
+        # clock alone, after Google Chat answered a redraw with a rate limit.
+        self._redraws_held_until = 0.0
 
     def set_outbound_policy(self, policy: OutboundPolicy) -> None:
         super().set_outbound_policy(policy)
@@ -1101,6 +1120,20 @@ class GoogleChatAdapter(PlatformAdapter):
         content: RichContent,
         thread_root_id: str | None,
     ) -> None:
+        """Redraw a card, unless its space was written to a moment ago.
+
+        A redraw gives way to whatever else was just posted in the space, an
+        answer above all: it raises `RichContentThrottled` for what is left
+        of the second, so a redraw for the clock alone is skipped and one
+        that shows a change is made right after.
+        """
+        wait = self.client.space_write_due_in(
+            channel_id, spacing=SPACE_WRITE_SPACING_SECONDS
+        )
+        if wait > 0:
+            raise RichContentThrottled(
+                retry_after=wait, text=self.rich_fallback_text(content)
+            )
         card = await self._card_of(channel_id, agent_name, content)
         try:
             await self.client.patch_message(
@@ -1115,9 +1148,40 @@ class GoogleChatAdapter(PlatformAdapter):
                 content,
                 thread=False,
             )
+            if isinstance(failure, RichContentThrottled):
+                self._redraws_held_until = time.monotonic() + failure.retry_after
             if failure is exc:
                 raise
             raise failure from exc
+
+    def rich_updates_held_for(self) -> float:
+        return max(0.0, self._redraws_held_until - time.monotonic())
+
+    async def remove_publication(self, channel_id: str, message_ref: str) -> None:
+        """Delete a card this bridge posted. One Google Chat no longer has is
+        gone already, which is logged and is the same answer."""
+        try:
+            await self.client.delete_message(message_ref)
+        except GoogleChatRefused as refused:
+            if refused.status == 404:
+                logger.info(
+                    "Google Chat no longer has %s in %s; it was removed already.",
+                    message_ref,
+                    channel_id,
+                )
+                return
+            if refused.status == 429:
+                raise RichContentThrottled(
+                    retry_after=refused.retry_after or _DEFAULT_THROTTLE_WAIT_SECONDS,
+                    text="",
+                ) from refused
+            raise RemovalFailed(
+                f"Google Chat would not delete {message_ref}: {refused}"
+            ) from refused
+        except (BridgeOperationError, BridgeCredentialError, httpx.HTTPError) as exc:
+            raise RemovalFailed(
+                f"Google Chat did not confirm deleting {message_ref}: {exc}"
+            ) from exc
 
     async def create_channel(
         self,

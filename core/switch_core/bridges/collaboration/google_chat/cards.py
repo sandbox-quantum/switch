@@ -178,6 +178,7 @@ def render_turn_activity_card(
         activity.turn,
         tool_detail=False,
         elapsed_seconds=activity.elapsed_seconds,
+        running_clock="exact",
     )
     summary_text = turn_summary(
         activity.items,

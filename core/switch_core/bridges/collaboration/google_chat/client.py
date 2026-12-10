@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, cast
 
 import httpx
@@ -54,6 +55,8 @@ MAX_THROTTLE_WAIT_SECONDS = 5.0
 # The most pages one listing follows, so a page token Google keeps handing
 # back cannot hold a listing forever.
 MAX_LIST_PAGES = 200
+# How many spaces' last write is remembered for pacing card redraws.
+SPACES_PACED = 5000
 # How many times an unfinished Workspace Events operation is asked about
 # again, and the wait before each, before the call that started it gives up.
 OPERATION_POLLS = 5
@@ -150,6 +153,8 @@ class GoogleChatClient:
         self.chat_api_base = chat_api_base.rstrip("/")
         self.pubsub_api_base = pubsub_api_base.rstrip("/")
         self.workspace_events_api_base = workspace_events_api_base.rstrip("/")
+        # When each space was last written to, on the monotonic clock.
+        self._space_written_at: dict[str, float] = {}
 
     def set_outbound_policy(self, policy: OutboundPolicy) -> None:
         """The deployment's outbound policy, which every API call is held to.
@@ -326,6 +331,22 @@ class GoogleChatClient:
             return space_id
         return f"spaces/{space_id}"
 
+    def _note_space_write(self, resource_name: str) -> None:
+        """Remember that a space, or a message in it, was just written to."""
+        parts = resource_name.split("/")
+        if len(parts) >= 2 and parts[0] == "spaces":
+            if len(self._space_written_at) > SPACES_PACED:
+                self._space_written_at.clear()
+            self._space_written_at[f"spaces/{parts[1]}"] = time.monotonic()
+
+    def space_write_due_in(self, space_id: str, *, spacing: float) -> float:
+        """Seconds until `spacing` has passed since the last write to a
+        space; zero when it has."""
+        written = self._space_written_at.get(self._normalize_space_name(space_id))
+        if written is None:
+            return 0.0
+        return max(0.0, written + spacing - time.monotonic())
+
     async def create_message(
         self,
         space_id: str,
@@ -359,6 +380,7 @@ class GoogleChatClient:
         if private_viewer:
             body["privateMessageViewer"] = {"name": private_viewer}
 
+        self._note_space_write(space_name)
         resp = await self._post_request("POST", url, params=params, json_data=body)
         if resp.status_code not in (200, 201):
             raise _refused(f"Google Chat refused create_message in {space_name}", resp)
@@ -395,6 +417,7 @@ class GoogleChatClient:
         if not update_mask:
             update_mask = ",".join(masks)
 
+        self._note_space_write(message_name)
         resp = await self._post_request(
             "PATCH",
             url,
@@ -410,6 +433,7 @@ class GoogleChatClient:
     async def delete_message(self, message_name: str) -> None:
         """Delete a message posted by the bot in Google Chat."""
         url = f"{self.chat_api_base}/{message_name}"
+        self._note_space_write(message_name)
         resp = await self._request("DELETE", url)
         if resp.status_code not in (200, 204):
             raise _refused(

@@ -11,13 +11,20 @@ from unittest.mock import AsyncMock
 import pytest
 
 from switch_core.bridges.collaboration.adapter import (
+    RemovalFailed,
     RequestCard,
     RequestReference,
+    RichContentThrottled,
+    TurnActivity,
 )
-from switch_core.bridges.collaboration.google_chat.adapter import GoogleChatAdapter
+from switch_core.bridges.collaboration.google_chat.adapter import (
+    SPACE_WRITE_SPACING_SECONDS,
+    GoogleChatAdapter,
+)
 from switch_core.bridges.collaboration.google_chat.cards import (
     FORM_ACTION,
     render_request_card,
+    render_turn_activity_card,
 )
 from switch_core.bridges.collaboration.google_chat.client import GoogleChatRefused
 from switch_core.bridges.collaboration.google_chat.consumer import (
@@ -25,6 +32,7 @@ from switch_core.bridges.collaboration.google_chat.consumer import (
     typed_answer,
 )
 from switch_core.bridges.collaboration.models import (
+    BridgeOperationError,
     ChannelType,
     InboundAppJoin,
     InboundInteraction,
@@ -47,6 +55,7 @@ from switch_core.sessions.contract import (
     QuestionsResult,
     RequestSettled,
     SnapshotRequest,
+    TurnUpsert,
 )
 
 from .agent_senders import every_sender_an_agent
@@ -623,3 +632,124 @@ class TestSubmittedCardInputs:
         assert typed is not None
         resolved = _resolved(_questions(_question("q1", written=True)), typed)
         assert resolved.answers[0].custom_text == awkward.replace("”", '"')
+
+
+def _activity(status: str, elapsed: float) -> TurnActivity:
+    turn = TurnUpsert(
+        type="turn.upsert", turn_id="turn-1", status=status, command_id=None
+    )
+    return TurnActivity(items=[], turn=turn, elapsed_seconds=elapsed)
+
+
+class TestWorkingCard:
+    def test_a_running_turn_is_redrawn_for_its_clock_and_removed_when_done(
+        self,
+    ) -> None:
+        assert GoogleChatAdapter.redraws_for_elapsed_time is True
+        # One edit a turn every few seconds, under a write a second a space.
+        assert GoogleChatAdapter.clock_redraw_seconds >= 3.0
+        assert GoogleChatAdapter.removes_finished_status is True
+        assert GoogleChatAdapter.keeps_stopped_status is True
+
+    def test_a_running_card_counts_seconds(self) -> None:
+        card = render_turn_activity_card(_activity("running", 17.4), "Scout")
+
+        assert card["card"]["header"]["subtitle"].endswith("17s")
+
+    @pytest.mark.asyncio
+    async def test_a_redraw_gives_way_to_a_write_just_made_in_the_space(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
+        adapter.client.patch_message = AsyncMock(return_value={})
+        adapter.client._note_space_write("spaces/S1/messages/T.ANSWER")
+
+        with pytest.raises(RichContentThrottled) as held:
+            await adapter.update_rich(
+                "spaces/S1",
+                "scout",
+                "spaces/S1/messages/T.CARD",
+                _activity("running", 5),
+                None,
+            )
+
+        assert 0 < held.value.retry_after <= SPACE_WRITE_SPACING_SECONDS
+        adapter.client.patch_message.assert_not_called()
+
+        # Another space's writes hold nothing back here, and neither does one
+        # made more than the spacing ago.
+        await adapter.update_rich(
+            "spaces/S2",
+            "scout",
+            "spaces/S2/messages/T.CARD",
+            _activity("running", 5),
+            None,
+        )
+        adapter.client._space_written_at["spaces/S1"] -= SPACE_WRITE_SPACING_SECONDS
+        await adapter.update_rich(
+            "spaces/S1",
+            "scout",
+            "spaces/S1/messages/T.CARD",
+            _activity("running", 10),
+            None,
+        )
+        assert adapter.client.patch_message.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_rate_limited_redraw_holds_the_clock_back(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
+        adapter.client.patch_message = AsyncMock(
+            side_effect=GoogleChatRefused("slow down", status=429, retry_after=12.0)
+        )
+        assert adapter.rich_updates_held_for() == 0.0
+
+        with pytest.raises(RichContentThrottled) as held:
+            await adapter.update_rich(
+                "spaces/S1",
+                "scout",
+                "spaces/S1/messages/T.CARD",
+                _activity("running", 5),
+                None,
+            )
+
+        assert held.value.retry_after == 12.0
+        assert 11.0 < adapter.rich_updates_held_for() <= 12.0
+
+    @pytest.mark.asyncio
+    async def test_a_finished_card_is_deleted_and_one_already_gone_counts(
+        self,
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.delete_message = AsyncMock()
+
+        await adapter.remove_publication("spaces/S1", "spaces/S1/messages/T.CARD")
+        adapter.client.delete_message.assert_awaited_once_with(
+            "spaces/S1/messages/T.CARD"
+        )
+
+        adapter.client.delete_message = AsyncMock(
+            side_effect=GoogleChatRefused("gone", status=404)
+        )
+        await adapter.remove_publication("spaces/S1", "spaces/S1/messages/T.CARD")
+
+    @pytest.mark.asyncio
+    async def test_a_card_google_keeps_is_not_reported_removed(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.delete_message = AsyncMock(
+            side_effect=GoogleChatRefused("no", status=403)
+        )
+        with pytest.raises(RemovalFailed):
+            await adapter.remove_publication("spaces/S1", "spaces/S1/messages/T.CARD")
+
+        adapter.client.delete_message = AsyncMock(
+            side_effect=GoogleChatRefused("slow down", status=429, retry_after=4.0)
+        )
+        with pytest.raises(RichContentThrottled) as held:
+            await adapter.remove_publication("spaces/S1", "spaces/S1/messages/T.CARD")
+        assert held.value.retry_after == 4.0
+
+        adapter.client.delete_message = AsyncMock(
+            side_effect=BridgeOperationError("Network error")
+        )
+        with pytest.raises(RemovalFailed):
+            await adapter.remove_publication("spaces/S1", "spaces/S1/messages/T.CARD")
