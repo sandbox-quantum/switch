@@ -973,7 +973,9 @@ class PendingFirstReplies:
         self._factory = session_factory
         self._clock = clock
         self.agents: frozenset[str] = frozenset()
-        self._addressed: set[str] = set()
+        # By pending start (machine, revision): an agent's next start is new.
+        self._starts: dict[str, tuple[str, Any]] = {}
+        self._addressed: dict[str, tuple[str, Any]] = {}
         self._refreshed = float("-inf")
         self._refreshing: asyncio.Task[None] | None = None
 
@@ -994,9 +996,14 @@ class PendingFirstReplies:
         if refreshing is not None and not refreshing.done():
             # The first message since a start became ready is what refreshes.
             await asyncio.shield(refreshing)
-        if agent_id not in self.agents or agent_id in self._addressed:
+        start = self._starts.get(agent_id)
+        if (
+            agent_id not in self.agents
+            or start is None
+            or self._addressed.get(agent_id) == start
+        ):
             return
-        self._addressed.add(agent_id)
+        self._addressed[agent_id] = start
         await note_first_message(self._factory, tenant_id, agent_id, at)
 
     def _refresh_soon(self) -> None:
@@ -1030,7 +1037,7 @@ class PendingFirstReplies:
                         )
                     )
                 ).all()
-        pending = []
+        pending: list[tuple[str, Any]] = []
         for machine_id, heartbeat in rows:
             started = (
                 (heartbeat or {}).get(START_KEY)
@@ -1041,28 +1048,32 @@ class PendingFirstReplies:
                 _when(started.get("ready_at")) if isinstance(started, dict) else None
             )
             if (
-                _awaits_reply(heartbeat)
+                isinstance(started, dict)
+                and _awaits_reply(heartbeat)
                 and ready is not None
                 and now - ready <= self.WINDOW
             ):
-                pending.append(machine_id)
-        agents: set[str] = set()
-        for machine_id in pending:
+                pending.append((machine_id, started.get("revision")))
+        starts: dict[str, tuple[str, Any]] = {}
+        for machine_id, revision in pending:
             for workspace in await workspaces_on(self._factory, machine_id):
                 if workspace.controller_id is None:
                     continue
                 async with tenant_session(self._factory, workspace.tenant_id) as scoped:
-                    agents.update(
-                        await scoped.scalars(
-                            select(AgentDefinition.agent_id).where(
-                                AgentDefinition.tenant_id == workspace.tenant_id,
-                                AgentDefinition.controller_id
-                                == workspace.controller_id,
-                            )
+                    for agent_id in await scoped.scalars(
+                        select(AgentDefinition.agent_id).where(
+                            AgentDefinition.tenant_id == workspace.tenant_id,
+                            AgentDefinition.controller_id == workspace.controller_id,
                         )
-                    )
-        self.agents = frozenset(agents)
-        self._addressed &= agents
+                    ):
+                        starts[agent_id] = (machine_id, revision)
+        self.agents = frozenset(starts)
+        self._starts = starts
+        self._addressed = {
+            agent_id: start
+            for agent_id, start in self._addressed.items()
+            if starts.get(agent_id) == start
+        }
 
 
 _pending_replies: PendingFirstReplies | None = None
