@@ -1,9 +1,13 @@
 import { isRelayToken } from '@sandboxaq/switch-agent-runtime';
 import {
+  type AgentStreamDeps,
   isSafeId,
   type DeviceConsentNeed,
   type OpenAgentStream,
+  openAgentSecret,
   type ProviderReadiness,
+  type SealedLogin,
+  type SecretScope,
 } from '@switch-console/agent-providers';
 import type { RestartNotice } from '@switch-console/agent-providers/box';
 import { AgentHub } from './agent-hub';
@@ -491,7 +495,25 @@ export async function runController(
   });
   const runtime = boxed
     ? deps.runtime(boxed.openStream(hub), workspaces, boxed.restartNotice(client))
-    : deps.runtime((agentId) => (streamDeps) => hub.open(agentId, streamDeps), workspaces);
+    : deps.runtime(
+        (agentId) =>
+          Object.assign((streamDeps: AgentStreamDeps) => hub.open(agentId, streamDeps), {
+            // Bound to this controller and agent as the controller runs them, never as Switch names them.
+            openSecret: (grant: { scope: SecretScope; sealed: SealedLogin }) => {
+              if (!keys)
+                throw new Error(
+                  'This machine keeps no sealing key across starts, so it cannot open secrets'
+                );
+              return openAgentSecret({
+                keys,
+                expected: { controllerId: identity.controllerId, agentId },
+                ...grant,
+                now: new Date(deps.now()),
+              });
+            },
+          }),
+        workspaces
+      );
   boxed?.setRuntime(runtime);
   const hubSocket = (): HubSocket => {
     if (!boxed) return new HubSocket({ hub, log });

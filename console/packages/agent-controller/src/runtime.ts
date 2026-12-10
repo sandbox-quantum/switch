@@ -29,6 +29,7 @@ import {
   runAgentHost,
   SessionLinks,
   sharedConfigSchema,
+  sweepSessionSecrets,
   type SharedHostConfig,
   type Supervision,
   type TakenOver,
@@ -672,6 +673,8 @@ export class InProcessRuntime implements AgentRuntime {
   private readonly crashes = new Map<string, number[]>();
   private readonly links = new SessionLinks();
   private readonly lifetime = new AbortController();
+  /** The secret files an earlier run's sessions left, removed before this runtime starts any. */
+  private swept: Promise<void> | null = null;
 
   constructor(
     private readonly deps: {
@@ -836,6 +839,13 @@ export class InProcessRuntime implements AgentRuntime {
     if (options.clearTakenOver) await clearTakenOver(root);
     await this.writeFlags(root, { enabled: true, spawn: true });
     this.crashes.delete(agentId);
+    // Its sessions are this process's children, so none of them is live yet.
+    this.swept ??= sweepSessionSecrets([]).catch((error: unknown) =>
+      this.deps.log.error('Could not remove the secret files of earlier sessions', {
+        error: errorMessage(error),
+      })
+    );
+    await this.swept;
     await this.ensure(agentId, root, template);
   }
 

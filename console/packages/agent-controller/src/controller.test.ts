@@ -10,6 +10,7 @@ import {
   type DeviceConsentNeed,
   emptyDevicePolicy,
   openHubStream,
+  sealAgentSecret,
   sealProviderLogin,
   writeDevicePolicy,
 } from '@switch-console/agent-providers';
@@ -27,7 +28,7 @@ import { silentLogger } from './log';
 import { ProviderRechecks } from './provider-rechecks';
 import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
-import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore } from './secrets';
+import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore, SEALING_KEY } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
 import { ControllerStore } from './store';
 import { buildWatcherTemplate } from './template';
@@ -216,6 +217,39 @@ afterEach(async () => {
 });
 
 describe('runController', () => {
+  it("opens an agent's secret with this machine's key only for this controller and that agent", async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const openSecret = runtime.openStream!('agent-1').openSecret!;
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+      sessionMaxSeconds: 3600,
+    };
+    const value = 'example-secret-value';
+    const sealedFor = (sealedScope: typeof scope) => ({
+      scope: sealedScope,
+      sealed: sealAgentSecret({ publicKey, scope: sealedScope, value }),
+    });
+    expect(openSecret(sealedFor(scope))).toBe(value);
+    // Switch naming another agent or machine is refused before anything is opened.
+    expect(() => openSecret(sealedFor({ ...scope, agentId: 'agent-2' }))).toThrow(
+      /another agent \(agent-2\)/
+    );
+    expect(() => openSecret(sealedFor({ ...scope, controllerId: 'controller-other' }))).toThrow(
+      /another machine \(controller-other\)/
+    );
+    expect(() => runtime.openStream!('agent-2').openSecret!(sealedFor(scope))).toThrow(
+      /another agent \(agent-1\)/
+    );
+  });
+
   it('starts the agent pointed at its relay, relays its events, confirms them upstream, and exits when revoked', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
