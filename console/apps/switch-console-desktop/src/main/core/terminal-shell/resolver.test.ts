@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import type { SshClientProxy } from '@main/core/ssh/lifecycle/ssh-client-proxy';
 import {
@@ -280,6 +281,73 @@ describe('terminal shell resolver', () => {
       executable: 'bash',
       remotePathLookup: true,
     });
+    expect(proxy.exec).toHaveBeenCalledWith(
+      `/bin/sh -c 'PATH="$1" command -v "$2" >/dev/null 2>&1' /bin/sh '/usr/local/bin:/usr/bin' 'bash'`,
+      expect.any(Function)
+    );
+  });
+
+  it('passes hostile remote PATH values as positional parameters without double-quoting', async () => {
+    let executedCommand = '';
+    const proxy = {
+      exec: vi.fn((command: string, callback) => {
+        executedCommand = command;
+        callback(undefined, {
+          on(event: string, handler: (code?: number | null) => void) {
+            if (event === 'close') handler(0);
+            return this;
+          },
+          stderr: { on: vi.fn() },
+        });
+      }),
+    } as unknown as SshClientProxy;
+
+    await resolveTerminalShell({
+      intent: 'bash',
+      target: {
+        kind: 'ssh',
+        proxy,
+        profile: { shell: '/bin/sh', env: { PATH: "':; id; :'" } },
+      },
+    });
+
+    expect(executedCommand).toBe(
+      `/bin/sh -c 'PATH="$1" command -v "$2" >/dev/null 2>&1' /bin/sh ''\\'':; id; :'\\''' 'bash'`
+    );
+    if (process.platform !== 'win32') {
+      const output = execFileSync('/bin/sh', ['-c', `${executedCommand} || true`], {
+        encoding: 'utf-8',
+      });
+      expect(output).toBe('');
+    }
+  });
+
+  it('checks remote shell availability without PATH when env.PATH is unset', async () => {
+    const proxy = {
+      exec: vi.fn((_command, callback) => {
+        callback(undefined, {
+          on(event: string, handler: (code?: number | null) => void) {
+            if (event === 'close') handler(0);
+            return this;
+          },
+          stderr: { on: vi.fn() },
+        });
+      }),
+    } as unknown as SshClientProxy;
+
+    await resolveTerminalShell({
+      intent: 'zsh',
+      target: {
+        kind: 'ssh',
+        proxy,
+        profile: { shell: '/bin/sh', env: {} },
+      },
+    });
+
+    expect(proxy.exec).toHaveBeenCalledWith(
+      `/bin/sh -c 'command -v "$1" >/dev/null 2>&1' /bin/sh 'zsh'`,
+      expect.any(Function)
+    );
   });
 
   it('rejects explicit remote pwsh even when a proxy is provided', async () => {

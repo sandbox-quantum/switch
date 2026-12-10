@@ -344,9 +344,6 @@ _RAW_SESSION_FACTORY_MODULES = {
     # theatre. Same shape, and same reasoning, as reading `users`.
     "switch_core.telemetry.deployment",
     "switch_core.telemetry.reporter",
-    # Its own reads are the per-tenant fan-out above; this is the one global
-    # read beside them, the deployment's user count.
-    "switch_core.telemetry.snapshot",
     # A person's milestones: a claim in `telemetry_milestones`, as above,
     # and how old the person's account is, from `users`, which is global too.
     "switch_core.telemetry.milestones",

@@ -41,6 +41,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.delivery import router as router_module
 from switch_core.delivery.recipient import AgentRecipient
+from switch_core.telemetry.attribution import SYSTEM
 from switch_core.tenant_context import no_tenant
 from tests.routing import (
     Process,
@@ -538,6 +539,7 @@ async def test_a_grouped_post_addressed_to_the_agent_is_reported_once(
             "agent_metadata": None,
             "agent_live": True,
             "has_attachment": True,
+            "attribution": SYSTEM,
         }
     ]
 

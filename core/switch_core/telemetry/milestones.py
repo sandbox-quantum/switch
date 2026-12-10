@@ -124,7 +124,9 @@ async def _claim_and_report(
         emit_safely_as(
             telemetry,
             "person_milestone",
-            Attribution(source=source, person=person),  # type: ignore[arg-type]
+            # A fact about the person, often reached by someone else's doing
+            # (their buddy answering, a teammate posting): never them active.
+            Attribution(source=source, person=person, on_behalf=True),  # type: ignore[arg-type]
             {
                 "milestone": milestone,
                 "route": resolved,
