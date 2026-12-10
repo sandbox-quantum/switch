@@ -1,4 +1,5 @@
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -108,19 +109,97 @@ describe('session secret files', () => {
     });
 
     it('removes a symlinked session folder as a link only', async () => {
-      await mkdir(sessionSecretsBase(), { recursive: true });
+      await mkdir(sessionSecretsBase(), { recursive: true, mode: 0o700 });
       await symlink(outside, sessionSecretsDir('session-1'));
       await removeSessionSecrets('session-1');
       expect(await untouched()).toBe('untouched');
     });
 
     it('refuses to write into a symlinked directory', async () => {
-      const link = join(root, 'link');
+      await mkdir(sessionSecretsBase(), { recursive: true, mode: 0o700 });
+      const link = sessionSecretsDir('session-9');
       await symlink(outside, link);
       await expect(writeSessionSecretFile(link, 'EXAMPLE_API_KEY', VALUE)).rejects.toThrow(
         /not a real directory/
       );
       expect(await readdir(outside)).toEqual([sessionDirNameOf('session-1')]);
+    });
+  });
+
+  describe.skipIf(process.platform === 'win32')('checks before write and remove', () => {
+    const name = 'EXAMPLE_API_KEY';
+
+    it('refuses single-file removal through a symlinked session dir', async () => {
+      await mkdir(sessionSecretsBase(), { recursive: true, mode: 0o700 });
+      const outside = join(root, 'outside');
+      await mkdir(outside);
+      await writeFile(join(outside, name), 'untouched');
+      const dir = sessionSecretsDir('session-1');
+      await symlink(outside, dir);
+      await expect(removeSessionSecretFile(dir, name)).rejects.toThrow(/not a real directory/);
+      expect(await readFile(join(outside, name), 'utf8')).toBe('untouched');
+    });
+
+    it('refuses single-file removal and write through a symlinked base', async () => {
+      const outside = join(root, 'outside');
+      const dir = join(outside, basename(sessionSecretsDir('session-1')));
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await writeFile(join(dir, name), 'untouched');
+      await symlink(outside, sessionSecretsBase());
+      await expect(removeSessionSecretFile(sessionSecretsDir('session-1'), name)).rejects.toThrow(
+        /not a real directory/
+      );
+      await expect(
+        writeSessionSecretFile(sessionSecretsDir('session-1'), 'OTHER_KEY', VALUE)
+      ).rejects.toThrow(/not a real directory/);
+      expect(await readFile(join(dir, name), 'utf8')).toBe('untouched');
+      expect(await readdir(dir)).toEqual([name]);
+    });
+
+    it('refuses a directory that is not a session directory under the base', async () => {
+      await createSessionSecretsDir('session-1');
+      const other = join(root, 'elsewhere');
+      await mkdir(other, { mode: 0o700 });
+      await writeFile(join(other, name), 'untouched');
+      await expect(writeSessionSecretFile(other, 'OTHER_KEY', VALUE)).rejects.toThrow(
+        /not a session secrets directory/
+      );
+      await expect(removeSessionSecretFile(other, name)).rejects.toThrow(
+        /not a session secrets directory/
+      );
+      const named = join(sessionSecretsBase(), 'not-a-hash');
+      await expect(removeSessionSecretFile(named, name)).rejects.toThrow(
+        /not a session secrets directory/
+      );
+      expect(await readFile(join(other, name), 'utf8')).toBe('untouched');
+    });
+
+    it('refuses, rather than fixes, a session dir or base with loose modes', async () => {
+      const dir = await createSessionSecretsDir('session-1');
+      const path = await writeSessionSecretFile(dir, name, VALUE);
+      await chmod(dir, 0o750);
+      await expect(writeSessionSecretFile(dir, 'OTHER_KEY', VALUE)).rejects.toThrow(
+        /accessible to other users/
+      );
+      await expect(removeSessionSecretFile(dir, name)).rejects.toThrow(/accessible to other users/);
+      expect(await modeOf(dir)).toBe(0o750);
+      expect(await exists(path)).toBe(true);
+      await chmod(dir, 0o700);
+      await chmod(sessionSecretsBase(), 0o750);
+      await expect(writeSessionSecretFile(dir, 'OTHER_KEY', VALUE)).rejects.toThrow(
+        /accessible to other users/
+      );
+      await expect(removeSessionSecretFile(dir, name)).rejects.toThrow(/accessible to other users/);
+      expect(await modeOf(sessionSecretsBase())).toBe(0o750);
+      expect(await exists(path)).toBe(true);
+    });
+
+    it('removes a file from a session dir that is already gone as a no-op', async () => {
+      const dir = await createSessionSecretsDir('session-1');
+      await removeSessionSecrets('session-1');
+      await expect(removeSessionSecretFile(dir, name)).resolves.toBeUndefined();
+      await rm(sessionSecretsBase(), { recursive: true });
+      await expect(removeSessionSecretFile(dir, name)).resolves.toBeUndefined();
     });
   });
 
