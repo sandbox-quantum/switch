@@ -4,7 +4,12 @@
  * connector is off in the workspace and who can change that, and the lines
  * its facts and lists read.
  */
-import { type ConnectorCardView, throughApp } from "@switch-console/chat-ui/contracts/connectors";
+import {
+  type ConnectorCardView,
+  customCardView,
+  customSignInLabel,
+  throughApp,
+} from "@switch-console/chat-ui/contracts/connectors";
 import type {
   ConnectedPerson,
   ServiceConnection,
@@ -40,11 +45,12 @@ export function connectedAsLine(
   return access ? `${who} · ${access}` : who;
 }
 
-export type ConnectWay = "key" | "web" | "paste" | "console";
+export type ConnectWay = "key" | "web" | "paste" | "console" | "none";
 
 /** How someone connects from here: a key they paste, a sign-in at the
  * vendor that comes back to this page, a token pasted in place of a sign-in
- * that can only come back to Switch Console, or that sign-in alone. Null
+ * that can only come back to Switch Console, that sign-in alone, or, for a
+ * custom connector to a server that takes no credentials, nothing. Null
  * where nothing can be connected now: not built yet, off here, or with
  * nothing to sign in through; the page says why. */
 export function connectWay(
@@ -54,6 +60,7 @@ export function connectWay(
   >,
 ): ConnectWay | null {
   if (!connection.enabled || !connection.workspace_enabled || !connection.connectable) return null;
+  if (connection.auth_type === "none") return "none";
   if (connection.auth_type === "api_key") return "key";
   if (connection.web_sign_in || connection.manual_sign_in) return "web";
   return connection.paste.length > 0 ? "paste" : "console";
@@ -260,8 +267,10 @@ export function signInLabel(
     | "sign_in_unavailable_reason"
     | "sign_in_app"
     | "app_source"
+    | "custom"
   >,
 ): string {
+  if (connection.custom) return customSignInLabel(connection.auth_type, connection.custom);
   if (connection.auth_type === "api_key") return "A key you paste";
   if (connection.method === "token") return "A token you pasted";
   if (connection.method === "keys") return "Keys you pasted";
@@ -414,9 +423,20 @@ function unavailableLabel(code: string | null): string {
  * apply, the first of these wins: not built yet, not usable here (except an
  * app not set up yet waits on the workspace's switch first), off in this
  * workspace, needing a fresh sign-in, connected, and otherwise ready to
- * connect where that can start from here.
+ * connect where that can start from here. A custom connector's says whose
+ * it is.
  */
 export function connectorCardView(
+  connection: ServiceConnection,
+  viewer: CardViewer,
+  meta: string,
+  busy: boolean,
+): ConnectorCardView {
+  const view = stateCardView(connection, viewer, meta, busy);
+  return connection.custom ? customCardView(view, connection.custom) : view;
+}
+
+function stateCardView(
   connection: ServiceConnection,
   viewer: CardViewer,
   meta: string,
@@ -430,6 +450,7 @@ export function connectorCardView(
     comingSoon: !connection.enabled,
     blocked: !connection.workspace_enabled || !connection.connectable,
     busy,
+    iconUrl: null,
   };
   const muted = (label: string, detail: string | null, quick: ConnectorCardView["quick"]) => ({
     ...base,
@@ -457,5 +478,5 @@ export function connectorCardView(
   if (connection.status === "active") return { ...base, badge: null, detail: null, quick: "connected" };
   const way = connectWay(connection);
   if (way === "console") return { ...base, badge: null, detail: CONSOLE_CONNECT_CARD, quick: null };
-  return { ...base, badge: null, detail: null, quick: way === "web" || way === "key" || way === "paste" ? "connect" : null };
+  return { ...base, badge: null, detail: null, quick: way === null ? null : "connect" };
 }

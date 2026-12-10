@@ -3,11 +3,7 @@ import { ConnectorsCatalog } from "@switch-console/chat-ui/components/connectors
 import { LIST_PAGE_WIDTH } from "@switch-console/chat-ui/components/list-toolbar";
 import { ServerPage } from "@switch-console/chat-ui/components/server-page";
 import { AppInReviewNotice } from "@switch-console/chat-ui/components/connector-profile";
-import {
-  type ConnectorCardView,
-  type ConnectorsHost,
-  type ConnectorsTab,
-} from "@switch-console/chat-ui/contracts/connectors";
+import { type ConnectorsHost, type ConnectorsTab } from "@switch-console/chat-ui/contracts/connectors";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
@@ -21,6 +17,7 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
   type ServiceConnection,
+  connectCustomConnector,
   fetchServiceConnections,
   fetchWorkspaceServices,
   setWorkspaceService,
@@ -32,7 +29,6 @@ import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import ConnectWayDialog from "./ConnectWayDialog";
 import CustomConnectorDialog from "./CustomConnectorDialog";
-import { type CustomConnector, customBadge, listCustomConnectors } from "./customConnectors";
 import SignInChoicesDialog from "./SignInChoicesDialog";
 import { useLeaveToSignIn } from "./signIn";
 
@@ -41,27 +37,11 @@ const CONNECTOR_REQUEST_URL = "https://github.com/sandbox-quantum/switch/issues/
 
 /** The tab's connectors, narrowed by the search: Yours holds what the person
  *  connected, working or not; Discover the whole catalogue. The ones that can
- *  be connected lead the ones not built yet. */
+ *  be connected lead the ones not built yet, and custom ones lead those. */
 function inTab(connections: ServiceConnection[], tab: ConnectorsTab, query: string): ServiceConnection[] {
   return connections
     .filter((connection) => (tab === "discover" || isConnected(connection)) && matchesQuery(connection, query))
-    .sort((a, b) => Number(b.enabled) - Number(a.enabled));
-}
-
-/** A custom connector's card: always connected, since adding it tested it. */
-function customCard(connector: CustomConnector): ConnectorCardView {
-  return {
-    slug: connector.slug,
-    name: connector.name,
-    description: connector.description || connector.url,
-    meta: `${connector.category} · ${connector.tools.length} tools`,
-    comingSoon: false,
-    blocked: false,
-    badge: customBadge(connector),
-    detail: `Added by ${connector.addedBy.name}`,
-    quick: "connected",
-    busy: false,
-  };
+    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || Number(b.custom !== null) - Number(a.custom !== null));
 }
 
 function errorText(err: unknown): string {
@@ -108,7 +88,6 @@ export default function ConnectorsPage() {
   const { leaving, leave } = useLeaveToSignIn();
   const [toast, setToast] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [custom, setCustom] = useState(listCustomConnectors);
   const [addingCustom, setAddingCustom] = useState(false);
 
   const load = useCallback(async () => {
@@ -141,6 +120,15 @@ export default function ConnectorsPage() {
   const connect = (connection: ServiceConnection, reviewed: boolean): Promise<void> | undefined => {
     setConnectError(null);
     const way = connectWay(connection);
+    if (way === "none") {
+      return connectCustomConnector(connection.slug).then(
+        () => {
+          setToast(`Connected ${connection.name}.`);
+          void load();
+        },
+        (err: unknown) => setConnectError(errorText(err)),
+      );
+    }
     if (way === "key") {
       setKeyFor(connection);
       return;
@@ -201,23 +189,15 @@ export default function ConnectorsPage() {
     requestConnector: () => window.open(CONNECTOR_REQUEST_URL, "_blank", "noopener,noreferrer"),
   };
 
-  const needle = query.trim().toLocaleLowerCase();
   const cards = connections
-    ? [
-        ...custom
-          .filter((c) =>
-            `${c.name} ${c.description} ${c.category} ${c.url} ${c.addedBy.name}`.toLocaleLowerCase().includes(needle),
-          )
-          .map(customCard),
-        ...inTab(connections, tab, query).map((connection) =>
-          connectorCardView(
-            connection,
-            viewer,
-            catalogueMeta(connection, admin && connection.enabled && people ? (people.get(connection.slug) ?? 0) : null),
-            leaving === connection.slug || turningOn.has(connection.slug),
-          ),
+    ? inTab(connections, tab, query).map((connection) =>
+        connectorCardView(
+          connection,
+          viewer,
+          catalogueMeta(connection, admin && connection.enabled && people ? (people.get(connection.slug) ?? 0) : null),
+          leaving === connection.slug || turningOn.has(connection.slug),
         ),
-      ]
+      )
     : undefined;
   // From Yours, whether Discover lists anything for the search that Yours
   // does not.
@@ -376,12 +356,13 @@ export default function ConnectorsPage() {
         <CustomConnectorDialog
           admin={admin}
           workspaceName={workspaceName}
-          me={{ id: session?.user.id ?? "", name: session?.user.name ?? "", email: session?.user.email ?? "" }}
           onClose={() => setAddingCustom(false)}
-          onAdded={(connector) => {
+          onAdded={(added) => {
             setAddingCustom(false);
-            setCustom(listCustomConnectors());
-            setToast(`Added ${connector.name}.`);
+            void load();
+            // A key or no credentials connected it as it was added; a sign-in is next.
+            if (added.auth_type === "oauth" && added.status === "not_connected") connect(added, false);
+            else setToast(`Added ${added.name}.`);
           }}
         />
       )}

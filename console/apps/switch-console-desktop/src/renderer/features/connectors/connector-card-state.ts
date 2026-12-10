@@ -1,7 +1,8 @@
-import type {
-  ConnectorCardView,
-  ConnectorFix,
-  ConnectorTone,
+import {
+  type ConnectorCardView,
+  type ConnectorFix,
+  type ConnectorTone,
+  customCardView,
 } from '@switch-console/chat-ui/contracts/connectors';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import type { ConnectorAppsPage } from '@shared/core/switch-servers/dashboard-pages';
@@ -246,7 +247,7 @@ const BLOCKED: ReadonlySet<ConnectorCardKind> = new Set([
 /**
  * A catalog entry as the shared catalog draws its card: its one state, with
  * the badge only where its control does not already say it, and the control
- * {@link cardQuickAction} picks.
+ * {@link cardQuickAction} picks. A custom connector's says whose it is.
  */
 export function connectorCardView(
   entry: ConnectionCatalogEntry,
@@ -254,7 +255,7 @@ export function connectorCardView(
   busy: boolean
 ): ConnectorCardView {
   const state = connectorCardState(entry, viewer);
-  return {
+  const card: ConnectorCardView = {
     slug: entry.slug,
     name: entry.name,
     description: entry.description,
@@ -268,5 +269,7 @@ export function connectorCardView(
     detail: state.detail,
     quick: cardQuickAction(entry, state),
     busy,
+    iconUrl: null,
   };
+  return entry.custom ? customCardView(card, entry.custom) : card;
 }

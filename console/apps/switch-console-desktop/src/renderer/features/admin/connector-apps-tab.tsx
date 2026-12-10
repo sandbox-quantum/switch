@@ -149,6 +149,7 @@ export function ConnectorAppsTab({
                 key={app.slug}
                 slug={app.slug}
                 name={app.name}
+                iconUrl={null}
                 inert={false}
                 onOpen={() => onOpen(app.slug)}
                 control={

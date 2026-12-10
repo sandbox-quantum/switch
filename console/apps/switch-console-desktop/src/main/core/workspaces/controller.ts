@@ -82,6 +82,7 @@ import {
   getGitHubConnection,
   connectServiceWithKey,
   connectServiceWithPaste,
+  connectCustomConnector,
   disconnectGitHub,
   disconnectService,
   setRoomRouting,
@@ -1817,6 +1818,12 @@ export const workspacesController = createRPCController({
         fields: params.fields,
         choices: params.choices,
       })
+    ),
+
+  /** Connect a custom connector that takes no credentials in this workspace. */
+  connectCustomConnector: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      connectCustomConnector(server, params.service)
     ),
 
   /** Disconnect `service` in this workspace: its grants go with it. */

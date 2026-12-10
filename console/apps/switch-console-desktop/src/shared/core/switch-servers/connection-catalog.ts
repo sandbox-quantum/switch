@@ -105,11 +105,30 @@ export function knownUnavailableCode(code: string | null): UnavailableCode | nul
   return UNAVAILABLE_CODES.find((known) => known === code) ?? null;
 }
 
-/** The vendor's own pages a connector's profile points people to. */
+/** The vendor's own pages a connector's profile points people to; a custom connector may name only some. */
 export const connectionLinksSchema = z.object({
-  documentation: z.string(),
-  support: z.string(),
-  privacy: z.string(),
+  documentation: z.string().optional(),
+  support: z.string().optional(),
+  privacy: z.string().optional(),
+});
+
+/** How a person connects: a sign-in, a key, or nothing (a custom connector to a public server). */
+const AUTH_TYPES = ['oauth', 'api_key', 'none'] as const;
+
+/**
+ * A remote MCP server someone added to the workspace themselves, on its
+ * entry in place of null. Its icon is a `data:` URL, drawn without a request.
+ */
+export const customConnectorSchema = z.object({
+  audience: z.enum(['personal', 'workspace']),
+  added_by: z.object({ id: z.string(), name: z.string() }),
+  added_at: z.string(),
+  url: z.string(),
+  header_name: z.string().nullable(),
+  header_prefix: z.string().nullable(),
+  icon_data_url: z.string().nullable(),
+  can_edit: z.boolean(),
+  can_change_audience: z.boolean(),
 });
 
 export const connectionCatalogEntrySchema = z.object({
@@ -122,7 +141,7 @@ export const connectionCatalogEntrySchema = z.object({
   /** The vendor's documentation, support and privacy pages; null when the catalog has none. */
   links: connectionLinksSchema.nullable(),
   enabled: z.boolean(),
-  auth_type: z.enum(['oauth', 'api_key']),
+  auth_type: z.enum(AUTH_TYPES),
   /** Whether it can be connected on this server: there is something to connect it to. */
   connectable: z.boolean(),
   status: z.enum(['connected', 'not_connected', 'needs_reauthorization', 'coming_soon']),
@@ -242,6 +261,8 @@ export const connectionCatalogEntrySchema = z.object({
    * the workspace admin's reach. False from a server without the lock.
    */
   organization_locked: z.boolean(),
+  /** A remote MCP server added in the workspace; null for a catalogue connector. */
+  custom: customConnectorSchema.nullable(),
 });
 export type ConnectionCatalogEntry = z.infer<typeof connectionCatalogEntrySchema>;
 
@@ -291,6 +312,7 @@ export const connectionCatalogSchema = z.object({
         consent: true,
         workspace_enabled: true,
         organization_locked: true,
+        custom: true,
       })
       .extend({ status: z.enum(['connected', 'not_connected', 'coming_soon']) })
   ),
@@ -305,7 +327,7 @@ export const serviceConnectionsSchema = z.object({
       category: z.string(),
       description: z.string(),
       enabled: z.boolean(),
-      auth_type: z.enum(['oauth', 'api_key']),
+      auth_type: z.enum(AUTH_TYPES),
       connectable: z.boolean(),
       unavailable_reason: z.string().nullable(),
       // Absent from a Switch that predates them.
@@ -349,6 +371,7 @@ export const serviceConnectionsSchema = z.object({
       /** Why the connection must be reconnected, where its status says so. */
       reconnect_code: z.string().nullable().default(null),
       reconnect_reason: z.string().nullable().default(null),
+      custom: customConnectorSchema.nullable().default(null),
       status: z.enum(['not_connected', 'active', 'needs_reauthorization']),
     })
   ),

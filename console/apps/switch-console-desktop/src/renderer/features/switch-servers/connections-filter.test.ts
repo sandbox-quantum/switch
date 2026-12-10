@@ -37,6 +37,7 @@ function entry(name: string, category: string): ConnectionCatalogEntry {
     consent: null,
     workspace_enabled: null,
     organization_locked: false,
+    custom: null,
   };
 }
 

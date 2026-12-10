@@ -5232,6 +5232,7 @@ export async function getConnectionCatalog(
     consent: entry.consent,
     workspace_enabled: entry.workspace_enabled,
     organization_locked: entry.organization_locked,
+    custom: entry.custom,
   }));
 }
 
@@ -5275,6 +5276,7 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         consent: null,
         workspace_enabled: null,
         organization_locked: false,
+        custom: null,
       }))
   );
 }
@@ -5838,6 +5840,13 @@ export async function connectServiceWithPaste(
     { authenticated: true, method: 'PUT', body: paste }
   );
   return servicePasteConnectedSchema.parse(await response.json());
+}
+/** Connect a custom connector that takes no credentials (`auth_type: none`) for the signed-in person. */
+export async function connectCustomConnector(server: SwitchServer, service: string) {
+  await gatewayFetch(server, `/custom-connectors/${encodeURIComponent(service)}/connect`, {
+    authenticated: true,
+    method: 'POST',
+  });
 }
 /** Disconnect `service`: its grants go with it, and what was issued is revoked. */
 export async function disconnectService(server: SwitchServer, service: string) {

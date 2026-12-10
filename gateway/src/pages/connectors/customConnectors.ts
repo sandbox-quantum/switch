@@ -1,47 +1,11 @@
-// shortcut: prototype only, stored in the browser; replace with a core API before shipping.
-// Custom connectors (a remote MCP server a person adds by URL) live here, in
-// localStorage, and the server checks below are simulated.
+/**
+ * Custom connectors: a remote MCP server a person adds by its address. Switch
+ * keeps them (`/custom-connectors`), and lists them with the catalogue's
+ * connectors, `custom` set; what is here is only what the forms need.
+ */
+import type { CustomLinks, ServiceConnection } from "../../data/api";
 
-export type CustomSignIn = "oauth" | "api_key" | "none";
-export type CustomAudience = "me" | "workspace";
-
-export interface CustomTool {
-  name: string;
-  changesData: boolean;
-}
-
-export interface CustomLinks {
-  documentation: string;
-  support: string;
-  privacy: string;
-}
-
-export const NO_LINKS: CustomLinks = { documentation: "", support: "", privacy: "" };
-
-export interface CustomConnector {
-  slug: string;
-  name: string;
-  description: string;
-  /** "Custom" until its owner picks another. */
-  category: string;
-  url: string;
-  /** The server's icon, as found when it was added; null when it has none. */
-  foundIconUrl: string | null;
-  /** The icon drawn: the found one, or null for a plain plug. */
-  iconUrl: string | null;
-  /** Each "" while not set. */
-  links: CustomLinks;
-  addedBy: { id: string; name: string; email: string };
-  addedAt: string;
-  signIn: CustomSignIn;
-  /** For an API key: the header it goes in and what comes before it. The key itself is not kept. */
-  header: { name: string; prefix: string } | null;
-  audience: CustomAudience;
-  tools: CustomTool[];
-}
-
-const STORAGE_KEY = "switch.customConnectors.v2";
-const SLUG_PREFIX = "custom-";
+export type CustomSignIn = ServiceConnection["auth_type"];
 
 export const SIGN_IN_LABEL: Record<CustomSignIn, string> = {
   oauth: "Sign in (OAuth)",
@@ -49,45 +13,47 @@ export const SIGN_IN_LABEL: Record<CustomSignIn, string> = {
   none: "None",
 };
 
-/** "Custom" for one person's own, "Your workspace" for one shared with everyone. */
-export function customBadge(connector: Pick<CustomConnector, "audience">): { label: string; tone: "muted" | "good" } {
-  return connector.audience === "workspace" ? { label: "Your workspace", tone: "good" } : { label: "Custom", tone: "muted" };
+/** The categories Switch takes, as `Category` in core/switch_core/connections/loader.py lists them. */
+export const CATEGORIES = [
+  "Source control",
+  "Project management",
+  "Knowledge base",
+  "Productivity",
+  "File storage",
+  "Observability",
+  "Deployment",
+  "Data",
+  "CRM",
+  "Customer support",
+  "Design",
+  "Payments",
+  "Meetings",
+  "Marketing",
+  "Analytics",
+  "E-commerce",
+] as const;
+
+/** The links as a form holds them: each "" while not set. */
+export type LinkFields = Required<CustomLinks>;
+
+export const NO_LINKS: LinkFields = { documentation: "", support: "", privacy: "" };
+
+/** The links as a form starts from a connector's own. */
+export function linkFields(links: CustomLinks | null): LinkFields {
+  return { ...NO_LINKS, ...links };
 }
 
+/** The links a form sends: only those set, trimmed; null for none. */
+export function linksPayload(links: LinkFields): CustomLinks | null {
+  const set = Object.entries(links)
+    .map(([field, link]) => [field, link.trim()])
+    .filter(([, link]) => link !== "");
+  return set.length > 0 ? Object.fromEntries(set) : null;
+}
+
+/** Custom connectors' slugs are `custom-<8 hex>`, so a tile with only the slug still knows one. */
 export function isCustomSlug(slug: string): boolean {
-  return slug.startsWith(SLUG_PREFIX);
-}
-
-export function listCustomConnectors(): CustomConnector[] {
-  return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]") as CustomConnector[];
-}
-
-function save(connectors: CustomConnector[]): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(connectors));
-}
-
-export function customConnector(slug: string): CustomConnector | undefined {
-  return listCustomConnectors().find((connector) => connector.slug === slug);
-}
-
-export function addCustomConnector(connector: Omit<CustomConnector, "slug" | "addedAt">): CustomConnector {
-  const added = {
-    ...connector,
-    slug: `${SLUG_PREFIX}${crypto.randomUUID().slice(0, 8)}`,
-    addedAt: new Date().toISOString(),
-  };
-  save([...listCustomConnectors(), added]);
-  return added;
-}
-
-export type CustomEdit = Pick<CustomConnector, "name" | "description" | "category" | "iconUrl" | "links" | "audience">;
-
-export function updateCustomConnector(slug: string, edit: CustomEdit): void {
-  save(listCustomConnectors().map((connector) => (connector.slug === slug ? { ...connector, ...edit } : connector)));
-}
-
-export function removeCustomConnector(slug: string): void {
-  save(listCustomConnectors().filter((connector) => connector.slug !== slug));
+  return slug.startsWith("custom-");
 }
 
 /** Whether `url` is an https address, for a link a person typed; "" counts, as no link. */
@@ -98,13 +64,6 @@ export function linkValid(url: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** How the connector signs in, said on its page. */
-export function signInLine(connector: Pick<CustomConnector, "signIn" | "header" | "url">): string {
-  if (connector.signIn === "oauth") return `Sign in at ${new URL(connector.url).hostname}`;
-  if (connector.signIn === "api_key") return `API key in the ${connector.header?.name ?? "Authorization"} header`;
-  return "None";
 }
 
 /** The host of an https server address; null for anything else. */
@@ -124,33 +83,26 @@ export function nameFromHost(host: string): string {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The images Switch takes as an icon: raster only, as SVG can carry script. */
+export const ICON_TYPES = ["image/png", "image/jpeg", "image/webp", "image/x-icon", "image/vnd.microsoft.icon", "image/gif"];
 
-/** How the server asks to be signed in to. */
-export async function discoverSignIn(url: string): Promise<CustomSignIn> {
-  // shortcut: simulated; the real check reads the server's OAuth metadata (or its 401) from core
-  await wait(800);
-  return url.toLowerCase().includes("key") ? "api_key" : "oauth";
+export const ICON_MAX_BYTES = 64 * 1024;
+
+/** Why a file can't be an icon; null when it can. */
+export function iconFileProblem(file: Pick<File, "type" | "size">): string | null {
+  if (!ICON_TYPES.includes(file.type)) return "Use a PNG, JPEG, WebP, ICO or GIF image.";
+  if (file.size > ICON_MAX_BYTES) return `That image is ${Math.ceil(file.size / 1024)} KB. Use one of 64 KB or less.`;
+  return null;
 }
 
-/** Connects to the server and lists its tools. */
-export async function testConnection(): Promise<CustomTool[]> {
-  // shortcut: simulated; the real test lists tools through core and reads each tool's annotations
-  await wait(1200);
-  return SAMPLE_TOOLS;
+/** A file read as the `data:` URL Switch keeps; refused with the reason when it can't be an icon. */
+export function readIconFile(file: File): Promise<string> {
+  const problem = iconFileProblem(file);
+  if (problem) return Promise.reject(new Error(problem));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error("Couldn't read that image."));
+    reader.readAsDataURL(file);
+  });
 }
-
-const SAMPLE_TOOLS: CustomTool[] = [
-  "search_accounts",
-  "get_contact",
-  "create_note",
-  "list_deals",
-  "update_deal",
-  "log_call",
-  "get_account",
-  "list_contacts",
-  "create_task",
-  "search_notes",
-  "get_pipeline",
-  "delete_note",
-].map((name) => ({ name, changesData: name === "update_deal" || name === "delete_note" }));

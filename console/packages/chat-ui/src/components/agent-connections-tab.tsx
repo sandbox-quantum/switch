@@ -1,7 +1,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { ArrowRight, ChevronRight, TriangleAlert, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import type { ConnectorIcon } from '../contracts/connectors';
+import { type ConnectorIcon, TONE_BADGE, customBadge } from '../contracts/connectors';
 import type {
   GrantGitHub,
   GrantableService,
@@ -343,6 +343,7 @@ function ConnectionCard({
   selected: boolean;
   onOpen: () => void;
 }) {
+  const custom = card.service?.custom;
   return (
     <button
       type="button"
@@ -354,10 +355,15 @@ function ConnectionCard({
         selected ? 'border-foreground/30 bg-background-2' : 'border-border hover:bg-background-2'
       )}
     >
-      <Icon slug={card.slug} name={card.name} size="md" />
+      <Icon slug={card.slug} name={card.name} size="md" iconUrl={custom?.icon_data_url} />
       <span className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
         <span className="flex w-full min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{card.name}</span>
+          {custom && (
+            <Badge variant={TONE_BADGE[customBadge(custom).tone]}>
+              {customBadge(custom).label}
+            </Badge>
+          )}
           <CardBadge card={card} />
           <ChevronRight className="size-4 shrink-0 text-foreground-muted" aria-hidden />
         </span>
@@ -409,7 +415,12 @@ function ConnectionDrawer({
       className="absolute inset-y-0 right-0 z-20 flex flex-col border-l border-border bg-background shadow-lg focus:outline-none"
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border p-3 pl-4">
-        <Icon slug={card.slug} name={card.name} size="md" />
+        <Icon
+          slug={card.slug}
+          name={card.name}
+          size="md"
+          iconUrl={card.service?.custom?.icon_data_url}
+        />
         <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{card.name}</h3>
         <Button
           variant="ghost"

@@ -116,8 +116,8 @@ export function workspaceOffNotice(
 /**
  * The profile's way to connect: connect, sign in again (also on a connected
  * sign-in, to change the account or consent again), paste a new token or
- * keys in place of ones the vendor refused, or replace a connected key.
- * GitHub chooses another account from its own step. None while the workspace has the
+ * keys in place of ones the vendor refused, or replace a connected key; a
+ * connected server that takes no credentials has nothing to redo. GitHub chooses another account from its own step. None while the workspace has the
  * service off, whose notice says what to do instead, nor where the server
  * says nothing can be connected until its app is set up, or ever on this
  * server, nor for a key Switch never hands to agents. Another reason the
@@ -137,6 +137,7 @@ export function profileConnectAction(
   if (entry.status === 'not_connected') return 'connect';
   if (entry.status === 'needs_reauthorization')
     return pasteAgainMethod(entry) === null ? 'reconnect' : 'paste_again';
+  if (entry.auth_type === 'none') return null;
   if (entry.auth_type === 'api_key') return 'replace';
   return entry.slug === 'github' ? null : 'reconnect';
 }

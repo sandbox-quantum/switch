@@ -16,6 +16,7 @@ export function ConnectorTile({
   Icon,
   slug,
   name,
+  iconUrl,
   inert,
   onOpen,
   control,
@@ -24,6 +25,8 @@ export function ConnectorTile({
   Icon: ConnectorIcon;
   slug: string;
   name: string;
+  /** Its own logo (a custom connector's); null to draw the app's mark. */
+  iconUrl: string | null;
   /** Opening nothing: a service not built yet. Its section and badge say so. */
   inert: boolean;
   /** What the whole tile opens; null for a tile whose control is all it offers. */
@@ -44,7 +47,7 @@ export function ConnectorTile({
         !inert && onOpen && 'hover:bg-background-tertiary-2'
       )}
     >
-      <Icon slug={slug} name={name} size="lg" />
+      <Icon slug={slug} name={name} size="lg" iconUrl={iconUrl} />
       {onOpen ? (
         <button
           type="button"

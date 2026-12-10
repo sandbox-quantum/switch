@@ -14,6 +14,7 @@ export function ConnectorProfileHeader({
   Icon,
   slug,
   name,
+  iconUrl,
   badge,
   description,
   back,
@@ -23,6 +24,8 @@ export function ConnectorProfileHeader({
   Icon: ConnectorIcon;
   slug: string;
   name: string;
+  /** Its own logo (a custom connector's); null to draw the app's mark. */
+  iconUrl: string | null;
   badge: { label: string; tone: ConnectorTone } | null;
   description: string;
   back: { label: string; onBack: () => void };
@@ -37,7 +40,7 @@ export function ConnectorProfileHeader({
         {back.label}
       </Button>
       <header className="flex items-start gap-4">
-        <Icon slug={slug} name={name} size="xl" />
+        <Icon slug={slug} name={name} size="xl" iconUrl={iconUrl} />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-2">
             <h1 className="truncate text-3xl font-semibold tracking-tight text-foreground">
