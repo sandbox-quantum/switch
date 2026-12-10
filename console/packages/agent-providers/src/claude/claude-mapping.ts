@@ -106,6 +106,20 @@ export function toolTitle(toolName: string, input: Record<string, unknown>): str
     const target = stringField(input, 'query') ?? stringField(input, 'url');
     return target ? truncate(target) : toolName;
   }
+  if (toolName === 'Skill') {
+    const raw = stringField(input, 'skill');
+    const skill = raw?.startsWith('switch-skills:') ? raw.slice('switch-skills:'.length) : raw;
+    return skill ? `Skill: ${truncate(skill)}` : toolName;
+  }
+  if (mcpToolParts(toolName)?.tool === 'read_skill') {
+    const name = stringField(input, 'name');
+    const path = stringField(input, 'path');
+    if (name) {
+      return path
+        ? `read_skill: ${truncate(`${name}/${path}`)}`
+        : `read_skill: ${truncate(name)}`;
+    }
+  }
   return toolName;
 }
 
