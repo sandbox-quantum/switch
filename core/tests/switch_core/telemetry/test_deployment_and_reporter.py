@@ -11,17 +11,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import delete, update
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
-    TENANT_ZERO_ID,
     DeploymentIdentity,
     TelemetrySnapshotWatermark,
 )
@@ -35,7 +33,7 @@ from switch_core.telemetry.deployment import (
     seconds_since_install,
 )
 from switch_core.telemetry.pseudonyms import Pseudonyms
-from switch_core.telemetry.reporter import SnapshotReporter
+from switch_core.telemetry.reporter import DailyReporter
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 
@@ -416,7 +414,7 @@ class TestTheSnapshotSchedule:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         interval_hours: float = 24.0,
-    ) -> SnapshotReporter:
+    ) -> DailyReporter:
         service = TelemetryService(
             sink=sink,  # type: ignore[arg-type]
             enabled=True,
@@ -429,12 +427,11 @@ class TestTheSnapshotSchedule:
             session_factory=session_factory,
             installed_at=datetime.now(UTC) - timedelta(days=1),
         )
-        return SnapshotReporter(
+        return DailyReporter(
             telemetry=service,
             session_factory=session_factory,
             interval_hours=interval_hours,
             installed_at=service.installed_at,
-            live_session_count=lambda: 2,
         )
 
     async def _clear_watermark(
@@ -443,68 +440,6 @@ class TestTheSnapshotSchedule:
         async with session_factory() as session:
             await session.execute(delete(TelemetrySnapshotWatermark))
             await session.commit()
-
-    async def test_the_first_pass_sends_a_snapshot_and_sets_the_watermark(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await self._clear_watermark(session_factory)
-        sink = _RecordingSink()
-        reporter = self._reporter(sink, session_factory)
-
-        assert await reporter.run_once_if_due() is True
-
-        names = [record.name for record in sink.sent]
-        assert "switch_core.usage_snapshot" in names
-
-    async def test_the_room_half_failing_does_not_resend_the_snapshot_forever(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """The snapshot is emitted before the newly-active-room half runs, so a
-        failure there does not discard a pass already collected. That move has
-        a trap: the watermark only advances when `run_once` returns, and
-        `run_forever` retries every five minutes — so a raise *after* the emit
-        would re-send the same daily figure hundreds of times a day, which is
-        far worse than losing one pass. The room half is therefore contained
-        too: the pass completes, the window moves on, and the rooms in it are
-        given up rather than reported twice.
-        """
-        sink = _RecordingSink()
-        reporter = self._reporter(sink, session_factory)
-
-        # A watermark a day old: the pass below is due, and `since` is set —
-        # which is what makes the room half run at all.
-        async with session_factory() as session:
-            await session.execute(delete(TelemetrySnapshotWatermark))
-            session.add(
-                TelemetrySnapshotWatermark(
-                    id=1, last_sent_at=datetime.now(UTC) - timedelta(days=2)
-                )
-            )
-            await session.commit()
-
-        # Only the room half: `collect_usage` runs before the emit, and a
-        # failure there is the case the per-tenant containment already covers.
-        def _explode(*_args: object, **_kwargs: object) -> list[object]:
-            raise RuntimeError("the room query fell over")
-
-        monkeypatch.setattr(
-            "switch_core.telemetry.reporter.newly_active_rooms", _explode
-        )
-
-        with caplog.at_level(logging.ERROR, logger="switch_core.telemetry.reporter"):
-            assert await reporter.run_once_if_due() is True
-
-        # The pass completed, so the watermark advanced and the next one is not
-        # due — which is what stops the duplicate.
-        assert await reporter.run_once_if_due() is False
-        # And it is disclosed rather than swallowed.
-        assert any("newly-active rooms" in record.message for record in caplog.records)
-        assert (
-            len([r for r in sink.sent if r.name == "switch_core.usage_snapshot"]) == 1
-        )
 
     async def test_a_second_pass_inside_the_interval_does_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -585,6 +520,7 @@ class TestTheSnapshotSchedule:
             asked.append(since)
             return [
                 snapshot_module.NewlyActiveRoom(
+                    room_id="room-1",
                     first_active_at=went_live,
                     seconds_since_room_created=60.0,
                     bridge_platform="none",
@@ -610,80 +546,19 @@ class TestTheSnapshotSchedule:
         [record] = [r for r in sink.sent if r.name == "switch_core.room_became_active"]
         assert record.timestamp_ns == int(went_live.timestamp() * 1_000_000) * 1_000
 
-    async def test_the_snapshot_carries_the_live_session_count(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await self._clear_watermark(session_factory)
-        sink = _RecordingSink()
-        reporter = self._reporter(sink, session_factory)
-
-        await reporter.run_once_if_due()
-
-        snapshot = next(
-            record
-            for record in sink.sent
-            if record.name == "switch_core.usage_snapshot"
-        )
-        assert snapshot.properties["session_live_count"] == 2
-
-    async def test_a_permanently_broken_tenant_still_advances_the_watermark(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """The regression test for the defect a review found: `collect_usage`
-        and `newly_active_rooms` used to let one tenant's exception escape the
-        whole fan-out, and `_write_watermark` only runs after `run_once`
-        returns — so a deterministically-failing tenant meant the watermark
-        never advanced and no snapshot was ever sent again, for any tenant,
-        for the life of the process. Contained per tenant, a snapshot still
-        goes out and the schedule still moves, pass after pass, regardless."""
-        await self._clear_watermark(session_factory)
-        monkeypatch.setattr(
-            snapshot_module, "tenant_session", _always_broken_tenant_session
-        )
-        sink = _RecordingSink()
-        reporter = self._reporter(sink, session_factory)
-
-        with caplog.at_level(logging.ERROR, logger="switch_core.telemetry.snapshot"):
-            sent_first = await reporter.run_once_if_due()
-
-        assert sent_first is True
-        assert "switch_core.usage_snapshot" in [record.name for record in sink.sent]
-        assert any(TENANT_ZERO_ID in record.message for record in caplog.records)
-
-        # The watermark really did advance: called again immediately, the
-        # schedule says not due rather than trying, and failing, again.
-        assert await reporter.run_once_if_due() is False
-
-        # And it keeps moving on a later pass, not only the first one.
-        async with session_factory() as session:
-            await session.execute(
-                update(TelemetrySnapshotWatermark).values(
-                    last_sent_at=datetime.now(UTC) - timedelta(days=2)
-                )
-            )
-            await session.commit()
-
-        assert await reporter.run_once_if_due() is True
-
 
 class TestOneProcessSendsTheSnapshot:
-    """Every switch-core process runs the snapshot loop. The watermark is
-    claimed before anything is sent, so two processes due at the same moment
-    send one snapshot between them."""
+    """Every switch-core process runs the daily pass. The watermark is claimed
+    before anything is sent, so two processes due at the same moment run it
+    once between them."""
 
     def _reporter(
         self, sink: _RecordingSink, session_factory: async_sessionmaker[AsyncSession]
-    ) -> SnapshotReporter:
+    ) -> DailyReporter:
         return TestTheSnapshotSchedule()._reporter(sink, session_factory)
 
-    async def _sent(self, sink: _RecordingSink) -> int:
-        return len([r for r in sink.sent if r.name == "switch_core.usage_snapshot"])
-
     @pytest.mark.parametrize("watermark_days_ago", [None, 2])
-    async def test_two_processes_due_together_send_one_snapshot(
+    async def test_two_processes_due_together_run_the_pass_once(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         watermark_days_ago: int | None,
@@ -721,84 +596,3 @@ class TestOneProcessSendsTheSnapshot:
         )
 
         assert sorted(results) == [False, True]
-        assert await self._sent(first_sink) + await self._sent(second_sink) == 1
-
-    async def test_a_pass_that_fails_before_sending_hands_the_claim_back(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Otherwise one failed count would skip the day for every process."""
-        before = datetime.now(UTC) - timedelta(days=2)
-        async with session_factory() as session:
-            await session.execute(delete(TelemetrySnapshotWatermark))
-            session.add(TelemetrySnapshotWatermark(id=1, last_sent_at=before))
-            await session.commit()
-
-        async def broken(*args: object, **kwargs: object) -> object:
-            raise RuntimeError("the count fell over")
-
-        monkeypatch.setattr("switch_core.telemetry.reporter.collect_usage", broken)
-        sink = _RecordingSink()
-        reporter = self._reporter(sink, session_factory)
-
-        with pytest.raises(RuntimeError, match="the count fell over"):
-            await reporter.run_once_if_due()
-
-        assert await reporter._read_watermark() == before
-        monkeypatch.undo()
-        assert await reporter.run_once_if_due() is True
-        assert await self._sent(sink) == 1
-
-    async def test_a_shutdown_after_the_snapshot_keeps_the_claim(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A cancellation is not an `Exception`, so it passes every guard in
-        the pass. Once the snapshot is out it must not hand the claim back, or
-        the next process to start sends the snapshot and every period again."""
-        before = datetime.now(UTC) - timedelta(days=2)
-        async with session_factory() as session:
-            await session.execute(delete(TelemetrySnapshotWatermark))
-            session.add(TelemetrySnapshotWatermark(id=1, last_sent_at=before))
-            await session.commit()
-
-        async def cancelled(*args: object, **kwargs: object) -> object:
-            raise asyncio.CancelledError
-
-        monkeypatch.setattr(
-            "switch_core.telemetry.reporter.collect_each_period_counts", cancelled
-        )
-        sink = _RecordingSink()
-        reporter = self._reporter(sink, session_factory)
-
-        with pytest.raises(asyncio.CancelledError):
-            await reporter.run_once_if_due()
-
-        assert await self._sent(sink) == 1
-        watermark = await reporter._read_watermark()
-        assert watermark is not None and watermark > before
-        monkeypatch.undo()
-        assert await reporter.run_once_if_due() is False
-        assert await self._sent(sink) == 1
-
-    async def test_a_first_pass_that_fails_leaves_no_watermark(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        async with session_factory() as session:
-            await session.execute(delete(TelemetrySnapshotWatermark))
-            await session.commit()
-
-        async def broken(*args: object, **kwargs: object) -> object:
-            raise RuntimeError("the count fell over")
-
-        monkeypatch.setattr("switch_core.telemetry.reporter.collect_usage", broken)
-        reporter = self._reporter(_RecordingSink(), session_factory)
-
-        with pytest.raises(RuntimeError):
-            await reporter.run_once_if_due()
-
-        assert await reporter._read_watermark() is None

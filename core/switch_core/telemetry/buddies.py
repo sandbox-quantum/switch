@@ -22,7 +22,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.db.models import Agent, TemplateInstall, TemplateInstallResource
 from switch_core.official_templates import OFFICIAL_PREFIX
 from switch_core.providers.registry import agent_providers
-from switch_core.telemetry.attribution import Attribution, current_attribution
+from switch_core.telemetry.attribution import (
+    Attribution,
+    credited_to,
+)
 from switch_core.telemetry.catalogue import KNOWN_RUNTIMES
 
 BUDDY_TEMPLATE_ID = f"{OFFICIAL_PREFIX}switch-buddy"
@@ -110,8 +113,10 @@ async def buddies_by_client(session: AsyncSession, tenant_id: str) -> dict[str, 
 
 def as_owners(owner: str | None) -> Attribution:
     """An event about `owner`'s buddy, reported as theirs, through whatever
-    this task came through."""
-    return Attribution(source=current_attribution().source, person=owner)
+    this task came through: on their behalf unless the request is theirs (a
+    room or an agent the buddy made, rather than one they ran the template
+    for themselves)."""
+    return credited_to(owner)
 
 
 def known_agent_type_of_provider(provider: str) -> str:

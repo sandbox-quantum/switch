@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BROWSER_ID_DAYS,
   FLUSH_MS,
   VISIT_IDLE_MS,
   MAX_BATCH,
   MAX_WAITING,
+  browserId,
   flush,
   learnTelemetryEnabled,
   queuedForTests,
@@ -254,5 +256,34 @@ describe("as the page goes away", () => {
     view();
     window.dispatchEvent(new Event("pagehide"));
     expect(posts(sent)).toEqual([]);
+  });
+});
+
+describe("the browser's id", () => {
+  it("is sent with every post, the same until it is replaced after 30 days", async () => {
+    const sent = server(true);
+    learnTelemetryEnabled(true);
+    startReporting();
+    view("/overview");
+    await vi.advanceTimersByTimeAsync(FLUSH_MS);
+    view("/chats");
+    await vi.advanceTimersByTimeAsync(FLUSH_MS);
+    vi.advanceTimersByTime(BROWSER_ID_DAYS * 86_400_000);
+    view("/agents");
+    await vi.advanceTimersByTimeAsync(FLUSH_MS);
+
+    const ids = posts(sent).map(
+      (call) => (JSON.parse(String(call.init?.body)) as { browser_id: string }).browser_id,
+    );
+    expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("is left out where the browser will not store one", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+    expect(browserId()).toBeNull();
   });
 });
