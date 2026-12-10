@@ -20,15 +20,16 @@ export type GivenLogin = Extract<HostedCredential, { status: 'connected' }> & { 
 const keyPairSchema = z.strictObject({ publicKey: z.string(), privateKey: z.string() });
 
 /**
- * This machine's sealing keypair, from the secret store, made and kept there
- * when it has none. Null for a store that does not outlive the process (a
- * credential handed over by a parent): a key made there would be lost at the
- * next start, while Switch went on sealing to it.
+ * This machine's sealing keypair, from the secret store (for a store that
+ * does not outlive the process, as the parent handed it over), made and kept
+ * there when a persistent store has none. Null for a memory store the parent
+ * gave no key: a key made there would be lost at the next start, while
+ * Switch went on sealing to it.
  */
 export async function sealingKeys(secrets: SecretStore): Promise<SealingKeyPair | null> {
-  if (!secrets.persistent) return null;
   const saved = await secrets.get(SEALING_KEY);
   if (saved !== null) return keyPairSchema.parse(JSON.parse(saved));
+  if (!secrets.persistent) return null;
   const keys = generateSealingKeyPair();
   await secrets.set(SEALING_KEY, JSON.stringify(keys));
   return keys;

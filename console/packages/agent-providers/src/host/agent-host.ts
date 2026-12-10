@@ -11,6 +11,8 @@ import {
 import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
 import { isProcessAlive } from '../process-alive';
+import { secretInstantNow } from '../sealed-secret';
+import { readSecretGrants, SecretLeases, type SecretOpener } from './agent-secrets';
 import type { AdmitKind, BoxValve, LetGoReason } from './box/box-valve';
 import type { HostValve, ValveChannel } from './box/box-valve-client';
 import type { ParkCandidate } from './box/memory-pressure';
@@ -45,6 +47,7 @@ import {
   STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
   WAITING_FOR_A_SESSION_MESSAGE,
 } from './session-room';
+import { removeSessionSecrets } from './session-secret-files';
 import {
   currentServicesShape,
   GRANTS_CHECK_MS,
@@ -984,6 +987,12 @@ export type OpenAgentStream = ((deps: AgentStreamDeps) => AgentEventStream) & {
   valveChannel?: ValveChannel;
   /** A host in the controller's own process: the controller's box valve, directly. */
   boxValve?: BoxValve;
+  /**
+   * A host in the controller's own process: opens the agent's secrets with
+   * the controller's key, which never leaves that process. Absent elsewhere,
+   * where a session cannot be given its secrets.
+   */
+  openSecret?: SecretOpener;
 };
 
 /** The watcher's own connection to Switch, with the agent's credentials. */
@@ -1483,6 +1492,9 @@ export async function runAgentHost(
           attending: placements.roomOf(line.sessionId),
         });
       });
+    const secretLeases = new SecretLeases();
+    /** The controller whose folder this agent's sessions keep secret files in; null where none can be opened. */
+    const secretsController = openStream.openSecret?.controllerId ?? null;
     // Before any session is started below: a host asks for its tools as soon
     // as its provider comes up.
     unbind.push(
@@ -1511,6 +1523,8 @@ export async function runAgentHost(
           // the session on either, so the move counts as not taken.
           placementsNameCallRooms: () => stream?.placementsNameCallRooms ?? true,
           redactions: links.redactions,
+          openSecret: openStream.openSecret ?? null,
+          secretLeases,
         })
       )
     );
@@ -1559,8 +1573,17 @@ export async function runAgentHost(
       })
     );
     unbind.push(
-      links.onExit((_root, exited) => {
+      links.onExit((exitedRoot, exited) => {
         if (!exited || exited.agentId !== agentId) return;
+        // A host killed before its own cleanup leaves its secret files behind.
+        void (async () => {
+          if (secretsController !== null && !links.live().includes(exitedRoot))
+            await removeSessionSecrets(secretsController, exited.sessionId);
+        })().catch((error: unknown) =>
+          console.warn(
+            `Could not remove the secret files of session ${exited.sessionId}: ${error instanceof Error ? error.message : String(error)}`
+          )
+        );
         pending = pending.then(async () => {
           if (placements.roomOf(exited.sessionId) === null) return;
           if (!(await stopped(exited.sessionId))) return;
@@ -3054,24 +3077,64 @@ export async function runAgentHost(
       );
       return links.live().some((sessionRoot) => ours.has(sessionRoot));
     };
+    /**
+     * Stops the host of a session holding a secret it may no longer use,
+     * after showing it why, and removes its secret files. Only the host: its
+     * conversation is not ended, and its next start (the room's next message,
+     * say) is delivered the agent's secrets as they are then.
+     */
+    const stopForSecrets = async (sessionId: string, notices: string[]) => {
+      const sessionRoot = sharedSessionRoot(sessionId);
+      if (notices.length === 0)
+        console.warn(
+          `Stopping session ${sessionId} again: it still holds a secret it may no longer use.`
+        );
+      for (const message of notices) {
+        console.warn(`Session ${sessionId}: ${message}`);
+        await links
+          .request(sessionRoot, { type: 'notice', message }, 5_000)
+          .catch((error: unknown) =>
+            console.warn(
+              `Could not show session ${sessionId} why it is stopped: ${error instanceof Error ? error.message : String(error)}`
+            )
+          );
+      }
+      await supervision.stop(sessionRoot);
+      if (secretsController !== null) await removeSessionSecrets(secretsController, sessionId);
+    };
+    const recheckSecrets = async () => {
+      const ended = await secretLeases.recheck({
+        live: (sessionId) => links.live().includes(sharedSessionRoot(sessionId)),
+        read: () => readSecretGrants(identity),
+        now: secretInstantNow,
+      });
+      for (const [sessionId, notices] of ended) {
+        try {
+          await stopForSecrets(sessionId, notices);
+        } catch (error) {
+          console.error(
+            `Could not stop session ${sessionId}, which holds a secret it may no longer use: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+    };
     let checkingGrants = false;
     grantsCheck = setInterval(() => {
       if (checkingGrants || !anyLive()) return;
       checkingGrants = true;
-      void (async () => {
+      const services = (async () => {
         const shape = await currentServicesShape(latestTemplate);
         if (shape === null) return;
         servicesNow = shape;
         redefine();
-      })()
-        .catch((error: unknown) => {
-          console.warn(
-            `Could not check agent ${agentId}'s granted services: ${error instanceof Error ? error.message : String(error)}`
-          );
-        })
-        .finally(() => {
-          checkingGrants = false;
-        });
+      })().catch((error: unknown) => {
+        console.warn(
+          `Could not check agent ${agentId}'s granted services: ${error instanceof Error ? error.message : String(error)}`
+        );
+      });
+      void Promise.all([services, recheckSecrets()]).finally(() => {
+        checkingGrants = false;
+      });
     }, GRANTS_CHECK_MS);
     grantsCheck.unref();
     while (!stop.signal.aborted) {

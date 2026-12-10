@@ -135,6 +135,8 @@ _AFTER_SEVENTEENTH = (
     "b4e8c2d7f915",  # service_grants.chosen_resources and reach_checked_at
     "e6b3d9a2c418",  # box_update_records idle stops, rollout_target_since
     "c7d2e9a4f816",  # card_answers
+    "d4a7c2e9b815",  # agent_secrets, their grants and deliveries
+    "f1c8a3d6b402",  # one pending secret request per agent and name
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

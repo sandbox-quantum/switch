@@ -133,6 +133,11 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "sealed_provider_logins": "deleted",
     "service_grants": "deleted",
     "service_token_issuances": "deleted",
+    # A secret holds no value, and its grants hang off agents, which are
+    # refused; what is left is a name and a note.
+    "agent_secrets": "deleted",
+    "agent_secret_grants": "deleted",
+    "agent_secret_deliveries": "deleted",
     "session_activity_items": "deleted",
     "steered_message_marks": "deleted",
     "support_requests": "deleted",

@@ -1,4 +1,4 @@
-import type { SealedLogin } from '@switch-console/agent-providers';
+import type { SealedLogin, SecretScope } from '@switch-console/agent-providers';
 import {
   decisionSettingsBody,
   decisionSettingsFromJson,
@@ -15,6 +15,14 @@ import {
   roomRoutingState,
   roomTriageState,
 } from '@switch-console/chat-ui/client/room-settings-client';
+import type {
+  AgentSecret,
+  AgentSecretDelivery,
+  AgentSecretGrant,
+  AgentSecretRequest,
+  SecretDelivery,
+  SecretExpiryChange,
+} from '@switch-console/chat-ui/contracts/agent-secrets';
 import type {
   DecisionSettings,
   DecisionSettingsInput,
@@ -5554,6 +5562,152 @@ export async function removeServiceGrant(
   );
   return serviceGrantWarningSchema.parse(await response.json()).warning;
 }
+
+/**
+ * The signed-in person's own secrets, each with its grants, never a value;
+ * null when the server keeps no agent secrets (a 404: it predates them).
+ */
+export async function fetchAgentSecrets(server: SwitchServer): Promise<AgentSecret[] | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/agent-secrets', { authenticated: true });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 404) return null;
+    throw cause;
+  }
+  return ((await response.json()) as { secrets: AgentSecret[] }).secrets;
+}
+
+/** The newest deliveries of the signed-in person's secrets into agent sessions, newest first. */
+export async function fetchAgentSecretDeliveries(
+  server: SwitchServer
+): Promise<AgentSecretDelivery[]> {
+  const response = await gatewayFetch(server, '/agent-secrets/deliveries?limit=200', {
+    authenticated: true,
+  });
+  return ((await response.json()) as { deliveries: AgentSecretDelivery[] }).deliveries;
+}
+
+/**
+ * The secrets the signed-in person's agents asked for, waiting for an answer;
+ * null when the server takes no such requests (a 404: it predates them).
+ */
+export async function fetchAgentSecretRequests(
+  server: SwitchServer
+): Promise<AgentSecretRequest[] | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/agent-secrets/requests', { authenticated: true });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 404) return null;
+    throw cause;
+  }
+  return ((await response.json()) as { requests: AgentSecretRequest[] }).requests;
+}
+
+/** Declines a secret one of the signed-in person's agents asked for; Switch tells the agent. */
+export async function declineAgentSecretRequest(
+  server: SwitchServer,
+  requestId: string
+): Promise<{ agent_told: boolean }> {
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/requests/${encodeURIComponent(requestId)}/decline`,
+    { authenticated: true, method: 'POST' }
+  );
+  return (await response.json()) as { agent_told: boolean };
+}
+
+/** Names a new secret; its value goes with each grant, sealed. */
+export async function createAgentSecret(
+  server: SwitchServer,
+  secret: { name: string; note: string; expires_at: string | null }
+): Promise<AgentSecret> {
+  const response = await gatewayFetch(server, '/agent-secrets', {
+    authenticated: true,
+    method: 'POST',
+    body: secret,
+  });
+  return ((await response.json()) as { secret: AgentSecret }).secret;
+}
+
+/** Gives a secret to an agent, sealed to its machine's key for `scope`; replaces any grant of it the agent has. */
+export async function putAgentSecretGrant(
+  server: SwitchServer,
+  secretId: string,
+  agentId: string,
+  grant: { delivery: SecretDelivery; scope: SecretScope; sealed: SealedLogin }
+): Promise<{
+  grant: AgentSecretGrant;
+  /** The agent's request this grant answered, and whether Switch told it; absent from older servers. */
+  answered_request?: { request_id: string; agent_told: boolean } | null;
+}> {
+  // The value is sealed, but the key it was sealed to came from this server.
+  if (!isHttpsOrLoopback(new URL(server.url)))
+    throw new Error('Giving an agent a secret requires HTTPS.');
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
+    { authenticated: true, method: 'PUT', body: grant }
+  );
+  return (await response.json()) as {
+    grant: AgentSecretGrant;
+    answered_request?: { request_id: string; agent_told: boolean } | null;
+  };
+}
+
+/** Takes a secret back from an agent. */
+export async function deleteAgentSecretGrant(
+  server: SwitchServer,
+  secretId: string,
+  agentId: string
+): Promise<void> {
+  await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
+    { authenticated: true, method: 'DELETE' }
+  );
+}
+
+export async function setAgentSecretNote(
+  server: SwitchServer,
+  secretId: string,
+  note: string
+): Promise<void> {
+  await gatewayFetch(server, `/agent-secrets/${encodeURIComponent(secretId)}/note`, {
+    authenticated: true,
+    method: 'PUT',
+    body: { note },
+  });
+}
+
+/** Changes when a secret expires, which revokes every grant of it: each sealed the old expiry. */
+export async function setAgentSecretExpiry(
+  server: SwitchServer,
+  secretId: string,
+  expiresAt: string | null
+): Promise<SecretExpiryChange> {
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/expiry`,
+    {
+      authenticated: true,
+      method: 'PUT',
+      body: { expires_at: expiresAt },
+    }
+  );
+  const { revoked_grants, message } = (await response.json()) as SecretExpiryChange;
+  return { revoked_grants, message };
+}
+
+/** Deletes a secret and every grant of it. */
+export async function deleteAgentSecret(server: SwitchServer, secretId: string): Promise<void> {
+  await gatewayFetch(server, `/agent-secrets/${encodeURIComponent(secretId)}`, {
+    authenticated: true,
+    method: 'DELETE',
+  });
+}
+
 /**
  * Check an agent's GitHub grant with GitHub again: which of the repositories
  * it chose the App reaches now. Switch asks GitHub at most every 30 seconds.
@@ -5946,6 +6100,8 @@ export type ManagementController = {
    * server's `browser_sign_in`); null from a server too old to say.
    */
   browserSignIn: boolean | null;
+  /** Its controller's last report lists `agent.secrets`: it can deliver agent secrets. */
+  deliversSecrets: boolean;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -6202,6 +6358,7 @@ export async function fetchManagementControllers(
       : null,
     version: json.version ?? null,
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
+    deliversSecrets: reportsFeature(json.status, 'agent.secrets'),
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -6417,6 +6574,11 @@ function jsonCount(value: unknown): number {
  * defensively: the report is the controller's own JSON, stored as it sent it,
  * so an older controller can leave any part out. Null before it has reported.
  */
+function reportsFeature(status: unknown, feature: string): boolean {
+  const features = jsonRecord(jsonRecord(status)?.controller)?.features;
+  return Array.isArray(features) && features.includes(feature);
+}
+
 function controllerReport(status: unknown): ControllerReport | null {
   const report = jsonRecord(status);
   if (!report) return null;

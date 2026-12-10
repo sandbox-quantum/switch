@@ -186,6 +186,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("agent_controller_operations", "created_by"): "deleted",
     ("sealed_provider_logins", "sealed_by"): "deleted",
     ("service_grants", "created_by"): "deleted",
+    ("agent_secrets", "owner_user_id"): "database cascades",
+    ("agent_secret_grants", "granted_by"): "database cascades",
     ("workspace_service_settings", "updated_by"): "handed over",
     ("service_app_credentials", "updated_by"): "handed over",
     ("provider_connections", "user_id"): "database cascades",

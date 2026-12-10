@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
+import switch_core.agent_secrets
 import switch_core.gateway
 import switch_core.management
 from switch_core.artifacts import contract_range
@@ -49,34 +50,48 @@ NOT_GATEWAY_API = frozenset(
 )
 # Bodies in a shared module that only an agent controller sends: part of its
 # status report, or a box's renewed login, so versioned by the controller
-# protocol too.
+# protocol too, as are the secrets a session was given.
 NOT_GATEWAY_API_BODIES = frozenset(
     {
         "switch_core.management.schemas.AgentLetGo",
         "switch_core.management.sealed_logins.ReplaceSealedLoginRequest",
+        "switch_core.agent_secrets.schemas.SecretDeliveriesRequest",
+        "switch_core.agent_secrets.schemas.DeliveredGrant",
+        # No request body: where a secret Core seals itself from a chat
+        # platform's form goes.
+        "switch_core.agent_secrets.sealing.HiddenSettings",
     }
 )
 
 
 def strict_bodies() -> dict[str, list[str]]:
     bodies: dict[str, list[str]] = {}
-    for package in (switch_core.gateway, switch_core.management):
-        for info in pkgutil.walk_packages(package.__path__, f"{package.__name__}."):
-            if info.name in NOT_GATEWAY_API:
-                continue
-            module = importlib.import_module(info.name)
-            for _, cls in inspect.getmembers(module, inspect.isclass):
-                if (
-                    issubclass(cls, BaseModel)
-                    and cls.__module__ == info.name
-                    and cls.model_config.get("extra") == "forbid"
-                    and cls.model_fields
-                    and f"{cls.__module__}.{cls.__qualname__}"
-                    not in NOT_GATEWAY_API_BODIES
-                ):
-                    bodies[f"{cls.__module__}.{cls.__qualname__}"] = sorted(
-                        cls.model_fields
-                    )
+    names = [
+        info.name
+        for package in (
+            switch_core.gateway,
+            switch_core.management,
+            switch_core.agent_secrets,
+        )
+        for info in pkgutil.walk_packages(package.__path__, f"{package.__name__}.")
+    ]
+    # The envelope a provider login and an agent secret are both sealed in.
+    names.append("switch_core.sealed_envelope")
+    for name in names:
+        if name in NOT_GATEWAY_API:
+            continue
+        module = importlib.import_module(name)
+        for _, cls in inspect.getmembers(module, inspect.isclass):
+            if (
+                issubclass(cls, BaseModel)
+                and cls.__module__ == name
+                and cls.model_config.get("extra") == "forbid"
+                and cls.model_fields
+                and f"{cls.__module__}.{cls.__qualname__}" not in NOT_GATEWAY_API_BODIES
+            ):
+                bodies[f"{cls.__module__}.{cls.__qualname__}"] = sorted(
+                    cls.model_fields
+                )
     return dict(sorted(bodies.items()))
 
 

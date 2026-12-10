@@ -208,6 +208,35 @@ export {
   type SealingKeyPair,
 } from './sealed-login';
 export {
+  DEFAULT_SECRET_SESSION_MAX_SECONDS,
+  MAX_SECRET_SESSION_MAX_SECONDS,
+  MAX_SECRET_CIPHERTEXT_BYTES,
+  MAX_SECRET_VALUE_BYTES,
+  openAgentSecret,
+  recordSecretCheck,
+  SECRET_OFFLINE_GRACE_MS,
+  type SecretDelivery,
+  type SecretInstant,
+  secretInstantNow,
+  type SecretLease,
+  secretLeaseEnded,
+  type SecretScope,
+  sealAgentSecret,
+  secretDeliveryDeadline,
+  secretNameProblem,
+  secretOrigin,
+  validateSecretScope,
+} from './sealed-secret';
+export {
+  createSessionSecretsDir,
+  removeSessionSecretFile,
+  removeSessionSecrets,
+  sessionSecretsBase,
+  sessionSecretsDir,
+  sweepSessionSecrets,
+  writeSessionSecretFile,
+} from './host/session-secret-files';
+export {
   type GoogleCredentials,
   googleCredentialsSchema,
   parseGoogleCredentials,

@@ -161,6 +161,9 @@ EXPORTED: dict[str, Scope] = {
     "agent_controllers": "workspace",
     "machine_workspaces": "workspace",
     "sealed_provider_logins": "workspace",
+    "agent_secrets": "workspace",
+    "agent_secret_grants": "workspace",
+    "agent_secret_deliveries": "workspace",
     "provider_connections": "workspace",
     "approval_requests": "workspace",
     "session_activity_items": "workspace",
@@ -220,7 +223,7 @@ EXCLUDED_TABLES: dict[str, str] = {
     "agent_controller_operations": "Commands queued for a device (start or stop an agent) and their results: a queue.",
     "agent_controller_enrollment_codes": "One-time codes a device enrolls with, used or expired within minutes; the devices are in agent_controllers.",
     "role_leases": "Which agent session holds a room role now, renewed while it runs: leases.",
-    "pending_agent_requests": "In-flight agent change and deletion confirmations: a deletion lapses after two minutes, a change after ten, after which it stays only for its owner to reopen until a newer request replaces it. Transient state.",
+    "pending_agent_requests": "In-flight agent change and deletion confirmations, and agents' requests to their owners for a secret: a deletion lapses after two minutes, a change after ten, after which it stays only for its owner to reopen until a newer request replaces it; a secret request after seven days. Transient state.",
     "pending_attachment_groups": "Multi-file posts waiting for their last file before delivery: a queue; the files are in messages.",
     "pending_decisions": "Messages waiting for the router to decide who they are for: a queue.",
     "messaging_event_receipts": "Ids of platform events already handled, to drop repeats: plumbing.",
@@ -338,6 +341,12 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
             "device can open."
         ),
     },
+    "agent_secret_grants": {
+        "sealed": (
+            "A person's secret sealed to one device's key, which only that "
+            "device can open."
+        ),
+    },
     "agent_controllers": {
         "device_hash": (
             "A one-way hash recognising the device a controller enrolls from; "
@@ -433,6 +442,9 @@ NOT_SECRET: dict[str, dict[str, str]] = {
     },
     "sealed_provider_logins": {
         "sealed_by": "Who sealed the login: an account id.",
+    },
+    "agent_secret_deliveries": {
+        "secret_name": "The name a secret was delivered as, never its value.",
     },
     "service_connections": {
         "secret_revision": "A counter bumped each time the secret is replaced.",

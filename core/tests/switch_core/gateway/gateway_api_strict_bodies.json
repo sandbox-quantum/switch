@@ -1,6 +1,41 @@
 {
-  "revision": 13,
+  "revision": 14,
   "bodies": {
+    "switch_core.agent_secrets.schemas.CreateSecretRequest": [
+      "expires_at",
+      "name",
+      "note"
+    ],
+    "switch_core.agent_secrets.schemas.PutSecretGrantRequest": [
+      "delivery",
+      "scope",
+      "sealed"
+    ],
+    "switch_core.agent_secrets.schemas.SealedSecret": [
+      "alg",
+      "ciphertext",
+      "ephemeral_key",
+      "key_id",
+      "nonce"
+    ],
+    "switch_core.agent_secrets.schemas.SecretExpiryRequest": [
+      "expires_at"
+    ],
+    "switch_core.agent_secrets.schemas.SecretNoteRequest": [
+      "note"
+    ],
+    "switch_core.agent_secrets.schemas.SecretScope": [
+      "agentId",
+      "controllerId",
+      "delivery",
+      "expiresAt",
+      "headerName",
+      "headerTemplate",
+      "name",
+      "secretId",
+      "sessionMaxSeconds",
+      "url"
+    ],
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
       "answers"
@@ -274,7 +309,7 @@
     "switch_core.management.sealed_logins.PutSealedLoginRequest": [
       "sealed"
     ],
-    "switch_core.management.sealed_logins.SealedLogin": [
+    "switch_core.sealed_envelope.SealedLogin": [
       "alg",
       "ciphertext",
       "ephemeral_key",

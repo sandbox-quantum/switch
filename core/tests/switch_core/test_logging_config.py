@@ -461,3 +461,39 @@ def test_turning_switch_core_down_does_not_silence_the_security_stream(
         root.setLevel(level)
         logging.getLogger("switch_core").setLevel(logging.NOTSET)
         logging.getLogger(SECURITY_LOGGER_NAME).setLevel(logging.NOTSET)
+
+
+def test_raw_platform_events_stay_out_of_a_debug_log(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """At LOG_LEVEL=DEBUG, the Slack and Discord SDKs' raw-event DEBUG lines
+    (which would carry a submitted secret form) are not written, even when a
+    level is set on those loggers after logging was configured."""
+    config = _config(monkeypatch, log_level="DEBUG", switch_log_level="DEBUG")
+    monkeypatch.setattr(logging_config, "_configured", False)
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    try:
+        configure_logging(config, None, "p")
+        slack = logging.getLogger("slack_sdk.socket_mode.aiohttp")
+        gateway = logging.getLogger("discord.gateway")
+        slack.debug("Received message (type: TEXT, data: example-raw-slack)")
+        gateway.debug("WebSocket Event: %s", "example-raw-discord")
+        gateway.setLevel(logging.DEBUG)
+        gateway.debug("WebSocket Event: %s", "example-raw-discord-again")
+        gateway.info("connected")
+        logging.getLogger("switch_core.example").debug("switch debug")
+        written = capsys.readouterr().err
+    finally:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+        for handler in handlers:
+            root.addHandler(handler)
+        root.setLevel(level)
+        logging.getLogger("switch_core").setLevel(logging.NOTSET)
+        logging.getLogger(SECURITY_LOGGER_NAME).setLevel(logging.NOTSET)
+        for name in logging_config.RAW_EVENT_LOGGERS:
+            logging.getLogger(name).setLevel(logging.NOTSET)
+
+    assert "example-raw" not in written
+    assert "connected" in written and "switch debug" in written

@@ -31,7 +31,38 @@ function pipeOf(...chunks: string[]): PassThrough {
 
 describe('readCredential', () => {
   it('reads the credential the parent wrote, to the end of the pipe', async () => {
-    expect(await readCredential(pipeOf('swcc_abc', 'def\n'), 1_000)).toBe('swcc_abcdef');
+    expect(await readCredential(pipeOf('swcc_abc', 'def\n'), 1_000)).toEqual({
+      credential: 'swcc_abcdef',
+      sealingKey: null,
+    });
+  });
+
+  it('reads the credential with the sealing keypair the parent keeps for this machine', async () => {
+    const sealingKey = { publicKey: 'cHVibGlj', privateKey: 'cHJpdmF0ZQ==' };
+    const text = JSON.stringify({ credential: 'swcc_abc', sealingKey });
+    expect(await readCredential(pipeOf(text.slice(0, 9), text.slice(9)), 1_000)).toEqual({
+      credential: 'swcc_abc',
+      sealingKey,
+    });
+  });
+
+  it('refuses malformed JSON without repeating what it read', async () => {
+    const leaked = 'private-key-placeholder';
+    for (const text of [
+      `{"credential":"swcc_abc","sealingKey":{"publicKey":"x","privateKey":"${leaked}"`,
+      JSON.stringify({ credential: 'swcc_abc', sealingKey: { privateKey: leaked } }),
+      JSON.stringify({
+        credential: 'swcc_a b',
+        sealingKey: { publicKey: 'x', privateKey: leaked },
+      }),
+    ]) {
+      const error = await readCredential(pipeOf(text), 1_000).then(
+        () => null,
+        (failure: unknown) => failure
+      );
+      expect(error).toBeInstanceOf(ConfigurationError);
+      expect((error as Error).message).not.toContain(leaked);
+    }
   });
 
   it('refuses an empty pipe, a terminal, and more than one token', async () => {

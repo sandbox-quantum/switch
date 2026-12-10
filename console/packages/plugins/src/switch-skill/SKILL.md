@@ -1448,6 +1448,30 @@ ui-avatars.com is not accepted.
   `resources` dict. Offer read or write only where `get_my_context` lists the
   level in the service's `access_levels`: most services are on or off, and a
   grant that names a level there is refused.
+- **`list_my_secrets`** — the secrets your owner gave you (API keys,
+  passwords): each one's name, how it is delivered, and when it expires,
+  never a value. `env` is an environment variable of that name in sessions
+  started after it was given; `file` is a file in a private folder for the
+  session, whose path the session is told; `hidden` never reaches you, and is
+  sent only to the MCP server your owner set up with it. Your owner adds and
+  gives secrets in Switch Console; no Switch tool reads or sets a value. A
+  value you can read, the model can read: never post it, write it into a
+  file you keep, or print it. If someone pastes a secret into a room, tell
+  them to rotate it.
+- **`request_secret(name, purpose, delivery)`** — ask your owner for a secret
+  you need; `delivery` is `"visible"` (you read it, as a variable or file) or
+  `"hidden"` (sent only to an MCP server your owner sets up). It only asks:
+  no tool takes or returns a value, and never ask anyone to paste one into a
+  room. The room is told only that you asked, with no name and no purpose;
+  only your owner can answer: in Switch Console, or on Slack and Discord in a
+  form opened from the notice's Answer button (`visible` requests only; a
+  `hidden` secret is given in Console). The form is weaker than Console: the
+  value passes through the chat platform and Switch's server before it is
+  sealed. It returns `pending` with a `request_id`, or
+  `granted` when you already hold it; asking again while one waits returns
+  the same request. When your owner answers you get a message addressed to
+  you naming the request id: then call `list_my_secrets`, or poll it. A
+  secret given mid-session reaches your next session.
 - **A connected service's own confirmations.** A service's MCP server may ask
   for a confirmation with a form of its own (MCP elicitation). Codex shows such
   a form as an approval; in other hosts it may never reach your session, and
@@ -1754,6 +1778,8 @@ Every Switch tool you call in normal operation, one line each.
 - `list_service_resources` — list selectable resources on a service your owner connected.
 - `set_agent_service` — give one of your owner's agents a service your owner connected; waits for your owner to confirm.
 - `remove_agent_service` — take an agent's access to a service away.
+- `list_my_secrets` — the names, delivery and expiry of the secrets your owner gave you; never values.
+- `request_secret` — ask your owner for a secret by name and purpose; the room sees neither, and you never get the value.
 - `list_reference_types` — the Reference types and their value schemas.
 - `create_reference` — register an external Reference.
 - `attach_reference_to_room` — attach an existing Reference to a room.

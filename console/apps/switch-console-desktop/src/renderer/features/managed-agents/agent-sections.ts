@@ -1,9 +1,10 @@
+import type { AgentSecret } from '@switch-console/chat-ui/contracts/agent-secrets';
 import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
 
 /** What an agent's page shows in place of a chat, picked from its navigation. */
-export type AgentSection = 'connections' | 'settings';
+export type AgentSection = 'connections' | 'secrets' | 'settings';
 
-const AGENT_SECTIONS: readonly AgentSection[] = ['connections', 'settings'];
+const AGENT_SECTIONS: readonly AgentSection[] = ['connections', 'secrets', 'settings'];
 
 export function isAgentSection(value: unknown): value is AgentSection {
   return AGENT_SECTIONS.includes(value as AgentSection);
@@ -14,13 +15,19 @@ export function isAgentSection(value: unknown): value is AgentSection {
  * `service_connections` flag, and goes once the server answers the agent's
  * grants with null: they are not the caller's, so there is nothing to show.
  * While the grants load it is offered, since this page lists only the
- * caller's own agents.
+ * caller's own agents. Secrets goes once the server answers the owner's
+ * secrets with null: it keeps none.
  */
 export function agentSections(
   serviceConnections: boolean,
-  grants: ServiceGrants | null | undefined
+  grants: ServiceGrants | null | undefined,
+  secrets: AgentSecret[] | null | undefined
 ): readonly AgentSection[] {
-  return serviceConnections && grants !== null ? ['connections', 'settings'] : ['settings'];
+  return AGENT_SECTIONS.filter(
+    (section) =>
+      (section !== 'connections' || (serviceConnections && grants !== null)) &&
+      (section !== 'secrets' || secrets !== null)
+  );
 }
 
 /** The section to show: the one chosen, or none (a chat) when it is not offered. */

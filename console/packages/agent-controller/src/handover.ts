@@ -1,6 +1,8 @@
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { SealingKeyPair } from '@switch-console/agent-providers';
+import { z } from 'zod';
 import { normalizeServerUrl } from './api';
 import { ConfigurationError } from './errors';
 import { errorMessage } from './log';
@@ -21,17 +23,30 @@ export const CREDENTIAL_STDIN_TIMEOUT_MS = 10_000;
 
 type CredentialSource = AsyncIterable<Buffer | string> & { isTTY?: boolean };
 
+/** What a parent hands over on stdin: the credential, and the sealing keypair it keeps for this machine, if any. */
+export type HandedOver = { credential: string; sealingKey: SealingKeyPair | null };
+
+const handedOverSchema = z.strictObject({
+  credential: z.string(),
+  sealingKey: z.strictObject({ publicKey: z.string().min(1), privateKey: z.string().min(1) }),
+});
+
 /**
- * The controller credential, read from `input` to its end. The parent writes
- * it and closes the pipe; nothing about it touches the disk or the
- * environment, so the watchers and sessions this controller starts never
- * inherit it.
+ * The controller credential, read from `input` to its end: either the bare
+ * token, or JSON `{credential, sealingKey: {publicKey, privateKey}}` from a
+ * parent that keeps this machine's sealing keypair (Switch Console) so it
+ * lasts across starts. The parent writes it and closes the pipe; nothing
+ * about it touches the disk or the environment, so the watchers and sessions
+ * this controller starts never inherit it.
  *
  * Every way this fails (a terminal, a pipe that closes empty or never
  * closes, more than one token, a pipe that cannot be read) is a
  * `ConfigurationError`: starting again the same way would fail the same way.
  */
-export async function readCredential(input: CredentialSource, timeoutMs: number): Promise<string> {
+export async function readCredential(
+  input: CredentialSource,
+  timeoutMs: number
+): Promise<HandedOver> {
   if (input.isTTY)
     throw new ConfigurationError(
       '--credential-stdin reads the credential from a pipe that the parent process writes and closes; stdin is a terminal.'
@@ -60,14 +75,33 @@ export async function readCredential(input: CredentialSource, timeoutMs: number)
     return text;
   })();
   try {
-    const credential = (await Promise.race([read, timeout])).trim();
+    const text = (await Promise.race([read, timeout])).trim();
+    const { credential, sealingKey } = text.startsWith('{')
+      ? parseHandedOver(text)
+      : { credential: text, sealingKey: null };
     if (!credential) throw new ConfigurationError('stdin closed without a credential.');
     if (/\s/.test(credential))
       throw new ConfigurationError('The credential read from stdin is not one token.');
-    return credential;
+    return { credential, sealingKey };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Says nothing of what was read: it holds a credential and a private key. */
+function parseHandedOver(text: string): HandedOver {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ConfigurationError('What was read from stdin is neither a credential nor JSON.');
+  }
+  const result = handedOverSchema.safeParse(parsed);
+  if (!result.success)
+    throw new ConfigurationError(
+      'The JSON read from stdin is not {credential, sealingKey: {publicKey, privateKey}}.'
+    );
+  return result.data;
 }
 
 export type Adoption = 'adopted' | 'unchanged' | 'server_changed';

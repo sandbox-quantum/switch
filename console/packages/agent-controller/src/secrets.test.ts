@@ -1,7 +1,9 @@
 import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { generateSealingKeyPair } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { sealingKeys } from './sealed-logins';
 import {
   CommandFailure,
   type CommandRunner,
@@ -75,6 +77,18 @@ describe('MemorySecretStore', () => {
     expect(await store.get(CONTROLLER_CREDENTIAL)).toBeNull();
     await store.set(CONTROLLER_CREDENTIAL, 'again');
     expect(await store.get(CONTROLLER_CREDENTIAL)).toBe('again');
+  });
+
+  it('gives the sealing keypair it was seeded with, and makes none when it was given none', async () => {
+    const keys = generateSealingKeyPair();
+    const seeded = new MemorySecretStore(
+      { [CONTROLLER_CREDENTIAL]: 'credential-placeholder', [SEALING_KEY]: JSON.stringify(keys) },
+      'handed over on stdin'
+    );
+    expect(await sealingKeys(seeded)).toEqual(keys);
+    const bare = new MemorySecretStore({ [CONTROLLER_CREDENTIAL]: 'x' }, 'handed over on stdin');
+    expect(await sealingKeys(bare)).toBeNull();
+    expect(await bare.get(SEALING_KEY)).toBeNull();
   });
 
   it('refuses a name a file store would refuse', async () => {

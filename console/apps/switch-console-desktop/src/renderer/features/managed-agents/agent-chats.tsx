@@ -35,6 +35,7 @@ import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agen
 import { AgentConnectionsTab, useAgentServiceGrants } from './agent-connections-tab';
 import { AgentProfile, managedAgentMachineLine } from './agent-profile';
 import { AgentProfileActions } from './agent-profile-actions';
+import { AgentSecretsTab, useAgentSecrets } from './agent-secrets-tab';
 import {
   type AgentSection,
   agentSections,
@@ -62,7 +63,8 @@ export function useAgentSection(
     agent?.workspaceId ?? null,
     agent?.agentId ?? ''
   );
-  const sections = agentSections(flags.service_connections, grants.data);
+  const secrets = useAgentSecrets(serverId);
+  const sections = agentSections(flags.service_connections, grants.data, secrets.data);
   return { sections, section: shownAgentSection(chosen, sections) };
 }
 
@@ -306,6 +308,8 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
       <div className="relative flex min-w-0 flex-1 flex-col">
         {section === 'settings' ? (
           <ManagedAgentPage agent={agent} serviceGrants={!sections.includes('connections')} />
+        ) : section === 'secrets' ? (
+          <AgentSecretsTab agent={agent} />
         ) : section === 'connections' ? (
           <AgentConnectionsTab
             serverId={serverId}

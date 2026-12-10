@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import re
 import time
-import traceback
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 import httpx
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic.json_schema import SkipJsonSchema
 from slack_sdk.errors import SlackApiError
 from slack_sdk.socket_mode.aiohttp import SocketModeClient
@@ -41,6 +41,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottledAfterPost,
     RichContentWedged,
     TurnActivity,
+    failure_without_message,
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.cooldown import Cooldown
@@ -65,12 +66,14 @@ from switch_core.bridges.collaboration.models import (
     InboundCommand,
     InboundInteraction,
     InboundMessage,
+    InboundSecretAnswer,
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
     PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
+    SecretForm,
     error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
@@ -756,20 +759,90 @@ COULD_NOT_PROCESS = (
 )
 
 
-def _failure_without_message(error: BaseException) -> str:
-    """An exception's type and where it was raised, without its message.
+# The modal an agent's owner answers its secret request in. Slack caps a
+# plain-text input at 3000 characters; a longer value is given in Console.
+SECRET_FORM_CALLBACK = "switch.secret_answer"
+SECRET_VALUE_MAX = 3000
+_DELIVERY_OPTIONS = [
+    {"text": {"type": "plain_text", "text": "Environment variable"}, "value": "env"},
+    {"text": {"type": "plain_text", "text": "File"}, "value": "file"},
+]
 
-    Logged for a press or an account command that failed. Its message is left
-    out because it can carry what the person sent: a link code, a prompt's
-    token, or a database error quoting either as a bound parameter.
-    """
-    # Where each frame is, not its source line, which a test (or a line that
-    # builds a message) could quote the value in.
-    frames = " <- ".join(
-        f"{frame.filename}:{frame.lineno} in {frame.name}"
-        for frame in reversed(traceback.extract_tb(error.__traceback__))
-    )
-    return f"{type(error).__name__} at {frames}"
+
+def secret_form_view(
+    form: SecretForm, channel_id: str, thread_ref: str | None
+) -> dict[str, Any]:
+    """`form` as a Slack modal. Where to reply is carried in
+    `private_metadata`, which Slack hands back with the submission."""
+    warning = escape_mrkdwn(form.warning)
+    if form.console_url:
+        warning += f" <{form.console_url}|Open Switch Console>"
+    return {
+        "type": "modal",
+        "callback_id": SECRET_FORM_CALLBACK,
+        "title": {"type": "plain_text", "text": "Give a secret"},
+        "submit": {"type": "plain_text", "text": "Give"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "private_metadata": json.dumps(
+            {
+                "request_id": form.request_id,
+                "channel_id": channel_id,
+                "thread_ref": thread_ref,
+            }
+        ),
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f"*{escape_mrkdwn(form.agent_name)}* asks for `{form.name}`:",
+                },
+            },
+            {
+                "type": "section",
+                "text": {"type": "plain_text", "text": form.purpose, "emoji": False},
+            },
+            {
+                "type": "context",
+                "elements": [{"type": "mrkdwn", "text": f":warning: {warning}"}],
+            },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "\n".join(
+                        f"• {escape_mrkdwn(line)}" for line in form.consent
+                    ),
+                },
+            },
+            {
+                "type": "input",
+                "block_id": "delivery",
+                "label": {"type": "plain_text", "text": "Give it as"},
+                "element": {
+                    "type": "static_select",
+                    "action_id": "delivery",
+                    "initial_option": _DELIVERY_OPTIONS[0],
+                    "options": _DELIVERY_OPTIONS,
+                },
+            },
+            {
+                "type": "input",
+                "block_id": "value",
+                "label": {"type": "plain_text", "text": "Value"},
+                "hint": {
+                    "type": "plain_text",
+                    "text": f"Up to {SECRET_VALUE_MAX} characters. Give a longer one in Switch Console.",
+                },
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": "value",
+                    "multiline": True,
+                    "max_length": SECRET_VALUE_MAX,
+                },
+            },
+        ],
+    }
 
 
 # The ids Slack gives an app's bot, under which an app's posts with no user are
@@ -2795,6 +2868,57 @@ class SlackAdapter(PlatformAdapter):
     def draws_admin_cards(self) -> bool:
         return self._web_client is not None
 
+    def opens_secret_forms(self) -> bool:
+        return self._web_client is not None
+
+    async def open_secret_form(
+        self, interaction: InboundInteraction, form: SecretForm
+    ) -> None:
+        """`views.open` with the press's `trigger_id`, which Slack honours
+        for three seconds after the press."""
+        if not self._web_client or not interaction.interaction_id:
+            raise RuntimeError("Slack can open no form for this press.")
+        await self._web_client.views_open(
+            trigger_id=interaction.interaction_id,
+            view=secret_form_view(form, interaction.channel_id, interaction.thread_ref),
+        )
+
+    async def _handle_secret_submission(self, payload: dict[str, Any]) -> None:
+        """A submitted secret form, handed on with the value as a
+        `SecretStr`. Slack closed the modal on the acknowledgement, so the
+        answer is told beside the press, where `private_metadata` says it
+        was. A form that cannot be read is logged by the error's type alone:
+        its fields hold the value."""
+        view = payload.get("view") or {}
+        if view.get("callback_id") != SECRET_FORM_CALLBACK:
+            return
+        if self._on_secret_answer is None:
+            logger.warning("A Slack secret form arrived with nowhere to go")
+            return
+        user_id = str((payload.get("user") or {}).get("id", ""))
+        try:
+            meta = json.loads(view["private_metadata"])
+            values = view["state"]["values"]
+            answer = InboundSecretAnswer(
+                channel_id=str(meta["channel_id"]),
+                sender_id=user_id,
+                sender_name=(await self._resolve_user_name(user_id)).name,
+                thread_ref=meta["thread_ref"],
+                request_id=str(meta["request_id"]),
+                delivery=str(
+                    values["delivery"]["delivery"]["selected_option"]["value"]
+                ),
+                value=SecretStr(str(values["value"]["value"]["value"])),
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            logger.warning(
+                "Could not read a Slack secret form from %s (%s); nothing was given",
+                user_id,
+                type(error).__name__,
+            )
+            return
+        await self._on_secret_answer(answer)
+
     async def update_admin_card(
         self,
         channel_id: str,
@@ -4710,6 +4834,9 @@ class SlackAdapter(PlatformAdapter):
         Slack sends one `block_actions` envelope per press, but the field is a
         list, and a press this bridge did not put there is somebody else's.
         """
+        if payload.get("type") == "view_submission":
+            await self._handle_secret_submission(payload)
+            return
         if payload.get("type") != "block_actions":
             return
         if (payload.get("view") or {}).get("type") == "home":
@@ -4779,7 +4906,7 @@ class SlackAdapter(PlatformAdapter):
                     "Could not act on a button press by %s in %s: %s",
                     user_id,
                     channel_id,
-                    _failure_without_message(error),
+                    failure_without_message(error),
                 )
                 await self.tell_actor(
                     channel_id, user_id, user.name, thread_ref, COULD_NOT_PROCESS
@@ -5377,7 +5504,7 @@ class SlackAdapter(PlatformAdapter):
                         command,
                         user_id,
                         channel_id,
-                        _failure_without_message(error),
+                        failure_without_message(error),
                     )
                     await self.answer_command(inbound, COULD_NOT_PROCESS)
             return

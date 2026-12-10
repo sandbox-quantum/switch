@@ -128,7 +128,7 @@ export type OwnedMachine = ManagedMachine & {
   providers: MachineProvider[];
   /**
    * It can be given a provider login sealed to its key: its controller
-   * registered one. Never this computer, whose controller keeps none.
+   * registered one.
    */
   acceptsLogins: boolean;
   /**

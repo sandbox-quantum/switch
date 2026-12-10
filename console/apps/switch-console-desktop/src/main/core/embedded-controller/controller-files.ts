@@ -59,6 +59,18 @@ export function credentialSecretKey(serverId: string): string {
   return `agent-controller:${serverId}:credential`;
 }
 
+/**
+ * The encrypted app secret holding this computer's sealing keypair, one for
+ * every server and enrollment: kept when a credential is forgotten, so this
+ * computer never offers Switch a key other than the one it already has.
+ */
+export const SEALING_KEY_SECRET = 'agent-controller:sealing-key';
+
+export const sealingKeyPairSchema = z.strictObject({
+  publicKey: z.string().min(1),
+  privateKey: z.string().min(1),
+});
+
 const recordSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('enrolled'),

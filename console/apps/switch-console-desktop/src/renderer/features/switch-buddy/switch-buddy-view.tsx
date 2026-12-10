@@ -98,7 +98,7 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
             status: null,
             title: 'switch-buddy runs on this computer.',
           }}
-          sections={agentSections(serviceConnections, undefined)}
+          sections={agentSections(serviceConnections, undefined, null)}
           selected={null}
           onSelect={null}
           onOpenMachine={null}

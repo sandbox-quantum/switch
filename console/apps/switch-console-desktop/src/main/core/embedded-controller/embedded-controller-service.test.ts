@@ -28,6 +28,7 @@ import {
   credentialSecretKey,
   DeviceConsentDenialFile,
   EnrollmentFile,
+  SEALING_KEY_SECRET,
   turnOffWatchers,
   wipeControllerIdentity,
 } from './controller-files';
@@ -118,6 +119,18 @@ function lastPhase(): EmbeddedControllerPhase | undefined {
   return events.filter((event) => event.serverId === SERVER).at(-1)?.phase;
 }
 
+/** What the child was handed on stdin, once it is all there. */
+function handed(call: SpawnCall): {
+  credential: string;
+  sealingKey: { publicKey: string; privateKey: string };
+} | null {
+  try {
+    return JSON.parse(call.child.received);
+  } catch {
+    return null;
+  }
+}
+
 function filesUnder(dir: string): string[] {
   const found: string[] = [];
   for (const entry of readdirSync(dir)) {
@@ -198,8 +211,8 @@ describe('EmbeddedControllerService', () => {
     ).toEqual(['--provider-seed', '/data/provider-precheck.json']);
   });
 
-  it('enrolls, keeps the credential in the secrets store only, and hands it to the child on stdin', async () => {
-    await enabled();
+  it('enrolls, keeps the credential and sealing key in the secrets store only, and hands them to the child on stdin', async () => {
+    const created = await enabled();
     expect(management.enroll).toHaveBeenCalledWith(WORKSPACE, {
       name: 'build-box',
       platform: { os: 'linux', arch: 'x64', os_version: '6.1.0' },
@@ -234,10 +247,15 @@ describe('EmbeddedControllerService', () => {
       SWITCH_CONTROLLER_LOG_LEVEL: 'info',
     });
     await waitFor(() => call.child.stdin.writableEnded, 'stdin closed');
-    expect(call.child.received).toBe(CREDENTIAL);
+    const sealingKey = JSON.parse(secrets.get(SEALING_KEY_SECRET)!);
+    expect(sealingKey).toEqual({ publicKey: expect.any(String), privateKey: expect.any(String) });
+    expect(handed(call)).toEqual({ credential: CREDENTIAL, sealingKey });
+    expect(await created.sealingKeys()).toEqual(sealingKey);
 
-    for (const file of filesUnder(base))
+    for (const file of filesUnder(base)) {
       expect(readFileSync(file, 'utf8').includes(CREDENTIAL), file).toBe(false);
+      expect(readFileSync(file, 'utf8').includes(sealingKey.privateKey), file).toBe(false);
+    }
     expect(JSON.parse(readFileSync(join(base, 'state.json'), 'utf8'))).toEqual({
       version: 1,
       servers: {
@@ -344,7 +362,7 @@ describe('EmbeddedControllerService', () => {
       lastExit: 'signal SIGSEGV',
     });
     await waitFor(() => calls.length === 3, 'the second restart');
-    await waitFor(() => calls[2]!.child.received === CREDENTIAL, 'the credential again');
+    await waitFor(() => handed(calls[2]!)?.credential === CREDENTIAL, 'the credential again');
   });
 
   it('forgets the credential and the identity when Switch removes this computer (exit 3)', async () => {
@@ -527,11 +545,13 @@ describe('EmbeddedControllerService', () => {
   });
 
   it('starts the enrolled controllers at launch, and reports a credential it cannot find', async () => {
-    await enabled();
+    const first = await (await enabled()).sealingKeys();
     const relaunched = service();
     await relaunched.initialize();
     await waitFor(() => calls.length === 1, 'the controller started at launch');
-    await waitFor(() => calls[0]!.child.received === CREDENTIAL, 'the credential handed over');
+    await waitFor(() => handed(calls[0]!)?.credential === CREDENTIAL, 'the credential handed over');
+    // The same key at every start: Switch keeps the first and refuses another.
+    expect(handed(calls[0]!)?.sealingKey).toEqual(first);
 
     secrets.clear();
     const without = service();
@@ -542,6 +562,17 @@ describe('EmbeddedControllerService', () => {
       message:
         'The credential for this computer is missing. Turn it off and on again to enroll afresh.',
     });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('does not start, nor replace, a sealing key it cannot read, and never repeats it', async () => {
+    secrets.set(SEALING_KEY_SECRET, 'not-json-private-placeholder');
+    await service().enable(SERVER, WORKSPACE);
+    await waitFor(() => lastPhase()?.kind === 'error', 'the error');
+    const message = (lastPhase() as { message: string }).message;
+    expect(message).toMatch(/sealing key could not be read or kept.*malformed; it is not replaced/);
+    expect(message).not.toContain('private-placeholder');
+    expect(secrets.get(SEALING_KEY_SECRET)).toBe('not-json-private-placeholder');
     expect(calls).toHaveLength(0);
   });
 
@@ -596,7 +627,8 @@ describe('EmbeddedControllerService', () => {
     management.revoke.mockRejectedValue(new Error('Not signed in to this Switch server.'));
     await running.forgetServer(SERVER);
     expect(calls[0]!.child.signals).toEqual([STOP_REQUEST]);
-    expect(secrets.size).toBe(0);
+    // The sealing key outlives an enrollment, so enrolling again offers the same one.
+    expect([...secrets.keys()]).toEqual([SEALING_KEY_SECRET]);
     expect((await running.overview(SERVER, null)).enrollment).toBeNull();
   });
   it('stops a controller whose account was deleted, keeps its files, and does not start it again', async () => {
@@ -607,7 +639,7 @@ describe('EmbeddedControllerService', () => {
 
     expect(calls[0]!.child.signals).toEqual([STOP_REQUEST]);
     expect(management.revoke).not.toHaveBeenCalled();
-    expect(secrets.size).toBe(0);
+    expect([...secrets.keys()]).toEqual([SEALING_KEY_SECRET]);
     expect(lastPhase()).toEqual({ kind: 'removed', at: '2026-01-01T00:00:00.000Z' });
     expect(storedRecord()).toMatchObject({ kind: 'removed', controllerId: 'controller-1' });
     expect(readFileSync(join(dataDir(), 'controller.db'), 'utf8')).toBe('sqlite');
@@ -655,7 +687,7 @@ describe('EmbeddedControllerService', () => {
     expect(calls[0]!.child.signals).toEqual([STOP_REQUEST]);
     await waitFor(() => calls.length === 2, 'the restart at the new URL');
     expect(serverArg(calls[1]!)).toBe('https://moved.example.com');
-    await waitFor(() => calls[1]!.child.received === CREDENTIAL, 'the credential again');
+    await waitFor(() => handed(calls[1]!)?.credential === CREDENTIAL, 'the credential again');
     expect(storedRecord()).toMatchObject({
       kind: 'enrolled',
       controllerId: 'controller-1',

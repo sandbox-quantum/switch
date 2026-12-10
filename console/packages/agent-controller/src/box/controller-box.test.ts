@@ -109,6 +109,7 @@ function deps(server = core.url): ControllerDeps {
     version: '0.1.0',
     deviceId: 'd'.repeat(64),
     updatedBy: 'self',
+    agentsInProcess: true,
     selfUpdate: null,
     supervised: false,
     box: true,

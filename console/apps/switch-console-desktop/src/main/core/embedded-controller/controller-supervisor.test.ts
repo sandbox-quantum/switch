@@ -40,7 +40,7 @@ const LAUNCH: ControllerLaunch = {
   executable: '/electron',
   args: ['/bundle.mjs', 'run'],
   env: { ELECTRON_RUN_AS_NODE: '1' },
-  credential: 'swcc_placeholder',
+  stdin: 'swcc_placeholder',
 };
 
 describe('ControllerSupervisor', () => {

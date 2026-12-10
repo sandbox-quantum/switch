@@ -54,8 +54,11 @@ export type ControllerLaunch = {
   executable: string;
   args: string[];
   env: NodeJS.ProcessEnv;
-  /** Written to the child's stdin and the pipe closed; never on argv, in env or on disk. */
-  credential: string;
+  /**
+   * Written to the child's stdin and the pipe closed (the credential and the
+   * sealing keypair); never on argv, in env or on disk.
+   */
+  stdin: string;
 };
 
 export type ControllerBackoff = {
@@ -256,7 +259,7 @@ export class ControllerSupervisor {
     this.read(child.stderr, 'stderr');
     // A child that died before reading closes the pipe under us; its exit says why.
     child.stdin?.on('error', () => {});
-    child.stdin?.end(launch.credential);
+    child.stdin?.end(launch.stdin);
     this.deps.onPhase({ kind: 'running', since: new Date(this.deps.now()).toISOString() });
     this.stableTimer = setTimeout(() => {
       this.stableTimer = null;
