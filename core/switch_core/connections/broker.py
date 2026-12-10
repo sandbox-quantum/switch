@@ -4342,9 +4342,9 @@ class ServiceBroker:
             )
             until = max(tokens.values()).astimezone(UTC)
             warnings.append(
-                "Agents no longer have access through Switch. The issued "
-                f"{names} token may remain valid on {side} until "
-                f"{until:%b} {until.day}, {until:%H:%M} UTC."
+                f"The {names} token agents had before this change may stay "
+                f"valid on {side} until {until:%b} {until.day}, "
+                f"{until:%H:%M} UTC. Switch no longer hands it out."
             )
         for slug in sorted(keys):
             # A key that never expires: no date would be true.
