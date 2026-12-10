@@ -63,6 +63,7 @@ import { cn } from '@renderer/utils/utils';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import {
+  isWithdrawnWorkspace,
   type Workspace,
   type WorkspaceUnavailability,
   workspaceUnavailability,
@@ -454,7 +455,10 @@ const ServerWorkspaceGroup = observer(function ServerWorkspaceGroup({
   );
 });
 
-const NO_OFFERS: { invitations: PendingInvitation[]; joinable: JoinableWorkspace[] } = {
+const NO_OFFERS: {
+  invitations: PendingInvitation[];
+  joinable: JoinableWorkspace[];
+} = {
   invitations: [],
   joinable: [],
 };
@@ -564,14 +568,23 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   // exist there, so it gives way to what can actually be done.
   const placeholder = all.find((w) => w.tenantId === null) ?? null;
   const hidePlaceholder = signedOut || noMembership;
-  const listed = hidePlaceholder ? all.filter((w) => w.tenantId !== null) : all;
+  // A workspace the user is no longer a member of is left out (its agents
+  // stay on this computer), unless it is still the open one.
+  const listed = all.filter(
+    (w) =>
+      !(hidePlaceholder && w.tenantId === null) &&
+      !(isWithdrawnWorkspace(w) && w.id !== workspacesStore.activeId)
+  );
   // Grouped before the search narrows them, so a row keeps the name and the
   // heading it has in the whole list.
   const sections: SwitcherSection[] = switcherSections(listed)
     .map((section) =>
       whole
         ? section
-        : { ...section, rows: section.rows.filter((r) => workspaceMatches(r.workspace, query)) }
+        : {
+            ...section,
+            rows: section.rows.filter((r) => workspaceMatches(r.workspace, query)),
+          }
     )
     .filter((section) => section.rows.length > 0);
   const shownWorkspaces = sections.reduce((count, section) => count + section.rows.length, 0);
@@ -749,7 +762,9 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
           {whole && creation.canCreate && (
             <DropdownMenuItem
               onClick={() =>
-                create({ kind: creation.organizations ? 'organization' : 'workspace' })
+                create({
+                  kind: creation.organizations ? 'organization' : 'workspace',
+                })
               }
               className={cn(ACTION_ROW, 'text-[var(--fg-dim)]')}
             >
@@ -788,7 +803,11 @@ const UnavailableServerRow = observer(function UnavailableServerRow({
     void (remoteHost ? remoteServerStore.start(remoteHost, server.name) : localServerStore.start());
   const action =
     state === 'not-running'
-      ? { label: starting ? 'Starting…' : 'Start', onClick: start, disabled: starting }
+      ? {
+          label: starting ? 'Starting…' : 'Start',
+          onClick: start,
+          disabled: starting,
+        }
       : state === 'signed-out' && getStarted
         ? {
             label: getStarted.starting ? 'Opening…' : 'Get started',
@@ -885,10 +904,8 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
   const { toast } = useToast();
   const showInvitePeopleModal = useShowModal('invitePeopleModal');
   const isActive = workspacesStore.activeId === workspace.id;
-  // Kept in the list rather than hidden: its agents are still here and the row
-  // is the only thing that says where they went. Disabled, because the gateway
-  // refuses every call scoped to it — offering it would turn a fact the app
-  // already knows into an error after the click.
+  // Disabled, because the gateway refuses every call scoped to it: offering it
+  // would turn a fact the app already knows into an error after the click.
   const unavailable = workspaceUnavailability(workspace, onServerCount);
   const invite = inviteAccessFor(workspace, inDirectory);
 
@@ -904,7 +921,11 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
       onClick={() => {
         void workspacesStore
           .setActive(workspace.id)
-          .then(() => navigate(dormant ? 'managedServer' : 'server', { serverId: server.id }))
+          .then(() =>
+            navigate(dormant ? 'managedServer' : 'server', {
+              serverId: server.id,
+            })
+          )
           .catch(() => {
             // Said out loud rather than swallowed: the sidebar would otherwise
             // keep showing the workspace you left, under the name of the one
@@ -1041,7 +1062,10 @@ function PendingInvitationMenuItem({
             });
           })
           .finally(
-            () => void queryClient.invalidateQueries({ queryKey: pendingInvitationsKey(server.id) })
+            () =>
+              void queryClient.invalidateQueries({
+                queryKey: pendingInvitationsKey(server.id),
+              })
           );
       }}
     >
@@ -1086,7 +1110,10 @@ function JoinableWorkspaceMenuItem({
             });
           })
           .finally(
-            () => void queryClient.invalidateQueries({ queryKey: joinableWorkspacesKey(server.id) })
+            () =>
+              void queryClient.invalidateQueries({
+                queryKey: joinableWorkspacesKey(server.id),
+              })
           );
       }}
     >

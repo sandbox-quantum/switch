@@ -770,6 +770,14 @@ export type RemoteBridge = {
    */
   canCreateChannels: boolean;
   /**
+   * Why a new channel cannot be made here even though the operator allows it,
+   * in the server's words, or null when nothing stands in the way. The server
+   * sets it for a Microsoft Teams connection Switch is in no team on, which
+   * has no default team to make a channel in. A room form leaves the
+   * connection out while it is set. Null on a server predating the field.
+   */
+  channelCreationBlocker: string | null;
+  /**
    * Whether this platform has a user directory Switch can search. False where
    * the only people it can name are the ones who have spoken to it, which is
    * why the "which account is you" step is not offered while connecting one:

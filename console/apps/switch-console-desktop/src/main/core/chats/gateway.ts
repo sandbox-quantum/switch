@@ -113,6 +113,12 @@ export const sendChatMessage = (
   input: Parameters<ChatsClient['sendChatMessage']>[1]
 ) => client(server).sendChatMessage(roomId, input);
 
+export const pressChatCard = (
+  server: SwitchServer,
+  roomId: string,
+  input: Parameters<ChatsClient['pressChatCard']>[1]
+) => client(server).pressChatCard(roomId, input);
+
 export const fetchThreadMessages = (
   server: SwitchServer,
   roomId: string,

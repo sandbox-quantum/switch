@@ -56,10 +56,16 @@ class CreatedChannel(BaseModel):
     reports when the channel is renamed. It can differ from what was asked
     for: the platform's naming rules applied, and a suffix where the name was
     taken.
+
+    `setup_note` is what someone has to do on the platform before Switch can
+    post in the channel, in words for the person who made the room, or None
+    when the channel is ready. Most platforms never need one; a Teams private
+    channel does, because the app has to be added to it by hand.
     """
 
     id: str
     name: str
+    setup_note: str | None = None
 
 
 class ChannelCreationUnsupported(ValueError):

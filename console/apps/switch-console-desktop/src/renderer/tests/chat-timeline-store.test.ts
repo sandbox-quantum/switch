@@ -34,6 +34,9 @@ function message(seq: number, extra: Partial<ChatMessage> = {}): ChatMessage {
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
     ...extra,
   };
 }
@@ -73,6 +76,7 @@ function api(overrides: Partial<TimelineApi> = {}) {
       calls.send.push(input);
       return [message(10, { clientTxn: `${input.requestId}:0` })];
     },
+    press: async () => [],
     newId: () => `id-${++id}`,
     ...overrides,
   };

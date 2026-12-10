@@ -63,6 +63,14 @@ SENDER_IS_APP_MARKER = "com.switch.sender_is_app"
 CARD_ANSWER_MARKER = "com.switch.card_answer"
 
 
+# On a `RELAY_FAILED` notice: the id of the agent whose own message did not
+# reach the messaging app. That agent, and no one else, is addressed by the
+# notice (`AddressingResolver.addressed_without_lookup`), which is the one
+# exception to "an admin message addresses nobody": an agent is otherwise never
+# told that the people it is talking to did not see what it said.
+RELAY_FAILED_ABOUT_KEY = "com.switch.relay_failed_about"
+
+
 # On the notice asking an owner to confirm a change an agent asked for
 # (`agent_change_requests`): {"agent": <name>, "nonce": <request nonce>,
 # "owner_id", "owner": who may answer it, "text": the notice as drawn with
@@ -94,10 +102,14 @@ class OnBehalfOf(NamedTuple):
 
     @property
     def label(self) -> str:
-        """How a message names whom it speaks for. A person is written as a
-        mention. An agent is not: the mention would address it, and it would
-        wake on the kickoff of the room it has just created."""
-        return self.name if self.agent_id is not None else f"@{self.name}"
+        """How a message names whom it speaks for: by name, never as a
+        mention. A person's Switch name is not their handle on any platform,
+        so `@` before it would mention nobody (or, read back by Switch, an
+        agent of that name); the bridge that relays the message mentions
+        them by the account they claimed there. An agent's mention would
+        address it, and it would wake on the kickoff of the room it has just
+        created."""
+        return self.name
 
 
 def platform_replies_in_channel(content: Mapping[str, object]) -> bool:
@@ -139,6 +151,10 @@ class AdminMessageType(StrEnum):
     ABSENT_AGENT = "absent_agent"
     UNREACHABLE_ROLE = "unreachable_role"
     COMMAND_RESULT = "command_result"
+    # A command result for a command that changed the room: an agent or person
+    # added or removed, an alias, the routing, its admins. A platform that
+    # answered the command privately (Teams' `/` menu) tells the room too.
+    ROOM_CHANGE = "room_change"
     SELF_MENTION_UNALIASED = "self_mention_unaliased"
     NO_AGENTS = "no_agents"
     RUN_NOTICE = "run_notice"
@@ -161,6 +177,30 @@ class AdminMessageType(StrEnum):
     # A file a person posted that never reached the room (too large, or the
     # platform would not hand it over), told to them.
     ATTACHMENT_NOT_RELAYED = "attachment_not_relayed"
+    # A room message that did not reach the room's messaging app as it was
+    # sent: refused there, or a card shown as its text alone. It is the room's
+    # half of the failure and is not relayed to the app, which either has a
+    # stand-in for the message already or takes nothing at all. With
+    # `RELAY_FAILED_ABOUT_KEY` it addresses the agent whose message it was.
+    RELAY_FAILED = "relay_failed"
+    # Something someone has to do on the messaging app before Switch can post
+    # in the room's channel, such as adding the app to a Teams private channel
+    # Switch has just made.
+    CHANNEL_SETUP = "channel_setup"
+
+
+def relay_failure_about(content: Mapping[str, object]) -> str | None:
+    """The agent a `RELAY_FAILED` notice is about, or None for any other
+    message, including one carrying the key without the admin marker: only
+    Switch writes that marker, so only Switch can address an agent this way."""
+    marker = content.get(ADMIN_MARKER)
+    if (
+        not isinstance(marker, dict)
+        or marker.get("type") != AdminMessageType.RELAY_FAILED.value
+    ):
+        return None
+    about = content.get(RELAY_FAILED_ABOUT_KEY)
+    return about if isinstance(about, str) and about else None
 
 
 def admin_extra_content(message_type: AdminMessageType | None) -> dict[str, object]:

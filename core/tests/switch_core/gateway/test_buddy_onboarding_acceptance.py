@@ -82,6 +82,7 @@ async def _slack(
     ):
         chats.room_service._collab_lifecycle = _FakeCollabLifecycle({})  # type: ignore[assignment]
     chats.room_service._collab_lifecycle._bridges[bridge_id] = core  # type: ignore[union-attr]
+    chats.service._collab_lifecycle = chats.room_service._collab_lifecycle
     return bridge_id, core
 
 

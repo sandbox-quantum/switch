@@ -291,7 +291,41 @@ describe("LinkAccountDialog", () => {
 
     it("keeps Done on an app the buddy can't go to", async () => {
       open({
+        app: bridgeDetail({ bridge_id: "b1", bridge_type: "telegram", display_name: "Acme Telegram" }),
+        confirm: { identityId: "acct-1", username: "ada", kind: "pending" },
+      });
+
+      expect(await screen.findByRole("button", { name: "Done" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Chat with buddy/ })).toBeNull();
+      expect(fetchManagedAgents).not.toHaveBeenCalled();
+    });
+
+    it("offers the buddy's chat with the Switch app on Teams, opened as a chat", async () => {
+      open({
         app: bridgeDetail({ bridge_id: "b1", bridge_type: "teams", display_name: "Acme Teams" }),
+        confirm: { identityId: "acct-1", username: "ada", kind: "pending" },
+      });
+
+      const chat = await screen.findByRole("button", { name: "Chat with buddy on Microsoft Teams" });
+      await act(async () => fireEvent.click(chat));
+
+      expect(webChatsClient.createChat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bridgeId: "b1",
+          requestId: "buddy-handoff:a-buddy:b1",
+          greeting: expect.stringContaining("this is our chat, through the Switch app"),
+        }),
+      );
+    });
+
+    it("keeps Done on Teams while Switch is in no team there", async () => {
+      open({
+        app: bridgeDetail({
+          bridge_id: "b1",
+          bridge_type: "teams",
+          display_name: "Acme Teams",
+          channel_creation_blocker: "No default team is set for this Teams messaging app.",
+        }),
         confirm: { identityId: "acct-1", username: "ada", kind: "pending" },
       });
 

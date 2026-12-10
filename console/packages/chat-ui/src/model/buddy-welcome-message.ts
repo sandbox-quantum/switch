@@ -6,6 +6,8 @@
  * markdown greetings, and the rich preset cards all read from one copy source.
  */
 
+import type { BuddyHandoffSpace } from './buddy-setup-step';
+
 /** The name switch-buddy's first chat goes by. */
 export const BUDDY_WELCOME_CHAT_NAME = 'Welcome!';
 
@@ -434,10 +436,19 @@ export const BUDDY_PRESET_CHATS: readonly BuddyPresetChat[] = [
   },
 ];
 
-/** What the buddy says first in the Slack or Discord channel it continues in, once setup is done. */
-export function buddyChannelOpener(firstName: string | null, platform: string): string {
+/**
+ * What the buddy says first where it continues, once setup is done: the
+ * private channel made on Slack or Discord, or (`space` 'chat') the person's
+ * chat with the Switch app on Teams.
+ */
+export function buddyChannelOpener(
+  firstName: string | null,
+  platform: string,
+  space: BuddyHandoffSpace
+): string {
+  const here = space === 'chat' ? 'our chat, through the Switch app' : 'our private channel';
   return [
-    `Hi${firstName ? ` ${firstName}` : ''}, setup is done: ${platform} is connected and this is our private channel. 🎉`,
+    `Hi${firstName ? ` ${firstName}` : ''}, setup is done: ${platform} is connected and this is ${here}. 🎉`,
     'From here I can help you create agents and bring them into your team’s channels.',
     'Let’s create a useful agent for you! What do you mostly work on?',
   ].join('\n\n');

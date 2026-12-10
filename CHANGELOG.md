@@ -53,12 +53,63 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Changed
+- **A critical box update reaches every box straight away.** The box operator
+  now knows the update's urgency (`rollout.urgency`, the same word Core gets in
+  `HOSTED_BOX_UPDATE`; `low` when unset). A critical update moves every asleep
+  box on each pass, canaries or not, without waiting for the boxes moved before
+  it. A box that doesn't come ready still stops the rollout. High and low
+  updates drop the 10% step: boxes on a dropped image, then the canaries, then
+  everyone else.
+- **Boxes waiting their turn are left alone.** The operator tells Core which
+  boxes it would move now (`rollout_movable` in its claim), and Core only puts
+  those to sleep for an update. A box waiting behind the canaries is no longer
+  stopped, then woken again on its old image, at every quiet spell. An operator
+  that doesn't say keeps today's behaviour.
+- **Rollout metric stages.** `switch.hosted.rollout_stage` and
+  `switch.hosted.rollout_boxes` now use `dropped`, `canary`, `rest` and
+  `critical`. Core still takes an older operator's `ten_percent` and counts it
+  as `rest`, and a new operator falls back to the older words (and drops
+  `rollout_movable`) at once when an older Core refuses them, keeping its box
+  report. So Core and the operator can be deployed in either order. Dashboards
+  or monitors reading `ten_percent` need updating.
+- **Product telemetry no longer sends counts; Amplitude counts from the
+  events.** The daily `usage_snapshot` and the `usage_day_counted`,
+  `usage_week_counted` and `usage_month_counted` totals are gone: a count
+  computed for one date range was wrong for any other a chart picked. Events
+  now carry keyed ids only the deployment can make for the room and agent they
+  concern (`room_ref`, `agent_ref`), and every event carries the workspace
+  (`workspace_ref`) and the deployment (`deployment_ref`), so Amplitude counts
+  distinct rooms, agents, workspaces and servers for any range. `message_sent`
+  also says who spoke before it (`previous_sender_kind`), for turns.
+  `deployment_started` no longer carries a tenant count.
+- **Work done for someone no longer makes them an active person.** An event
+  credited to a person who did not do it themselves (their agent connecting or
+  taking a turn, a session started for them, their cloud machine, a device's
+  provider login, their switch-buddy speaking, an admin adding them, a
+  milestone) carries `on_behalf`, so a count of active people can leave it out.
+- **The web dashboard's signed-out pages count visitors.** The dashboard keeps a
+  random id in the browser for 30 days, sent on only as a keyed hash, so a
+  visitor who has not signed in is one person rather than part of the server,
+  and their visit joins their account when they sign in.
 - **Database connections name the server they belong to.** Each carries its
   process id and what it is for (`pool`, `signals`, `messages`, ...) as its
   `application_name`, so `pg_stat_activity` shows which replica holds which
   connection.
 
+#### Added
+- **Dev box images on every merge.** A new workflow builds and signs the box
+  images on each merge to `main` that touches the box or its workers, tagged
+  `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
+  `switch-box-v` releases for pilot and production are unchanged.
+
 #### Fixed
+- **A chat account can no longer be reported as someone who never confirmed
+  it.** A command or an answer to a request from a chat app named the person
+  from a link nobody had confirmed, which Amplitude would have merged into that
+  account for good.
+- **A request to an agent from Switch Console or the web is reported as
+  coming from there**, not from Switch itself, and a room adopted from a
+  messaging app's channel is reported as the person's who caused it.
 - **A server notices at once when the database closes a connection it
   listens on.** A failover, a restart or an ended backend used to go unseen
   until the connection's next heartbeat, up to 20 seconds later: messages
@@ -210,6 +261,113 @@ version of their own to them without also giving them a release of their own.
   claims, so work that had meanwhile moved to another server, such as a
   bridged workspace, could not start there until the first server restarted.
   A recovered server now lets its claims go and takes back only its share.
+
+### [0.33.3] - 2026-12-09
+
+#### Changed
+- **Rooms you're not in are hidden**, and **email confirmation is asked only on
+  Switch Cloud** — elsewhere it isn't required.
+
+#### Added
+- **switch-buddy's setup card hands off on Microsoft Teams, as on Slack and
+  Discord.** Once Teams is connected and your Teams account is linked, Switch
+  opens your one-to-one chat with the Switch app, with your buddy's first
+  question in it, and the card's Open button takes you there. Until Switch is
+  in a team on that connection, the card keeps the invite steps. Agents can
+  open such a chat too (`create_room` with `channel_type` "direct"); it needs
+  Switch to be in a team the person is in, and the refusal says how to add it.
+- **Linking a Microsoft Teams account by tapping a number.** Switch messages
+  the account in its one-to-one chat with the Switch app, with the numbers and
+  Not me as buttons, as it does on Slack and Discord. Someone Switch can't
+  open that chat with (in no team the Switch app is in) still gets the code,
+  and the reason.
+- **Images pasted into a Microsoft Teams message reach agents.** A file Teams
+  cannot hand to Switch (a document shared in a channel or group chat, or a
+  file in a chat) is no longer silently missing: the sender is told in Teams
+  and the room's copy says so.
+- **Teams draws code blocks, tables and approval buttons.** Code blocks in
+  agent messages show as code (highlighted on desktop and web, monospace on a
+  phone) and Markdown tables as tables. The notice asking an owner to approve
+  an agent change has Approve and Drop buttons, with its expiry in each
+  reader's local time.
+- **A Teams messaging app that is in no team says so, with the fix.** The
+  messaging apps page, in the dashboard and in Switch Console, and
+  switch-buddy's Teams setup step show that Switch is in no Microsoft Teams
+  team yet, with Manage Microsoft Teams… for admins, until a default team is
+  set. New room leaves the app out until then, and says why.
+
+#### Changed
+- **When Microsoft Teams refuses one of Switch's messages, the room and the
+  agent are told.** If Teams refuses a message, or cannot take it at all (a
+  private channel the Switch app hasn't been added to, say), the Switch room
+  gets a notice under that message saying why, and the agent that sent it is
+  told, once per channel until a message gets through; Switch's own messages
+  (a command's answer, a kickoff) are told to the room. Where the channel
+  still takes posts, a short note marks where the message would have been,
+  so replies to it still have somewhere to go. A card any messaging app
+  showed only as its text gets the same notice.
+- **Long messages are split on Microsoft Teams.** A message longer than Teams
+  accepts is posted in several parts instead of disappearing, and a Teams
+  rate limit is waited out and the message posted later instead of dropped.
+- **A rich card too large for Teams is trimmed to fit.** It shows what was
+  left out (for example "… 12 more rows in Switch") instead of arriving as
+  plain text.
+- **A private Teams channel made from Switch says what it still needs.** The
+  room is told to add the Switch app to the channel in Teams (the channel's ⋯
+  menu › Manage channel › Apps), and the connection's status lists the
+  channels Switch cannot post in until it is, or until Switch restarts.
+- **`send_attachment` says when files didn't reach the messaging app.** On
+  Microsoft Teams and Google Chat the result now says the files were not
+  delivered there, instead of reporting them as sent. Teams gets one plain
+  notice per send naming each file and its size.
+- **A Switch Trust note about a file an agent sends is shown once,** in the
+  file's caption, instead of again as a separate notice.
+- **A Teams `/` menu command is answered privately.** A command picked from
+  Teams' `/` menu in a channel or group chat is answered to the person who
+  picked it, and a change it makes to the room (an agent added or removed, an
+  alias, the routing, room admins) is told to everyone, naming who made it.
+  One that changes nothing, such as choosing the routing or alias the room
+  already has, is answered to you alone.
+  The no-agents notice offers the `/` menu only in channels and group chats.
+  The Teams app's description tells people to type `!help` (app version
+  1.2.0, which organisations get when their admin approves the app again).
+- **An agent's welcome says whether you need to tag it.** In a room with just
+  you and it, or a One agent room, it tells you to just write. In a Teams
+  group chat, and in a Teams channel Switch cannot read in full yet, the
+  welcome and the no-agents notice say to mention the Switch app together
+  with the agent.
+- **Links to Switch pages work in chat apps.** An agent's `switchdash://`
+  link becomes a web link on Teams, Slack, Discord and Telegram whether it is
+  written as a Markdown link or bare, including inside Teams cards. A link to
+  a page the server doesn't know is named in words instead of posted dead. On
+  a server with a web dashboard these links open the matching dashboard page,
+  and offer Switch Console for a page only Console has.
+- **"On behalf of" mentions the person by their account on that app.** A
+  message Switch posts for someone mentions them by their handle on that
+  messaging app, or names them without an @ when they have none there.
+
+#### Fixed
+- **Agents see the commands people typed.** A room's history read as an
+  empty message where someone typed a command; it now reads as typed, for
+  example `!invite-agent @helper`.
+- **"Added … to this room" comes before the agent's greeting.**
+- **Open in Microsoft Teams works without the Teams app.** The dashboard
+  opens Teams through Teams' own link again, which opens the app where there
+  is one and Teams on the web where there is not. A group chat's Open link
+  opens the chat.
+- **Teams notices land in the right place, and chats keep working after a
+  restart.** A notice under an agent's reply lands in the same Teams post as
+  the reply, and 1:1 and group chats are no longer addressed as channels
+  after Switch restarts.
+- **Pressing a button on a Switch card in Teams no longer shows an error**
+  after the press is handled.
+- **A name inside a fenced code block is no longer turned into a mention** on
+  any platform.
+- **A file of a multi-file post that can't be relayed is named in the post**,
+  rather than posted on its own beside a post that then waited for it and
+  went out marked incomplete.
+- **A template kickoff names its owner by their account on the messaging
+  app**, as every other message Switch posts for someone does.
 
 ### [0.33.2] - 2026-12-08
 
@@ -6853,6 +7011,34 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Fixed
+- **More of the app's reports about a server count as the person using it.**
+  Ending a session, removing an agent, adding agents to a room, connecting or
+  disconnecting a messaging app, and linking a chat account now say which kind
+  of server they concern, so they carry that server's id for the signed-in
+  person like the rest. Signing out of a server is reported before the app
+  forgets that id, so it carries it too.
+
+### [0.42.1] - 2026-12-09
+
+#### Added
+- **Switch chats draw agents' rich cards**, with working buttons — a card an
+  agent attaches to a message renders below the body in the chat UI.
+- **switch-buddy's setup card hands off on Microsoft Teams**, opening your
+  chat with the Switch app, as it does on Slack and Discord.
+
+#### Changed
+- **Anyone in a chat can add agents and people to it** (removing stays
+  manager-only).
+- **Rooms and workspaces you're not in are no longer listed** — the sidebar
+  Rooms list, the Rooms page, an agent's rooms and the workspace switcher show
+  only what you're in.
+- **On Switch Cloud, an agent stops answering once its provider login is
+  removed**, and an OpenCode session won't start on a box with no login.
+- **A Teams messaging app that is in no team says so**, on Messaging apps and
+  on switch-buddy's Teams step, with Manage Microsoft Teams… for admins. New
+  room leaves it out until a default team is set, and says why.
+
 ### [0.42.0] - 2026-12-08
 
 #### Added
@@ -10365,6 +10551,12 @@ The Switch protocol client and MCP runtime
 (`console/packages/switch-agent-runtime/`). Version lives in its `package.json`.
 
 ### [Unreleased]
+
+#### Changed
+- **`send_attachment` tells the agent when files didn't reach the messaging
+  app** (Microsoft Teams and Google Chat): the result has a "Not delivered to
+  …" line, from the server's `not_delivered`, instead of saying only that the
+  files were sent.
 
 #### Fixed
 - **An agent's stream reopens when its socket goes silent**, as after the

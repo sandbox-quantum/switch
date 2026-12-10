@@ -52,6 +52,26 @@ export function useListedRoomsInActiveScope(): RemoteRoomSummary[] {
 }
 
 /**
+ * Whether the user is in the room themselves: owns or joined it, or it is one
+ * of their chats. A room only their agent is in, or one they were taken out
+ * of, is not.
+ */
+export function isYourRoom(roomId: string): boolean {
+  return (
+    !chatsStore.removed.has(roomId) &&
+    (switchRoomsStore.isYourRoom(roomId) ||
+      chatsStore.chats.has(roomId) ||
+      chatsStore.unlisted.has(roomId))
+  );
+}
+
+/** The listed rooms the user is in themselves (`isYourRoom`), as the sidebar's Rooms list shows. */
+export function useYourRoomsInActiveScope(): RemoteRoomSummary[] {
+  const listed = useListedRoomsInActiveScope();
+  return computed(() => listed.filter((room) => isYourRoom(room.id))).get();
+}
+
+/**
  * Readable rooms in a workspace, without direct chats (see `isHiddenDirectChat`), with
  * the group chats you are in when it is the active workspace, which is the one
  * chats follow.

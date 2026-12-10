@@ -97,6 +97,7 @@ describe('createBridgeOnServer', () => {
         // capability behaves as if every bridge could create a channel.
         channelCreationSupported: true,
         canCreateChannels: true,
+        channelCreationBlocker: null,
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,

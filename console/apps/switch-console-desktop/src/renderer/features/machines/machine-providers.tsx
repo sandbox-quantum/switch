@@ -203,6 +203,7 @@ function providerRow(
       ? {
           label: agoLabel(provider.checkedAt, now),
           title: new Date(provider.checkedAt).toLocaleString(),
+          at: provider.checkedAt,
         }
       : null,
     canGive:

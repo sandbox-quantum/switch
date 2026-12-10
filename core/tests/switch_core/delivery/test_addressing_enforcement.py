@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from switch_core.budgets import BudgetGuard
-from switch_core.clients.admin_messages import AUTO_REPLY_FLAG
+from switch_core.clients.admin_messages import (
+    AUTO_REPLY_FLAG,
+    RELAY_FAILED_ABOUT_KEY,
+    AdminMessageType,
+    admin_extra_content,
+)
 from switch_core.clients.admin_messages import PLATFORM_MARKER as _PLATFORM_MARKER
 from switch_core.db.stores.budget_store import BudgetStanding
 from switch_core.delivery.addressing import (
@@ -216,7 +221,9 @@ def _allowed_client(
     `claimed_external_ids`, each on its bridge in `claimed_on_bridges` (or
     `bridge-1`)."""
 
-    agent = SimpleNamespace(name="fixer", addressing_policy=policy, owner_id=owner_id)
+    agent = SimpleNamespace(
+        id="a-fixer", name="fixer", addressing_policy=policy, owner_id=owner_id
+    )
 
     async def _resolve(_session, _mxid, _content=None):  # type: ignore[no-untyped-def]
         if principal is None:
@@ -314,6 +321,29 @@ class TestPlatformAddressing:
     """The platform's own messages are denied unless a rule opts the agent
     in, even by an open policy. A message it sends on a person's behalf is
     judged as that person, for that one event."""
+
+    async def test_a_relay_failure_notice_reaches_a_restricted_agent(self) -> None:
+        # Telling an agent its own message went undelivered asks nothing of it
+        # on anyone's authority, so a policy that admits only one person does
+        # not keep it out.
+        policy = {"rules": [{"users": ["ext-3"], "agents": []}]}
+        client = _allowed_client(policy=policy, principal=("platform", "c1", []))
+        notice = {
+            **admin_extra_content(AdminMessageType.RELAY_FAILED),
+            RELAY_FAILED_ABOUT_KEY: "a-fixer",
+        }
+        assert (await _decide(client, content=notice)).allowed is True
+
+    async def test_a_relay_failure_notice_about_another_agent_is_not_let_in(
+        self,
+    ) -> None:
+        policy = {"rules": [{"users": ["ext-3"], "agents": []}]}
+        client = _allowed_client(policy=policy, principal=("platform", "c1", []))
+        notice = {
+            **admin_extra_content(AdminMessageType.RELAY_FAILED),
+            RELAY_FAILED_ABOUT_KEY: "a-someone-else",
+        }
+        assert (await _decide(client, content=notice)).allowed is False
 
     async def test_open_policy_denies_bare_platform(self) -> None:
         client = _allowed_client(policy=None, principal=("platform", "c1", []))

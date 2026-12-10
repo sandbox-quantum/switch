@@ -30,7 +30,7 @@ import {
   useBuddyStartHere,
 } from '@renderer/features/switch-buddy/use-buddy-start-here';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
-import { useListedRoomsInActiveScope } from '@renderer/features/switch-servers/use-listed-rooms';
+import { useYourRoomsInActiveScope } from '@renderer/features/switch-servers/use-listed-rooms';
 import { mayConnectMessagingApp } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
@@ -69,7 +69,7 @@ export const SidebarMainSection = observer(function SidebarMainSection() {
   const agents = useManagedAgents(switchServersStore.activeServerId);
   const flags = useFeatureFlags(switchServersStore.activeServerId);
   const buddyPending = useBuddyPending(switchServersStore.activeServerId);
-  const rooms = inAppRooms(useListedRoomsInActiveScope());
+  const rooms = inAppRooms(useYourRoomsInActiveScope());
   // While the agents are showing, a dot on Rooms says a room has something new.
   const roomsUnread = rooms.some((room) => chatsStore.unread(room.id) > 0);
   // No count until the agents are read: a 0 that turns into the real number
@@ -165,7 +165,11 @@ function useHeldPlace(openId: string | null): {
   place: number | null;
   remember: (shown: string[]) => void;
 } {
-  const held = useRef<{ id: string | null; place: number | null; shown: string[] }>({
+  const held = useRef<{
+    id: string | null;
+    place: number | null;
+    shown: string[];
+  }>({
     id: null,
     place: null,
     shown: [],
@@ -173,7 +177,11 @@ function useHeldPlace(openId: string | null): {
   if (held.current.id !== openId) {
     // From the order on screen when it was clicked, not the one the click makes.
     const place = openId === null ? -1 : held.current.shown.indexOf(openId);
-    held.current = { ...held.current, id: openId, place: place >= 0 ? place : null };
+    held.current = {
+      ...held.current,
+      id: openId,
+      place: place >= 0 ? place : null,
+    };
   }
   return {
     place: held.current.place,

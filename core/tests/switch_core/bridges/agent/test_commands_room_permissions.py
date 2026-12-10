@@ -24,6 +24,7 @@ from switch_core.bridges.agent.commands import (
     _cmd_set_alias,
 )
 from switch_core.chats import MEMBER_CLIENT_TYPE
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
@@ -109,6 +110,8 @@ class _World:
         self.room_id = room_id
         self.sender: list[str] = []
         self.posted: list[str] = []
+        # Each reply's message type, beside `posted`.
+        self.types: list[AdminMessageType] = []
 
     def host(self) -> SimpleNamespace:
         async def _resolve_sender(
@@ -119,8 +122,15 @@ class _World:
         async def _resolve_room_meta(_transport_room_id: str) -> SimpleNamespace:
             return SimpleNamespace(room_id=self.room_id, name="room")
 
-        async def _reply_command(_room_id: str, body: str, **_kw: object) -> None:
+        async def _reply_command(
+            _room_id: str,
+            body: str,
+            *,
+            message_type: AdminMessageType = AdminMessageType.COMMAND_RESULT,
+            **_kw: object,
+        ) -> None:
             self.posted.append(body)
+            self.types.append(message_type)
 
         return SimpleNamespace(
             session_factory=self.session_factory,
@@ -407,3 +417,120 @@ class TestRoomAdmins:
 
         assert reply.startswith(f"More than one person in this room goes by `{name}`")
         assert await world.admins() == []
+
+
+class TestRoomAdminCommandsMarkTheRoomChange:
+    """A platform that answered the command privately (Teams' `/` menu) tells
+    the room who made a change, so the result says whether it made one."""
+
+    async def _with_member(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> tuple[_World, str, str, str]:
+        world, owner = await _world(session_factory)
+        name = f"max-{uuid.uuid4().hex[:6]}"
+        member = await _user(session_factory, name, "member")
+        await world.join(member, name)
+        return world, owner, member, name
+
+    async def test_adding_and_removing_one_are_room_changes(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner, _, name = await self._with_member(session_factory)
+
+        await world.room_admin_command("add-room-admin", as_=[owner], args=f"@{name}")
+        await world.room_admin_command(
+            "remove-room-admin", as_=[owner], args=f"@{name}"
+        )
+
+        assert world.posted[-1] == f"**{name}** is no longer a room admin."
+        assert world.types == [AdminMessageType.ROOM_CHANGE] * 2
+
+    async def test_a_room_admin_stepping_down_is_a_room_change(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner, member, name = await self._with_member(session_factory)
+        await world.room_admin_command("add-room-admin", as_=[owner], args=f"@{name}")
+
+        await world.room_admin_command(
+            "remove-room-admin", as_=[member], args=f"@{name}"
+        )
+
+        assert world.types == [AdminMessageType.ROOM_CHANGE] * 2
+
+    async def test_adding_someone_who_is_one_already_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner, member, name = await self._with_member(session_factory)
+        await world.room_admin_command("add-room-admin", as_=[owner], args=f"@{name}")
+
+        reply = await world.room_admin_command(
+            "add-room-admin", as_=[owner], args=f"@{name}"
+        )
+
+        assert reply == f"**{name}** is a room admin already."
+        assert world.types == [
+            AdminMessageType.ROOM_CHANGE,
+            AdminMessageType.COMMAND_RESULT,
+        ]
+        assert await world.admins() == [member]
+
+    async def test_removing_someone_who_is_not_one_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner, _, name = await self._with_member(session_factory)
+
+        reply = await world.room_admin_command(
+            "remove-room-admin", as_=[owner], args=f"@{name}"
+        )
+
+        assert reply == f"**{name}** isn't a room admin."
+        assert world.types == [AdminMessageType.COMMAND_RESULT]
+
+    async def test_a_refusal_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, _, member, name = await self._with_member(session_factory)
+
+        reply = await world.room_admin_command(
+            "add-room-admin", as_=[member], args=f"@{name}"
+        )
+
+        assert reply.endswith("Nothing was changed.")
+        assert world.types == [AdminMessageType.COMMAND_RESULT]
+
+    async def test_the_rooms_owner_is_refused_as_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner = await _world(session_factory)
+        await world.join(owner, "room-owner")
+
+        reply = await world.room_admin_command(
+            "add-room-admin", as_=[owner], args="@room-owner"
+        )
+
+        assert reply == (
+            "They own this room, so they can change it already. Nothing was changed."
+        )
+        assert world.types == [AdminMessageType.COMMAND_RESULT]
+        assert await world.admins() == []
+
+    @pytest.mark.parametrize(
+        ("command", "args"),
+        [
+            ("add-room-admin", "@nobody-here"),
+            ("remove-room-admin", "@nobody-here"),
+            ("add-room-admin", ""),
+            ("remove-room-admin", "@one @two"),
+        ],
+    )
+    async def test_nobody_named_is_an_ordinary_command_result(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        command: str,
+        args: str,
+    ) -> None:
+        world, owner = await _world(session_factory)
+
+        await world.room_admin_command(command, as_=[owner], args=args)
+
+        assert world.types == [AdminMessageType.COMMAND_RESULT]

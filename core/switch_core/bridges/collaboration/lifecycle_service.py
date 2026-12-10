@@ -837,6 +837,19 @@ class CollaborationBridgeLifecycleService:
             return True
         return adapter_cls.renders_custom_url_schemes
 
+    def file_relay_gap(self, bridge_type: str) -> str | None:
+        """The platform's name when a file an agent sends reaches it as a
+        notice rather than a file (`PlatformAdapter.relays_files`); None when
+        it relays files.
+
+        Read from the adapter class, like `renders_custom_url_schemes`. An
+        unknown type is reported as relaying them, matching the base class
+        default."""
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        if adapter_cls is None or adapter_cls.relays_files:
+            return None
+        return adapter_cls.display_name
+
     def get_config_schema(self, bridge_type: str) -> dict[str, object]:
         config_cls = self._config_registry.get(bridge_type)
         if config_cls is None:
@@ -1853,7 +1866,11 @@ class CollaborationBridgeLifecycleService:
         emit_safely_as(
             self._telemetry,
             "bridge_connected",
-            Attribution(source=current_attribution().source, person=person),
+            # Whoever connected it, but every reconnect as well: not them doing
+            # something now.
+            Attribution(
+                source=current_attribution().source, person=person, on_behalf=True
+            ),
             {
                 "bridge": "collaboration",
                 "bridge_platform": normalise_platform(platform),

@@ -33,9 +33,11 @@ vi.hoisted(() => {
 
 const managedAgents = vi.hoisted(() => ({ list: vi.fn() }));
 
+// `viewState` because navigating saves the navigation snapshot a second later
+// (`snapshot-registry`), which can land while this file is still running.
 vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
-  rpc: { workspaces, managedAgents },
+  rpc: { workspaces, managedAgents, viewState: { save: () => Promise.resolve() } },
 }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: { activeServerId: 'srv-1', servers: [] },

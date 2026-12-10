@@ -1,6 +1,7 @@
 import { BuddyMark } from '@switch-console/chat-ui/components/buddy-mark';
 import {
   buddyHandoffRequestId,
+  buddyHandsOffOn,
   buddyRestartedHandoffRequestId,
   buddyResumeBridges,
   buddySetupCardsEnabled,
@@ -26,15 +27,17 @@ export type BuddyInApp = { serverId: string; agentId: string };
 /**
  * The person's switch-buddy, when it can move to `bridge` for them: they have
  * a buddy, the server hands buddies off to messaging apps, and `bridge` is a
- * connected one where the buddy makes them a private channel (Slack,
- * Discord). Null otherwise, while that is read, and for no `bridge`.
+ * connected one where Switch opens them a space with the buddy (a private
+ * channel on Slack and Discord, their chat with the Switch app on Teams) and
+ * can make one now. Null otherwise, while that is read, and for no `bridge`.
  */
 export function useBuddyInApp(workspaceId: string, bridge: RemoteBridge | null): BuddyInApp | null {
   const serverId = workspacesStore.serverIdFor(workspaceId);
   const offered = buddySetupCardsEnabled(useFeatureFlags(serverId));
   const hosts =
     bridge !== null &&
-    buddyResumeBridges([bridge], [{ bridgeId: bridge.id, externalUserId: '' }]).length > 0;
+    buddyResumeBridges([bridge], [{ bridgeId: bridge.id, externalUserId: '' }]).length > 0 &&
+    buddyHandsOffOn(bridge);
   const managed = useManagedAgents(offered && hosts ? serverId : null);
   if (serverId === null || !offered || !hosts) return null;
   const buddy = findBuddy(managed.data);

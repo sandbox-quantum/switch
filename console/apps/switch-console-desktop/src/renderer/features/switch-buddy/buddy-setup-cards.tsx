@@ -79,6 +79,7 @@ const Cards = observer(function Cards({
   const identities = useMyIdentities(workspaceId);
   const identitiesRefresh = identities.refresh;
   const showClaimIdentity = useShowModal('claimIdentityModal');
+  const showTeamsPlacement = useShowModal('teamsPlacementModal');
   const timeline = chatsStore.timelines.get(serverId, roomId);
   const stayed =
     timeline.messages.some(
@@ -144,6 +145,14 @@ const Cards = observer(function Cards({
     inviteCommand: (bridge, name) => (
       <CopyCommand command={typedCommand(bridge, 'invite-agent', { agent: name })} />
     ),
+    manageTeams: mayConnectMessagingApp(workspaceId)
+      ? (bridge) =>
+          showTeamsPlacement({
+            workspaceId,
+            bridgeId: bridge.id,
+            bridgeDisplayName: bridge.displayName,
+          })
+      : null,
     checklist: (bridge, label) => (
       <ChatAppChecklist
         workspaceId={workspaceId}

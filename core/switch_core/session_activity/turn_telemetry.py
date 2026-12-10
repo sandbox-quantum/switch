@@ -183,6 +183,7 @@ async def report_turn_ended(
             outcome = await _outcome(db, status, turn, asked, agent.client_id)
             steered, queued = await _deliveries(db, agent_id, session_id, turn_id)
             properties: dict[str, str | int | float | bool | None] = {
+                "agent_ref": agent_id,
                 "known_agent_type": agent.known_agent_type,
                 "agent_origin": await _origin(db, agent_id),
                 "placement": await placement_of(db, tenant_id, agent_id),
@@ -208,7 +209,8 @@ async def report_turn_ended(
     emit_safely_as(
         telemetry,
         "turn_ended",
-        Attribution(source=source, person=agent.owner_id),
+        # The owner's agent working: theirs, never them being active.
+        Attribution(source=source, person=agent.owner_id, on_behalf=True),
         properties,
     )
 
@@ -332,7 +334,7 @@ async def report_approval_requested(
     emit_safely_as(
         telemetry,
         "approval_requested",
-        Attribution(source=source, person=agent.owner_id),
+        Attribution(source=source, person=agent.owner_id, on_behalf=True),
         properties,
     )
 
@@ -389,11 +391,15 @@ async def report_approval_answered(
                 return
             person = settled.person
             chat_account = None
+            # Nobody answered (it expired, or the session took it back): the
+            # owner's, but not something they did.
+            on_behalf = False
             if settled.platform_mxid is not None and linked_person is not None:
                 person = await linked_person(db, settled.platform_mxid)
                 chat_account = await _chat_account_of(db, settled.platform_mxid)
             elif person is None:
                 person = agent.owner_id
+                on_behalf = True
             properties: dict[str, str | int | float | bool | None] = {
                 "kind": row.kind,
                 "decision": decision_of(row),
@@ -422,7 +428,12 @@ async def report_approval_answered(
     emit_safely_as(
         telemetry,
         "approval_answered",
-        Attribution(source=settled.source, person=person, chat_account=chat_account),
+        Attribution(
+            source=settled.source,
+            person=person,
+            chat_account=chat_account,
+            on_behalf=on_behalf,
+        ),
         properties,
     )
 

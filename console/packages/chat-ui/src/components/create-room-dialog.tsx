@@ -48,6 +48,7 @@ export type CreateRoomBridge = Pick<
   | 'displayName'
   | 'status'
   | 'canCreateChannels'
+  | 'channelCreationBlocker'
   | 'channelIdsRefused'
   | 'privateChannels'
   | 'privateChannelNeedsLinkedAccount'
@@ -187,7 +188,11 @@ export const CreateRoomDialog = observer(function CreateRoomDialog({
 
   // Only a running bridge allowed to create channels can back a new room.
   const bridges = (bridgesQuery.data ?? []).filter(
-    (b) => b.status === 'active' && b.canCreateChannels
+    (b) => b.status === 'active' && b.canCreateChannels && b.channelCreationBlocker === null
+  );
+  // Allowed to, but unable to yet: left out, and said why, rather than offered and refused.
+  const heldBack = (bridgesQuery.data ?? []).filter(
+    (b) => b.status === 'active' && b.canCreateChannels && b.channelCreationBlocker !== null
   );
   // Without the server's group_chats flag there are no rooms on no app: a room is a bridged one.
   const selectedBridge =
@@ -417,6 +422,7 @@ export const CreateRoomDialog = observer(function CreateRoomDialog({
               Group chats need a newer Switch server, or connect a messaging app that can create
               channels. You can still start a 1-1 chat from an agent’s page.
             </p>
+            <HeldBackBridges bridges={heldBack} />
             {bridgesQuery.isError && (
               <p className="text-xs text-destructive">
                 {failureText(bridgesQuery.error, 'Could not load messaging apps.')}
@@ -613,6 +619,7 @@ export const CreateRoomDialog = observer(function CreateRoomDialog({
               {failureText(bridgesQuery.error, 'Could not load messaging apps.')}
             </p>
           )}
+          <HeldBackBridges bridges={heldBack} />
         </div>
       </DialogContentArea>
       {/* Outside the scrolling form, beside the button that caused it, so a
@@ -653,4 +660,13 @@ function messageFor(result: { kind: string; message?: string }): string {
     default:
       return result.message ?? 'Could not create the room.';
   }
+}
+
+/** The messaging apps a room cannot be made on yet, each with the server's reason. */
+function HeldBackBridges({ bridges }: { bridges: CreateRoomBridge[] }) {
+  return bridges.map((bridge) => (
+    <p key={bridge.id} className="text-xs text-foreground-muted">
+      {bridge.displayName} isn’t offered here: {bridge.channelCreationBlocker}
+    </p>
+  ));
 }

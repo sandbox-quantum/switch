@@ -19,7 +19,7 @@ Expand only: a process from before this revision inserts with the old default
 until the column changes, and again as it was after a downgrade.
 
 Revision ID: b61ac7cab64b
-Revises: e6b3d9a2c418
+Revises: c7d2e9a4f816
 Create Date: 2026-11-07 00:00:00.000000
 
 """
@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "b61ac7cab64b"
-down_revision: str | None = "e6b3d9a2c418"
+down_revision: str | None = "c7d2e9a4f816"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

@@ -50,6 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import messaging_platforms
 from switch_core.addressing import allows_on_behalf_of, parse_policy
+from switch_core.agent_display_name import defuse_label_markup
 from switch_core.authz import (
     ORGANIZATION_ADMIN_ROLE,
     Principal,
@@ -58,7 +59,10 @@ from switch_core.authz import (
 )
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
-from switch_core.bridges.collaboration.models import BridgeOperationError
+from switch_core.bridges.collaboration.models import (
+    BridgeOperationError,
+    ChannelInUse,
+)
 from switch_core.channel_links import channel_web_url
 from switch_core.chats import MEMBER_CLIENT_TYPE, is_console_chat
 from switch_core.chats.stream_reads import StreamReads
@@ -66,7 +70,9 @@ from switch_core.chats.views import (
     COMMAND_EVENT_TYPE,
     MESSAGE_EVENT_TYPE,
     SHOWN_EVENT_TYPES,
+    ChatCardAnswer,
     ChatMention,
+    card_answers,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
 from switch_core.db.audit import AuditAction, record_audit_event
@@ -75,6 +81,7 @@ from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
     ApprovalRequest,
+    CardAnswer,
     ChatHidden,
     ChatOperation,
     ChatOwnerGrant,
@@ -150,6 +157,14 @@ from switch_core.trust.client import (
     trust_annotation,
     trust_is_active,
 )
+from switch_core.ui_spec import (
+    UI_CONTENT_KEY,
+    UI_PRESS_KEY,
+    ButtonProps,
+    UISpecError,
+    card_buttons,
+    parse_ui_spec,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import CursorResult
@@ -204,6 +219,15 @@ class StagedUpload:
     filename: str
     mimetype: str
     size: int
+
+
+@dataclass(frozen=True)
+class CardPress:
+    """A press of a Button on an agent's card (`ui_spec`), which a send posts
+    as the presser's message and records as the card's answer."""
+
+    card: Message
+    button: ButtonProps
 
 
 RemovalReason = Literal["access", "unlisted"]
@@ -564,6 +588,21 @@ class ChatService:
                 403,
                 "NOT_A_MANAGER",
                 "Only the room's owner can do that.",
+            )
+
+    async def _require_participant(
+        self, session: AsyncSession, user: User, room: Room
+    ) -> None:
+        """Adding agents and people to a chat: anyone in it may, besides its
+        manager. Taking them out stays the manager's (`_require_manager`)."""
+        if self.can_manage(user, room):
+            return
+        client = await self.member_client(session, user.id)
+        if client is None or not await self._is_in_room(session, client.id, room.id):
+            raise ChatError(
+                403,
+                "NOT_IN_ROOM",
+                "Only someone in the room can add agents or people to it.",
             )
 
     # ── Agent owners ─────────────────────────────────────────────────────────
@@ -1320,7 +1359,7 @@ class ChatService:
     async def admit_member(
         self, tenant_id: str, actor: User, room_id: str, target_user_id: str
     ) -> Room:
-        """Put a tenant member in a room for a manager, with the checks
+        """Put a tenant member in a room for someone in it, with the checks
         Console's Add makes, but not reported as one: a template or an agent's
         tool putting the person a room was made for in it."""
         room, _ = await self._admit(
@@ -1339,7 +1378,7 @@ class ChatService:
     ) -> tuple[Room, bool]:
         async with tenant_session(self.session_factory, tenant_id) as session:
             room = await self._visible_room(session, tenant_id, actor, room_id)
-            self._require_manager(actor, room)
+            await self._require_participant(session, actor, room)
             target = await self._require_tenant_member(
                 session, tenant_id, target_user_id
             )
@@ -1539,11 +1578,11 @@ class ChatService:
     async def add_agent(
         self, tenant_id: str, actor: User, room_id: str, agent_id: str
     ) -> Room:
-        """Manager only, and only an agent the manager may use in this room.
-        Already in is success. A second agent makes a direct chat a group."""
+        """Anyone in the room, and only an agent they may use in it. Already
+        in is success. A second agent makes a direct chat a group."""
         async with tenant_session(self.session_factory, tenant_id) as session:
             room = await self._visible_room(session, tenant_id, actor, room_id)
-            self._require_manager(actor, room)
+            await self._require_participant(session, actor, room)
             await self._require_may_use_agent(
                 session,
                 tenant_id,
@@ -1834,13 +1873,13 @@ class ChatService:
     ) -> list[str]:
         """The ids of the agents the user could add: to a new chat when
         `room_id` is None, filed in `new_group_id` if given, else to that
-        room, which they must manage, less the agents already in it. The rule
+        room, which they must be in, less the agents already in it. The rule
         `_require_may_use_agent` applies."""
         target_room_id, present = "", set[str]()
         group_id = new_group_id if room_id is None else None
         if room_id is not None:
             room = await self._visible_room(session, tenant_id, user, room_id)
-            self._require_manager(user, room)
+            await self._require_participant(session, user, room)
             target_room_id, group_id = room.id, room.group_id
             present = set(await self._room_store.get_agent_ids(session, room.id))
         agents = (
@@ -2051,12 +2090,16 @@ class ChatService:
                         name = f"{agent_label} · {bridge.display_name}"
                     # What the room is, for Console's room details and for
                     # the run trace a later kickoff repeats: a channel on the
-                    # platform, not a Switch Console chat.
+                    # platform, or the person's chat with its app (Teams), not
+                    # a Switch Console chat.
                     platform = messaging_platforms.lookup(bridge.type)
+                    label = platform.display_name if platform else bridge.display_name
+                    adapter = self._collab_lifecycle.get_adapter(bridge_id)
                     bridged_description = (
-                        f"Private "
-                        f"{platform.display_name if platform else bridge.display_name}"
-                        f" channel with {agent_label}"
+                        f"{label} chat with {agent_label}"
+                        if adapter is not None
+                        and not adapter.dm_channel_is_private_channel
+                        else f"Private {label} channel with {agent_label}"
                     )
                 if operation is None:
                     claimed = await self._claim(
@@ -2124,6 +2167,19 @@ class ChatService:
                                 ),
                             )
                         )
+                        room = created.room
+                    except ChannelInUse as exc:
+                        assert (
+                            bridge_id is not None
+                        )  # only a bridged chat has a channel
+                        room = await self._adopt_platform_chat(
+                            tenant_id,
+                            bridge_id,
+                            exc.external_channel_id,
+                            agents[0],
+                            greeting,
+                            operation_id,
+                        )
                     except ValueError as exc:
                         raise ChatError(422, "CHAT_NOT_CREATED", str(exc)) from exc
                     except BridgeOperationError as exc:
@@ -2131,7 +2187,6 @@ class ChatService:
                         # (a permission to turn on, a member missing from the
                         # server): pass that on, as room creation does.
                         raise ChatError(502, "CHAT_NOT_CREATED", str(exc)) from exc
-                    room = created.room
                 else:
                     room = found
                     opened_for = (room.metadata_ or {}).get("user_external_id")
@@ -2194,6 +2249,90 @@ class ChatService:
             self._start_session(agents[0].id, room.id)
         return room
 
+    async def _adopt_platform_chat(
+        self,
+        tenant_id: str,
+        bridge_id: str,
+        channel_id: str,
+        agent: Agent,
+        greeting: str | None,
+        operation_id: str,
+    ) -> Room:
+        """The room the person's chat with the app already is, for a chat on a
+        platform that keeps one per person (Teams), when that room is a direct
+        room with this agent alone: the chat asked for, opened with the
+        greeting as the agent's, once. Anything else is refused, saying what
+        stands in the way."""
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            room = (
+                await session.execute(
+                    select(Room).where(
+                        Room.bridge_id == bridge_id,
+                        Room.external_channel_id == channel_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            agent_ids = (
+                await self._room_store.get_agent_ids(session, room.id)
+                if room is not None
+                else []
+            )
+            bridge = await session.get(CollaborationBridge, bridge_id)
+        assert bridge is not None  # the chat was opened on it
+        platform = messaging_platforms.lookup(bridge.type)
+        label = platform.display_name if platform else bridge.display_name
+        agent_label = agent.display_name or agent.name
+        if room is None or room.channel_type != "direct":
+            raise ChatError(
+                409,
+                "CHAT_IN_USE",
+                f"Your chat with the Switch app in {label} is already used by "
+                "another room in Switch, so it cannot be your chat with "
+                f"{agent_label}.",
+            )
+        if room.archived_at is not None:
+            raise ChatError(
+                409,
+                "CHAT_IN_USE",
+                f"Your chat with the Switch app in {label} belongs to an archived "
+                "room in Switch. Restore that room to continue there.",
+            )
+        if not agent_ids:
+            raise ChatError(
+                409,
+                "CHAT_IN_USE",
+                f"Your chat with the Switch app in {label} is already a room in "
+                f"Switch, with no agent in it. Continue there: bring {agent_label} "
+                f"in with !invite-agent @{agent.name}.",
+            )
+        if agent_ids != [agent.id]:
+            raise ChatError(
+                409,
+                "CHAT_IN_USE",
+                f"Your chat with the Switch app in {label} is already a room in "
+                f"Switch with other agents, so it cannot be your chat with "
+                f"{agent_label} alone. Continue there: bring it in with "
+                f"!invite-agent @{agent.name} if it is not, and mention it.",
+            )
+        if greeting is not None:
+            posted = await self._router.post_as_agent(
+                tenant_id,
+                agent.id,
+                room.id,
+                greeting,
+                thread_root_id=None,
+                client_txn_id=f"handoff-greeting:{operation_id}",
+            )
+            if posted is None:
+                raise ChatError(
+                    409,
+                    "CHAT_IN_USE",
+                    f"{agent_label} left your chat with the Switch app in {label} "
+                    "while Switch was opening it. Continue there: bring it back "
+                    f"with !invite-agent @{agent.name}.",
+                )
+        return room
+
     async def _require_announce_room(
         self,
         session: AsyncSession,
@@ -2241,6 +2380,17 @@ class ChatService:
                 "No web link to channel of room %s; announcing it without one",
                 channel.id,
             )
+        # A direct room on a platform is the person's chat with its app
+        # (Teams), not a channel made for them.
+        if channel.channel_type == "direct":
+            body = (
+                f"Switch opened a chat for us in {label}: [open it]({url}) — "
+                "let’s continue there."
+                if url is not None
+                else f"Switch opened a chat for us in {label}: find it with the "
+                f"Switch app in your {label} chats, and let’s continue there."
+            )
+        elif url is None:
             body = (
                 f"Your private {label} channel is ready — find it in {label}, "
                 f"and let’s continue there."
@@ -2428,6 +2578,7 @@ class ChatService:
         mention_user_ids: list[str],
         mention_spans: list[ChatMention],
         command: tuple[str, str] | None,
+        card_press: CardPress | None,
     ) -> tuple[Room, list[Message]]:
         """Post the user's message, every part of it in one transaction.
 
@@ -2451,6 +2602,11 @@ class ChatService:
         length is of `body` as typed: the notes and mentions Switch adds to it
         below do not count against the person. A retry of a send already
         posted is neither charged nor checked again (`_admitted_and_checked`).
+
+        With `card_press` the message is that press (`press_card`), and the
+        card's answer is recorded in the same transaction, so a card is
+        answered exactly when its press is posted; a card already answered
+        raises ChatError CARD_ANSWERED with nothing posted.
         """
         _require_client_id("requestId", request_id)
         for upload_id in upload_ids:
@@ -2471,6 +2627,11 @@ class ChatService:
             request["mentionUserIds"] = people
         if mention_spans:
             request["mentionSpans"] = [span.model_dump() for span in mention_spans]
+        if card_press is not None:
+            request["cardPress"] = {
+                "cardId": card_press.card.transport_event_id,
+                "buttonId": card_press.button.id,
+            }
         payload_hash = _hash(request)
         if mention_agent_id is not None:
             mentions = sorted({*mentions, mention_agent_id})
@@ -2480,6 +2641,7 @@ class ChatService:
         people = sorted(
             {*people, *(span.id for span in mention_spans if span.kind == "user")}
         )
+        as_written = body
         body = await self._admitted_and_checked(
             tenant_id,
             user,
@@ -2489,6 +2651,9 @@ class ChatService:
             upload_ids=upload_ids,
             command=None if command is None else command[0],
         )
+        # Switch Trust changed or flagged the text: its raw copy in the
+        # press's structured form must not ride along.
+        checked_as_written = body == as_written
         async with tenant_session(self.session_factory, tenant_id) as session:
             room, client = await self.require_member(session, tenant_id, user, room_id)
             operation = await self._operation(session, user.id, request_id)
@@ -2574,6 +2739,15 @@ class ChatService:
             )
             if named_people is not None:
                 contents[0][MENTIONS_KEY] = named_people
+            if card_press is not None:
+                await self._answer_card(session, tenant_id, user, card_press)
+                if checked_as_written:
+                    contents[0][UI_PRESS_KEY] = {
+                        "action": card_press.button.id,
+                        "value": card_press.button.value,
+                        "label": card_press.button.label,
+                        "card_event_id": card_press.card.transport_event_id,
+                    }
             if unarchive:
                 try:
                     await self._room_service.require_unarchive(session, user.id, 1)
@@ -2672,6 +2846,122 @@ class ChatService:
                 {"kind": _sent_kind(command, content), "actor": "human"},
             )
         return room, posted
+
+    async def press_card(
+        self,
+        tenant_id: str,
+        user: User,
+        room_id: str,
+        *,
+        request_id: str,
+        card_id: str,
+        button_id: str,
+    ) -> tuple[Room, list[Message]]:
+        """Someone in the room pressed a Button on an agent's card.
+
+        As a press on a messaging app does, it goes to the room as the
+        presser's message to the card's author, in the card's thread:
+        `@<agent> Clicked “<label>” (action: <id>, value: <value>)`, with
+        what the button says made inert, and the press structured under
+        `UI_PRESS_KEY` unless Switch Trust changed or flagged the text. The
+        card and the button come from the card's message, never the caller.
+        It is a send (`send`), so it gets the same membership, pace and Switch
+        Trust checks, once the presser is shown to be someone who may address
+        the author. A card takes one answer: a press on one already answered,
+        here or on a messaging app the room is bridged to, raises ChatError
+        CARD_ANSWERED; a retry of the press that answered it answers again
+        with what it posted.
+        """
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            room, client = await self.require_member(session, tenant_id, user, room_id)
+            found = await self._message_store.list_by_transport_event_ids(
+                session, room.id, [card_id]
+            )
+            card = found[0] if found else None
+            author = (
+                await self._agent_store.get_by_client_id(session, card.sender_client_id)
+                if card is not None and card.sender_client_id is not None
+                else None
+            )
+            if (
+                card is None
+                or author is None
+                or card.event_type != MESSAGE_EVENT_TYPE
+                or UI_CONTENT_KEY not in (card.content or {})
+            ):
+                raise ChatError(
+                    404, "CARD_NOT_FOUND", "That message is not an agent's card here."
+                )
+            try:
+                spec = parse_ui_spec(card.content[UI_CONTENT_KEY])
+            except UISpecError as error:
+                logger.warning(
+                    "Refused a press on card %s in room %s: its spec no longer "
+                    "parses: %s",
+                    card.transport_event_id,
+                    room.id,
+                    error,
+                )
+                raise ChatError(
+                    422, "CARD_NOT_FOUND", "That card can no longer be answered."
+                ) from error
+            button = next((b for b in card_buttons(spec) if b.id == button_id), None)
+            if button is None:
+                raise ChatError(
+                    422, "BUTTON_NOT_ON_CARD", "That button is not on this card."
+                )
+            decision = await self._addressing.permitted(
+                session, agent=author, room_id=room.id, sender=client.transport_user_id
+            )
+            if not decision.allowed:
+                raise ChatError(403, "AGENT_NOT_ALLOWED", decision.refusal)
+        details = f"action: {button.id}" + (
+            f", value: {button.value}" if button.value else ""
+        )
+        return await self.send(
+            tenant_id,
+            user,
+            room_id,
+            request_id=request_id,
+            body=(
+                f"Clicked “{defuse_label_markup(button.label)}” "
+                f"({defuse_label_markup(details)})"
+            ),
+            thread_root_id=card.transport_event_id,
+            upload_ids=[],
+            mention_agent_id=None,
+            mention_agent_ids=[author.id],
+            mention_user_ids=[],
+            mention_spans=[],
+            command=None,
+            card_press=CardPress(card=card, button=button),
+        )
+
+    async def _answer_card(
+        self, session: AsyncSession, tenant_id: str, user: User, press: CardPress
+    ) -> None:
+        """Record `press` as its card's answer, in the caller's transaction.
+        Raises ChatError CARD_ANSWERED when the card has one, from here or
+        from a messaging app. One conditional insert, so of two presses at
+        once only one is recorded."""
+        answered = await card_answers(session, [press.card])
+        if press.card.id in answered:
+            raise _card_answered(answered[press.card.id])
+        inserted = await session.execute(
+            pg_insert(CardAnswer)
+            .values(
+                tenant_id=tenant_id,
+                card_message_id=press.card.id,
+                answered_by_user_id=user.id,
+                action=press.button.id,
+                label=press.button.label,
+            )
+            .on_conflict_do_nothing(index_elements=[CardAnswer.card_message_id])
+            .returning(CardAnswer.card_message_id)
+        )
+        if inserted.scalar_one_or_none() is None:
+            answered = await card_answers(session, [press.card])
+            raise _card_answered(answered[press.card.id])
 
     def _observe(
         self,
@@ -3269,6 +3559,14 @@ class ChatService:
         if not prefix:
             return body
         return f"{prefix} {body}" if body else prefix
+
+
+def _card_answered(answer: ChatCardAnswer) -> ChatError:
+    return ChatError(
+        409,
+        "CARD_ANSWERED",
+        f"This card was already answered by {answer.by} ({answer.label}).",
+    )
 
 
 def _may_use(agent: Agent, user: User, *, room_id: str, group_id: str | None) -> bool:

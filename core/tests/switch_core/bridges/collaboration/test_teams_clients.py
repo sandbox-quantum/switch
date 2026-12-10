@@ -20,14 +20,18 @@ from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.collaboration.teams import graph as graph_module
 from switch_core.bridges.collaboration.teams.connector import (
     ACTIVITY_SIZE_LIMIT,
+    ActivityTooLarge,
     BotConnectorClient,
     BotConnectorConflict,
     BotConnectorError,
     BotConnectorGone,
+    BotConnectorNotInConversation,
     BotConnectorRefused,
     BotConnectorThrottled,
     BotConnectorUnaddressable,
     BotConnectorUnavailable,
+    activity_size,
+    checked_payload,
 )
 from switch_core.bridges.collaboration.teams.graph import GraphClient, GraphError
 
@@ -389,6 +393,25 @@ def test_send_to_conversation_returns_id_and_builds_url() -> None:
     )
 
 
+def test_send_targeted_flags_the_activity_as_targeted() -> None:
+    rec = _Recorder(201, {"id": "msg-9"})
+    connector = _connector(rec)
+
+    msg_id = _run(
+        connector.send_targeted(
+            service_url="https://smba.example/amer/",
+            conversation_id="conv-1",
+            activity={"type": "message", "text": "hi", "recipient": {"id": "29:a"}},
+        )
+    )
+
+    assert msg_id == "msg-9"
+    assert str(rec.last.url) == (
+        "https://smba.example/amer/v3/conversations/conv-1/activities"
+        "?isTargetedActivity=true"
+    )
+
+
 def test_send_to_conversation_error_raises() -> None:
     connector = _connector(_Recorder(502, {"error": "bad gateway"}))
     with pytest.raises(BotConnectorError):
@@ -671,7 +694,7 @@ def test_an_oversized_activity_is_refused_before_it_is_sent() -> None:
     rec = _Recorder(200, {"id": "m1"})
     connector = _connector(rec)
 
-    with pytest.raises(BotConnectorRefused, match="UTF-16"):
+    with pytest.raises(ActivityTooLarge, match="UTF-16") as raised:
         _run(
             connector.send_to_conversation(
                 service_url="https://smba.example/amer/",
@@ -681,6 +704,21 @@ def test_an_oversized_activity_is_refused_before_it_is_sent() -> None:
         )
 
     assert rec.requests == []
+    # Still a refusal: nothing was written, and whatever handles one handles it.
+    assert isinstance(raised.value, BotConnectorRefused)
+    assert raised.value.status is None
+
+
+def test_the_size_can_be_measured_without_being_refused() -> None:
+    # A sender fitting a message to the limit asks first, and is answered with
+    # the very figure the guard would refuse it on.
+    over = {"type": "message", "text": "😀" * ACTIVITY_SIZE_LIMIT}
+    under = {"type": "message", "text": "héllo"}
+
+    assert activity_size(over) > ACTIVITY_SIZE_LIMIT
+    assert activity_size(under) == len(
+        checked_payload("A message", under).decode().encode("utf-16-le")
+    )
 
 
 def test_the_guard_counts_utf16_rather_than_characters() -> None:
@@ -768,6 +806,61 @@ def test_an_allowed_host_is_called() -> None:
     assert len(rec.requests) == 1
 
 
+def test_teams_error_code_is_read_from_its_answer() -> None:
+    rec = _Recorder(400, {"error": {"code": "BadArgument", "message": "no"}})
+
+    with pytest.raises(BotConnectorRefused) as raised:
+        _run(_send(_connector(rec)))
+
+    assert raised.value.status == 400
+    assert raised.value.code == "BadArgument"
+
+
+def test_an_answer_with_no_error_code_has_none() -> None:
+    with pytest.raises(BotConnectorRefused) as raised:
+        _run(_send(_connector(_Recorder(400, ["not", "the", "shape"]))))
+
+    assert raised.value.code is None
+
+
+def test_an_app_not_in_the_conversation_is_told_apart() -> None:
+    # What Teams answers for a private channel nobody added the app to: the
+    # bridge says so in the room rather than logging a refusal.
+    rec = _Recorder(
+        403,
+        {
+            "error": {
+                "code": "BotNotInConversationRoster",
+                "message": "The bot is not part of the conversation roster.",
+            }
+        },
+    )
+
+    with pytest.raises(BotConnectorNotInConversation) as raised:
+        _run(_send(_connector(rec)))
+
+    assert raised.value.status == 403
+    assert raised.value.code == "BotNotInConversationRoster"
+
+
+def test_any_other_403_is_a_plain_refusal() -> None:
+    rec = _Recorder(403, {"error": {"code": "SomethingElse"}})
+
+    with pytest.raises(BotConnectorRefused) as raised:
+        _run(_send(_connector(rec)))
+
+    assert not isinstance(raised.value, BotConnectorNotInConversation)
+
+
+def test_a_413_is_too_large_rather_than_a_plain_refusal() -> None:
+    rec = _Recorder(413, {"error": {"code": "MessageSizeTooBig"}})
+
+    with pytest.raises(ActivityTooLarge) as raised:
+        _run(_send(_connector(rec)))
+
+    assert raised.value.code == "MessageSizeTooBig"
+
+
 def test_a_blocked_app_is_reported() -> None:
     told: list[bool] = []
     rec = _Recorder(403, {"error": {"code": "BotDisabledByAdmin"}})
@@ -783,6 +876,20 @@ def test_a_blocked_app_is_reported() -> None:
         )
 
     assert told == [True]
+
+
+def test_a_blocked_app_is_recognised_by_its_code_not_its_wording() -> None:
+    # A 403 whose text merely mentions the code is something else.
+    told: list[bool] = []
+    rec = _Recorder(
+        403, {"error": {"code": "Forbidden", "message": "not BotDisabledByAdmin"}}
+    )
+    connector = _connector(rec, on_bot_disabled=lambda: told.append(True))
+
+    with pytest.raises(BotConnectorRefused):
+        _run(_send(connector))
+
+    assert told == []
 
 
 # ── Paging, and the app's own installation in a team ─────────────────────────
@@ -1071,3 +1178,147 @@ def test_a_channel_graph_will_not_show_raises() -> None:
             )
         )
     assert failed.value.status == 403
+
+
+# ── A person's chat with the bot ─────────────────────────────────────────────
+
+
+def test_create_personal_conversation_builds_body_and_returns_the_chat_id() -> None:
+    rec = _Recorder(201, {"id": "a:chat-1"})
+    connector = _connector(rec)
+
+    chat = _run(
+        connector.create_personal_conversation(
+            service_url="https://smba.example/amer",
+            bot_id="28:app-1",
+            member_id="29:person",
+            tenant_id="tenant-1",
+        )
+    )
+
+    assert chat == "a:chat-1"
+    assert str(rec.last.url) == "https://smba.example/amer/v3/conversations"
+    assert rec.last.method == "POST"
+    assert rec.last_json() == {
+        "isGroup": False,
+        "bot": {"id": "28:app-1"},
+        "members": [{"id": "29:person"}],
+        "tenantId": "tenant-1",
+        "channelData": {"tenant": {"id": "tenant-1"}},
+    }
+
+
+def test_create_personal_conversation_without_an_id_is_not_a_chat() -> None:
+    connector = _connector(_Recorder(201, {}))
+
+    with pytest.raises(BotConnectorUnaddressable, match="no usable id"):
+        _run(
+            connector.create_personal_conversation(
+                service_url="https://smba.example/amer/",
+                bot_id="28:app-1",
+                member_id="29:person",
+                tenant_id="tenant-1",
+            )
+        )
+
+
+def test_create_personal_conversation_refused_says_so() -> None:
+    connector = _connector(_Recorder(403, {"error": {"code": "Forbidden"}}))
+
+    with pytest.raises(BotConnectorRefused) as raised:
+        _run(
+            connector.create_personal_conversation(
+                service_url="https://smba.example/amer/",
+                bot_id="28:app-1",
+                member_id="0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+                tenant_id="tenant-1",
+            )
+        )
+
+    assert raised.value.status == 403
+
+
+def test_get_conversation_member_reads_the_roster_id() -> None:
+    rec = _Recorder(200, {"id": "29:person", "aadObjectId": "aad-1", "name": "Alice"})
+    connector = _connector(rec)
+
+    member = _run(
+        connector.get_conversation_member(
+            service_url="https://smba.example/amer/",
+            conversation_id="19:team@thread.tacv2",
+            member_id="aad-1",
+        )
+    )
+
+    assert member["id"] == "29:person"
+    assert rec.last.method == "GET"
+    assert rec.last.url.raw_path.decode() == (
+        "/amer/v3/conversations/19:team@thread.tacv2/members/aad-1"
+    )
+
+
+def test_get_conversation_member_keeps_an_id_inside_its_path_segment() -> None:
+    rec = _Recorder(200, {"id": "29:person"})
+    connector = _connector(rec)
+
+    _run(
+        connector.get_conversation_member(
+            service_url="https://smba.example/amer/",
+            conversation_id="19:team@thread.tacv2/../x?y",
+            member_id="aad-1",
+        )
+    )
+
+    assert rec.last.url.raw_path.decode() == (
+        "/amer/v3/conversations/19:team@thread.tacv2%2F..%2Fx%3Fy/members/aad-1"
+    )
+
+
+def test_get_conversation_member_not_in_the_team_is_gone() -> None:
+    connector = _connector(_Recorder(404, {"error": "MemberNotFoundInConversation"}))
+
+    with pytest.raises(BotConnectorGone):
+        _run(
+            connector.get_conversation_member(
+                service_url="https://smba.example/amer/",
+                conversation_id="19:team@thread.tacv2",
+                member_id="aad-1",
+            )
+        )
+
+
+def test_list_joined_teams_reads_every_page() -> None:
+    rec = _Recorder(200, {"value": [{"id": "g1", "displayName": "One"}]})
+    graph = _graph(rec)
+
+    teams = _run(graph.list_joined_teams(user_id="aad-1"))
+
+    assert teams == [{"id": "g1", "displayName": "One"}]
+    assert rec.last.url.path == "/v1.0/users/aad-1/joinedTeams"
+
+
+def test_get_team_thread_id_reads_the_internal_id() -> None:
+    rec = _Recorder(200, {"id": "g1", "internalId": "19:team@thread.tacv2"})
+    graph = _graph(rec)
+
+    thread_id = _run(graph.get_team_thread_id(team_id="g1"))
+
+    assert thread_id == "19:team@thread.tacv2"
+    assert rec.last.url.path == "/v1.0/teams/g1"
+    assert rec.last.url.params["$select"] == "id,internalId"
+
+
+def test_get_team_thread_id_without_one_raises() -> None:
+    graph = _graph(_Recorder(200, {"id": "g1", "internalId": None}))
+
+    with pytest.raises(GraphError, match="no internalId"):
+        _run(graph.get_team_thread_id(team_id="g1"))
+
+
+def test_get_team_thread_id_refused_raises_with_the_status() -> None:
+    graph = _graph(_Recorder(404, {"error": {"code": "NotFound", "message": "no"}}))
+
+    with pytest.raises(GraphError) as raised:
+        _run(graph.get_team_thread_id(team_id="g1"))
+
+    assert raised.value.status == 404

@@ -196,6 +196,12 @@ class SendRequest(CamelModel):
     mention_spans: list[ChatMention] = []
 
 
+class CardPressRequest(CamelModel):
+    request_id: str
+    # The pressed Button's `id`, as the card names it.
+    button_id: str
+
+
 class ControlRequest(CamelModel):
     request_id: str
     agent_id: str
@@ -655,6 +661,32 @@ async def send_message(
         mention_user_ids=req.mention_user_ids,
         mention_spans=req.mention_spans,
         command=None if req.upload_ids else room_command(req.body),
+        card_press=None,
+    )
+    async with tenant_session(service.session_factory, tenant_id) as session:
+        return SentMessages(messages=await chat_messages(session, room, posted))
+
+
+@router.post("/{room_id}/cards/{card_id}/press", response_model=SentMessages)
+async def press_card(
+    room_id: str,
+    card_id: str,
+    req: CardPressRequest,
+    user: CurrentUser,
+    service: Service,
+) -> SentMessages:
+    """Press a Button on an agent's card (`card_id`, its message) as the
+    signed-in member: posted as their message to the agent in the card's
+    thread, the way a press on a messaging app is (`ChatService.press_card`).
+    The answer is the posted message; a card takes one press."""
+    tenant_id = require_tenant_id()
+    room, posted = await service.press_card(
+        tenant_id,
+        user,
+        room_id,
+        request_id=req.request_id,
+        card_id=card_id,
+        button_id=req.button_id,
     )
     async with tenant_session(service.session_factory, tenant_id) as session:
         return SentMessages(messages=await chat_messages(session, room, posted))

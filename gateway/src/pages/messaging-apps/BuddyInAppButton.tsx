@@ -2,6 +2,8 @@ import { BuddyMark } from "@switch-console/chat-ui/components/buddy-mark";
 import { findBuddy } from "@switch-console/chat-ui/model/buddy";
 import {
   buddyHandoffRequestId,
+  buddyHandoffSpace,
+  buddyHandsOffOn,
   buddyRestartedHandoffRequestId,
   buddyResumeBridges,
 } from "@switch-console/chat-ui/model/buddy-setup-step";
@@ -20,25 +22,24 @@ import { useAppLogos } from "./appLogos";
 /**
  * The person's switch-buddy, when it can move to `app` for them: they have a
  * buddy, the server manages agents, and `app` is one
- * where the buddy makes them a private channel (Slack, Discord) and is
- * connected. Null otherwise, and while that is being read.
+ * where Switch opens them a space with the buddy (a private channel on Slack
+ * and Discord, their chat with the Switch app on Teams), is connected, and
+ * can make one now. Null otherwise, and while that is being read.
  */
 export function useBuddyInApp(app: BridgeDetail, externalUserId: string): { agentId: string } | null {
   const { capabilities } = useAuth();
   const offered = capabilities.features[AGENT_MANAGEMENT] === true;
+  const bridge = {
+    id: app.bridge_id,
+    type: app.bridge_type,
+    displayName: app.display_name,
+    status: app.status,
+    directorySearchSupported: app.directory_search_supported,
+    channelCreationBlocker: app.channel_creation_blocker ?? null,
+    teamPlacementSupported: app.team_placement_supported,
+  };
   const hosts =
-    buddyResumeBridges(
-      [
-        {
-          id: app.bridge_id,
-          type: app.bridge_type,
-          displayName: app.display_name,
-          status: app.status,
-          directorySearchSupported: app.directory_search_supported,
-        },
-      ],
-      [{ bridgeId: app.bridge_id, externalUserId }],
-    ).length > 0;
+    buddyResumeBridges([bridge], [{ bridgeId: app.bridge_id, externalUserId }]).length > 0 && buddyHandsOffOn(bridge);
   const wanted = offered && hosts;
   const [agentId, setAgentId] = useState<string | null>(null);
   useEffect(() => {
@@ -78,7 +79,7 @@ export async function buddyChannelIn(
       name: null,
       bridgeId: app.bridge_id,
       requestId,
-      greeting: buddyChannelOpener(firstName, platformLabel(app.bridge_type)),
+      greeting: buddyChannelOpener(firstName, platformLabel(app.bridge_type), buddyHandoffSpace(app.bridge_type)),
     });
   let chat;
   try {

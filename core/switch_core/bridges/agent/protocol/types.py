@@ -165,10 +165,11 @@ class TrustFeedback(BaseModel):
     delivered as sent) or `errored` (delivered as sent, not fully checked).
     A redacted message can also have been flagged or not fully checked, say a
     caption redacted beside a file that was flagged: `alert` then says which,
-    so the redaction does not hide it. `note` is the notice posted in the
-    room under the message, when one was posted. When a notice was due but
-    could not be posted, `note` is unset and `notice_error` says why, so the
-    agent is not told the room was warned when it was not. `card` is
+    so the redaction does not hide it. `note` is what the room was warned:
+    the notice posted under the message, and for files the notes their first
+    file's caption carries. When a notice was due but could not be posted,
+    `note` is unset and `notice_error` says why, so the agent is not told the
+    room was warned when it was not. `card` is
     `dropped` when Switch Trust redacted the message's card, which was then
     not sent: only `delivered` reached the room."""
 

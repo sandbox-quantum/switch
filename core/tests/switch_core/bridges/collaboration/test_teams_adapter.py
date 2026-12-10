@@ -218,12 +218,12 @@ def test_inbound_bot_mention_carries_self_mention_token() -> None:
 # ── Inbound dispatch ─────────────────────────────────────────────────────────
 
 
-def test_inbound_attachment_is_disclosed_not_dropped() -> None:
-    # Inbound file/image relay is not implemented yet; the message text must
-    # still bridge and the dropped attachment must be disclosed (fail-loud), and
-    # the text/html body attachment must NOT be counted as a dropped file.
+def test_an_inbound_image_is_handed_over_and_the_html_body_is_not_a_file() -> None:
+    # The image is downloaded once the message is admitted; the text/html
+    # attachment carries the message's own body and is not a file.
     adapter = _adapter()
     captured = _capture_messages(adapter)
+    url = "https://smba.trafficmanager.net/amer/v3/attachments/a1/views/original"
 
     activity = {
         "type": "message",
@@ -231,23 +231,20 @@ def test_inbound_attachment_is_disclosed_not_dropped() -> None:
         "serviceUrl": "https://smba.example/amer/",
         "text": "look at this",
         "from": {"aadObjectId": "aad-1", "name": "Alice"},
-        "conversation": {
-            "id": "19:abc@thread.tacv2;messageid=att-1",
-            "conversationType": "channel",
-        },
-        "channelData": {"channel": {"id": "19:abc@thread.tacv2"}},
+        "conversation": {"id": "a:1chat", "conversationType": "personal"},
         "attachments": [
             {"contentType": "text/html", "content": "<p>look at this</p>"},
-            {"contentType": "image/png", "name": "diagram.png"},
+            {"contentType": "image/png", "name": "diagram.png", "contentUrl": url},
         ],
     }
     _run(adapter._dispatch_activity(activity))
 
     assert len(captured) == 1
-    content = captured[0].content
-    assert content.startswith("look at this")
-    assert "diagram.png" in content
-    assert "not relayed" in content
+    assert captured[0].content == "look at this"
+    assert [(f.filename, f.source) for f in captured[0].pending_files] == [
+        ("diagram.png", url)
+    ]
+    assert captured[0].attachment_failures == []
 
 
 class _FakeHttpRequest:

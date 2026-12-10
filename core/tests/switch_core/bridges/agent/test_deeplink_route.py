@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -7,19 +9,28 @@ from fastapi.testclient import TestClient
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import BearerAuthMiddleware, _is_public_path
 from switch_core.bridges.agent.deeplink import router
+from switch_core.bridges.agent.dependencies import get_config
 
 
-def _client() -> TestClient:
+def _app(dashboard_base_url: str | None) -> FastAPI:
+    """The routes, on a server whose web dashboard is at `dashboard_base_url`
+    (None: a server with no dashboard)."""
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app, follow_redirects=False)
+    app.dependency_overrides[get_config] = lambda: SimpleNamespace(
+        dashboard_base_url=dashboard_base_url
+    )
+    return app
+
+
+def _client(dashboard_base_url: str | None = None) -> TestClient:
+    return TestClient(_app(dashboard_base_url), follow_redirects=False)
 
 
 def _client_with_auth() -> TestClient:
     """The route behind the real Bearer middleware, as it runs on the
     agent-bridge app — reproducing the no-token click from an external channel."""
-    app = FastAPI()
-    app.include_router(router)
+    app = _app(None)
     app.add_middleware(
         BearerAuthMiddleware,
         agent_store=None,  # type: ignore[arg-type]
@@ -183,3 +194,40 @@ class TestConsolePageHandoff:
 
         assert resp.status_code == 200
         assert "<script>alert(1)</script>" not in resp.text
+
+
+class TestConsolePageOnTheWeb:
+    """On a server with a web dashboard, a link to a Console page opens the
+    dashboard's page for links, which opens the page that does the same job
+    there: a reader in a chat app has a browser, and may have no Console."""
+
+    def test_a_page_redirects_to_the_dashboard_s_page_for_links(self) -> None:
+        resp = _client("https://dash.example/").get(
+            "/deeplink/open/agent/abc", params={"tab": "settings"}
+        )
+
+        assert resp.status_code == 302
+        assert resp.headers["location"] == (
+            "https://dash.example/open/agent/abc?tab=settings"
+        )
+
+    def test_a_suggested_rule_keeps_its_query(self) -> None:
+        resp = _client("https://dash.example").get(
+            "/deeplink/open/agent-rule/a-1?allow_username=sam&in_room=r-1"
+        )
+
+        assert resp.headers["location"] == (
+            "https://dash.example/open/agent-rule/a-1?allow_username=sam&in_room=r-1"
+        )
+
+    def test_a_page_console_does_not_have_is_still_not_found(self) -> None:
+        assert (
+            _client("https://dash.example").get("/deeplink/open/nowhere").status_code
+            == 404
+        )
+
+    def test_a_server_with_no_dashboard_hands_off_to_console(self) -> None:
+        resp = _client(None).get("/deeplink/open/rooms")
+
+        assert resp.status_code == 200
+        assert 'href="switchdash://open/rooms"' in resp.text

@@ -119,12 +119,18 @@ function bridge(id: string, type: string, displayName: string): RemoteBridge {
     status: 'active',
     isDefault: false,
     homeUrl: null,
+    channelCreationBlocker: null,
   } as RemoteBridge;
 }
 
 const acme = bridge('b-1', 'slack', 'Acme Slack');
 const globex = bridge('b-2', 'slack', 'Globex Slack');
 const teams = bridge('b-3', 'teams', 'Acme Teams');
+// Switch is in no team there yet, so there is no default team to open a chat through.
+const teamlessTeams = {
+  ...teams,
+  channelCreationBlocker: 'No default team is set for this Teams messaging app.',
+} as RemoteBridge;
 const telegram = {
   ...bridge('b-4', 'telegram', 'example_bot'),
   homeUrl: 'https://t.me/example_bot',
@@ -702,15 +708,17 @@ describe('switch-buddy setup cards', () => {
     await shot(el, 'x-done-without-link');
   });
 
-  it('(m) Teams linked: guides adding the app and inviting the buddy', async () => {
-    listBridges.mockResolvedValue([teams]);
+  it('(m) Teams linked with no default team: guides adding the app and inviting the buddy', async () => {
+    listBridges.mockResolvedValue([teamlessTeams]);
     listMyIdentities.mockResolvedValue([linked('b-3')]);
     const el = await render();
 
     expect(el.textContent).toContain('Continue in Microsoft Teams');
     expect(el.textContent).toContain('!invite-agent @switch-buddy');
+    // In a Teams group chat only messages that mention the app reach Switch.
+    expect(el.textContent).toContain('with the Switch app @mentioned first');
     expect(el.textContent).toContain(
-      'Then mention switch-buddy with a short note on what you work on.'
+      'Then mention the Switch app and switch-buddy together, with a short note on what you work on.'
     );
     expect(el.textContent).not.toContain('I’ll answer');
     await shot(el, 'x-teams-guide');
@@ -908,8 +916,8 @@ describe('switch-buddy setup cards', () => {
     expect(el.querySelector('[aria-current="step"]')?.textContent).toContain('Is this you?');
   });
 
-  it('(m) Teams: once buddy has answered there, folds into the set-up bar too', async () => {
-    listBridges.mockResolvedValue([teams]);
+  it('(m) Teams with no default team: once buddy has answered there, folds into the set-up bar too', async () => {
+    listBridges.mockResolvedValue([teamlessTeams]);
     listMyIdentities.mockResolvedValue([linked('b-3')]);
     listAgentRooms.mockResolvedValue([
       { roomId: 'r-teams', roomName: 'Ada & buddy', archived: false, answeredHere: true },

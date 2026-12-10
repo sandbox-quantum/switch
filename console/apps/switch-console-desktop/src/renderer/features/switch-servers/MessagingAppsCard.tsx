@@ -867,6 +867,39 @@ export function MessagingAppRow({
           )}
         </Alert>
       )}
+
+      {/* A Teams connection Switch is in no team on cannot make a room's
+          channel. Its own alert, since approving again does not fix it; not
+          shown where an admin turned channel creation off on purpose. */}
+      {bridge.teamPlacementSupported &&
+        bridge.canCreateChannels &&
+        bridge.channelCreationBlocker !== null && (
+          <Alert variant="info" className="ml-8">
+            <Users className="size-4" />
+            <AlertDescription className="text-foreground">
+              <p>{bridge.channelCreationBlocker}</p>
+            </AlertDescription>
+            {isAdmin && (
+              <AlertAction>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={workspaceId === null}
+                  onClick={() => {
+                    if (workspaceId === null) return;
+                    showTeamsPlacement({
+                      workspaceId,
+                      bridgeId: bridge.id,
+                      bridgeDisplayName: bridge.displayName,
+                    });
+                  }}
+                >
+                  Manage Microsoft Teams…
+                </Button>
+              </AlertAction>
+            )}
+          </Alert>
+        )}
     </div>
   );
 }

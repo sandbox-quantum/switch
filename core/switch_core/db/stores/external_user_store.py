@@ -1,4 +1,4 @@
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -54,6 +54,17 @@ class LinkRelease:
 
     claim: bool
     request: bool
+
+
+def claimed_handle(claimed: Iterable[ExternalUser], bridge_id: str) -> str | None:
+    """The handle to mention a person by on `bridge_id`, from the accounts
+    they have claimed (`ExternalUserStore.get_by_user`); None when they have
+    claimed none there. Claiming is not exclusive and one person may hold
+    several accounts on a bridge, so the first by name is taken: a second
+    account cannot change who is mentioned between one message and the
+    next."""
+    here = sorted(u.external_username for u in claimed if u.bridge_id == bridge_id)
+    return here[0] if here else None
 
 
 class ExternalUserStore:
@@ -197,6 +208,21 @@ class ExternalUserStore:
                 ExternalUserClaim.external_user_id == ExternalUser.id,
             )
             .where(ExternalUserClaim.user_id == switch_user_id)
+        )
+        return list(result.scalars().all())
+
+    async def verified_claimant_ids(
+        self, session: AsyncSession, external_user_id: str
+    ) -> list[str]:
+        """The Switch users who have confirmed this platform identity is
+        theirs. Unlike `claimant_ids`, a claim nobody confirmed is left out:
+        for anything that treats the identity as that person, such as
+        reporting what it does as theirs."""
+        result = await session.execute(
+            select(ExternalUserClaim.user_id).where(
+                ExternalUserClaim.external_user_id == external_user_id,
+                ExternalUserClaim.verified_at.is_not(None),
+            )
         )
         return list(result.scalars().all())
 
@@ -691,6 +717,7 @@ class ExternalUserStore:
         await session.execute(
             pg_insert(ExternalUserClaim)
             .values(
+                tenant_id=request.tenant_id,
                 external_user_id=request.external_user_id,
                 user_id=request.user_id,
                 verified_at=func.now(),

@@ -178,6 +178,19 @@ describe('webPageChannelLinks', () => {
     });
   });
 
+  it('opens Teams through its own web link, which picks the app or Teams on the web', () => {
+    // `msteams:` with no Teams app installed does nothing a page can see.
+    const link =
+      'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/channel?groupId=G1&tenantId=T1';
+    expect(webPageChannelLinks(link)).toEqual({ primary: link, browser: null });
+  });
+
+  it('opens a Teams chat link as it is too', () => {
+    const link =
+      'https://teams.microsoft.com/l/chat/19%3Agrp%40thread.v2/conversations?tenantId=T1';
+    expect(webPageChannelLinks(link)).toEqual({ primary: link, browser: null });
+  });
+
   it('offers no web page when the app link has none', () => {
     // A Slack channel id without its workspace has no web client address.
     expect(webPageChannelLinks('slack://channel?id=C2')).toEqual({

@@ -132,7 +132,7 @@ class TestRegistration:
         assert MatrixAdapter.receives_webhooks is False
         adapter = MatrixAdapter(config=MatrixConnectionConfig.model_validate(VALID))
         # No slash commands: Matrix has no API to register them.
-        assert adapter.slash_invite_hint() is None
+        assert adapter.slash_invite_hint("!room:example.org") is None
 
     def test_the_homeserver_is_checked_against_the_outbound_policy(self) -> None:
         assert MatrixAdapter.outbound_urls(dict(VALID)) == [HOMESERVER]
