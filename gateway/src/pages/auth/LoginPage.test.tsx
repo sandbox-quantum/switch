@@ -467,7 +467,9 @@ describe("LoginPage", () => {
     const link = await screen.findByRole("link", { name: "Privacy Policy" });
     expect(link.getAttribute("href")).toBe("https://docs.switchagents.ai/legal/privacy-policy");
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
-    expect(screen.getByRole("link", { name: "Privacy Policy" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Privacy Policy" }).getAttribute("href")).toBe(
+      "https://docs.switchagents.ai/legal/privacy-policy",
+    );
   });
 });
 

@@ -29,9 +29,6 @@ export function switchConsoleReleaseUrl(version: string | undefined): string {
 export function switchConsoleReleaseApiUrl(version: string): string {
   return `${SWITCH_CONSOLE_RELEASES_API_URL}/tags/${switchConsoleReleaseTag(version)}`;
 }
-/** The Switch AI privacy policy, which covers this app and the usage data it shares. */
-export const SWITCH_PRIVACY_POLICY_URL = 'https://docs.switchagents.ai/legal/privacy-policy';
-
 /**
  * The published documentation site. Deep-link to the page that answers the
  * question at hand; {@link SWITCH_CONSOLE_DOCS_URL} is the entry point for a
@@ -45,6 +42,9 @@ export const SWITCH_DOCS_MESSAGING_APPS_URL = `${SWITCH_DOCS_BASE}/deploy/messag
 
 export const SWITCH_CONSOLE_ISSUES_URL = `${SWITCH_CONSOLE_REPO_URL}/issues`;
 export const SWITCH_CONSOLE_ISSUES_NEW_URL = `${SWITCH_CONSOLE_REPO_URL}/issues/new/choose`;
+
+/** The Switch AI privacy policy, which covers this app and the usage data it shares. */
+export const SWITCH_PRIVACY_POLICY_URL = 'https://docs.switchagents.ai/legal/privacy-policy';
 
 /** Switch Trust, the guardrails service, linked from the top bar for everyone. */
 export const SWITCH_TRUST_URL = 'https://app.switchagents.ai/';
