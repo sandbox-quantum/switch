@@ -61,11 +61,14 @@ from switch_core.db.models import (
     ApiKey,
     AuditEvent,
     Client,
+    CollaborationBridge,
+    ExternalUser,
     PendingAgentRequest,
     Room,
     ServiceGrant,
     Template,
     TemplateInstall,
+    Tenant,
     User,
 )
 from switch_core.db.stores.agent_store import AgentStore
@@ -2786,6 +2789,126 @@ class TestARuleWaitsForTheOwner:
         assert colleague.email in desk.posted[-1]
         await desk.send(await desk.in_person(owner), "solo confirm")
         assert (await _rules(harness, solo_id))[-1]["users"] == [colleague.id]
+
+    async def test_a_chat_account_in_another_workspace_is_not_found(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+        await _restricted(harness, solo_id)
+        async with harness.session_factory() as session:
+            session.add(Tenant(id="other-tenant", slug="other-tenant", name="Other"))
+            await session.flush()
+            foreign_bridge_client = Client(
+                tenant_id="other-tenant",
+                transport_user_id="@bridge-foreign:test",
+                display_name="bridge",
+                type="collaboration_bridge",
+            )
+            foreign_user_client = Client(
+                tenant_id="other-tenant",
+                transport_user_id="@outsider-chat:test",
+                display_name="outsider",
+                type="external_user",
+            )
+            foreign_shared_client = Client(
+                tenant_id="other-tenant",
+                transport_user_id="@shared-foreign:test",
+                display_name="sam",
+                type="external_user",
+            )
+            local_bridge_client = Client(
+                transport_user_id="@bridge-local:test",
+                display_name="bridge",
+                type="collaboration_bridge",
+            )
+            local_user_client = Client(
+                transport_user_id="@sam-local:test",
+                display_name="sam",
+                type="external_user",
+            )
+            session.add_all(
+                [
+                    foreign_bridge_client,
+                    foreign_user_client,
+                    foreign_shared_client,
+                    local_bridge_client,
+                    local_user_client,
+                ]
+            )
+            await session.flush()
+            foreign_bridge = CollaborationBridge(
+                tenant_id="other-tenant",
+                type="slack",
+                display_name="Slack",
+                client_id=foreign_bridge_client.id,
+                status="active",
+            )
+            local_bridge = CollaborationBridge(
+                type="slack",
+                display_name="Slack",
+                client_id=local_bridge_client.id,
+                status="active",
+            )
+            session.add_all([foreign_bridge, local_bridge])
+            await session.flush()
+            local_sam = ExternalUser(
+                bridge_id=local_bridge.id,
+                external_user_id="U-sam-local",
+                external_username="sam",
+                client_id=local_user_client.id,
+            )
+            session.add_all(
+                [
+                    ExternalUser(
+                        tenant_id="other-tenant",
+                        bridge_id=foreign_bridge.id,
+                        external_user_id="U-outsider",
+                        external_username="outsider",
+                        client_id=foreign_user_client.id,
+                    ),
+                    ExternalUser(
+                        tenant_id="other-tenant",
+                        bridge_id=foreign_bridge.id,
+                        external_user_id="U-sam-foreign",
+                        external_username="sam",
+                        client_id=foreign_shared_client.id,
+                    ),
+                    local_sam,
+                ]
+            )
+            await session.commit()
+            local_sam_id = local_sam.id
+
+        refused = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {"agent_name": "solo", "user_names": ["outsider"]},
+        )
+
+        assert refused.status_code != 200, refused.text
+        assert "nobody in this workspace is named 'outsider'" in refused.text
+        assert desk.posted == []
+
+        held = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {
+                "agent_name": "solo",
+                "user_names": ["sam"],
+                "room_ids": [desk.room_id],
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        await desk.send(await desk.in_person(owner), "solo confirm")
+        assert (await _rules(harness, solo_id))[-1]["users"] == [local_sam_id]
 
 
 class TestGetAdvancedConfig:
