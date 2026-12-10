@@ -253,6 +253,10 @@ def configure_logging(
     # Every outbound HTTP call is logged at INFO by httpx, which at our request
     # rate is noise rather than signal.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # At DEBUG these log every event they receive verbatim, and a secret form
+    # submitted in Slack or Discord carries the secret's value.
+    logging.getLogger("slack_sdk.socket_mode").setLevel(logging.INFO)
+    logging.getLogger("discord.gateway").setLevel(logging.INFO)
     _install_once(logging.getLogger("uvicorn.access"), RoutineAccessFilter)
     _install_once(logging.getLogger("uvicorn.error"), WebSocketChatterFilter)
 
