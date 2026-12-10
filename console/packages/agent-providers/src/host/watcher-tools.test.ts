@@ -205,7 +205,7 @@ it('scrubs a delivered secret from messages, cards and captions it sends to Swit
   }
 });
 
-it('scrubs a delivered secret from every outgoing tool call, from the session host through the channel to the catalog', async () => {
+it('scrubs a delivered secret from every outgoing tool call, through the production host and watcher handlers over an in-memory stand-in for the IPC', async () => {
   const base = await mkdtemp(join(tmpdir(), 'watcher-tools-'));
   roots.push(base);
   const keys = generateSealingKeyPair();
@@ -258,7 +258,7 @@ it('scrubs a delivered secret from every outgoing tool call, from the session ho
       secretLeases: new SecretLeases(),
     });
     const session = await caller(base, 'session');
-    // The parent's and the host's ends of the IPC channel, joined by a pipe both ways.
+    // The real parent and host ends, joined by an in-memory stand-in for the IPC pipe.
     const links = new SessionLinks();
     const child = Object.assign(new EventEmitter(), { connected: true, pid: 1 });
     const port = Object.assign(new EventEmitter(), { connected: true });
@@ -307,23 +307,25 @@ it('scrubs a delivered secret from every outgoing tool call, from the session ho
       name: 'send_attachment',
       arguments: { path: 'report.txt', caption: leaked },
     });
+    const card = (text: string) => ({
+      root: 'card',
+      elements: {
+        card: { type: 'Card', props: { title: 'Key' }, children: ['text', 'fields'] },
+        text: { type: 'Text', props: { content: text }, children: [] },
+        fields: { type: 'Fields', props: {}, children: ['field'] },
+        field: { type: 'Field', props: { label: 'Key', value: text }, children: [] },
+      },
+    });
     await host.ask({
       type: 'tool',
-      name: 'send_attachment',
-      arguments: {
-        path: 'report.txt',
-        ui: { type: 'card', blocks: [{ type: 'text', text: leaked }] },
-      },
+      name: 'post_message',
+      arguments: { body: leaked, ui: card(leaked) },
     });
     const scrubbed = 'the key is [REDACTED]';
     expect(calls.connect.mock.calls).toEqual([
       ['session', 'post_message', { body: scrubbed }],
       ['session', 'send_attachment', { path: 'report.txt', caption: scrubbed }],
-      [
-        'session',
-        'send_attachment',
-        { path: 'report.txt', ui: { type: 'card', blocks: [{ type: 'text', text: scrubbed }] } },
-      ],
+      ['session', 'post_message', { body: scrubbed, ui: card(scrubbed) }],
     ]);
     expect(JSON.stringify(calls.connect.mock.calls)).not.toContain(value);
   } finally {
