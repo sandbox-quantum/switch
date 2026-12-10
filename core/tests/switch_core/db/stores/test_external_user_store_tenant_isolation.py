@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from switch_core.account_links import hash_link_code, normalise_link_code
 from switch_core.db.models import (
     ExternalUser,
     ExternalUserClaim,
@@ -11,7 +12,98 @@ from switch_core.db.models import (
     TenantNotBoundError,
 )
 from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.user_store import UserStore
 from switch_core.tenant_context import no_tenant, tenant_scope
+
+
+@pytest.mark.asyncio
+async def test_confirm_link_request_propagates_request_tenant_without_bound_tenant() -> (
+    None
+):
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+    request = ExternalUserLinkRequest(
+        tenant_id="tenant-req-123",
+        external_user_id="ext-user-1",
+        user_id="switch-user-1",
+    )
+
+    with no_tenant():
+        await store.confirm_link_request(mock_session, request)
+
+    assert mock_session.execute.call_count == 1
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "'tenant-req-123'" in compiled
+    assert "'ext-user-1'" in compiled
+    assert "'switch-user-1'" in compiled
+    mock_session.delete.assert_awaited_once_with(request)
+    mock_session.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_confirm_link_request_uses_request_tenant_over_ambient_tenant() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+    request = ExternalUserLinkRequest(
+        tenant_id="tenant-req-123",
+        external_user_id="ext-user-1",
+        user_id="switch-user-1",
+    )
+
+    with tenant_scope("tenant-ambient-other"):
+        await store.confirm_link_request(mock_session, request)
+
+    assert mock_session.execute.call_count == 1
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "'tenant-req-123'" in compiled
+    assert "tenant-ambient-other" not in compiled
+
+
+@pytest.mark.asyncio
+async def test_redeem_link_code_confirms_without_bound_tenant() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+    code = "ABCD-EFGH"
+    normalised = normalise_link_code(code)
+    assert normalised is not None
+
+    external_user = ExternalUser(
+        id="ext-user-1",
+        tenant_id="tenant-req-123",
+        bridge_id="bridge-1",
+        external_user_id="U123",
+        external_username="alice",
+        client_id="client-1",
+    )
+    request = ExternalUserLinkRequest(
+        tenant_id="tenant-req-123",
+        external_user_id="ext-user-1",
+        user_id="switch-user-1",
+        code_hash=hash_link_code(normalised),
+    )
+
+    select_result = MagicMock()
+    select_result.scalar_one_or_none.return_value = request
+    mock_session.execute.side_effect = [select_result, MagicMock()]
+
+    user_store = AsyncMock(spec=UserStore)
+    user_store.effective_tenant_role.return_value = "member"
+
+    with no_tenant():
+        confirmed = await store.redeem_link_code(
+            mock_session, external_user, code, user_store
+        )
+
+    assert confirmed is request
+    user_store.effective_tenant_role.assert_awaited_once_with(
+        mock_session, "tenant-req-123", "switch-user-1"
+    )
+    assert mock_session.execute.call_count == 2
+    insert_stmt = mock_session.execute.call_args_list[1][0][0]
+    compiled = str(insert_stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "'tenant-req-123'" in compiled
 
 
 @pytest.mark.asyncio
