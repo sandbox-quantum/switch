@@ -108,7 +108,6 @@ def _app(
     max_workspaces_per_user: int = 3,
     one_organization_one_workspace: bool = True,
     mailer: InviteMailer | None = None,
-    deployment_kind: str = "self_hosted",
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -166,7 +165,7 @@ def _app(
         trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=one_organization_one_workspace,
         hosted_agents_enabled=False,
-        deployment_kind=deployment_kind,
+        deployment_kind="switch_cloud",
     )
     app.state.hosted_controller_settings = None
     return app

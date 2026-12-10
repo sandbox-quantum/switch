@@ -717,17 +717,16 @@ class TestTheConfirmationLink:
     ) -> None:
         user_id, cookie = await _unconfirmed(session_factory, "uma")
         failing = _Mailer(fail=True)
-        app = _with_confirmation(session_factory, failing)
-        async with _client(app, cookie) as client:
+        async with _client(
+            _with_confirmation(session_factory, failing), cookie
+        ) as client:
             response = await client.post("/auth/email/confirmation")
         assert response.status_code == 502, response.text
         # Retrying may never help (a relay refusing the address), so it says
-        # where to turn: on Switch Cloud, the one server that asks for a
-        # confirmed address, its support address.
-        support = app.dependency_overrides[gw_deps.get_config]().gateway_support_email
+        # where to turn.
         assert response.json()["detail"] == (
-            f"We couldn't send the email. Try again later, or contact {support} "
-            "if it keeps happening."
+            "We couldn't send the email. Try again later, or contact "
+            "support@example.com if it keeps happening."
         )
         user = await _user(session_factory, user_id)
         assert user.email_confirmation_sent_at is None
