@@ -338,7 +338,7 @@ describe('DeepSeek Harness’s test prompt', () => {
       provider: 'deepseek-harness',
       binaryPath,
       cwd: dir,
-      env: { PATH, HOME: dir, DEEPSEEK_API_KEY: 'sk-given-placeholder' },
+      env: { PATH, HOME: dir, USERPROFILE: dir, DEEPSEEK_API_KEY: 'sk-given-placeholder' },
       verify: true,
     });
     expect(result).toMatchObject({

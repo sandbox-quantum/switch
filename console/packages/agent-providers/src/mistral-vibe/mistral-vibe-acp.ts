@@ -1,6 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/elicitation';
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
@@ -105,9 +105,12 @@ const VIBE_TEST_PROMPT_TIMEOUT_MS = 60_000;
 /** The line `vibe -p` exits 1 with when the provider refuses its key. */
 const KEY_REFUSED = /Invalid API key|\b401\b|Unauthori[sz]ed/i;
 
-/** Vibe's own `vibe`, installed beside `vibe-acp` by every install of it. */
+/**
+ * Vibe's own `vibe`, installed beside `vibe-acp` by every install of it. Only
+ * the file name changes, so the directory keeps the separators it was given.
+ */
 export function vibeBesideAcp(binaryPath: string): string {
-  return join(dirname(binaryPath), basename(binaryPath).replace(/^vibe-acp/i, 'vibe'));
+  return binaryPath.replace(/(^|[\\/])vibe-acp([^\\/]*)$/i, '$1vibe$2');
 }
 
 /**

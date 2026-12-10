@@ -226,6 +226,9 @@ describe('trying a login with one prompt', () => {
   it('finds vibe beside vibe-acp, wherever it is', () => {
     expect(vibeBesideAcp('vibe-acp')).toBe('vibe');
     expect(vibeBesideAcp('/opt/uv/bin/vibe-acp')).toBe('/opt/uv/bin/vibe');
+    expect(vibeBesideAcp('C:\\Users\\ada\\.local\\bin\\vibe-acp.exe')).toBe(
+      'C:\\Users\\ada\\.local\\bin\\vibe.exe'
+    );
   });
 });
 

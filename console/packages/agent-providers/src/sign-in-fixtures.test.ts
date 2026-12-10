@@ -143,7 +143,7 @@ describe('Copilot CLI 1.0.124', () => {
       status: 'authenticated',
       message: 'Signed in to https://github.com as octocat.',
     });
-    const withoutToken = config.replace(/"authTokens": \{[\s\S]*?\n {2}\},\n/, '');
+    const withoutToken = config.replace(/"authTokens": \{[\s\S]*?\r?\n {2}\},\r?\n/, '');
     expect(withoutToken).not.toContain('token-placeholder');
     expect(parseCopilotConfig(withoutToken, 'config.json').status).toBe('unconfirmed');
   });
