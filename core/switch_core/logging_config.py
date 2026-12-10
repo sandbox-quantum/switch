@@ -211,6 +211,22 @@ class WebSocketChatterFilter(logging.Filter):
         return logging.getLogger(record.name).isEnabledFor(logging.DEBUG)
 
 
+# Platform SDK loggers that log every event they receive verbatim at DEBUG.
+# A secret form submitted in Slack or Discord carries the secret's value.
+RAW_EVENT_LOGGERS = ("slack_sdk.socket_mode", "discord.gateway")
+
+
+class RawPlatformEventFilter(logging.Filter):
+    """Drops DEBUG records from `RAW_EVENT_LOGGERS`, whatever level those
+    loggers were left at."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.INFO or not any(
+            record.name == name or record.name.startswith(f"{name}.")
+            for name in RAW_EVENT_LOGGERS
+        )
+
+
 def build_handler(
     config: SwitchConfig, version: str | None, process_id: str
 ) -> logging.Handler:
@@ -231,6 +247,7 @@ def build_handler(
     # The MCP SDK also logs vendor messages on the root logger.
     handler.addFilter(McpIdentityDiagnosticFilter())
     handler.addFilter(LogContextFilter(config.tenant_id))
+    handler.addFilter(RawPlatformEventFilter())
     return handler
 
 
@@ -253,10 +270,10 @@ def configure_logging(
     # Every outbound HTTP call is logged at INFO by httpx, which at our request
     # rate is noise rather than signal.
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    # At DEBUG these log every event they receive verbatim, and a secret form
-    # submitted in Slack or Discord carries the secret's value.
-    logging.getLogger("slack_sdk.socket_mode").setLevel(logging.INFO)
-    logging.getLogger("discord.gateway").setLevel(logging.INFO)
+    # The handler's `RawPlatformEventFilter` still drops them if a level is
+    # changed after this.
+    for name in RAW_EVENT_LOGGERS:
+        logging.getLogger(name).setLevel(logging.INFO)
     _install_once(logging.getLogger("uvicorn.access"), RoutineAccessFilter)
     _install_once(logging.getLogger("uvicorn.error"), WebSocketChatterFilter)
 
