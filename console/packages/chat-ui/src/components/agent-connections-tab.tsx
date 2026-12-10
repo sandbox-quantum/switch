@@ -266,8 +266,9 @@ export function AgentConnectionsTab({
                       <button
                         type="button"
                         onClick={() => follow(service.slug)}
-                        className="hover:bg-accent focus-visible:ring-ring inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs text-foreground focus-visible:ring-2 focus-visible:outline-none"
+                        className="focus-visible:ring-ring inline-flex items-center gap-1.5 rounded-full border border-border py-1 pr-2.5 pl-1 text-xs text-foreground hover:bg-background-2 focus-visible:ring-2 focus-visible:outline-none"
                       >
+                        <Icon slug={service.slug} name={service.name} size="sm" />
                         {service.name}
                         <ChevronRight className="size-3 text-foreground-muted" aria-hidden />
                       </button>

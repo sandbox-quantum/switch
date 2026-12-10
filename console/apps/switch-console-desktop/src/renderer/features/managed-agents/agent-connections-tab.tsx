@@ -5,7 +5,7 @@ import { useConnectService } from '@renderer/features/connectors/use-connect-ser
 import { GitHubGrantForm } from '@renderer/features/locations/components/settings-view/sections/service-grants-settings-section';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { rpc } from '@renderer/lib/ipc';
-import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+import { useCurrentViewId, useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 
 /**
@@ -43,6 +43,7 @@ export function AgentConnectionsTab({
 }) {
   const queryClient = useQueryClient();
   const { navigate } = useNavigate();
+  const currentView = useCurrentViewId();
   const grants = useAgentServiceGrants(true, workspaceId, agentId);
   // The agent's workspace, not whichever one is active on its server.
   const github = useQuery({
@@ -104,7 +105,11 @@ export function AgentConnectionsTab({
       }}
       openConnectors={() => navigate('connectors', { serverId })}
       openConnector={(slug) =>
-        navigate('connectors', { serverId, connector: slug, back: agentName })
+        navigate('connectors', {
+          serverId,
+          connector: slug,
+          back: { label: agentName, view: currentView },
+        })
       }
       readToolLevels={(service) => rpc.workspaces.getToolLevels({ workspaceId, service })}
       renderGitHubForm={(form) => (

@@ -284,7 +284,7 @@ it('opens a not-connected service from its chip, and back on the tab opens its d
   expect(navigate).toHaveBeenCalledWith('connectors', {
     serverId: 'server',
     connector: 'linear',
-    back: 'helper',
+    back: { label: 'helper', view: appState.navigation.currentViewId },
   });
   navigate.mockRestore();
 
