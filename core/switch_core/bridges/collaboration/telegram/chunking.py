@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 MAX_MESSAGE = 4096
 
-_TAG_RE = re.compile(r"<(/?)([a-z]+)[^>]*>")
+_TAG_RE = re.compile(r"<(/?)([a-z][a-z0-9-]*)[^>]*>")
 
 # An HTML entity, and how far back from a cut one can start and still be
 # straddling it: the longest Telegram's renderer emits is `&quot;`, and the
@@ -53,7 +53,7 @@ def safe_split(text: str, limit: int) -> int:
     an entity, since a cut `&lt;` is a bare `&` Telegram refuses and a stray
     `lt;` on the next piece; and on a line break when there is one late
     enough to be worth using."""
-    cut = min(limit, len(text))
+    cut = min(max(limit, 0), len(text))
     last_open = text.rfind("<", 0, cut)
     if last_open > text.rfind(">", 0, cut):
         cut = last_open
@@ -63,8 +63,12 @@ def safe_split(text: str, limit: int) -> int:
         if entity is not None and entity.end() > cut:
             cut = amp
     newline = text.rfind("\n", 0, cut)
-    if newline > cut // 2:
-        cut = newline
+    while newline > cut // 2:
+        tag_open = text.rfind("<", 0, newline)
+        if tag_open <= text.rfind(">", 0, newline):
+            cut = newline
+            break
+        newline = text.rfind("\n", 0, tag_open)
     return max(cut, 1)
 
 
@@ -92,7 +96,11 @@ def chunk_message(body: str) -> list[str]:
 
         cut = safe_split(candidate, MAX_MESSAGE)
         closers = closing_tags(candidate[:cut])
-        if cut + len(closers) > MAX_MESSAGE:
+        while (
+            cut + len(closers) > MAX_MESSAGE
+            and cut > len(reopen)
+            and cut >= MAX_MESSAGE // 4
+        ):
             # Closing the open tags would overflow; cut earlier to fit them.
             cut = safe_split(candidate, MAX_MESSAGE - len(closers))
             closers = closing_tags(candidate[:cut])

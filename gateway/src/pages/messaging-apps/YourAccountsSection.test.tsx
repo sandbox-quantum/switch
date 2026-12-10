@@ -102,9 +102,12 @@ describe("YourAccountsSection", () => {
     for (const untrusted of [
       "/\\attacker.com",
       "/\\evil.com/path",
+      "/\\\\evil.example",
       "//attacker.com/path",
       "/\t/attacker.com",
+      "/..//evil.example",
       "https://attacker.com/path",
+      "chats",
     ]) {
       rememberLinkStart("b1", untrusted);
       expect(takeLinkStart("b1")).toBeNull();
