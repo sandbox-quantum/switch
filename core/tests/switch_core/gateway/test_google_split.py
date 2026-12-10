@@ -1,10 +1,8 @@
-"""Google's products as separate connectors (`google_split_connectors`),
-against a fake Google.
+"""Google's products as separate connectors, against a fake Google.
 
 Each product signs in through Google Workspace's app and comes back to its
 callback, asks only for its own scope at the level the person picks, and
-Google Workspace is no longer connected anew once they replace it. With the
-flag off none of it is offered.
+Google Workspace is no longer connected anew now that they replace it.
 """
 
 from __future__ import annotations
@@ -25,7 +23,6 @@ from switch_core.connections.loader import (
     CATALOG,
     Connection,
     app_owner,
-    offered_catalog,
     with_access_profiles,
 )
 from switch_core.connections.registry import ClientRegistration, build_adapters
@@ -34,7 +31,6 @@ from switch_core.db.models import TENANT_ZERO_ID, ServiceConnection, User
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import GOOGLE_SPLIT_CONNECTORS, KNOWN_FEATURE_FLAGS
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
@@ -47,7 +43,7 @@ from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_SECRET,
     FakeGoogle,
 )
-from tests.switch_core.connections.service_harness import SERVER_CATALOG
+from tests.switch_core.connections.service_harness import BEFORE_SPLIT_CATALOG
 from tests.switch_core.management.harness import (
     Harness,
     add_member,
@@ -59,10 +55,6 @@ PUBLIC = "https://switch.example.com"
 PORT = 43123
 CALLBACK = f"{PUBLIC}/gateway/service-connections/google-workspace/flows/callback"
 IDENTITY = ["openid", f"{GOOGLE_SCOPE}userinfo.email"]
-SPLIT_CATALOG = offered_catalog(
-    CATALOG,
-    {**dict.fromkeys(KNOWN_FEATURE_FLAGS, False), GOOGLE_SPLIT_CONNECTORS: True},
-)
 PRODUCTS = [
     "google-drive",
     "google-docs",
@@ -238,7 +230,7 @@ class TestConnectingAProduct:
     async def test_it_asks_only_for_its_own_scope_at_the_level_picked(
         self, session_factory, level, scope
     ) -> None:
-        harness, google = _world(session_factory, SPLIT_CATALOG)
+        harness, google = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
             asked = await _connect(google, client, ada, "google-docs", level)
@@ -257,7 +249,7 @@ class TestConnectingAProduct:
     ) -> None:
         """One client the operator registered once: its redirect URI is the
         one Google Workspace already had."""
-        harness, google = _world(session_factory, SPLIT_CATALOG)
+        harness, google = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
             for service in PRODUCTS:
@@ -273,7 +265,7 @@ class TestConnectingAProduct:
     ) -> None:
         """Switch Console checks the callback is Core's own before it opens
         the browser, so the start names whose callback it is."""
-        harness, _ = _world(session_factory, SPLIT_CATALOG)
+        harness, _ = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
             started = await client.post(
@@ -294,7 +286,7 @@ class TestConnectingAProduct:
         self, session_factory
     ) -> None:
         """A Console from before levels sends none."""
-        harness, google = _world(session_factory, SPLIT_CATALOG)
+        harness, google = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
             asked = await _connect(google, client, ada, "google-sheets", None)
@@ -307,7 +299,7 @@ class TestConnectingAProduct:
     ) -> None:
         """drive.file reads and writes the same files: Drive offers one level
         under it."""
-        catalog = with_access_profiles(SPLIT_CATALOG, {"google-drive": "drive-file"})
+        catalog = with_access_profiles(CATALOG, {"google-drive": "drive-file"})
         harness, _ = _world(session_factory, catalog)
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
@@ -329,7 +321,7 @@ class TestAReadSignIn:
     async def test_one_that_comes_back_able_to_write_is_refused(
         self, session_factory
     ) -> None:
-        harness, google = _world(session_factory, SPLIT_CATALOG)
+        harness, google = _world(session_factory, CATALOG)
         google.added = [f"{GOOGLE_SCOPE}documents"]
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
@@ -352,7 +344,7 @@ class TestOneHolderPerAccount:
     async def test_another_member_cannot_connect_a_product_of_an_account_held(
         self, session_factory
     ) -> None:
-        harness, google = _world(session_factory, SPLIT_CATALOG)
+        harness, google = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
         bob = await add_member(session_factory, "bob")
         async with harness.client() as client:
@@ -367,7 +359,7 @@ class TestOneHolderPerAccount:
     async def test_the_same_member_connects_another_product_of_it(
         self, session_factory
     ) -> None:
-        harness, google = _world(session_factory, SPLIT_CATALOG)
+        harness, google = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
             await _connect(google, client, ada, "google-drive", "read")
@@ -379,7 +371,7 @@ class TestOneHolderPerAccount:
 
 class TestGoogleWorkspaceReplaced:
     async def test_it_is_not_connected_anew(self, session_factory) -> None:
-        harness, _ = _world(session_factory, SPLIT_CATALOG)
+        harness, _ = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
             refused = await _start(client, ada, "google-workspace", {})
@@ -392,11 +384,11 @@ class TestGoogleWorkspaceReplaced:
     async def test_a_connection_made_before_keeps_working(
         self, session_factory
     ) -> None:
-        before, google = _world(session_factory, SERVER_CATALOG)
+        before, google = _world(session_factory, BEFORE_SPLIT_CATALOG)
         ada = await add_member(session_factory, "ada")
         async with before.client() as client:
             await _connect(google, client, ada, "google-workspace", None)
-        after, _ = _world(session_factory, SPLIT_CATALOG)
+        after, _ = _world(session_factory, CATALOG)
         async with after.client() as client:
             listed = await client.get(
                 "/gateway/service-connections", cookies=cookies_for(ada)
@@ -414,7 +406,7 @@ class TestTheReplacedEntrysSwitch:
     ) -> None:
         harness, _ = _build(
             session_factory,
-            SPLIT_CATALOG,
+            CATALOG,
             workspace_gate=True,
             disabled={},
             google=FakeGoogle(),
@@ -440,7 +432,7 @@ class TestTheReplacedEntrysSwitch:
     async def test_a_products_own_switch_wins(self, session_factory) -> None:
         harness, _ = _build(
             session_factory,
-            SPLIT_CATALOG,
+            CATALOG,
             workspace_gate=True,
             disabled={},
             google=FakeGoogle(),
@@ -462,7 +454,7 @@ class TestTheReplacedEntrysSwitch:
     ) -> None:
         harness, _ = _build(
             session_factory,
-            SPLIT_CATALOG,
+            CATALOG,
             workspace_gate=False,
             disabled={"google-workspace": "No Google here."},
             google=FakeGoogle(),
@@ -474,26 +466,9 @@ class TestTheReplacedEntrysSwitch:
         assert refused.json()["detail"] == "No Google here."
 
 
-class TestTheFlag:
-    async def test_off_the_products_are_not_offered(self, session_factory) -> None:
-        harness, _ = _world(session_factory, SERVER_CATALOG)
-        ada = await add_member(session_factory, "ada")
-        async with harness.client() as client:
-            listed = await client.get(
-                "/gateway/service-connections", cookies=cookies_for(ada)
-            )
-            refused = await _start(client, ada, "google-docs", {"level": "read"})
-        slugs = {entry["slug"] for entry in listed.json()["connections"]}
-        assert not slugs & set(PRODUCTS)
-        [workspace] = [
-            e for e in listed.json()["connections"] if e["slug"] == "google-workspace"
-        ]
-        assert workspace["replaced_by"] == []
-        assert workspace["connect_levels"] == ["read", "write"]
-        assert refused.status_code == 404
-
-    async def test_on_each_product_offers_both_levels(self, session_factory) -> None:
-        harness, _ = _world(session_factory, SPLIT_CATALOG)
+class TestTheCatalog:
+    async def test_each_product_offers_both_levels(self, session_factory) -> None:
+        harness, _ = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
         async with harness.client() as client:
             listed = await client.get(
@@ -504,16 +479,18 @@ class TestTheFlag:
             assert offered[service]["connect_levels"] == ["read", "write"]
             assert offered[service]["replaced_by"] == []
 
-    async def test_off_after_use_removing_the_member_still_revokes_at_google(
+    async def test_a_server_no_longer_offering_one_still_revokes_its_sign_in(
         self, session_factory
     ) -> None:
-        on, google = _world(session_factory, SPLIT_CATALOG)
+        """Removing a member revokes a product's sign-in through the app it
+        shares, on a server whose catalog no longer has the product."""
+        on, google = _world(session_factory, CATALOG)
         ada = await add_member(session_factory, "ada")
         async with on.client() as client:
             await _connect(google, client, ada, "google-drive", "read")
         off, _ = _build(
             session_factory,
-            SERVER_CATALOG,
+            BEFORE_SPLIT_CATALOG,
             workspace_gate=False,
             disabled={},
             google=google,

@@ -32,7 +32,7 @@ from switch_core.connections.app_credentials import (
 )
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
-from switch_core.connections.loader import CATALOG, Connection, offered_catalog
+from switch_core.connections.loader import CATALOG, Connection
 from switch_core.connections.oauth_clients import loopback_redirect
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.connections.sign_in_flows import SignInFlows
@@ -52,7 +52,6 @@ from switch_core.db.stores.service_app_credential_store import (
 )
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import GOOGLE_SPLIT_CONNECTORS, KNOWN_FEATURE_FLAGS
 from switch_core.gateway.connector_apps import router as connector_apps_router
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
@@ -66,7 +65,7 @@ from tests.switch_core.connections.fake_vendor import (
     FakeGoogle,
 )
 from tests.switch_core.connections.service_harness import (
-    SERVER_CATALOG,
+    BEFORE_SPLIT_CATALOG,
     agent_with_key,
     bound_to,
 )
@@ -267,7 +266,7 @@ class World:
         # Settings beyond the public URL, such as a configured GitHub App.
         self.config: dict[str, object] = {}
         # The catalog as the server offers it, after SERVICE_ACCESS_PROFILES.
-        self.catalog: dict[str, Connection] = SERVER_CATALOG
+        self.catalog: dict[str, Connection] = BEFORE_SPLIT_CATALOG
         self.harness: Harness = build_harness(session_factory)
         self.session_factory = session_factory
 
@@ -1612,13 +1611,7 @@ class TestTheSharedGoogleApp:
         """With Google's products split out, they sign in through Google
         Workspace's app: its card names them, lists every scope they ask
         for, and counts their connections as its own."""
-        world.catalog = offered_catalog(
-            CATALOG,
-            {
-                **dict.fromkeys(KNOWN_FEATURE_FLAGS, False),
-                GOOGLE_SPLIT_CONNECTORS: True,
-            },
-        )
+        world.catalog = CATALOG
         await world.install()
         store = ServiceConnectionStore()
         ada = await _user(session_factory, "ada")

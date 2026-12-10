@@ -76,7 +76,7 @@ export function ServiceConnectStep({
 }: {
   calls: ServiceCalls;
   connection: ConnectionCatalogEntry;
-  /** The levels to pick between before signing in (`connectLevels`); fewer than two asks nothing. */
+  /** The levels to pick between before signing in (the entry's `connect_levels`); fewer than two asks nothing. */
   levels: ConnectLevel[];
   /** Opened to sign in again, so it offers a new sign-in even while one is connected. */
   reconnecting: boolean;

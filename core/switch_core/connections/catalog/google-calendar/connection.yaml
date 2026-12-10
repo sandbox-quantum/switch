@@ -9,7 +9,6 @@ links:
   support: https://support.google.com/calendar
   privacy: https://policies.google.com/privacy
 # One of Google's products as its own connector, in place of Google Workspace.
-flag: google_split_connectors
 adapter: oauth
 auth:
   type: oauth

@@ -53,7 +53,7 @@ from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_SECRET,
     FakeGoogle,
 )
-from tests.switch_core.connections.service_harness import SERVER_CATALOG
+from tests.switch_core.connections.service_harness import BEFORE_SPLIT_CATALOG
 from tests.switch_core.gateway.agent_route_harness import add_agent
 from tests.switch_core.management.harness import (
     Harness,
@@ -93,7 +93,7 @@ def _world(
     *,
     client_settings: bool = True,
     disabled: dict[str, str] | None = None,
-    catalog: dict[str, Connection] = SERVER_CATALOG,
+    catalog: dict[str, Connection] = BEFORE_SPLIT_CATALOG,
     workspace_gate: bool = False,
     apps_in_review: frozenset[str] = frozenset(),
 ) -> World:
@@ -207,7 +207,7 @@ async def _connection(
 
 def _another_client(world: World, session_factory) -> OAuthAdapter:
     adapter = build_adapters(
-        SERVER_CATALOG,
+        BEFORE_SPLIT_CATALOG,
         github_app=None,
         oauth_clients={
             SERVICE: OAuthClientCredentials(
@@ -410,7 +410,7 @@ class TestSignIn:
         assert not WRITE_ONLY & set(connection.granted_scopes)
 
 
-DRIVE_FILE = with_access_profiles(SERVER_CATALOG, {SERVICE: "drive-file"})
+DRIVE_FILE = with_access_profiles(BEFORE_SPLIT_CATALOG, {SERVICE: "drive-file"})
 WRITE_ONLY_DRIVE_FILE = (WRITE_ONLY - {GOOGLE_SCOPE + "drive"}) | {
     GOOGLE_SCOPE + "drive.file"
 }
@@ -474,7 +474,7 @@ class TestTheDriveFileProfile:
             )
         assert (
             grant["skill"]["content"]
-            == SERVER_CATALOG[SERVICE].skill_files["drive-file/SKILL.md"]
+            == BEFORE_SPLIT_CATALOG[SERVICE].skill_files["drive-file/SKILL.md"]
         )
 
 
@@ -492,11 +492,11 @@ class TestTheProfileChanging:
     @pytest.mark.parametrize(
         ("before", "after", "unticked"),
         [
-            (SERVER_CATALOG, DRIVE_FILE, set()),
+            (BEFORE_SPLIT_CATALOG, DRIVE_FILE, set()),
             # Still holds drive.readonly, which drive-file avoids.
-            (SERVER_CATALOG, DRIVE_FILE, WRITE_ONLY),
-            (DRIVE_FILE, SERVER_CATALOG, set()),
-            (DRIVE_FILE, SERVER_CATALOG, WRITE_ONLY_DRIVE_FILE),
+            (BEFORE_SPLIT_CATALOG, DRIVE_FILE, WRITE_ONLY),
+            (DRIVE_FILE, BEFORE_SPLIT_CATALOG, set()),
+            (DRIVE_FILE, BEFORE_SPLIT_CATALOG, WRITE_ONLY_DRIVE_FILE),
         ],
         ids=[
             "full-write-to-drive-file",
@@ -567,7 +567,7 @@ class TestTheProfileChanging:
     ) -> None:
         """`get_my_context` tells an agent what its owner's Connections page
         says, so it does not offer a service that will refuse it."""
-        world = _world(session_factory, catalog=SERVER_CATALOG)
+        world = _world(session_factory, catalog=BEFORE_SPLIT_CATALOG)
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             await _connect(world, client, ada)
@@ -589,8 +589,8 @@ class TestTheProfileChanging:
     @pytest.mark.parametrize(
         ("catalog", "unticked"),
         [
-            (SERVER_CATALOG, set()),
-            (SERVER_CATALOG, WRITE_ONLY),
+            (BEFORE_SPLIT_CATALOG, set()),
+            (BEFORE_SPLIT_CATALOG, WRITE_ONLY),
             (DRIVE_FILE, set()),
             (DRIVE_FILE, WRITE_ONLY_DRIVE_FILE),
         ],

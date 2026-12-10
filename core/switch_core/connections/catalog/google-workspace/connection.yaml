@@ -8,9 +8,8 @@ links:
   documentation: https://developers.google.com/workspace
   support: https://support.google.com/a
   privacy: https://policies.google.com/privacy
-# Where google_split_connectors is on, each product is its own connector,
-# signing in through this entry's app; this one is then no longer connected
-# anew. With the flag off the five are not offered, and neither is this.
+# Each product is its own connector, signing in through this entry's app;
+# this one is no longer connected anew, and its connections keep working.
 replaced_by:
   - google-drive
   - google-docs

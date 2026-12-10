@@ -23,7 +23,7 @@ from switch_core.connections.loader import (
     url_placements,
     with_access_profiles,
 )
-from switch_core.feature_flags import GOOGLE_SPLIT_CONNECTORS, KNOWN_FEATURE_FLAGS
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, KNOWN_FEATURE_FLAGS
 
 PLACEHOLDERS = {
     "azure-devops",
@@ -3493,7 +3493,7 @@ ALL_FLAGS_OFF = dict.fromkeys(KNOWN_FEATURE_FLAGS, False)
 def test_each_google_product_asks_only_for_its_own_scope(slug):
     service, read_scope, write_scope = GOOGLE_PRODUCTS[slug]
     definition = CATALOG[slug].definition
-    assert definition.flag == GOOGLE_SPLIT_CONNECTORS
+    assert definition.flag is None
     access = definition.access
     assert access is not None and access.read is not None
     assert access.write is not None
@@ -3548,15 +3548,10 @@ def test_google_drive_offers_drive_file_as_one_level_without_restricted_scopes()
     assert offered["google-drive"].definition.access == profile.access
 
 
-def test_the_split_is_offered_only_with_its_flag_on():
-    off = offered_catalog(CATALOG, ALL_FLAGS_OFF)
-    assert not set(GOOGLE_PRODUCTS) & set(off)
-    # Google Workspace stays connectable as it always was.
-    assert off["google-workspace"].definition.replaced_by == []
-    assert set(off) == set(CATALOG) - set(GOOGLE_PRODUCTS)
-    on = offered_catalog(CATALOG, {**ALL_FLAGS_OFF, GOOGLE_SPLIT_CONNECTORS: True})
-    assert set(on) == set(CATALOG)
-    assert on["google-workspace"].definition.replaced_by == [
+def test_google_workspace_is_replaced_by_the_products():
+    offered = offered_catalog(CATALOG, ALL_FLAGS_OFF)
+    assert set(offered) == set(CATALOG)
+    assert offered["google-workspace"].definition.replaced_by == [
         "google-drive",
         "google-docs",
         "google-sheets",
@@ -3565,20 +3560,40 @@ def test_the_split_is_offered_only_with_its_flag_on():
     ]
 
 
-def test_a_server_profile_naming_a_flagged_off_entry_still_starts():
+def _flagged(catalog_copy, slug: str, flag: str) -> None:
+    path = catalog_copy / slug / "connection.yaml"
+    path.write_text(
+        path.read_text().replace(
+            "adapter: oauth\n", f"flag: {flag}\nadapter: oauth\n", 1
+        )
+    )
+
+
+def test_an_entry_under_a_flag_that_is_off_is_not_offered(catalog_copy):
+    _flagged(catalog_copy, "google-docs", ADDITIONAL_AGENT_PROVIDERS)
+    off = offered_catalog(load_catalog(catalog_copy), ALL_FLAGS_OFF)
+    assert "google-docs" not in off
+    # The entry it replaces names only the ones offered.
+    assert "google-docs" not in off["google-workspace"].definition.replaced_by
+    on = offered_catalog(
+        load_catalog(catalog_copy), {**ALL_FLAGS_OFF, ADDITIONAL_AGENT_PROVIDERS: True}
+    )
+    assert "google-docs" in on
+
+
+def test_a_server_profile_naming_a_flagged_off_entry_still_starts(catalog_copy):
+    _flagged(catalog_copy, "google-drive", ADDITIONAL_AGENT_PROVIDERS)
     offered = offered_catalog(
-        with_access_profiles(CATALOG, {"google-drive": "drive-file"}), ALL_FLAGS_OFF
+        with_access_profiles(
+            load_catalog(catalog_copy), {"google-drive": "drive-file"}
+        ),
+        ALL_FLAGS_OFF,
     )
     assert "google-drive" not in offered
 
 
 def test_rejects_an_unknown_feature_flag(catalog_copy):
-    path = catalog_copy / "google-docs" / "connection.yaml"
-    path.write_text(
-        path.read_text().replace(
-            "flag: google_split_connectors", "flag: google_split_connector"
-        )
-    )
+    _flagged(catalog_copy, "google-docs", "no_such_flag")
     with pytest.raises(CatalogError, match="unknown feature flag"):
         load_catalog(catalog_copy)
 

@@ -219,10 +219,9 @@ controller reports the tool's state among its tools.
 
 ## Google's products as separate connectors
 
-With `google_split_connectors` in `FEATURE_FLAGS_ENABLED`, Google Drive,
-Docs, Sheets, Slides and Calendar are offered as connectors of their own, and
-Google Workspace is no longer connected anew: its connections keep working
-until their owners connect the products instead.
+Google Drive, Docs, Sheets, Slides and Calendar are offered as connectors of
+their own, and Google Workspace is no longer connected anew: its connections
+keep working until their owners connect the products instead.
 
 They need nothing more from the operator than Google Workspace does: they sign
 in through the same Google client, come back to the same redirect URI, and ask

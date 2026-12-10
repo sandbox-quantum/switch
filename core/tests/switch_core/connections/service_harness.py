@@ -61,8 +61,19 @@ from tests.switch_core.management.harness import (
 STORE = ServiceConnectionStore()
 RESOURCES = {"installation_id": 7, "repository_ids": [70, 71]}
 
-# The catalog as a server with no feature flag on offers it.
-SERVER_CATALOG = offered_catalog(CATALOG, dict.fromkeys(KNOWN_FEATURE_FLAGS, False))
+# The catalog as it was before Google's products became connectors of their
+# own: Google Workspace is connected anew, as its tests need.
+GOOGLE_PRODUCTS = (
+    "google-drive",
+    "google-docs",
+    "google-sheets",
+    "google-slides",
+    "google-calendar",
+)
+BEFORE_SPLIT_CATALOG = offered_catalog(
+    {slug: entry for slug, entry in CATALOG.items() if slug not in GOOGLE_PRODUCTS},
+    dict.fromkeys(KNOWN_FEATURE_FLAGS, False),
+)
 
 
 def build_service_harness(
@@ -75,7 +86,7 @@ def build_service_harness(
     broker = ServiceBroker(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
-        catalog=SERVER_CATALOG,
+        catalog=BEFORE_SPLIT_CATALOG,
         adapters={"github": vendor},
         organization_apps=None,
         disabled={},

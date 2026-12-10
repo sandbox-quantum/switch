@@ -372,7 +372,7 @@ export default function ConnectorPage() {
   // Where there is a level to pick, Connect asks it first.
   const connect = () => {
     setSignInError(null);
-    if (connection !== null && connectLevels(connection, capabilities.features).length > 1) {
+    if (connection !== null && connectLevels(connection).length > 1) {
       setAskingLevel(true);
       return;
     }
@@ -382,7 +382,7 @@ export default function ConnectorPage() {
   // The level a sign-in asks for: the one picked, where the person picks
   // one, else null, for the highest the service offers.
   const connectAt = (found: ServiceConnection | null): ConnectLevel | null =>
-    found === null || connectLevels(found, capabilities.features).length < 2 ? null : pickedLevel;
+    found === null || connectLevels(found).length < 2 ? null : pickedLevel;
 
   // On from the level, picked or not: the way to sign in, the sign-in's
   // choices, then the vendor.
@@ -508,7 +508,7 @@ export default function ConnectorPage() {
   // the person is pointed at them.
   const replacedBy = connection.replaced_by ?? [];
   const superseded = replacedBy.length > 0;
-  const levels = connectLevels(connection, capabilities.features);
+  const levels = connectLevels(connection);
   // Said wherever the next step is signing in through the server's app.
   const inReview =
     connection.app_in_review === true && way === "web" && (!connected || broken !== null)

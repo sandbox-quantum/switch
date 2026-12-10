@@ -57,7 +57,6 @@ describe("featureFlagsFrom", () => {
       agent_management: true,
       hosted_agents: false,
       switch_cloud: false,
-      google_split_connectors: false,
     });
   });
 });

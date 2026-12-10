@@ -36,8 +36,8 @@ from switch_core.gateway import service_connections
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     RESOURCES,
-    SERVER_CATALOG,
     STORE,
     agent_with_key,
     bound_to,
@@ -114,7 +114,7 @@ class TestConnections:
 
         assert response.status_code == 200, response.text
         entries = {entry["slug"]: entry for entry in response.json()["connections"]}
-        assert set(entries) == set(SERVER_CATALOG)
+        assert set(entries) == set(BEFORE_SPLIT_CATALOG)
         github = entries["github"]
         assert {
             key: github[key]

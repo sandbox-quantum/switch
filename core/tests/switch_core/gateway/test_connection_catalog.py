@@ -12,7 +12,7 @@ from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.connection_catalog import router
 from switch_core.gateway.dependencies import get_session
 from switch_core.keys import Keyring
-from tests.switch_core.connections.service_harness import SERVER_CATALOG
+from tests.switch_core.connections.service_harness import BEFORE_SPLIT_CATALOG
 
 TEST_KEYRING = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
 
@@ -42,7 +42,7 @@ async def catalog_app(session_factory):
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[get_session] = sessions
     app.dependency_overrides[get_service_broker] = lambda: SimpleNamespace(
-        catalog=SERVER_CATALOG
+        catalog=BEFORE_SPLIT_CATALOG
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://switch.example.com"

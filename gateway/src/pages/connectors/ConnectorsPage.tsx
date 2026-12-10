@@ -126,7 +126,7 @@ export default function ConnectorsPage() {
   // Where there is a level to pick, connecting asks it first.
   const connect = (connection: ServiceConnection): void => {
     setConnectError(null);
-    if (connectLevels(connection, capabilities.features).length > 1) {
+    if (connectLevels(connection).length > 1) {
       setLevelFor(connection);
       return;
     }
@@ -306,7 +306,7 @@ export default function ConnectorsPage() {
       {levelFor && (
         <ConnectLevelDialog
           connection={levelFor}
-          levels={connectLevels(levelFor, capabilities.features)}
+          levels={connectLevels(levelFor)}
           onClose={() => setLevelFor(null)}
           onContinue={(level) => {
             setPicked({ slug: levelFor.slug, level });

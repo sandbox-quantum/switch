@@ -21,7 +21,6 @@ function signedIn({
   operator = false,
   connectorApps = false,
   inOrganization = false,
-  googleSplit = false,
 } = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
@@ -34,7 +33,7 @@ function signedIn({
       isOperator: operator,
       canManageConnectorApps: connectorApps,
       inOrganization,
-      features: { google_split_connectors: googleSplit },
+      features: {},
     },
     isOperator: operator,
   } as unknown as ReturnType<typeof useAuth>);
@@ -1169,7 +1168,7 @@ describe("a connector's page", () => {
   });
 
   it("points a replaced connector at the ones that replace it, and keeps its connection", async () => {
-    signedIn({ googleSplit: true });
+    signedIn();
     const old = serviceConnection({
       slug: "workspace",
       name: "Workspace",
@@ -1239,7 +1238,7 @@ describe("connecting from a connector's page", () => {
   });
 
   it("asks which level to connect at once Connect is pressed, and signs in for the one picked", async () => {
-    signedIn({ googleSplit: true });
+    signedIn();
     const calls = server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"] }), [], null, {
       "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
     });
@@ -1260,7 +1259,7 @@ describe("connecting from a connector's page", () => {
   });
 
   it("reconnects starting at the level connected at before", async () => {
-    signedIn({ googleSplit: true });
+    signedIn();
     const calls = server(
       serviceConnection({
         web_sign_in: true,
@@ -1284,7 +1283,7 @@ describe("connecting from a connector's page", () => {
   });
 
   it("offers Reconnect on a sign-in that still works", async () => {
-    signedIn({ googleSplit: true });
+    signedIn();
     server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"], status: "active", consent: "read" }), []);
     renderPage();
 
@@ -1294,9 +1293,9 @@ describe("connecting from a connector's page", () => {
     expect(within(choice).getByRole("button", { name: "Read only" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("asks no level, and names none, while the deployment has the split off", async () => {
+  it("asks no level, and names none, where the connector offers none", async () => {
     signedIn();
-    const calls = server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"] }), [], null, {
+    const calls = server(serviceConnection({ web_sign_in: true, connect_levels: [] }), [], null, {
       "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
     });
     renderPage();

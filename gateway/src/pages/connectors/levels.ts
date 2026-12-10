@@ -1,16 +1,11 @@
 import type { ConnectLevel } from "@switch-console/chat-ui/components/connect-level-choice";
 import type { ServiceConnection } from "../../data/api";
-import { type FeatureFlags, GOOGLE_SPLIT_CONNECTORS } from "../../data/featureFlags";
 import { isConnected } from "./connectorProfile";
 
 /** The levels a person picks between before connecting `connection`, lowest
- * first: what it offers, while the deployment has levels on. Empty or one
- * level leaves nothing to pick, and a sign-in asks for the highest. */
-export function connectLevels(
-  connection: Pick<ServiceConnection, "connect_levels">,
-  features: FeatureFlags,
-): ConnectLevel[] {
-  if (!features[GOOGLE_SPLIT_CONNECTORS]) return [];
+ * first. Empty or one level leaves nothing to pick, and a sign-in asks for
+ * the highest. */
+export function connectLevels(connection: Pick<ServiceConnection, "connect_levels">): ConnectLevel[] {
   return connection.connect_levels ?? [];
 }
 

@@ -1479,8 +1479,7 @@ it as unavailable, with its reason, and the next token request fails.
 
 ### Google's products as separate connectors
 
-Behind the `google_split_connectors` feature flag, each Google product is a
-connector of its own: `google-drive`, `google-docs`, `google-sheets`,
+Each Google product is a connector of its own: `google-drive`, `google-docs`, `google-sheets`,
 `google-slides` and `google-calendar`. A person connects only the product an
 agent needs, and Google's consent page lists only that product's scope.
 
@@ -1497,9 +1496,7 @@ agent needs, and Google's consent page lists only that product's scope.
 - **Levels before connecting.** A sign-in asks for the level the person picks
   (`level` on the flow's start, one of the entry's `connect_levels`); with
   none, the highest, as before levels. Read asks for the product's read-only
-  scope, Read and write for its write scope alone, which reads too. Calendar's
-  read level is `calendar.readonly`, as Google Workspace's is, so the shared
-  app asks Google for no new scope.
+  scope, Read and write for its write scope alone, which reads too.
 - **Drive on a server without Google's security assessment** takes the
   `drive-file` profile, which names the write level alone: `drive.file`
   reads and writes the same files, so a read level would only be a label.
@@ -1511,10 +1508,13 @@ agent needs, and Google's consent page lists only that product's scope.
   anew, with a sentence naming them, while its connections and grants keep
   working until their owners move.
 
-With the flag off, the server's catalog leaves the five out
-(`offered_catalog`): nobody is shown or can connect them, `google-workspace`
-has no `replaced_by`, and settings that name them (`SERVICE_ACCESS_PROFILES`,
-`DISABLED_SERVICES`, `SERVICE_APPS_IN_REVIEW`) still let the server start.
+They ask Google for no scope Google Workspace doesn't (Calendar's read level
+is `calendar.readonly`), so an app set up for Google Workspace needs nothing
+more. A product not named in `SERVICE_ACCESS_PROFILES` takes the profile
+chosen for `google-workspace` where it has one of that name, so a server on
+`drive-file` keeps Google Drive on `drive.file` too. A switch on Google
+Workspace (a workspace's, an organization's, `DISABLED_SERVICES`) holds for
+the products unless one has its own.
 
 ## BigQuery
 

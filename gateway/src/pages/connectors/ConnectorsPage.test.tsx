@@ -13,7 +13,6 @@ function signedIn({
   setsUpApps = false,
   orgAdmin = false,
   inOrganization = false,
-  googleSplit = false,
 } = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
@@ -25,7 +24,7 @@ function signedIn({
       administersOrganization: orgAdmin,
       inOrganization,
       canManageConnectorApps: setsUpApps,
-      features: { google_split_connectors: googleSplit },
+      features: {},
     },
     isOperator: false,
   } as unknown as ReturnType<typeof useAuth>);
@@ -206,7 +205,7 @@ describe("the Connectors catalogue", () => {
   });
 
   it("asks the level from the card's plus where there is one to pick, then signs in at it", async () => {
-    signedIn({ googleSplit: true });
+    signedIn();
     const drive = serviceConnection({ slug: "drive", name: "Drive", web_sign_in: true, connect_levels: ["read", "write"] });
     const calls = answer({
       "GET /service-connections": { connections: [drive] },
@@ -224,7 +223,7 @@ describe("the Connectors catalogue", () => {
   });
 
   it("lists a replaced connector only while it is still connected", async () => {
-    signedIn({ googleSplit: true });
+    signedIn();
     const replaced = { ...google, replaced_by: ["drive"] };
     const drive = serviceConnection({ slug: "drive", name: "Drive", web_sign_in: true });
     answer({ "GET /service-connections": { connections: [replaced, drive] } });

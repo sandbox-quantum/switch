@@ -23,13 +23,9 @@ const workspaces = vi.hoisted(() => ({
   connectServiceWithPaste: vi.fn(),
 }));
 
-const featureFlags = vi.hoisted(() => ({
-  get: vi.fn(async () => ({ success: false })),
-}));
-
 vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
-  rpc: { switchServers, workspaces, featureFlags },
+  rpc: { switchServers, workspaces },
 }));
 
 vi.mock('@renderer/lib/modal/modal-provider', () => ({
@@ -171,25 +167,15 @@ it('opens any other service on the sign-in', async () => {
   expect(switchServers.getGitHubConnection).not.toHaveBeenCalled();
 });
 
-it('asks which level to sign in at where the server has the Google split on', async () => {
-  featureFlags.get.mockResolvedValueOnce({
-    success: true,
-    data: {
-      serverId: 'server',
-      flags: { google_split_connectors: true },
-      fetchedAt: 1,
-      error: null,
-    },
-  } as never);
+it('asks which level to sign in at where the entry offers more than one', async () => {
   const modal = await render(entry({ connect_levels: ['read', 'write'] }));
   await vi.waitFor(() =>
     expect(modal.querySelector('[data-testid="connect-level-choice"]')).not.toBeNull()
   );
 });
 
-it('asks no level while the server has the Google split off', async () => {
-  const modal = await render(entry({ connect_levels: ['read', 'write'] }));
-  expect(button(/^(connect|continue to) example/i, modal)).toBeDefined();
+it('asks no level where the entry offers none', async () => {
+  const modal = await render(entry({}));
   expect(modal.querySelector('[data-testid="connect-level-choice"]')).toBeNull();
 });
 
