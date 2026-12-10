@@ -6924,6 +6924,19 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Fixed
+- **A refused connection is shown where you are looking.** When the server
+  turns down the details in Connect a messaging app, the dialog scrolls to
+  its reason. On a long form the reason sat below the last field, so pressing
+  Connect looked like it did nothing.
+- **Google Chat's connection fields have plain names**, such as "Service
+  account key (JSON)" and "Pub/Sub subscription", in place of "Service
+  Account Json" and "Subscription Id".
+- **The note on an app with no directory to search fits every such app.** It
+  told Google Chat users to say hello to "the bot" in a "private chat" or a
+  "group", which are Telegram's words. It now says to send Switch a direct
+  message or write in a chat connected to Switch.
+
 ### [0.42.1] - 2026-12-09
 
 #### Added
