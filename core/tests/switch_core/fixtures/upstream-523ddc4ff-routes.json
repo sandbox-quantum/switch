@@ -999,6 +999,10 @@
   ],
   [
    "POST",
+   "/chats/{room_id}/cards/{card_id}/press"
+  ],
+  [
+   "POST",
    "/chats/{room_id}/controls"
   ],
   [
