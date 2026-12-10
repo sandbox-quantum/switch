@@ -23,6 +23,8 @@ from switch_core.bridges.agent.auth import ControllerPrincipal, get_agent_from_s
 from switch_core.bridges.agent.dependencies import get_session
 from switch_core.connections.broker import (
     FORBIDDEN,
+    GRANT_MISSING,
+    VALIDATION_ERROR,
     Principal,
     ServiceBroker,
     ServiceError,
@@ -198,10 +200,12 @@ async def secret_deliveries(
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
-    """Record that these grants' secrets were delivered into `session_id`.
-    Refused whole when any is not a grant to this agent."""
+    """Record that these grants' secrets, at these revisions, were delivered
+    into `session_id`. Refused whole when any is not a grant to this agent,
+    was replaced since it was read, or was sealed for another machine than
+    the one that runs the agent now."""
     _require_path_agent(agent, agent_id)
-    await _secret_machine(session, agent, request)
+    controller_id = await _secret_machine(session, agent, request)
     if agent.owner_id is None:
         raise ServiceError(
             403,
@@ -209,9 +213,16 @@ async def secret_deliveries(
             f"Agent {agent.id} has no owner to hold secrets.",
             retryable=False,
         )
-    wanted = set(body.grant_ids)
-    grants = await SECRETS.agent_grants(session, agent.id, sorted(wanted))
-    foreign = wanted - {grant.id for grant in grants}
+    given = {delivery.grant_id: delivery.revision for delivery in body.deliveries}
+    if len(given) != len(body.deliveries):
+        raise ServiceError(
+            422,
+            VALIDATION_ERROR,
+            "A grant is named more than once.",
+            retryable=False,
+        )
+    grants = await SECRETS.agent_grants(session, agent.id, sorted(given))
+    foreign = set(given) - {grant.id for grant in grants}
     if foreign:
         raise ServiceError(
             403,
@@ -219,11 +230,30 @@ async def secret_deliveries(
             f"Not grants to agent {agent.id}: {', '.join(sorted(foreign))}.",
             retryable=False,
         )
+    replaced = sorted(grant.id for grant in grants if grant.revision != given[grant.id])
+    if replaced:
+        raise ServiceError(
+            409,
+            GRANT_MISSING,
+            f"Grants replaced since they were read: {', '.join(replaced)}. "
+            "Read the agent's grants again.",
+            retryable=False,
+        )
+    moved = sorted(grant.id for grant in grants if grant.controller_id != controller_id)
+    if moved:
+        raise ServiceError(
+            403,
+            FORBIDDEN,
+            f"Grants sealed for another machine than the one that runs agent "
+            f"{agent.id} now: {', '.join(moved)}.",
+            retryable=False,
+        )
     for grant in grants:
         await SECRETS.record_delivery(
             session,
             owner_user_id=agent.owner_id,
             grant=grant,
+            revision=given[grant.id],
             session_id=body.session_id,
         )
     await session.commit()

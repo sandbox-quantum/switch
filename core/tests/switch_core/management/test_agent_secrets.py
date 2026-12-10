@@ -618,13 +618,19 @@ class TestHost:
             path,
             json={
                 "session_id": "session-1",
-                "grant_ids": [grant["grant_id"], theirs.json()["grant"]["grant_id"]],
+                "deliveries": [
+                    {"grant_id": grant["grant_id"], "revision": grant["revision"]},
+                    {
+                        "grant_id": theirs.json()["grant"]["grant_id"],
+                        "revision": theirs.json()["grant"]["revision"],
+                    },
+                ],
             },
             headers=setup.controller.headers,
         )
         own = await client.post(
             path,
-            json={"session_id": "session-1", "grant_ids": [grant["grant_id"]]},
+            json=_deliveries(grant),
             headers=setup.controller.headers,
         )
 
@@ -656,6 +662,60 @@ class TestHost:
         [entry] = log.json()["deliveries"]
         assert (entry["secret_name"], entry["session_id"]) == (NAME, "session-1")
         assert "ciphertext" not in log.text
+
+    async def test_a_grant_replaced_since_it_was_read_is_not_recorded(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        setup = await _setup(harness, client)
+        read = await _granted(client, setup)
+        replaced = await _granted(client, setup)
+
+        response = await client.post(
+            f"/agents/{setup.agent_id}/secret-deliveries",
+            json=_deliveries(read),
+            headers=setup.controller.headers,
+        )
+
+        assert replaced["revision"] != read["revision"]
+        assert code(response) == (409, "grant_missing")
+        assert "replaced" in response.text
+        assert await _delivery_rows(harness) == []
+
+    async def test_a_grant_for_a_machine_the_agent_left_is_not_recorded(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        setup = await _setup(harness, client)
+        grant = await _granted(client, setup)
+        desktop, _ = await _machine(harness, client, setup.owner, "desktop")
+        await adopt(harness, setup.owner, desktop, setup.agent_id)
+        path = f"/agents/{setup.agent_id}/secret-deliveries"
+
+        from_new = await client.post(
+            path, json=_deliveries(grant), headers=desktop.headers
+        )
+        from_old = await client.post(
+            path, json=_deliveries(grant), headers=setup.controller.headers
+        )
+
+        assert code(from_new) == (403, "forbidden")
+        assert "another machine" in from_new.text
+        assert from_old.status_code == 403, from_old.text
+        assert await _delivery_rows(harness) == []
+
+
+def _deliveries(*grants: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "session_id": "session-1",
+        "deliveries": [
+            {"grant_id": grant["grant_id"], "revision": grant["revision"]}
+            for grant in grants
+        ],
+    }
+
+
+async def _delivery_rows(harness: Harness) -> list[AgentSecretDelivery]:
+    async with harness.session_factory() as session:
+        return list(await session.scalars(select(AgentSecretDelivery)))
 
 
 class TestListMySecrets:

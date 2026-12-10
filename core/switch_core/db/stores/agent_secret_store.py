@@ -248,6 +248,7 @@ class AgentSecretStore:
         *,
         owner_user_id: str,
         grant: AgentSecretGrant,
+        revision: int,
         session_id: str,
     ) -> None:
         session.add(
@@ -257,7 +258,7 @@ class AgentSecretStore:
                 controller_id=grant.controller_id,
                 secret_id=grant.secret_id,
                 secret_name=grant.name,
-                grant_revision=grant.revision,
+                grant_revision=revision,
                 session_id=session_id,
             )
         )

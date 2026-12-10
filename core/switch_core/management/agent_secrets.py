@@ -205,8 +205,17 @@ class PutSecretGrantRequest(BaseModel):
     sealed: SealedLogin
 
 
+class DeliveredGrant(BaseModel):
+    """A grant a session was given, at the revision the machine read."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    grant_id: str = Field(min_length=1, max_length=200)
+    revision: int
+
+
 class SecretDeliveriesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     session_id: str = Field(min_length=1, max_length=200)
-    grant_ids: list[str] = Field(min_length=1, max_length=100)
+    deliveries: list[DeliveredGrant] = Field(min_length=1, max_length=100)
