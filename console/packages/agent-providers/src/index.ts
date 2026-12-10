@@ -225,6 +225,15 @@ export {
   validateSecretScope,
 } from './sealed-secret';
 export {
+  createSessionSecretsDir,
+  removeSessionSecretFile,
+  removeSessionSecrets,
+  sessionSecretsBase,
+  sessionSecretsDir,
+  sweepSessionSecrets,
+  writeSessionSecretFile,
+} from './host/session-secret-files';
+export {
   type GoogleCredentials,
   googleCredentialsSchema,
   parseGoogleCredentials,
