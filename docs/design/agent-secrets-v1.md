@@ -59,7 +59,7 @@ model can leak.** Redaction does not change this.
 
 ## Getting a secret in
 
-A secret never goes through chat. There are two ways in.
+A secret never goes through a chat message. There are two ways in.
 
 1. **The owner adds it in Switch Console.** A form takes a name
    (`EXAMPLE_API_KEY`), the value, a note on what it is for, and the delivery
@@ -70,18 +70,28 @@ A secret never goes through chat. There are two ways in.
    request_secret(name, purpose, delivery)   # delivery: "hidden" | "visible"
    ```
 
-   It posts a private request card that only the agent's owner can answer.
-   The owner answers it in Switch Console. On a chat platform, the card
-   links to Console; the value is never typed into chat. The agent gets back
+   The room sees only that the agent asked its owner for a secret, with no
+   name and no purpose. Only the owner can answer. The details and the
+   answer are in Switch Console, or in a native modal on a chat platform
+   that has one (Slack, Discord). The value is never typed into a chat
+   message. The agent gets back
    a result (`granted`, `declined`, `pending`) and, if granted, the name of
    the tool (hidden) or of the variable (visible). It never gets the value. The idea comes from the
    request-secret card in T3 Code, an open-source agent app.
 
-In both cases Console seals the value on the owner's device to the target
-machine's key. Core stores and relays only ciphertext. The AAD binds the
-grant's scope to the ciphertext (proposed: a new label, then the controller
-id, agent id, secret id and delivery mode, and for hidden mode the origin and
-header template). So a sealed secret cannot open as a provider login, as
+In Console, the value is sealed on the owner's device to the target
+machine's key. Core stores and relays only ciphertext.
+
+**The modal is weaker, by choice.** A value typed into a chat platform's
+modal passes through that platform and through Core before it is sealed.
+Core seals it at once to the machine's enrolled key, and never stores or
+logs the plaintext. The owner's fingerprint check does not apply on this
+path. The modal says so and offers Console as the stronger choice.
+
+The AAD binds the grant's scope to the ciphertext: a new label, then the
+controller id, agent id, secret id, variable name, delivery mode, the
+stored secret's expiry and the session limit, and for hidden mode the
+origin and header template. So a sealed secret cannot open as a provider login, as
 another secret, or for another agent or destination.
 
 ```mermaid
@@ -221,10 +231,10 @@ Trust assumptions:
 
 | Case | What happens |
 |---|---|
-| New sessions | Refused. The host checks the grant with Core at launch, and fails closed when Core cannot be reached. |
+| New sessions | Refused. The host checks the grant with Core at launch. When Core cannot be reached, the session starts without its secrets and says so. |
 | Running sessions | Proposed target: end the session. It already had the value; child processes or copies may remain. |
 | Requests already started | They finish. |
-| Offline machine | No promise until it reconnects. It cannot start a new session with the secret, because the launch check fails closed. |
+| Offline machine | No promise until it reconnects. It cannot start a new session with the secret, because the launch check gives no secret when Core cannot be reached. |
 | The key itself | Only rotating it at the vendor ends it. |
 
 So prefer short-lived, narrowly scoped keys. We give targets, not a fixed
@@ -272,7 +282,7 @@ Sources: [user guide](https://github.com/pingdotgg/t3code/blob/c3c0c17bf48d49037
 - Console form and the `request_secret` card.
 - Sealing to the machine's key.
 - Per-agent grants, confirmed by the owner.
-- Online grant check at launch, failing closed.
+- Online grant check at launch. Without Core, the session starts without its secrets.
 - Visible delivery (env or file), with reserved names.
 - Hidden delivery through custom MCP servers, each bound to one origin.
 - Delivery log.
@@ -318,3 +328,15 @@ From the first review. Still open for discussion.
 2. **Cloud machines.** Who holds each cloud machine's key, and how does the
    owner check its fingerprint?
 3. **Phase 2 handles.** What is a handle bound to, beyond the session?
+
+From the implementation review:
+
+- **Without Core at launch, start without the secrets.** The session starts,
+  gets no secret, and says so. It is not refused.
+- **The request card shows nothing private in the room.** The room sees that
+  the agent asked; the name and purpose are in Console or a modal.
+- **The modal can take the value.** A tradeoff of security for ease of use:
+  the chat platform and Core see the value before Core seals it.
+- **The variable name, the stored secret's expiry and the session limit are
+  sealed with the value.** So Core cannot rename a secret past the reserved
+  names, or extend how long it lasts.
