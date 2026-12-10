@@ -20,6 +20,7 @@ import type {
   AgentSecretDelivery,
   AgentSecretGrant,
   SecretDelivery,
+  SecretExpiryChange,
 } from '@switch-console/chat-ui/contracts/agent-secrets';
 import type {
   DecisionSettings,
@@ -5640,6 +5641,25 @@ export async function setAgentSecretNote(
     method: 'PUT',
     body: { note },
   });
+}
+
+/** Changes when a secret expires, which revokes every grant of it: each sealed the old expiry. */
+export async function setAgentSecretExpiry(
+  server: SwitchServer,
+  secretId: string,
+  expiresAt: string | null
+): Promise<SecretExpiryChange> {
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/expiry`,
+    {
+      authenticated: true,
+      method: 'PUT',
+      body: { expires_at: expiresAt },
+    }
+  );
+  const { revoked_grants, message } = (await response.json()) as SecretExpiryChange;
+  return { revoked_grants, message };
 }
 
 /** Deletes a secret and every grant of it. */

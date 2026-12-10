@@ -115,6 +115,15 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
         await rpc.managedAgents.setAgentSecretNote({ serverId, secretId, note });
         await reread();
       }}
+      setExpiry={async (secretId, expiresAt) => {
+        const changed = await rpc.managedAgents.setAgentSecretExpiry({
+          serverId,
+          secretId,
+          expiresAt,
+        });
+        await reread();
+        return changed;
+      }}
       deleteSecret={async (secretId) => {
         await rpc.managedAgents.deleteAgentSecret({ serverId, secretId });
         await reread();

@@ -15,6 +15,7 @@ import type {
   AgentSecret,
   AgentSecretDelivery,
   GiveAgentSecretInput,
+  SecretExpiryChange,
 } from '@switch-console/chat-ui/contracts/agent-secrets';
 import type {
   BrowserSignInState,
@@ -48,6 +49,7 @@ import {
   putAgentSecretGrant,
   revokeManagementController,
   sendMachineSignInCode,
+  setAgentSecretExpiry,
   setAgentSecretNote,
   setManagedAgentDesiredState,
   startMachineBrowserSignIn,
@@ -476,6 +478,16 @@ export const managedAgentsController = createRPCController({
   }): Promise<void> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
       setAgentSecretNote(server, params.secretId, params.note)
+    ),
+
+  /** Changes when a secret expires, revoking it from every agent that holds it. */
+  setAgentSecretExpiry: (params: {
+    serverId: string;
+    secretId: string;
+    expiresAt: string | null;
+  }): Promise<SecretExpiryChange> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      setAgentSecretExpiry(server, params.secretId, params.expiresAt)
     ),
 
   /** Deletes a secret, revoking it from every agent it was given to. */

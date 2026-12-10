@@ -7,6 +7,7 @@ import type {
   AgentSecretGrant,
   GiveAgentSecretInput,
   SecretDelivery,
+  SecretExpiryChange,
 } from '../contracts/agent-secrets';
 import { failureText } from '../model/failures';
 import { AbsoluteTime } from '../primitives/absolute-time';
@@ -57,19 +58,37 @@ export function secretWarnings(input: {
 }): string[] {
   return [
     input.delivery !== 'hidden'
-      ? `${input.agentName}'s model can read this value and could leak it. Hidden keeps it out of the agent's reach.`
-      : null,
+      ? `${input.agentName}'s model can read this value and could leak it. Hidden keeps it out of the agent's environment, its files and the model's context.`
+      : `Hidden keeps the value out of ${input.agentName}'s environment, its files and the model's context, but a shell running as the same OS user can still read it, and the agent can make the server do anything the key allows: give it a narrowly scoped key.`,
     input.addressingOpen
       ? `Others who can address ${input.agentName} can ask it to use the secret.`
       : null,
     input.cloud ? 'Whoever runs this cloud machine can read its secrets.' : null,
     input.expires
       ? null
-      : 'This key never expires, and only rotating it at the vendor ends it: prefer short-lived keys.',
+      : 'This key never expires, and only rotating it at its vendor ends it: prefer short-lived keys.',
   ].filter((warning) => warning !== null);
 }
 
-type Confirm = { title: string; description: string; action: string; run: () => Promise<void> };
+const EXPIRY_NOTE =
+  'An expiry only stops Switch delivering it. It does not revoke the key at its vendor: rotate it there.';
+
+/** An ISO time as a `datetime-local` input shows it, in this computer's zone; empty for none. */
+function localInput(iso: string | null): string {
+  if (!iso) return '';
+  const at = new Date(iso);
+  return new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+type Confirm = {
+  title: string;
+  description: string;
+  action: string;
+  /** Asks for a new expiry too, starting from this `datetime-local` value. */
+  expiry?: string;
+  /** Resolves to what to tell the owner it did, if anything. */
+  run: (expiry: string) => Promise<string | void>;
+};
 
 /**
  * An agent's Secrets section, for its owner: the secrets given to it, a form
@@ -91,6 +110,7 @@ export function AgentSecretsTab({
   give,
   revoke,
   setNote,
+  setExpiry,
   deleteSecret,
 }: {
   agentId: string;
@@ -109,19 +129,83 @@ export function AgentSecretsTab({
   give: (input: GiveAgentSecretInput) => Promise<void>;
   revoke: (secretId: string) => Promise<void>;
   setNote: (secretId: string, note: string) => Promise<void>;
+  setExpiry: (secretId: string, expiresAt: string | null) => Promise<SecretExpiryChange>;
   deleteSecret: (secretId: string) => Promise<void>;
 }) {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [expiry, setExpiryInput] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
-  const act = (run: () => Promise<void>, fallback: string) => {
+  const [notice, setNotice] = useState<string | null>(null);
+  const act = (run: () => Promise<string | void>, fallback: string) => {
     setActionError(null);
-    run().catch((error: unknown) => setActionError(failureText(error, fallback)));
+    setNotice(null);
+    run().then(
+      (said) => setNotice(said || null),
+      (error: unknown) => setActionError(failureText(error, fallback))
+    );
   };
   const ask = (next: Confirm) => {
     setConfirm(next);
+    setExpiryInput(next.expiry ?? '');
     setConfirmOpen(true);
   };
+  const secretDetails = (secret: AgentSecret) => (
+    <>
+      <code className="font-mono">{secret.name}</code>
+      <NoteText
+        note={secret.note}
+        onCommit={(note) => act(() => setNote(secret.id, note), 'Could not change the note.')}
+      />
+    </>
+  );
+  const expiryText = (secret: AgentSecret) =>
+    secret.expires_at ? (
+      <>
+        expires <AbsoluteTime value={secret.expires_at} includeYear />
+      </>
+    ) : (
+      'never expires'
+    );
+  const secretActions = (secret: AgentSecret) => (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() =>
+          ask({
+            title: `Change when ${secret.name} expires?`,
+            description: `The expiry is sealed with the value, so changing it revokes ${secret.name} from every agent that holds it, and each must be given it again. ${EXPIRY_NOTE}`,
+            action: 'Change expiry',
+            expiry: localInput(secret.expires_at),
+            run: async (next) => {
+              const changed = await setExpiry(
+                secret.id,
+                next ? new Date(next).toISOString() : null
+              );
+              return changed.message ?? `${secret.name}'s expiry changed. No agent held it.`;
+            },
+          })
+        }
+      >
+        Expiry
+      </Button>
+      <Button
+        size="sm"
+        variant="destructive"
+        onClick={() =>
+          ask({
+            title: `Delete ${secret.name}?`,
+            description: `It is revoked from every agent it was given to, not only ${agentName}, and gone from Switch.`,
+            action: 'Delete',
+            run: () => deleteSecret(secret.id),
+          })
+        }
+      >
+        Delete
+      </Button>
+    </>
+  );
 
   const page = (children: ReactNode) => (
     <ServerPage
@@ -154,6 +238,7 @@ export function AgentSecretsTab({
   const given = owned.flatMap((secret) =>
     secret.grants.filter((grant) => grant.agent_id === agentId).map((grant) => ({ secret, grant }))
   );
+  const ungranted = owned.filter((secret) => secret.grants.length === 0);
   // shortcut: only this agent's among the owner's newest 200 deliveries; page the log when that is too few.
   const delivered = (deliveries.data ?? []).filter((delivery) => delivery.agent_id === agentId);
 
@@ -166,6 +251,11 @@ export function AgentSecretsTab({
             {actionError}
           </p>
         )}
+        {notice && (
+          <p role="status" className="text-sm text-foreground-muted">
+            {notice}
+          </p>
+        )}
         {given.length === 0 ? (
           <ServerTableEmpty>{agentName} has no secrets.</ServerTableEmpty>
         ) : (
@@ -173,23 +263,10 @@ export function AgentSecretsTab({
             {given.map(({ secret, grant }) => (
               <li key={grant.grant_id} className="flex items-start gap-3 px-3 py-2 text-sm">
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <code className="font-mono">{secret.name}</code>
-                  <NoteText
-                    note={secret.note}
-                    onCommit={(note) =>
-                      act(() => setNote(secret.id, note), 'Could not change the note.')
-                    }
-                  />
+                  {secretDetails(secret)}
                   <p className="text-xs [overflow-wrap:anywhere] text-foreground-muted">
-                    {deliveryText(grant)} ·{' '}
-                    {secret.expires_at ? (
-                      <>
-                        expires <AbsoluteTime value={secret.expires_at} includeYear />
-                      </>
-                    ) : (
-                      'never expires'
-                    )}{' '}
-                    · given <RelativeTime value={grant.updated_at} />
+                    {deliveryText(grant)} · {expiryText(secret)} · given{' '}
+                    <RelativeTime value={grant.updated_at} />
                   </p>
                 </div>
                 <Button
@@ -206,25 +283,29 @@ export function AgentSecretsTab({
                 >
                   Revoke
                 </Button>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  onClick={() =>
-                    ask({
-                      title: `Delete ${secret.name}?`,
-                      description: `It is revoked from every agent it was given to, not only ${agentName}, and gone from Switch.`,
-                      action: 'Delete',
-                      run: () => deleteSecret(secret.id),
-                    })
-                  }
-                >
-                  Delete
-                </Button>
+                {secretActions(secret)}
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      {ungranted.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">Not given to any agent</h3>
+          <ul className="divide-y divide-border rounded-lg border border-border">
+            {ungranted.map((secret) => (
+              <li key={secret.id} className="flex items-start gap-3 px-3 py-2 text-sm">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  {secretDetails(secret)}
+                  <p className="text-xs text-foreground-muted">{expiryText(secret)}</p>
+                </div>
+                {secretActions(secret)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <GiveSecretForm
         agentName={agentName}
@@ -271,6 +352,17 @@ export function AgentSecretsTab({
           </DialogHeader>
           <DialogContentArea>
             <DialogDescription>{confirm?.description}</DialogDescription>
+            {confirm?.expiry !== undefined && (
+              <Field className="mt-3">
+                <FieldLabel htmlFor="secret-new-expiry">Expires (empty for never)</FieldLabel>
+                <Input
+                  id="secret-new-expiry"
+                  type="datetime-local"
+                  value={expiry}
+                  onChange={(event) => setExpiryInput(event.target.value)}
+                />
+              </Field>
+            )}
           </DialogContentArea>
           <DialogFooter>
             <DialogClose render={<Button variant="outline" size="sm" />}>Cancel</DialogClose>
@@ -279,7 +371,8 @@ export function AgentSecretsTab({
               variant="destructive"
               onClick={() => {
                 setConfirmOpen(false);
-                if (confirm) act(confirm.run, `Could not ${confirm.action.toLowerCase()} it.`);
+                if (confirm)
+                  act(() => confirm.run(expiry), `Could not ${confirm.action.toLowerCase()}.`);
               }}
             >
               {confirm?.action}
@@ -522,6 +615,7 @@ function GiveSecretForm({
               value={expiry}
               onChange={(event) => setExpiry(event.target.value)}
             />
+            <FieldDescription>{EXPIRY_NOTE}</FieldDescription>
           </Field>
         )}
         <Field>

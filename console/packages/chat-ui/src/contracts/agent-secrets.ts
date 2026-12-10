@@ -29,6 +29,9 @@ export type AgentSecret = {
   grants: AgentSecretGrant[];
 };
 
+/** What changing a secret's expiry did: it revokes every grant, whose sealed scope names the old one. */
+export type SecretExpiryChange = { revoked_grants: number; message: string | null };
+
 /** A machine delivering one of the owner's secrets into an agent session. */
 export type AgentSecretDelivery = {
   id: string;

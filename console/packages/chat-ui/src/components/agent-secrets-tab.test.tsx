@@ -2,7 +2,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentSecret, GiveAgentSecretInput } from '../contracts/agent-secrets';
+import type {
+  AgentSecret,
+  GiveAgentSecretInput,
+  SecretExpiryChange,
+} from '../contracts/agent-secrets';
 import { AgentSecretsTab, secretWarnings } from './agent-secrets-tab';
 
 afterEach(cleanup);
@@ -38,6 +42,7 @@ function renderTab(
   extra: {
     give?: (input: GiveAgentSecretInput) => Promise<void>;
     revoke?: (secretId: string) => Promise<void>;
+    setExpiry?: (secretId: string, expiresAt: string | null) => Promise<SecretExpiryChange>;
     ready?: boolean;
     machineName?: string | null;
     addressingOpen?: boolean;
@@ -47,6 +52,8 @@ function renderTab(
 ) {
   const give = vi.fn(extra.give ?? (async () => {}));
   const revoke = vi.fn(extra.revoke ?? (async () => {}));
+  const setExpiry = vi.fn(extra.setExpiry ?? (async () => ({ revoked_grants: 0, message: null })));
+  const deleteSecret = vi.fn(async () => {});
   render(
     <QueryClientProvider client={new QueryClient()}>
       <AgentSecretsTab
@@ -64,11 +71,12 @@ function renderTab(
         give={give}
         revoke={revoke}
         setNote={vi.fn(async () => {})}
-        deleteSecret={vi.fn(async () => {})}
+        setExpiry={setExpiry}
+        deleteSecret={deleteSecret}
       />
     </QueryClientProvider>
   );
-  return { give, revoke };
+  return { give, revoke, setExpiry, deleteSecret };
 }
 
 const submit = () => screen.getByRole('button', { name: 'Give secret' });
@@ -172,6 +180,45 @@ describe("an agent's Secrets section", () => {
     expect(submit()).toBeDisabled();
   });
 
+  it('lists the owner’s secrets no agent holds, and deletes one after asking', async () => {
+    const { deleteSecret } = renderTab({
+      secrets: [OWNED, { ...OWNED, id: 'secret-2', name: 'UNUSED_KEY', grants: [] }],
+    });
+    const list = screen.getByText('Not given to any agent').parentElement as HTMLElement;
+    expect(within(list).getByText('UNUSED_KEY')).toBeInTheDocument();
+    expect(within(list).queryByText('EXAMPLE_API_KEY')).toBeNull();
+    await userEvent.click(within(list).getByRole('button', { name: 'Delete' }));
+    await userEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' })
+    );
+    expect(deleteSecret).toHaveBeenCalledWith('secret-2');
+  });
+
+  it('changes an expiry after saying it revokes every grant, and says what it revoked', async () => {
+    const { setExpiry } = renderTab({
+      secrets: [OWNED],
+      setExpiry: async () => ({
+        revoked_grants: 1,
+        message: '1 grant of EXAMPLE_API_KEY was revoked.',
+      }),
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Expiry' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(/revokes EXAMPLE_API_KEY from every agent that holds it/)
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/does not revoke the key at its vendor/)).toBeInTheDocument();
+    await userEvent.clear(within(dialog).getByLabelText('Expires (empty for never)'));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Change expiry' }));
+    expect(setExpiry).toHaveBeenCalledWith('secret-1', null);
+    expect(await screen.findByText('1 grant of EXAMPLE_API_KEY was revoked.')).toBeInTheDocument();
+  });
+
+  it('says an expiry stops delivery only', () => {
+    renderTab();
+    expect(screen.getByText(/only stops Switch delivering it/)).toBeInTheDocument();
+  });
+
   it('shows the warnings that apply', async () => {
     renderTab({ addressingOpen: true, cloud: true });
     const alert = screen.getByText(/could leak it/).closest('[role="alert"]') as HTMLElement;
@@ -182,7 +229,7 @@ describe("an agent's Secrets section", () => {
 });
 
 describe('secret warnings', () => {
-  it('says nothing for a hidden, expiring secret on an owner-only agent on the owner’s machine', () => {
+  it('says only what hidden mode cannot hide, for an expiring secret on an owner-only agent on the owner’s machine', () => {
     expect(
       secretWarnings({
         agentName: 'Helper',
@@ -191,6 +238,8 @@ describe('secret warnings', () => {
         cloud: false,
         expires: true,
       })
-    ).toEqual([]);
+    ).toEqual([
+      "Hidden keeps the value out of Helper's environment, its files and the model's context, but a shell running as the same OS user can still read it, and the agent can make the server do anything the key allows: give it a narrowly scoped key.",
+    ]);
   });
 });

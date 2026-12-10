@@ -140,6 +140,7 @@ const {
   startMachineBrowserSignIn,
   fetchMachineBrowserSignIn,
   sendMachineSignInCode,
+  setAgentSecretExpiry,
   fetchAgentManagementAccess,
   updateCanManageAgents,
   updateManagedAgent,
@@ -4780,6 +4781,20 @@ describe('agent management calls', () => {
       ['old-box', false],
       ['old-server', null],
     ]);
+  });
+
+  it("changes a secret's expiry and answers how many grants that revoked", async () => {
+    fetchMock.mockImplementation(async () =>
+      respond(200, { secret: {}, revoked_grants: 2, message: '2 grants were revoked.' })
+    );
+    expect(await setAgentSecretExpiry(SERVER, 'secret-1', null)).toEqual({
+      revoked_grants: 2,
+      message: '2 grants were revoked.',
+    });
+    const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/agent-secrets/secret-1/expiry');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(String(init.body))).toEqual({ expires_at: null });
   });
 
   it('reads whether a machine delivers secrets from the features its controller last reported', async () => {
