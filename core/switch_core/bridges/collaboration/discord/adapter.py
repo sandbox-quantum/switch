@@ -2234,7 +2234,7 @@ class DiscordAdapter(PlatformAdapter):
                 thread_root_id,
             )
 
-    def slash_invite_hint(self) -> str:
+    def slash_invite_hint(self, channel_id: str) -> str:
         # Discord declares each argument as its own named field, so the option
         # name is part of the invocation. Read from the registry the commands
         # are registered from, so a renamed argument cannot leave this stale.

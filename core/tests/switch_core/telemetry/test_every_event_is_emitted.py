@@ -38,6 +38,7 @@ def _emitted_names() -> set[str]:
     `emit_safely_as(target, "x", attribution, {...})`.
     """
     emitters = {
+        "_emit_in",
         "emit",
         "emit_as",
         "emit_at",

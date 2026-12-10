@@ -47,9 +47,9 @@ const LEAD_SX = { outline: "none" } as const;
  * "Not me" button. When that message went out, the number to tap leads, and
  * posting the one-time code is the fallback, folded away, for a message that
  * never arrived. When it could not go out
- * (Teams, a Slack app without the Messages tab, a Telegram user who has never
- * written to the bot, the hourly limit), Switch says why and the code is the
- * way.
+ * (a Teams account in no team the Switch app is in, a Slack app without the
+ * Messages tab, a Telegram user who has never written to the bot, the hourly
+ * limit), Switch says why and the code is the way.
  *
  * Switch keeps no copy of a code, so there is no "show it again": every code
  * after the first is a new one, with a new message, and asking retires the

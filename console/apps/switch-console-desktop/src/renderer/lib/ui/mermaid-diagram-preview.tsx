@@ -8,6 +8,7 @@ import DOMPurify from 'dompurify';
 import { Expand } from 'lucide-react';
 import React, { useMemo } from 'react';
 import { cn } from '@renderer/utils/utils';
+import { decodeNumericEntities, isSafeSvgAttrValue, stripCssComments } from '../svg-sanitizer';
 
 interface MermaidDiagramPreviewProps {
   svg: string;
@@ -367,23 +368,6 @@ const FRAGMENT_HREF_TAGS = new Set([
 
 const VOID_HTML_TAGS = new Set(['br', 'hr', 'xhtml:br']);
 
-function decodeNumericEntities(value: string): string {
-  return value
-    .replace(/&#x([0-9a-fA-F]+);?/g, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/&#([0-9]+);?/g, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/&(colon|tab|newline);/gi, ':');
-}
-
 const NAMED_HTML_ENTITIES: Record<string, string> = {
   amp: '&',
   lt: '<',
@@ -417,71 +401,6 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function stripCssComments(value: string): string {
-  let prev = value;
-  while (true) {
-    const next = prev.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
-    if (next === prev) return next;
-    prev = next;
-  }
-}
-
-function decodeCssEscapes(value: string): string {
-  return value
-    .replace(/\\(?:\r\n|[\n\r\f])/g, '')
-    .replace(
-      /\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|\\([\s\S])/g,
-      (_, hex: string | undefined, char: string | undefined) => {
-        if (hex !== undefined) {
-          const code = Number.parseInt(hex, 16);
-          return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-            ? String.fromCodePoint(code)
-            : '';
-        }
-        return char ?? '';
-      }
-    );
-}
-
-const SAFE_FRAGMENT_URL_RE = /^url\(\s*['"]?#[a-zA-Z0-9_.:-]+['"]?\s*\)$/i;
-
-function hasSafeCssUrls(raw: string, unescaped: string, normalized: string): boolean {
-  const rawMatches = raw.match(/url\s*\([^)]*\)?/gi) ?? [];
-  const unescapedMatches = unescaped.match(/url\s*\([^)]*\)?/gi) ?? [];
-  const normalizedMatches = normalized.match(/url\s*\([^)]*\)?/gi) ?? [];
-  if (
-    rawMatches.length !== unescapedMatches.length ||
-    unescapedMatches.length !== normalizedMatches.length
-  ) {
-    return false;
-  }
-  for (const match of [...rawMatches, ...unescapedMatches, ...normalizedMatches]) {
-    if (!SAFE_FRAGMENT_URL_RE.test(match.trim())) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isSafeSvgAttrValue(rawValue: string): boolean {
-  const decoded = stripCssComments(decodeNumericEntities(rawValue));
-  const unescaped = decodeCssEscapes(decoded);
-  const normalized = unescaped.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-  if (
-    normalized.includes('javascript:') ||
-    normalized.includes('vbscript:') ||
-    normalized.includes('data:') ||
-    normalized.includes('expression(') ||
-    normalized.includes('-moz-binding') ||
-    normalized.includes('behavior:') ||
-    normalized.includes('@import') ||
-    normalized.includes('image-set(')
-  ) {
-    return false;
-  }
-  return hasSafeCssUrls(decoded, unescaped, normalized);
-}
-
 function isSafeMermaidLinkHref(rawValue: string): boolean {
   const trimmed = decodeNumericEntities(rawValue)
     .replace(/[\u0000-\u0020]+/g, '')
@@ -498,9 +417,9 @@ function isSafeFragmentHref(rawValue: string): boolean {
 
 function isSafeSvgStyleContent(css: string): boolean {
   const withoutComments = stripCssComments(css);
-  const decodedWithoutComments = stripCssComments(decodeNumericEntities(css));
-  if (withoutComments.includes('<') || decodedWithoutComments.includes('<')) return false;
-  return isSafeSvgAttrValue(withoutComments) && isSafeSvgAttrValue(decodedWithoutComments);
+  const decoded = decodeNumericEntities(withoutComments);
+  if (decoded.includes('<') || decoded.includes('/*') || decoded.includes('*/')) return false;
+  return isSafeSvgAttrValue(decoded);
 }
 
 function sanitizeWithDOMPurify(raw: string): string {

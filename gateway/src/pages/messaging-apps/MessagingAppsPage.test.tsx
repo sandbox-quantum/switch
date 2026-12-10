@@ -69,6 +69,7 @@ vi.mock("../../data/api", async (importOriginal) => ({
   fetchMyIdentities: vi.fn(),
   fetchMyPendingIdentities: vi.fn(),
   fetchBridges: vi.fn(),
+  fetchTeamPlacements: vi.fn(),
 }));
 
 function signIn(isAdmin: boolean, standsHere = true) {
@@ -385,6 +386,55 @@ describe("MessagingAppsPage", () => {
     openMenu("Our Telegram");
     expect(within(screen.getByRole("menu")).getByText("Delete…")).toBeTruthy();
     expect(within(screen.getByRole("menu")).queryByText("Disconnect…")).toBeNull();
+  });
+
+  describe("a Teams app Switch is in no team on", () => {
+    const NO_TEAM = "No default team is set for this Teams messaging app.";
+    const teamless = (overrides: Partial<BridgeDetail> = {}) =>
+      bridgeDetail({
+        display_name: "Acme Teams",
+        team_placement_supported: true,
+        channel_creation_enabled: true,
+        channel_creation_blocker: NO_TEAM,
+        ...overrides,
+      });
+
+    it("says why channels can't be made, and opens Manage Microsoft Teams from it", async () => {
+      vi.mocked(api.fetchTeamPlacements).mockResolvedValue({
+        teams: [],
+        default_team_id: null,
+        in_catalog: true,
+        catalog_problem: null,
+      });
+      setup({ bridges: [teamless()] });
+      render(<MessagingAppsPage />);
+
+      expect(screen.getByText(NO_TEAM)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Manage Microsoft Teams…" }));
+
+      expect(await screen.findByText("Microsoft Teams: Acme Teams")).toBeTruthy();
+      expect(api.fetchTeamPlacements).toHaveBeenCalledWith("b1");
+    });
+
+    it("gives the reason alone where the app can't be changed from here", () => {
+      setup({ bridges: [teamless({ can_manage: false })] });
+      render(<MessagingAppsPage />);
+
+      expect(screen.getByText(NO_TEAM)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Manage Microsoft Teams…" })).toBeNull();
+    });
+
+    it("says nothing once there is a default team, or where channel creation is off", () => {
+      setup({
+        bridges: [
+          teamless({ bridge_id: "b1", channel_creation_blocker: null }),
+          teamless({ bridge_id: "b2", display_name: "Other Teams", channel_creation_enabled: false }),
+        ],
+      });
+      render(<MessagingAppsPage />);
+
+      expect(screen.queryByText(NO_TEAM)).toBeNull();
+    });
   });
 
   it("starts approving again from the needs-attention banner, in a tab of its own", async () => {

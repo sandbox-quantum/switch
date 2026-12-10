@@ -96,6 +96,7 @@ from switch_core.delivery.addressing import (
     AddressingResolver,
     SenderPrincipal,
 )
+from switch_core.delivery.conversation import UntaggedReach
 from switch_core.events import CommandEvent
 from switch_core.platform_access import administers_on_record
 from switch_core.room_invites import not_addressable_refusal
@@ -116,7 +117,7 @@ logger = logging.getLogger(__name__)
 
 
 #: Content key on an agent's join greeting, so a bridge can say how to reach
-#: the agent where the usual "tag @agent" would not work (a Telegram group the
+#: the agent where the room's own line would not work (a Telegram group the
 #: bot sees only replies and commands in).
 AGENT_GREETING_KEY = "com.switch.agent_greeting"
 
@@ -130,6 +131,23 @@ AGENT_GREETINGS = [
     "Hey! I'm on standby — @{name} to get started.",
     "Hi there! Just @{name} me when you're ready.",
 ]
+
+
+def agent_greeting(name: str, reach: UntaggedReach) -> str:
+    """What an agent says as it joins a shared room, true to how a message
+    that tags nobody reaches it there now. `name` is the handle people tag."""
+    if reach is UntaggedReach.EVERY_MESSAGE:
+        return (
+            f"Hi! I'm {name}. Every message here that tags nobody comes to me, "
+            "so there's no need to tag me."
+        )
+    if reach is UntaggedReach.WHILE_ONE_TO_ONE:
+        return (
+            f"Hi! I'm {name}. While it's just you and me here, write here and "
+            f"I'll answer, no need to tag me. Once others join, tag @{name}."
+        )
+    return random.choice(AGENT_GREETINGS).format(name=name)
+
 
 CommandHandler = Callable[
     ["AgentRecipient", RoomRef, CommandEvent, bool], Awaitable[None]
@@ -488,6 +506,7 @@ async def _reply(
     body: str,
     *,
     format: Literal["text", "markdown"] = "markdown",
+    extra_content: dict[str, object] | None = None,
 ) -> None:
     """Post a command result threaded under the originating command message.
 
@@ -501,7 +520,25 @@ async def _reply(
     while an agent answers in its own voice.
     """
     await client.reply_command(
-        room.room_id, body, format=format, thread_root_id=event.thread_id
+        room.room_id,
+        body,
+        format=format,
+        thread_root_id=event.thread_id,
+        extra_content=extra_content,
+    )
+
+
+async def _reply_room_changed(
+    client: AgentRecipient, room: RoomRef, event: CommandEvent, body: str
+) -> None:
+    """`_reply` for a command that changed the room, marked as such: a
+    platform that answered the command privately (Teams' `/` menu) then tells
+    the room who made the change, which everyone can see."""
+    await cast("CommandConsumer", client).reply_command(
+        room.room_id,
+        body,
+        thread_root_id=event.thread_id,
+        message_type=AdminMessageType.ROOM_CHANGE,
     )
 
 
@@ -1148,6 +1185,7 @@ async def _set_routing(
                 "room's messages for you. Nothing was changed.",
             )
             return
+        before = await client._room_store.routing_choice(session, room_id)
         try:
             await set_room_routing(
                 session, availability, client._room_store, row, mode, target
@@ -1157,8 +1195,14 @@ async def _set_routing(
             return
         await session.commit()
         await session.refresh(row)
+        changed = await client._room_store.routing_choice(session, room_id) != before
         state = await room_routing_state(session, availability, row)
-    await _reply(client, room, event, _routing_reply(state, changed=True))
+    if changed:
+        await _reply_room_changed(
+            client, room, event, _routing_reply(state, changed=True)
+        )
+    else:
+        await _reply(client, room, event, _routing_reply(state, changed=False))
 
 
 async def _takes_instructions_from(
@@ -1366,6 +1410,17 @@ async def _auto_route_fallback(
                     "Run `!list-agents`.",
                 )
                 return
+        before = auto_route_fallback_in(row.metadata_)
+        if before == (target.id if target is not None else None):
+            await _reply(
+                client,
+                room,
+                event,
+                f"**{_label(target)}** is this room's triage agent already."
+                if target is not None
+                else "This room has no triage agent already.",
+            )
+            return
         try:
             await set_auto_route_fallback(session, client._room_store, row, target)
         except AutoRouteRefused as refused:
@@ -1373,7 +1428,7 @@ async def _auto_route_fallback(
             return
         await session.commit()
 
-    await _reply(
+    await _reply_room_changed(
         client,
         room,
         event,
@@ -1562,16 +1617,25 @@ async def _cmd_set_alias(
         except AliasError as exc:
             await _reply(client, room, event, f"⚠️ {exc}")
             return
+        label = agent_label_with_identifier(target.display_name, target.name)
+        # No leading `@` on the alias: this reply is posted to the room, and a
+        # live `@<alias>` would be re-parsed as a mention addressing the agent.
+        if aliases_by_agent.get(target.id) == alias:
+            await _reply(
+                client,
+                room,
+                event,
+                f"**{label}** goes by `{alias}` in this room already.",
+            )
+            return
         await client._room_store.set_alias(session, meta.room_id, target.id, alias)
         await session.commit()
 
-    # No leading `@` on the alias: this reply is posted to the room, and a live
-    # `@<alias>` would be re-parsed as a mention addressing the aliased agent.
-    await _reply(
+    await _reply_room_changed(
         client,
         room,
         event,
-        f"Alias set — address **{agent_label_with_identifier(target.display_name, target.name)}** as `{alias}` in this room.",
+        f"Alias set — address **{label}** as `{alias}` in this room.",
     )
 
 
@@ -1636,7 +1700,7 @@ async def _cmd_remove_alias(
         await client._room_store.set_alias(session, meta.room_id, target_id, None)
         await session.commit()
 
-    await _reply(client, room, event, f"Removed the `{token}` alias.")
+    await _reply_room_changed(client, room, event, f"Removed the `{token}` alias.")
 
 
 # ── Room admins ───────────────────────────────────────────────────────────────
@@ -1750,7 +1814,10 @@ async def _change_room_admins(
             if changed
             else f"**{name}** isn't a room admin."
         )
-    await _reply(client, room, event, text)
+    if changed:
+        await _reply_room_changed(client, room, event, text)
+    else:
+        await _reply(client, room, event, text)
 
 
 async def _cmd_list_room_admins(
@@ -1852,20 +1919,24 @@ async def _cmd_invite(
             await _reply(client, room, event, refusal)
             return
 
+    label = agent_label_with_identifier(target.display_name, target.name)
+
+    async def say_added() -> None:
+        await _reply_room_changed(
+            client, room, event, f"Added **{label}** to this room."
+        )
+
     # `invite-agent` is admin-owned, so only the always-present admin client
     # runs this handler — the `room_service` reference lives on CommandConsumer.
     # Reuse `add_agents_to_room` (the same path as the `invite_agent_to_room`
     # MCP tool) so the agent is invited to the room AND added to any bridged
-    # channel.
-    await cast("CommandConsumer", client)._room_service.add_agents_to_room(
-        meta.room_id, agent_names=[target.name]
+    # channel. "Added" is said once the agent is recorded and before it joins,
+    # so it reads ahead of the agent's greeting.
+    added = await cast("CommandConsumer", client)._room_service.add_agents_to_room(
+        meta.room_id, agent_names=[target.name], once_recorded=say_added
     )
-    await _reply(
-        client,
-        room,
-        event,
-        f"Added **{agent_label_with_identifier(target.display_name, target.name)}** to this room.",
-    )
+    if not added:
+        await _reply(client, room, event, f"**{label}** is already in this room.")
 
 
 async def _cmd_remove_agent(
@@ -1917,10 +1988,17 @@ async def _cmd_remove_agent(
         if await _refused(client, room, event, decision):
             return
 
-    await host._room_service.remove_agents_from_room(
+    removed = await host._room_service.remove_agents_from_room(
         meta.room_id, [target.id], removed_by=event.user_name or None
     )
-    await _reply(client, room, event, f"Removed **{_label(target)}** from this room.")
+    if removed:
+        await _reply_room_changed(
+            client, room, event, f"Removed **{_label(target)}** from this room."
+        )
+    else:
+        await _reply(
+            client, room, event, f"**{_label(target)}** had left this room already."
+        )
 
 
 async def _cmd_remove_user(
@@ -2001,7 +2079,10 @@ async def _cmd_remove_user(
             + ", ".join(f"`{n}`" for n in not_in_room)
             + "."
         )
-    await _reply(client, room, event, "\n".join(lines))
+    if removed:
+        await _reply_room_changed(client, room, event, "\n".join(lines))
+    else:
+        await _reply(client, room, event, "\n".join(lines))
 
 
 def _command_resolver(host: CommandConsumer) -> AddressingResolver:
@@ -3184,14 +3265,20 @@ async def _cmd_agents_greet(
 ) -> None:
     async with client.session_factory() as session:
         agent = await client._fresh_agent(session)
-    if is_direct:
+        reach = None if is_direct else await client.untagged_reach(session)
+    if reach is None:
         label = agent_label(agent.display_name, agent.name)
         await _reply(client, room, event, f"Hi! I'm {label} — how can I help?")
     else:
         # `@{name}` here is a live mention handle the reader tags back, so it
         # stays the identifier whatever the agent is displayed as.
-        greeting = random.choice(AGENT_GREETINGS).format(name=agent.name)
-        await _reply(client, room, event, greeting)
+        await _reply(
+            client,
+            room,
+            event,
+            agent_greeting(agent.name, reach),
+            extra_content={AGENT_GREETING_KEY: True},
+        )
 
 
 # ── Registry ──────────────────────────────────────────────────────────────────

@@ -482,7 +482,7 @@ class TestACloudDevice:
                     "/gateway/management/controllers", cookies=cookies_for(ada)
                 )
             ).json()
-            [row] = (await client.get(WORKSPACE, cookies=cookies_for(carol))).json()[
+            [row] = (await client.get(WORKSPACE, cookies=cookies_for(ada))).json()[
                 "devices"
             ]
 

@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify';
 import { cn } from '@renderer/utils/utils';
 import { useTheme } from '../hooks/useTheme';
 import { useAgentIcon } from '../stores/use-agents';
+import { decodeNumericEntities, isSafeSvgAttrValue } from '../svg-sanitizer';
 import { pickIconVariant } from './agent-icon-variant';
 
 interface AgentIconProps {
@@ -208,88 +209,6 @@ const DANGEROUS_BLOCK_TAGS = new Set([
   'audio',
   'video',
 ]);
-
-function decodeNumericEntities(value: string): string {
-  return value
-    .replace(/&#x([0-9a-fA-F]+);?/g, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/&#([0-9]+);?/g, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/&(colon|tab|newline);/gi, ':');
-}
-
-function stripCssComments(value: string): string {
-  let prev = value;
-  while (true) {
-    const next = prev.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
-    if (next === prev) return next;
-    prev = next;
-  }
-}
-
-function decodeCssEscapes(value: string): string {
-  return value
-    .replace(/\\(?:\r\n|[\n\r\f])/g, '')
-    .replace(
-      /\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|\\([\s\S])/g,
-      (_, hex: string | undefined, char: string | undefined) => {
-        if (hex !== undefined) {
-          const code = Number.parseInt(hex, 16);
-          return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-            ? String.fromCodePoint(code)
-            : '';
-        }
-        return char ?? '';
-      }
-    );
-}
-
-const SAFE_FRAGMENT_URL_RE = /^url\(\s*['"]?#[a-zA-Z0-9_.:-]+['"]?\s*\)$/i;
-
-function hasSafeCssUrls(raw: string, unescaped: string, normalized: string): boolean {
-  const rawMatches = raw.match(/url\s*\([^)]*\)?/gi) ?? [];
-  const unescapedMatches = unescaped.match(/url\s*\([^)]*\)?/gi) ?? [];
-  const normalizedMatches = normalized.match(/url\s*\([^)]*\)?/gi) ?? [];
-  if (
-    rawMatches.length !== unescapedMatches.length ||
-    unescapedMatches.length !== normalizedMatches.length
-  ) {
-    return false;
-  }
-  for (const match of [...rawMatches, ...unescapedMatches, ...normalizedMatches]) {
-    if (!SAFE_FRAGMENT_URL_RE.test(match.trim())) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isSafeSvgAttrValue(rawValue: string): boolean {
-  const decoded = stripCssComments(decodeNumericEntities(rawValue));
-  const unescaped = decodeCssEscapes(decoded);
-  const normalized = unescaped.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-  if (
-    normalized.includes('javascript:') ||
-    normalized.includes('vbscript:') ||
-    normalized.includes('data:') ||
-    normalized.includes('expression(') ||
-    normalized.includes('-moz-binding') ||
-    normalized.includes('behavior:') ||
-    normalized.includes('@import') ||
-    normalized.includes('image-set(')
-  ) {
-    return false;
-  }
-  return hasSafeCssUrls(decoded, unescaped, normalized);
-}
 
 function escapeHtml(value: string): string {
   return value

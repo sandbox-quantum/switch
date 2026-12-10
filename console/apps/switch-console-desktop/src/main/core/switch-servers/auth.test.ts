@@ -30,7 +30,10 @@ vi.mock('@main/utils/externalLinks', () => ({
   requestExternalLinkOpen,
 }));
 vi.mock('./servers-store', () => ({ getSessionCookie, setSessionCookie }));
-vi.mock('./server-address', () => ({ keepSeparateDashboard }));
+vi.mock('./server-address', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./server-address')>()),
+  keepSeparateDashboard,
+}));
 const consoleIdentityHeaders = vi.hoisted(() =>
   vi.fn(async (): Promise<Record<string, string>> => ({}))
 );
@@ -495,6 +498,51 @@ describe('the sign-in window', () => {
     closed?.();
     await result;
   });
+
+  it('reads only the server’s own session cookie, not one an identity provider sets', async () => {
+    const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
+    let cookies: { value: string; domain?: string }[] = [];
+    const getCookies = vi.fn(async () => cookies);
+    vi.mocked(electron.session.fromPartition).mockReturnValue({
+      cookies: { get: getCookies },
+      webRequest: { onBeforeSendHeaders: vi.fn() },
+    } as never);
+    vi.mocked(electron.BrowserWindow).mockImplementation(function () {
+      return {
+        loadURL: vi.fn(async () => {}),
+        webContents: {
+          on: (event: string, listener: (...args: unknown[]) => void) => {
+            listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+          },
+        },
+        on: vi.fn(),
+        isDestroyed: () => false,
+        destroy: vi.fn(),
+      } as never;
+    });
+    const emit = (event: string) => (listeners.get(event) ?? []).forEach((listener) => listener());
+
+    const result = oidcLogin(EXTERNAL, null, 'window');
+
+    // A page on the identity provider sets a cookie of the same name on its own domain.
+    cookies = [{ value: 'attacker-fixed-jwt', domain: 'evil-idp.example' }];
+    emit('did-navigate');
+    await Promise.resolve();
+    expect(getCookies).toHaveBeenLastCalledWith({
+      url: 'https://switch.example.com/gateway/auth/oidc/login',
+      name: 'switch_auth',
+    });
+    expect(setSessionCookie).not.toHaveBeenCalled();
+
+    // The server sets its own cookie on return.
+    cookies = [
+      { value: 'attacker-fixed-jwt', domain: 'evil-idp.example' },
+      { value: 'server-jwt', domain: 'switch.example.com' },
+    ];
+    emit('did-navigate');
+    expect(await result).toEqual({ success: true, data: true });
+    expect(setSessionCookie).toHaveBeenCalledExactlyOnceWith('srv-external', 'server-jwt');
+  });
 });
 
 describe('oidcLogin', () => {
@@ -568,8 +616,26 @@ describe('callbackHostHop', () => {
     ['a return address that does not parse', idp('not a url')],
     // A proxy with a sign-in of its own in front of the dashboard.
     ['a callback that is not Switch’s', idp('https://auth.example.com/oauth2/callback')],
+    [
+      'a callback with an arbitrary path prefix',
+      idp('https://switch-gateway.example.com/sub/auth/oidc/callback'),
+    ],
+    ['a foreign domain', idp('https://attacker.com/gateway/auth/oidc/callback')],
+    [
+      'a foreign domain with a prefixed callback path',
+      idp('https://attacker.com/sub/auth/oidc/callback'),
+    ],
   ])('leaves a sign-in alone that returns to %s', (_case, redirect) => {
     expect(callbackHostHop(start, redirect)).toBeNull();
+  });
+
+  it('refuses a callback host on a shared tunnel or public suffix domain', () => {
+    expect(
+      callbackHostHop(
+        'https://acme.ngrok.app/gateway/auth/oidc/login',
+        idp('https://evil.ngrok.app/gateway/auth/oidc/callback')
+      )
+    ).toBeNull();
   });
 });
 
@@ -597,8 +663,9 @@ describe('oidcLogin following an older server to its callback host', () => {
         listeners.set(event, [...(listeners.get(event) ?? []), listener]);
       },
     };
+    const getCookies = vi.fn(async () => (cookie === null ? [] : [{ value: cookie }]));
     vi.mocked(electron.session.fromPartition).mockReturnValue({
-      cookies: { get: vi.fn(async () => (cookie === null ? [] : [{ value: cookie }])) },
+      cookies: { get: getCookies },
       webRequest: { onBeforeSendHeaders: vi.fn() },
     } as never);
     vi.mocked(electron.BrowserWindow).mockImplementation(function () {
@@ -608,6 +675,7 @@ describe('oidcLogin following an older server to its callback host', () => {
       (listeners.get(event) ?? []).forEach((listener) => listener(...args));
     return {
       loadURL,
+      getCookies,
       destroy,
       webContents,
       /** A server-side redirect of the window's main frame, or of a subframe. */
@@ -636,6 +704,10 @@ describe('oidcLogin following an older server to its callback host', () => {
 
     win.signedIn();
     expect(await result).toEqual({ success: true, data: true });
+    expect(win.getCookies).toHaveBeenLastCalledWith({
+      url: 'https://switch-gateway.example.com',
+      name: 'switch_auth',
+    });
     expect(keepSeparateDashboard).toHaveBeenCalledExactlyOnceWith(
       ONE_ADDRESS,
       'https://switch-gateway.example.com'

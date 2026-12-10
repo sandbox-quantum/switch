@@ -265,6 +265,24 @@ export class ChatsClient {
     ).messages;
   }
 
+  /**
+   * Press a Button on an agent's card as the signed-in person: posted as their
+   * message to the agent in the card's thread, which the answer is. A card
+   * takes one press; a press on one already answered is refused.
+   */
+  async pressChatCard(
+    roomId: string,
+    input: { requestId: string; cardId: string; buttonId: string }
+  ): Promise<ChatMessage[]> {
+    return (
+      await this.json(
+        `${room(roomId)}/cards/${encodeURIComponent(input.cardId)}/press`,
+        chatSentSchema,
+        { method: 'POST', body: { requestId: input.requestId, buttonId: input.buttonId } }
+      )
+    ).messages;
+  }
+
   async fetchThreadMessages(
     roomId: string,
     rootId: string,
