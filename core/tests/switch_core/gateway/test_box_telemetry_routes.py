@@ -18,6 +18,7 @@ from switch_core.gateway.cloud_controllers import (
     STEPS_KEY,
     PendingFirstReplies,
     note_first_reply,
+    wake_controller_machine,
 )
 from switch_core.observability.catalogue import (
     HOSTED_BOX_START_STEP_SECONDS,
@@ -38,7 +39,12 @@ from tests.switch_core.gateway.test_cloud_controller_machines import (
     hosted_metrics,  # noqa: F401  (fixture)
 )
 from tests.switch_core.hosted_machine_helpers import place_managed_agent
-from tests.switch_core.management.harness import Harness, add_member, build_harness
+from tests.switch_core.management.harness import (
+    TENANT_ZERO_ID,
+    Harness,
+    add_member,
+    build_harness,
+)
 
 STEPS = {
     "scaled_to_pod_created": 0.4,
@@ -278,6 +284,145 @@ async def test_the_first_reply_after_a_start_is_timed_once_and_logged_without_id
         and agent.agent_id not in text
         and owner.id not in text
     )
+
+
+async def _reply_stages(
+    registry: MetricsRegistry,
+) -> dict[str, tuple[float, int]]:
+    return {
+        attrs["stage"]: (total, count)
+        for attrs, total, count in _collect(registry)[HOSTED_START_SECONDS.name]
+    }
+
+
+async def test_a_reply_to_a_message_is_timed_from_the_message_once(
+    harness: Harness,
+    hosted_metrics: MetricsRegistry,  # noqa: F811
+) -> None:
+    owner = await add_member(harness.session_factory, "ada")
+    async with (
+        _hosted_app(harness.session_factory, owner) as hosted,
+        harness.client() as client,
+    ):
+        box = await _box(harness, owner, hosted, client)
+        machine = await _state(harness, box)
+        await _click(harness, box.machine_id, datetime.now(UTC) - timedelta(seconds=20))
+        await _report(box, 1)
+        await _observe(box, machine.revision)
+    async with harness.session_factory() as session:
+        agent = await place_managed_agent(
+            session,
+            owner_id=owner.id,
+            controller_id=box.controller.controller_id,
+            name="buddy",
+        )
+        await session.commit()
+    counting = _CountingFactory(harness.session_factory)
+    pending = PendingFirstReplies(counting)  # type: ignore[arg-type]
+    pending._clock = lambda: 1000.0  # type: ignore[method-assign]
+    _collect(hosted_metrics)
+
+    # Written to ten minutes after ready, answered 8 s after that. Nothing
+    # had refreshed the pending starts yet: this message does, and is kept.
+    asked = datetime.now(UTC) + timedelta(minutes=10)
+    await pending.addressed(TENANT_ZERO_ID, agent.agent_id, asked)
+    assert pending.agents == {agent.agent_id}
+    counting.opened = 0
+    await pending.addressed(TENANT_ZERO_ID, "some-other-agent", datetime.now(UTC))
+    await pending.addressed(
+        TENANT_ZERO_ID, agent.agent_id, asked + timedelta(seconds=5)
+    )
+    assert counting.opened == 0  # no start pending, or a second message: memory
+    replied = asked + timedelta(seconds=8)
+    await note_first_reply(harness.session_factory, agent.agent_id, replied)
+    await note_first_reply(harness.session_factory, agent.agent_id, replied)
+
+    stages = await _reply_stages(hosted_metrics)
+    assert set(stages) == {"first_reply", "reply_after_ready", "reply_after_message"}
+    assert stages["reply_after_message"] == (8.0, 1)  # from the message, once
+    assert stages["reply_after_ready"][0] >= 600
+
+
+async def test_a_reply_to_a_message_sent_before_ready_is_timed_from_ready(
+    harness: Harness,
+    hosted_metrics: MetricsRegistry,  # noqa: F811
+) -> None:
+    owner = await add_member(harness.session_factory, "ada")
+    async with (
+        _hosted_app(harness.session_factory, owner) as hosted,
+        harness.client() as client,
+    ):
+        box = await _box(harness, owner, hosted, client)
+        machine = await _state(harness, box)
+        clicked = datetime.now(UTC) - timedelta(seconds=20)
+        await _click(harness, box.machine_id, clicked)
+        async with harness.session_factory() as session:
+            agent = await place_managed_agent(
+                session,
+                owner_id=owner.id,
+                controller_id=box.controller.controller_id,
+                name="buddy",
+            )
+            # A message to the agent while its box is still starting.
+            woken = await wake_controller_machine(
+                session,
+                box.controller.controller_id,
+                clicked + timedelta(seconds=1),
+                "message",
+                agent.agent_id,
+            )
+            assert woken is not None
+            await session.commit()
+        await _report(box, 1)
+        await _observe(box, machine.revision)
+    started = (await _state(harness, box)).heartbeat[START_KEY]
+    assert set(started["messaged"]) == {agent.agent_id}
+    _collect(hosted_metrics)
+
+    replied = datetime.fromisoformat(started["ready_at"]) + timedelta(seconds=5)
+    await note_first_reply(harness.session_factory, agent.agent_id, replied)
+
+    stages = await _reply_stages(hosted_metrics)
+    assert stages["reply_after_message"] == stages["reply_after_ready"] == (5.0, 1)
+
+
+async def test_a_reply_nobody_asked_that_agent_for_has_no_message_to_be_timed_from(
+    harness: Harness,
+    hosted_metrics: MetricsRegistry,  # noqa: F811
+) -> None:
+    owner = await add_member(harness.session_factory, "ada")
+    async with (
+        _hosted_app(harness.session_factory, owner) as hosted,
+        harness.client() as client,
+    ):
+        box = await _box(harness, owner, hosted, client)
+        machine = await _state(harness, box)
+        await _click(harness, box.machine_id, datetime.now(UTC) - timedelta(seconds=20))
+        await _report(box, 1)
+        await _observe(box, machine.revision)
+    async with harness.session_factory() as session:
+        greeter, asked = [
+            await place_managed_agent(
+                session,
+                owner_id=owner.id,
+                controller_id=box.controller.controller_id,
+                name=name,
+            )
+            for name in ("greeter", "asked")
+        ]
+        await session.commit()
+    pending = PendingFirstReplies(harness.session_factory)
+    await pending.refresh(datetime.now(UTC))
+    pending._clock = lambda: 1000.0  # type: ignore[method-assign]
+    pending._refreshed = 1000.0
+    _collect(hosted_metrics)
+
+    # Somebody wrote to the other agent on the box; this one greets unasked.
+    await pending.addressed(TENANT_ZERO_ID, asked.agent_id, datetime.now(UTC))
+    await note_first_reply(harness.session_factory, greeter.agent_id, datetime.now(UTC))
+
+    stages = await _reply_stages(hosted_metrics)
+    assert set(stages) == {"first_reply", "reply_after_ready"}
 
 
 async def test_an_agent_on_no_box_or_a_box_not_started_times_nothing(

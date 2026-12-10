@@ -24,7 +24,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
-from sqlalchemy import select
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
@@ -604,6 +604,32 @@ def note_start_click(machine: CloudMachine, now: datetime) -> None:
     machine.heartbeat = heartbeat
 
 
+def note_start_message(machine: CloudMachine, agent_id: str, now: datetime) -> bool:
+    """A message was addressed to `agent_id`, which runs on this box: the
+    first one since its start's click is kept in the start's record, per
+    agent, for `note_first_reply` to time the reply from. Nothing once the
+    start has its first reply, or with no start at this revision. Whether it
+    was kept. The caller holds the machine's lock and commits."""
+    heartbeat = machine.heartbeat or {}
+    started = heartbeat.get(START_KEY)
+    if (
+        machine.backend != "box"
+        or not isinstance(started, dict)
+        or started.get("revision") != machine.revision
+        or "replied_at" in started
+    ):
+        return False
+    messaged = started.get("messaged")
+    messaged = messaged if isinstance(messaged, dict) else {}
+    if agent_id in messaged:
+        return False
+    machine.heartbeat = {
+        **heartbeat,
+        START_KEY: {**started, "messaged": {**messaged, agent_id: now.isoformat()}},
+    }
+    return True
+
+
 # The box scaler's word that a starting box is waiting for room in the cluster
 # (its pod Pending and unschedulable), at this revision, kept until any other
 # observation of the box replaces it.
@@ -836,31 +862,17 @@ async def note_first_reply(
 ) -> None:
     """An agent just posted: if it runs on a box whose start became ready at
     this revision and hasn't replied since, that's the start's first reply,
-    timed from the person's request (`first_reply`) and from ready
-    (`reply_after_ready`), and kept so it's counted once. Called for every
-    agent with a start pending (`PendingFirstReplies`). Ours to call only in
-    the agent's own workspace."""
+    timed from the person's request (`first_reply`), from ready
+    (`reply_after_ready`) and, when a message was addressed to it since the
+    click (`note_start_message`), from that message or from ready, whichever
+    came later (`reply_after_message`), and kept so it's counted once. Called
+    for every agent with a start pending (`PendingFirstReplies`). Ours to call
+    only in the agent's own workspace."""
     tenant_id = current_tenant_id()
     if tenant_id is None:
         return
     async with tenant_session(session_factory, tenant_id) as session:
-        found = (
-            await session.execute(
-                select(CloudMachine.id, CloudMachine.heartbeat)
-                .join(MachineWorkspace, MachineWorkspace.machine_id == CloudMachine.id)
-                .join(
-                    AgentDefinition,
-                    (AgentDefinition.tenant_id == MachineWorkspace.tenant_id)
-                    & (AgentDefinition.controller_id == MachineWorkspace.controller_id),
-                )
-                .where(
-                    AgentDefinition.tenant_id == tenant_id,
-                    AgentDefinition.agent_id == agent_id,
-                    CloudMachine.backend == "box",
-                    CloudMachine.state == "ready",
-                )
-            )
-        ).first()
+        found = await _ready_box_of(session, tenant_id, agent_id)
         if found is None or not _awaits_reply(found.heartbeat):
             return
         machine = await CloudMachineStore().locked(session, found.id)
@@ -875,6 +887,8 @@ async def note_first_reply(
             return
         clock = _when(started.get("clicked_at"))
         ready = _when(started.get("ready_at"))
+        messaged = started.get("messaged")
+        asked = _when(messaged.get(agent_id)) if isinstance(messaged, dict) else None
         case, pool = str(started.get("case")), str(started.get("pool"))
         machine.heartbeat = {
             **(machine.heartbeat or {}),
@@ -886,21 +900,67 @@ async def note_first_reply(
         seconds["first_reply"] = max((now - clock).total_seconds(), 0.0)
     if ready is not None:
         seconds["reply_after_ready"] = max((now - ready).total_seconds(), 0.0)
+        if asked is not None:
+            seconds["reply_after_message"] = max(
+                (now - max(asked, ready)).total_seconds(), 0.0
+            )
     for stage, value in seconds.items():
         record_start_stage(case, stage, value, pool)
     _log_start("hosted.box_first_reply", case, pool, seconds)
+
+
+async def _ready_box_of(
+    session: AsyncSession, tenant_id: str, agent_id: str
+) -> Row[tuple[str, Any]] | None:
+    """The ready box running `agent_id` in the workspace, as its id and
+    heartbeat, unlocked."""
+    return (
+        await session.execute(
+            select(CloudMachine.id, CloudMachine.heartbeat)
+            .join(MachineWorkspace, MachineWorkspace.machine_id == CloudMachine.id)
+            .join(
+                AgentDefinition,
+                (AgentDefinition.tenant_id == MachineWorkspace.tenant_id)
+                & (AgentDefinition.controller_id == MachineWorkspace.controller_id),
+            )
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id == agent_id,
+                CloudMachine.backend == "box",
+                CloudMachine.state == "ready",
+            )
+        )
+    ).first()
+
+
+async def note_first_message(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant_id: str,
+    agent_id: str,
+    now: datetime,
+) -> None:
+    """A message was just addressed to an agent with a start pending: keep
+    when, if it's the first (`note_start_message`)."""
+    async with tenant_session(session_factory, tenant_id) as session:
+        found = await _ready_box_of(session, tenant_id, agent_id)
+        if found is None or not _awaits_reply(found.heartbeat):
+            return
+        machine = await CloudMachineStore().locked(session, found.id)
+        if machine is not None and note_start_message(machine, agent_id, now):
+            await session.commit()
 
 
 class PendingFirstReplies:
     """Which agents have a box start waiting for its first reply, held in
     memory so an agent's message costs nothing unless it's one of them: the
     hook (`observe`) checks the set, and only reads the database for an agent
-    in it. The set is refreshed in the background, at most every
-    `REFRESH_SECONDS`, from the boxes whose start is ready and unreplied within
-    `WINDOW` (a reply later than that isn't a first reply worth timing), and
-    soon after this process marks a start ready (`starts_ready`). A reply that
-    comes before a refresh has seen its start isn't timed: a missed reading,
-    never a wrong one."""
+    in it. A message addressed to one of them (`addressed`) is checked the
+    same way, and written once per agent here. The set is refreshed in the
+    background, at most every `REFRESH_SECONDS`, from the boxes whose start is
+    ready and unreplied within `WINDOW` (a reply later than that isn't a first
+    reply worth timing), and soon after this process marks a start ready
+    (`starts_ready`). A reply that comes before a refresh has seen its start
+    isn't timed: a missed reading, never a wrong one."""
 
     REFRESH_SECONDS = 10.0
     WINDOW = timedelta(hours=1)
@@ -913,6 +973,7 @@ class PendingFirstReplies:
         self._factory = session_factory
         self._clock = clock
         self.agents: frozenset[str] = frozenset()
+        self._addressed: set[str] = set()
         self._refreshed = float("-inf")
         self._refreshing: asyncio.Task[None] | None = None
 
@@ -926,6 +987,17 @@ class PendingFirstReplies:
             return
         self.agents = self.agents - {agent_id}
         await note_first_reply(self._factory, agent_id, at)
+
+    async def addressed(self, tenant_id: str, agent_id: str, at: datetime) -> None:
+        self._refresh_soon()
+        refreshing = self._refreshing
+        if refreshing is not None and not refreshing.done():
+            # The first message since a start became ready is what refreshes.
+            await asyncio.shield(refreshing)
+        if agent_id not in self.agents or agent_id in self._addressed:
+            return
+        self._addressed.add(agent_id)
+        await note_first_message(self._factory, tenant_id, agent_id, at)
 
     def _refresh_soon(self) -> None:
         if self._clock() - self._refreshed < self.REFRESH_SECONDS:
@@ -990,6 +1062,7 @@ class PendingFirstReplies:
                         )
                     )
         self.agents = frozenset(agents)
+        self._addressed &= agents
 
 
 _pending_replies: PendingFirstReplies | None = None
@@ -998,6 +1071,23 @@ _pending_replies: PendingFirstReplies | None = None
 def set_pending_replies(pending: PendingFirstReplies | None) -> None:
     global _pending_replies
     _pending_replies = pending
+
+
+async def agent_addressed(tenant_id: str, agent_id: str, at: datetime) -> None:
+    """A message was just addressed to an agent (`delivery/recipient.py`):
+    kept for its box start's first reply, when one is pending. Never raises:
+    it's timing only, and the message is delivered either way."""
+    pending = _pending_replies
+    if pending is None:
+        return
+    try:
+        await pending.addressed(tenant_id, agent_id, at)
+    except Exception as exc:
+        logger.warning(
+            "Could not keep when agent %s was first messaged for its box start (%s).",
+            agent_id,
+            type(exc).__name__,
+        )
 
 
 def _awaits_reply(heartbeat: Any) -> bool:
@@ -1169,12 +1259,14 @@ async def wake_controller_machine(
     controller_id: str,
     now: datetime,
     trigger: Literal["message", "agent_placed", "returned", "provider_setup"],
+    agent_id: str | None = None,
 ) -> CloudMachine | None:
     """The cloud machine running `controller_id`, started again if it was put
     to sleep when idle, and kept awake otherwise. A machine its owner stopped
     is left stopped. None for a controller that runs on no cloud machine. The
     caller holds no other machine lock, and commits; `trigger` is what woke
-    it, for telemetry."""
+    it, for telemetry, and `agent_id` the agent a message was addressed to
+    (`note_start_message`)."""
     found = await machine_of_controller(session, controller_id)
     if found is None:
         return None
@@ -1230,11 +1322,16 @@ async def wake_controller_machine(
         record_machine_event(session, "woken", trigger, machine.backend)
     elif machine.desired_state == "running":
         machine.active_at = now
+    if agent_id is not None:
+        note_start_message(machine, agent_id, now)
     return machine
 
 
 async def wake_lifted_machine(
-    session: AsyncSession, controller_id: str, now: datetime
+    session: AsyncSession,
+    controller_id: str,
+    now: datetime,
+    agent_id: str | None = None,
 ) -> CloudMachine | None:
     """For a message to an agent whose controller is revoked: its hosted
     box, woken as `wake_controller_machine` wakes one, but only when that
@@ -1255,7 +1352,9 @@ async def wake_lifted_machine(
         or controller.revoked_by not in ("pause", "turn_off")
     ):
         return None
-    return await wake_controller_machine(session, controller_id, now, "message")
+    return await wake_controller_machine(
+        session, controller_id, now, "message", agent_id
+    )
 
 
 def controller_machine_idle(
