@@ -10,6 +10,7 @@ import {
   sealAgentSecret,
   secretDeliveryDeadline,
   secretNameProblem,
+  secretOrigin,
   secretUsableUntil,
   validateSecretScope,
 } from './sealed-secret';
@@ -31,7 +32,7 @@ const FILE: SecretScope = { ...BASE, delivery: 'file', expiresAt: null };
 const HIDDEN: SecretScope = {
   ...BASE,
   delivery: 'hidden',
-  origin: 'https://mcp.example.com',
+  url: 'https://mcp.example.com/mcp',
   headerName: 'Authorization',
   headerTemplate: 'Bearer {EXAMPLE_API_KEY}',
 };
@@ -61,12 +62,13 @@ describe('sealed agent secrets', () => {
     ['name', { name: 'OTHER_API_KEY', headerTemplate: 'Bearer {OTHER_API_KEY}' }],
     [
       'delivery',
-      { delivery: 'env', origin: undefined, headerName: undefined, headerTemplate: undefined },
+      { delivery: 'env', url: undefined, headerName: undefined, headerTemplate: undefined },
     ],
     ['expiresAt', { expiresAt: '2026-08-01T00:00:00Z' }],
     ['expiresAt (removed)', { expiresAt: null }],
     ['sessionMaxSeconds', { sessionMaxSeconds: 3600 }],
-    ['origin', { origin: 'https://attacker.example.com' }],
+    ['url', { url: 'https://attacker.example.com/mcp' }],
+    ['url path', { url: 'https://mcp.example.com/other' }],
     ['headerName', { headerName: 'X-Api-Key' }],
     ['headerTemplate', { headerTemplate: 'Token {EXAMPLE_API_KEY}' }],
   ])('refuses a scope whose %s changed after sealing', (_field, change) => {
@@ -163,7 +165,7 @@ describe('sealed agent secrets', () => {
     ['a zero session limit', { sessionMaxSeconds: 0 }],
     ['a fractional session limit', { sessionMaxSeconds: 1.5 }],
     ['an absurd session limit', { sessionMaxSeconds: 365 * 24 * 60 * 60 }],
-    ['hidden fields on env', { origin: 'https://mcp.example.com' }],
+    ['hidden fields on env', { url: 'https://mcp.example.com/mcp' }],
     ['a line break', { secretId: 'secret-1\nagent-2' }],
   ])('refuses to seal %s', (_case, change) => {
     const keys = generateSealingKeyPair();
@@ -172,11 +174,19 @@ describe('sealed agent secrets', () => {
   });
 
   it.each<[string, Record<string, unknown>, RegExp]>([
-    ['an http origin', { origin: 'http://mcp.example.com' }, /HTTPS/],
-    ['an origin with a path', { origin: 'https://mcp.example.com/mcp' }, /bare/],
-    ['an origin with a port', { origin: 'https://mcp.example.com:8443' }, /port/],
-    ['an IP origin', { origin: 'https://127.0.0.1' }, /host name/],
-    ['a loopback origin', { origin: 'https://localhost' }, /host name/],
+    ['an http url', { url: 'http://mcp.example.com/mcp' }, /HTTPS/],
+    ['a url with a port', { url: 'https://mcp.example.com:8443/mcp' }, /port/],
+    ['a url with a user', { url: 'https://user:pass@mcp.example.com/mcp' }, /user/],
+    ['an IP url', { url: 'https://127.0.0.1/mcp' }, /host name/],
+    ['a loopback url', { url: 'https://localhost/mcp' }, /host name/],
+    ['a url with a fragment', { url: 'https://mcp.example.com/mcp#x' }, /fragment/],
+    ['an empty fragment', { url: 'https://mcp.example.com/mcp#' }, /fragment/],
+    ['a url without a path', { url: 'https://mcp.example.com' }, /canonically/],
+    ['an upper-case host', { url: 'https://MCP.example.com/mcp' }, /canonically/],
+    ['the default port written', { url: 'https://mcp.example.com:443/mcp' }, /canonically/],
+    ['a dot segment', { url: 'https://mcp.example.com/a/../mcp' }, /canonically/],
+    ['an unescaped space', { url: 'https://mcp.example.com/m cp' }, /canonically/],
+    ['no url', { url: 'mcp.example.com/mcp' }, /not a URL/],
     ['a header name with a space', { headerName: 'X Api Key' }, /header name/],
     ['a template without the placeholder', { headerTemplate: 'Bearer {OTHER}' }, /template/],
     [
@@ -186,6 +196,12 @@ describe('sealed agent secrets', () => {
     ],
   ])('refuses a hidden scope with %s', (_case, change, message) => {
     expect(() => validateSecretScope({ ...HIDDEN, ...change } as SecretScope)).toThrow(message);
+  });
+
+  it('accepts a canonical url with a query, and gives its origin', () => {
+    const scope = { ...HIDDEN, url: 'https://mcp.example.com/v1/mcp?tenant=a%20b' } as const;
+    expect(() => validateSecretScope(scope)).not.toThrow();
+    expect(secretOrigin(scope)).toBe('https://mcp.example.com');
   });
 
   it('refuses an empty or oversized value', () => {

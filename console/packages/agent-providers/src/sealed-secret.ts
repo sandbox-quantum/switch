@@ -8,7 +8,9 @@ import { openEnvelope, type SealedLogin, type SealingKeyPair, sealEnvelope } fro
  * as a provider login (`sealed-login.ts`) with an HKDF info of its own, so a
  * login never opens as a secret nor a secret as a login. The AAD binds every
  * field of the grant's scope, so Core, which relays the scope in the clear,
- * cannot change the agent, destination or lifetime a value opens for.
+ * cannot change the agent, destination or lifetime a value opens for. A
+ * hidden secret's destination is its full MCP server URL, path and all, not
+ * only the origin, so it cannot be pointed at another server on the same host.
  *
  * The AAD is `switch-agent-secret-v1` and then each scope field in
  * `AAD_FIELDS` order, joined by `\n`, an absent field as an empty string. No
@@ -25,7 +27,7 @@ const AAD_FIELDS = [
   'delivery',
   'expiresAt',
   'sessionMaxSeconds',
-  'origin',
+  'url',
   'headerName',
   'headerTemplate',
 ] as const;
@@ -53,14 +55,17 @@ type ScopeBase = {
 export type SecretScope =
   | (ScopeBase & {
       delivery: 'env' | 'file';
-      origin?: never;
+      url?: never;
       headerName?: never;
       headerTemplate?: never;
     })
   | (ScopeBase & {
       delivery: 'hidden';
-      /** The one `https://host` origin the secret is sent to. */
-      origin: string;
+      /**
+       * The MCP server URL the secret is sent to, e.g. `https://mcp.example.com/mcp`,
+       * written as `new URL(url).href` writes it.
+       */
+      url: string;
       headerName: string;
       /** The header's value with `{<name>}` where the secret goes, e.g. `Bearer {EXAMPLE_API_KEY}`. */
       headerTemplate: string;
@@ -133,29 +138,37 @@ export function validateSecretScope(scope: SecretScope): void {
   const { delivery } = scope;
   if (scope.delivery === 'env' || scope.delivery === 'file') {
     if (
-      scope.origin !== undefined ||
+      scope.url !== undefined ||
       scope.headerName !== undefined ||
       scope.headerTemplate !== undefined
     )
-      throw new Error(`A secret delivered as ${delivery} names no origin or header.`);
+      throw new Error(`A secret delivered as ${delivery} names no url or header.`);
     return;
   }
   if (scope.delivery !== 'hidden')
     throw new Error(`The secret's delivery '${String(delivery)}' is not env, file or hidden.`);
   let address: URL;
   try {
-    address = new URL(scope.origin);
+    address = new URL(scope.url);
   } catch {
-    throw new Error(`The secret's origin '${scope.origin}' is not a URL.`);
+    throw new Error(`The secret's url '${scope.url}' is not a URL.`);
   }
   const addressProblem = vendorAddressProblem(address);
-  if (addressProblem) throw new Error(`The secret's origin '${scope.origin}' ${addressProblem}.`);
-  if (address.origin !== scope.origin)
-    throw new Error(`The secret's origin '${scope.origin}' is not a bare https://host origin.`);
+  if (addressProblem) throw new Error(`The secret's url '${scope.url}' ${addressProblem}.`);
+  if (scope.url.includes('#')) throw new Error(`The secret's url '${scope.url}' names a fragment.`);
+  if (address.href !== scope.url)
+    throw new Error(
+      `The secret's url '${scope.url}' is not written as a URL is written canonically ('${address.href}').`
+    );
   if (typeof scope.headerName !== 'string' || !HTTP_TOKEN.test(scope.headerName))
     throw new Error(`The secret's header name '${scope.headerName}' is not an HTTP header name.`);
   if (typeof scope.headerTemplate !== 'string' || !scope.headerTemplate.includes(`{${scope.name}}`))
     throw new Error(`The secret's header template does not hold {${scope.name}}.`);
+}
+
+/** The origin a hidden secret may be sent to: its url's. */
+export function secretOrigin(scope: SecretScope & { delivery: 'hidden' }): string {
+  return new URL(scope.url).origin;
 }
 
 export function sealAgentSecret(input: {

@@ -221,6 +221,7 @@ export {
   sealAgentSecret,
   secretDeliveryDeadline,
   secretNameProblem,
+  secretOrigin,
   secretUsableUntil,
   validateSecretScope,
 } from './sealed-secret';

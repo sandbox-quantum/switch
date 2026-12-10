@@ -311,7 +311,7 @@ class TestGrants:
         assert [g["grant_id"] for g in listed["grants"]] == [grant["grant_id"]]
         assert (await _actions(harness))[-2:] == [AuditAction.AGENT_SECRET_GRANTED] * 2
 
-    async def test_a_hidden_secret_names_its_one_origin_and_header(
+    async def test_a_hidden_secret_names_its_one_url_and_header(
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         setup = await _setup(harness, client)
@@ -320,7 +320,7 @@ class TestGrants:
             setup,
             setup.body(
                 delivery="hidden",
-                origin="https://mcp.example.com",
+                url="https://mcp.example.com/mcp",
                 headerName="Authorization",
                 headerTemplate=f"Bearer {{{NAME}}}",
             ),
@@ -336,33 +336,39 @@ class TestGrants:
             ({"name": "OTHER_KEY"}, "name"),
             ({"expiresAt": "2030-01-01T00:00:00Z"}, "expiresAt"),
             ({"name": f"{NAME}\nX"}, "line break"),
-            ({"origin": "https://mcp.example.com"}, "names no origin"),
+            ({"url": "https://mcp.example.com/mcp"}, "names no url"),
             ({"name": "SWITCH_API_TOKEN"}, "reserved"),
             ({"sessionMaxSeconds": 0}, "sessionMaxSeconds"),
             ({"sessionMaxSeconds": 30 * 86400 + 1}, "sessionMaxSeconds"),
             ({"delivery": "hidden"}, "headerTemplate"),
-            (
-                {
-                    "delivery": "hidden",
-                    "origin": "https://mcp.example.com/mcp",
-                    "headerName": "Authorization",
-                    "headerTemplate": f"Bearer {{{NAME}}}",
-                },
-                "origin",
+            *(
+                (
+                    {
+                        "delivery": "hidden",
+                        "url": url,
+                        "headerName": "Authorization",
+                        "headerTemplate": f"Bearer {{{NAME}}}",
+                    },
+                    says,
+                )
+                for url, says in [
+                    ("http://mcp.example.com/mcp", "HTTPS"),
+                    ("https://mcp.example.com:8443/mcp", "port"),
+                    ("https://user@mcp.example.com/mcp", "user"),
+                    ("https://127.0.0.1/mcp", "host name"),
+                    ("https://mcp.example.com/mcp#x", "fragment"),
+                    ("https://mcp.example.com", "canonically"),
+                    ("https://MCP.example.com/mcp", "host name"),
+                    ("https://mcp.example.com/a/../mcp", "canonically"),
+                    ("https://mcp.example.com/a/%2E%2E/mcp", "canonically"),
+                    ("https://mcp.example.com/m cp", "canonically"),
+                    ("https://mcp.example.com/mcp?q='", "canonically"),
+                ]
             ),
             (
                 {
                     "delivery": "hidden",
-                    "origin": "http://mcp.example.com",
-                    "headerName": "Authorization",
-                    "headerTemplate": f"Bearer {{{NAME}}}",
-                },
-                "HTTPS",
-            ),
-            (
-                {
-                    "delivery": "hidden",
-                    "origin": "https://mcp.example.com",
+                    "url": "https://mcp.example.com/mcp",
                     "headerName": "Authorization",
                     "headerTemplate": "Bearer {OTHER}",
                 },
@@ -667,7 +673,7 @@ class TestListMySecrets:
             setup,
             setup.body(
                 delivery="hidden",
-                origin="https://mcp.example.com",
+                url="https://mcp.example.com/mcp",
                 headerName="Authorization",
                 headerTemplate="Bearer {MCP_TOKEN}",
             ),

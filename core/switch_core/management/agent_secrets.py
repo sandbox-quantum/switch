@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
@@ -34,7 +35,14 @@ _ISO_8601 = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})"
 )
 _HOST_LABEL = re.compile(r"(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-_HIDDEN_FIELDS = ("origin", "headerName", "headerTemplate")
+# A path, then a query, of only characters WHATWG URL parsing leaves as they
+# are, so a URL that matches is already what `new URL(url).href` writes.
+_CANONICAL_PATH_QUERY = re.compile(
+    r"/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*"
+    r"(?:\?(?:[A-Za-z0-9\-._~!$&()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?"
+)
+_DOT_SEGMENT = re.compile(r"(?:\.|%2e){1,2}", re.IGNORECASE)
+_HIDDEN_FIELDS = ("url", "headerName", "headerTemplate")
 
 Delivery = Literal["env", "file", "hidden"]
 
@@ -55,7 +63,7 @@ class SecretScope(BaseModel):
     delivery: Delivery
     expiresAt: str | None
     sessionMaxSeconds: int
-    origin: str | None = None
+    url: str | None = None
     headerName: str | None = None
     headerTemplate: str | None = None
 
@@ -74,16 +82,33 @@ def secret_name_problem(name: str) -> str | None:
     return None
 
 
-def _origin_problem(origin: str) -> str | None:
-    if not origin.startswith("https://"):
+def _url_problem(url: str) -> str | None:
+    """The rule of `validateSecretScope` in `sealed-secret.ts`: an HTTPS URL
+    on the default port, naming no user and no fragment, at a host name of two
+    or more DNS labels (`vendorAddressProblem`), written canonically. Here a
+    URL is canonical when it is lower case up to its path and has a path and
+    query only of characters WHATWG leaves unescaped, without dot segments: a
+    subset of what the TypeScript check accepts, so it never accepts more."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not url.startswith("https://"):
         return "is not served over HTTPS"
-    labels = origin.removeprefix("https://").split(".")
+    if "@" in parts.netloc or ":" in parts.netloc:
+        return "names a port or a user"
+    if parts.fragment or "#" in url:
+        return "names a fragment"
+    labels = parts.netloc.split(".")
     if (
         len(labels) < 2
         or not all(_HOST_LABEL.fullmatch(label) for label in labels)
         or labels[-1].isdigit()
     ):
-        return "is not a bare https://host origin"
+        return "is not a host name Switch calls"
+    if not _CANONICAL_PATH_QUERY.fullmatch(
+        url.removeprefix(f"https://{parts.netloc}")
+    ) or any(_DOT_SEGMENT.fullmatch(segment) for segment in parts.path.split("/")):
+        return (
+            "is not written canonically, with a path, as `new URL(url).href` writes it"
+        )
     return None
 
 
@@ -127,17 +152,17 @@ def validate_scope(raw: dict[str, Any]) -> SecretScope:
     if scope.delivery != "hidden":
         if present:
             raise SecretScopeError(
-                f"A secret delivered as {scope.delivery} names no origin or header "
+                f"A secret delivered as {scope.delivery} names no url or header "
                 f"({', '.join(present)})."
             )
         return scope
-    if scope.origin is None or scope.headerName is None or scope.headerTemplate is None:
+    if scope.url is None or scope.headerName is None or scope.headerTemplate is None:
         raise SecretScopeError(
-            "A hidden secret names its origin, headerName and headerTemplate."
+            "A hidden secret names its url, headerName and headerTemplate."
         )
-    origin_problem = _origin_problem(scope.origin)
-    if origin_problem:
-        raise SecretScopeError(f"The scope's origin '{scope.origin}' {origin_problem}.")
+    url_problem = _url_problem(scope.url)
+    if url_problem:
+        raise SecretScopeError(f"The scope's url '{scope.url}' {url_problem}.")
     if not _HTTP_TOKEN.fullmatch(scope.headerName):
         raise SecretScopeError(
             f"The scope's headerName '{scope.headerName}' is not an HTTP header name."
