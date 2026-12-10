@@ -2115,9 +2115,9 @@ class ServiceBroker:
         entry = self._catalog.get(service)
         name = service if entry is None else entry.definition.name
         if entry is None and oauth_client_id is not None:
-            # A service this server no longer offers (its feature flag is
-            # off) whose sign-in went through a client another entry still
-            # signs in through (`shares_app`): that entry's adapter revokes it.
+            # A service this server no longer offers whose sign-in went
+            # through a client another entry still signs in through
+            # (`shares_app`): that entry's adapter revokes it.
             for _, sharing in sorted(self._adapters.items()):
                 if sharing.current_client_id(choices) == oauth_client_id:
                     return sharing

@@ -323,13 +323,13 @@ describe('what each person is told about a connector that cannot be used', () =>
     const docs = {
       ...notSetUp,
       name: 'Google Docs',
-      app: { slug: 'google-workspace', name: 'Google Workspace' },
+      app: { slug: 'google-workspace', name: 'Google' },
     };
     expect(connectorCardState(docs, OPERATOR).detail).toBe(
-      'Set up the Google Workspace app once, and everyone on this server can connect Google Docs.'
+      'Set up the Google app once, and everyone on this server can connect Google Docs.'
     );
     expect(connectorCardState(docs, MEMBER).detail).toBe(
-      'Ask whoever runs your Switch server to set up the Google Workspace app.'
+      'Ask whoever runs your Switch server to set up the Google app.'
     );
   });
 

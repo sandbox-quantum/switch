@@ -87,6 +87,9 @@ cli:
         url: https://github.com/googleworkspace/cli/releases/download/v0.22.5/google-workspace-cli-x86_64-pc-windows-msvc.zip
         sha256: 407705d695dc83d48b1c5f50d71b5aa64095bf6f17d5b439b2e9a373bbe67ec2
         path: gws.exe
+# People pick Read or Read and write before signing in, and Google asks for
+# that level's scope alone.
+pick_level_at_connect: true
 access:
   # Both levels read the account's id and address. Read and write asks for
   # the product's write scope alone, which reads too, so Google's consent page

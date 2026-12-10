@@ -135,6 +135,11 @@ export function ConnectorProfile({
     }
   };
 
+  // As its card says it: replaced, or else limited where it can be used.
+  const replacedBy = connection.replaced_by.length > 0;
+  const usable = state.kind === 'connect' || state.kind === 'connected';
+  const limit = usable && !replacedBy ? connection.access_limit : null;
+
   return (
     <div className="flex flex-col gap-8">
       <ConnectorProfileHeader
@@ -142,11 +147,13 @@ export function ConnectorProfile({
         slug={connection.slug}
         name={connection.name}
         badge={
-          state.kind !== 'connect' && state.kind !== 'connected'
-            ? { label: state.label, tone: state.tone }
-            : connection.access_limit !== null
-              ? { label: 'Limited', tone: 'muted' }
-              : null
+          replacedBy
+            ? { label: 'Legacy', tone: 'muted' }
+            : !usable
+              ? { label: state.label, tone: state.tone }
+              : limit !== null
+                ? { label: 'Limited', tone: 'muted' }
+                : null
         }
         description={connection.description}
         back={{ label: 'Connectors', onBack }}
@@ -203,9 +210,7 @@ export function ConnectorProfile({
         {state.detail && state.kind !== 'workspace_off' && (
           <p className="text-sm text-foreground-muted">{state.detail}</p>
         )}
-        {connection.access_limit && (
-          <p className="text-sm text-foreground-muted">{connection.access_limit}</p>
-        )}
+        {limit !== null && <p className="text-sm text-foreground-muted">{limit}</p>}
       </ConnectorProfileHeader>
 
       {connection.replaced_by.length > 0 && (

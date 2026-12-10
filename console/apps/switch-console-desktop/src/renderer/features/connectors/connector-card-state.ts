@@ -268,7 +268,7 @@ export function connectorCardView(
   const usable = state.kind === 'connect' || state.kind === 'connected';
   // Reaches less than the service as a whole (an access profile's limit):
   // said before connecting and after.
-  const limit = usable ? entry.access_limit : null;
+  const limit = usable && !replaced ? entry.access_limit : null;
   return {
     slug: entry.slug,
     name: entry.name,

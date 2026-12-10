@@ -5,9 +5,12 @@ export function filterConnections(
   query: string
 ): ConnectionCatalogEntry[] {
   const needle = query.trim().toLocaleLowerCase();
-  // One others replace is listed only while the person still has it connected.
+  // One others replace is listed only while the person still has a
+  // connection to it, working or not.
   const offered = connections.filter(
-    (connection) => connection.replaced_by.length === 0 || connection.status === 'connected'
+    (connection) =>
+      connection.replaced_by.length === 0 ||
+      (connection.status !== 'not_connected' && connection.status !== 'coming_soon')
   );
   const matches = needle
     ? offered.filter(

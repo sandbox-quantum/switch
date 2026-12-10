@@ -1218,6 +1218,10 @@ class ConnectionDefinition(BaseModel):
     # The feature flag (`switch_core.feature_flags`) the entry is offered
     # under: with it off, the server leaves the entry out (`offered_catalog`).
     flag: str | None = None
+    # Whether a person picks the level before signing in, where the entry
+    # offers more than one. Off, a sign-in asks for the highest, and grants
+    # may then use up to it.
+    pick_level_at_connect: bool = False
     # The entries that take this one's place: it is no longer connected anew,
     # and its connections keep working until their owners move.
     replaced_by: list[Annotated[str, Field(pattern=SLUG_PATTERN)]] = Field(
@@ -1243,6 +1247,11 @@ class ConnectionDefinition(BaseModel):
                 raise ValueError(f"an enabled entry needs {', '.join(missing)}")
         if self.access is not None and self.access.unscoped and self.adapter != "oauth":
             raise ValueError("only an oauth entry can have unscoped access")
+        if self.access is not None and self.access.limit is not None:
+            raise ValueError(
+                "limit is for an access profile: an entry's own levels reach "
+                "the whole service"
+            )
         if self.access is not None and self.access.consent is not None:
             if self.adapter != "oauth":
                 raise ValueError("only an oauth entry reads its consent from markers")
@@ -1986,7 +1995,7 @@ def with_access_profiles(
     the access profile it names does, with that profile's skill. An entry
     that signs in through another's app (`shares_app`) and is not named takes
     the profile chosen for that app's entry, where it has one of that name:
-    the operator's limit on what the app asks Google for holds for all of
+    the operator's limit on what the app asks its vendor for holds for all of
     them. A service or profile the catalog does not have stops the server."""
     for slug in chosen:
         if slug not in catalog:

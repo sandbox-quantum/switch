@@ -81,6 +81,8 @@ function PolicyMenu({
           <MenuItem
             key={option.value}
             selected={option.value === policy}
+            // It has no setting of its own to give up while it follows another's.
+            disabled={option.value === "workspaces_decide" && Boolean(service.carried_over_from)}
             onClick={() => {
               setAnchor(null);
               if (option.value !== policy) onChoose(option.value);

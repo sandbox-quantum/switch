@@ -113,8 +113,9 @@ NOT_THIS_SIGN_IN = (
 
 
 def connect_levels(definition: ConnectionDefinition) -> list[AccessLevel]:
-    """The levels a person may connect `definition` at: each one it names,
-    lowest first. Unscoped access is write alone: no scope can narrow it."""
+    """The levels a person may connect `definition` at, lowest first: each
+    one it names where it lets them pick (`pick_level_at_connect`), else the
+    highest alone. Unscoped access is write alone: no scope can narrow it."""
     access = definition.access
     if access is None:
         return []
@@ -125,7 +126,7 @@ def connect_levels(definition: ConnectionDefinition) -> list[AccessLevel]:
         levels.append("read")
     if access.write is not None:
         levels.append("write")
-    return levels
+    return levels if definition.pick_level_at_connect else levels[-1:]
 
 
 def connect_level(

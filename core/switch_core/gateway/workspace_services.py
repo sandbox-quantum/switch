@@ -145,9 +145,15 @@ async def list_workspace_services(
     # Who a switch reaches is an admin's to weigh, and nobody else's to see.
     connected: Counter[str] = Counter()
     granted: dict[str, int] = {}
-    # Services someone here has a connection to, working or not: an admin
-    # still manages one others replace while it has any.
-    held: set[str] = set()
+    # Services someone here has a connection to, working or not: one others
+    # replace is listed while it has any, or a setting its replacements follow.
+    held = set(
+        await session.scalars(
+            select(ServiceConnection.service)
+            .where(ServiceConnection.tenant_id == require_tenant_id())
+            .distinct()
+        )
+    )
     if is_admin:
         connections = list(
             await session.scalars(
@@ -156,9 +162,9 @@ async def list_workspace_services(
                 )
             )
         )
-        held = {connection.service for connection in connections}
         standings = {
-            service: await broker.standing(session, service) for service in held
+            service: await broker.standing(session, service)
+            for service in {connection.service for connection in connections}
         }
         connected = Counter(
             connection.service
@@ -172,7 +178,12 @@ async def list_workspace_services(
         definition = entry.definition
         if not definition.enabled:
             continue
-        if definition.replaced_by and definition.slug not in held:
+        if (
+            definition.replaced_by
+            and definition.slug not in held
+            and definition.slug not in settings
+            and definition.slug not in above
+        ):
             continue
         switch = switches[definition.slug]
         # A replacement with no setting of its own follows the one it

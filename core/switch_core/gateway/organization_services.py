@@ -127,10 +127,11 @@ async def _reach(
     broker: ServiceBroker,
     workspaces: list[Tenant],
     settings: dict[str, OrganizationSetting],
-) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+) -> tuple[dict[str, int], dict[str, int], dict[str, int], set[str]]:
     """For each service: in how many of the workspaces it is on, in how many
     their admin set it themselves, and how many people, each once, have it
-    connected across them, counted as the workspace's own page counts them.
+    connected across them, counted as the workspace's own page counts them;
+    and the services anyone across them has a connection to, working or not.
     A workspace's rows are readable only bound to it, so each is read on its
     own short session, a few at a time, after the request's has let its
     connection go."""
@@ -138,7 +139,7 @@ async def _reach(
 
     async def visit(
         workspace: Tenant,
-    ) -> tuple[dict[str, tuple[ServiceSwitch, bool]], list[tuple[str, str]]]:
+    ) -> tuple[dict[str, tuple[ServiceSwitch, bool]], list[tuple[str, str]], set[str]]:
         async with tenant_session(session_factory, workspace.id) as session:
             switches = await WORKSPACES.switches_under(
                 session, services, settings, stand_ins=broker.stand_ins
@@ -160,12 +161,14 @@ async def _reach(
                 if broker.connection_status(standings[connection.service], connection)
                 == "active"
             ]
-            return switches, connected
+            return switches, connected, set(standings)
 
     on: dict[str, int] = {}
     own: dict[str, int] = {}
     people: dict[str, set[str]] = {}
-    for switches, connected in await _each_workspace(workspaces, visit):
+    held: set[str] = set()
+    for switches, connected, holding in await _each_workspace(workspaces, visit):
+        held |= holding
         for service, user_id in connected:
             people.setdefault(service, set()).add(user_id)
         for service, (switch, set_here) in switches.items():
@@ -173,7 +176,12 @@ async def _reach(
                 on[service] = on.get(service, 0) + 1
             if set_here:
                 own[service] = own.get(service, 0) + 1
-    return on, own, {service: len(users) for service, users in people.items()}
+    return (
+        on,
+        own,
+        {service: len(users) for service, users in people.items()},
+        held,
+    )
 
 
 async def _each_workspace[T](
@@ -331,7 +339,7 @@ async def list_organization_services(
     workspaces = await organization_workspaces(
         session_factory, user.id, organization_id
     )
-    on, own, connected = await _reach(
+    on, own, connected, held = await _reach(
         session_factory,
         broker,
         workspaces,
@@ -347,7 +355,7 @@ async def list_organization_services(
         if (
             definition.replaced_by
             and definition.slug not in settings
-            and connected.get(definition.slug, 0) == 0
+            and definition.slug not in held
         ):
             continue
         # A replacement with no setting of its own follows the one it
@@ -358,12 +366,11 @@ async def list_organization_services(
             and definition.slug not in settings
             and replaces in settings
         )
-        setting = settings.get(definition.slug)
-        # Who made the setting that decides it: the replaced one's, if carried.
-        deciding = settings.get(
+        # The setting that decides it: the replaced one's, if carried.
+        setting = settings.get(
             replaces if carried and replaces is not None else definition.slug
         )
-        updated_at: datetime | None = None if deciding is None else deciding.updated_at
+        updated_at: datetime | None = None if setting is None else setting.updated_at
         server_off = broker.server_switched_off(definition.slug)
         services.append(
             {
@@ -376,8 +383,8 @@ async def list_organization_services(
                 else _setting_body(_setting_of(setting)),
                 "updated_by_name": (
                     None
-                    if deciding is None or deciding.updated_by is None
-                    else authors.get(deciding.updated_by)
+                    if setting is None or setting.updated_by is None
+                    else authors.get(setting.updated_by)
                 ),
                 "updated_at": None if updated_at is None else updated_at.isoformat(),
                 # Off on the whole server, whatever any workspace says.
@@ -387,8 +394,9 @@ async def list_organization_services(
                 # setting does not reach them.
                 "workspaces_set_own": own.get(definition.slug, 0),
                 "connected_members": connected.get(definition.slug, 0),
-                # The connector whose setting it follows, having none of its
-                # own; null where it has its own, or there is none to follow.
+                # The connector whose setting it follows, and `setting` is,
+                # having none of its own; null where it has its own, or there
+                # is none to follow.
                 "carried_over_from": (
                     _definition_name(broker, replaces)
                     if carried and replaces is not None

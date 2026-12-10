@@ -32,6 +32,7 @@ from switch_core.db.session_scope import tenant_session
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     STORE,
     agent_with_key,
     build_service_harness,
@@ -54,7 +55,9 @@ def vendor() -> FakeVendor:
 def harness(
     session_factory: async_sessionmaker[AsyncSession], vendor: FakeVendor
 ) -> Harness:
-    return build_service_harness(session_factory, vendor, workspace_gate=True)[0]
+    return build_service_harness(
+        session_factory, vendor, workspace_gate=True, catalog=BEFORE_SPLIT_CATALOG
+    )[0]
 
 
 async def _person(

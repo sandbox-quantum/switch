@@ -293,7 +293,7 @@ class TestWhichApp:
             unavailable = standing.unavailable
             assert unavailable is not None
             assert unavailable.code == "organization_app_unusable"
-            assert "Your organization's Google Workspace app" in unavailable.reason
+            assert "Your organization's Google app" in unavailable.reason
             assert "An organization admin can fix it" in unavailable.reason
             assert standing.connectable is False
             with pytest.raises(ServiceError) as refused:

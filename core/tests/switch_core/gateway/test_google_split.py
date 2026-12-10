@@ -454,7 +454,7 @@ class TestTheReplacedEntrysSwitch:
                 "/gateway/workspace/services", cookies=cookies_for(admin)
             )
         assert "google-workspace" not in {s["slug"] for s in unused.json()["services"]}
-        # Someone connected to it before the split: its admin still manages it.
+        # Someone connected to it before the split: it is listed while they are.
         before, google = _world(session_factory, BEFORE_SPLIT_CATALOG)
         ada = await add_member(session_factory, "ada")
         async with before.client() as client:
@@ -466,8 +466,8 @@ class TestTheReplacedEntrysSwitch:
             member = await client.get(
                 "/gateway/workspace/services", cookies=cookies_for(ada)
             )
-        assert "google-workspace" in {s["slug"] for s in used.json()["services"]}
-        assert "google-workspace" not in {s["slug"] for s in member.json()["services"]}
+        for listed in (used, member):
+            assert "google-workspace" in {s["slug"] for s in listed.json()["services"]}
 
     async def test_the_switch_page_says_a_product_follows_google_workspace(
         self, session_factory
@@ -484,6 +484,8 @@ class TestTheReplacedEntrysSwitch:
                 "/gateway/workspace/services", cookies=cookies_for(admin)
             )
         services = {s["slug"]: s for s in listed.json()["services"]}
+        # Nobody is connected to it, but its switch still decides the products.
+        assert services["google-workspace"]["enabled"] is False
         assert services["google-drive"]["enabled"] is False
         assert services["google-drive"]["carried_over_from"] == "Google Workspace"
         assert services["google-drive"]["updated_by_name"] == "admin"

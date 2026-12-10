@@ -30,6 +30,7 @@ from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     STORE,
     agent_with_key,
     build_service_harness,
@@ -90,7 +91,10 @@ def _keyed(
     workspace_gate: bool,
 ) -> tuple[Harness, ServiceBroker]:
     harness, _ = build_service_harness(
-        session_factory, FakeVendor(), workspace_gate=workspace_gate
+        session_factory,
+        FakeVendor(),
+        workspace_gate=workspace_gate,
+        catalog=BEFORE_SPLIT_CATALOG,
     )
     broker = ServiceBroker(
         session_factory=session_factory,

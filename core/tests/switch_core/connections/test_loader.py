@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from switch_core.connections.adapters.oauth import _path_value
+from switch_core.connections.flows import connect_levels
 from switch_core.connections.loader import (
     CATALOG,
     CATALOG_ROOT,
@@ -1165,10 +1166,9 @@ def test_a_server_choosing_a_profile_offers_its_levels_and_skill():
     assert CATALOG["google-workspace"].skill_files["SKILL.md"].count("Find files") == 1
 
 
-def test_an_entry_sharing_an_app_keeps_a_profile_of_its_own():
-    offered = with_access_profiles(
-        CATALOG, {"google-workspace": "drive-file", "google-drive": "drive-file"}
-    )
+def test_an_entry_named_for_itself_takes_its_profile_without_its_apps_entry():
+    offered = with_access_profiles(CATALOG, {"google-drive": "drive-file"})
+    assert offered["google-workspace"] is CATALOG["google-workspace"]
     drive = CATALOG["google-drive"].definition.access_profiles["drive-file"]
     assert offered["google-drive"].definition.access == drive.access
     # One without a profile of that name is left as shipped.
@@ -3315,6 +3315,14 @@ def test_rejects_a_profile_without_the_entrys_levels(catalog_copy):
         load_catalog(catalog_copy)
 
 
+def test_rejects_a_limit_on_an_entrys_own_levels(catalog_copy):
+    path = catalog_copy / "google-docs" / "connection.yaml"
+    text = path.read_text()
+    path.write_text(text.replace("access:\n", "access:\n  limit: Less.\n", 1))
+    with pytest.raises(CatalogError, match="limit is for an access profile"):
+        load_catalog(catalog_copy)
+
+
 def test_rejects_a_profile_that_does_not_say_what_it_leaves_out(catalog_copy):
     path = catalog_copy / "google-workspace" / "connection.yaml"
     text = path.read_text()
@@ -3515,6 +3523,7 @@ def test_each_google_product_asks_only_for_its_own_scope(slug):
     service, read_scope, write_scope = GOOGLE_PRODUCTS[slug]
     definition = CATALOG[slug].definition
     assert definition.flag is None
+    assert definition.pick_level_at_connect
     access = definition.access
     assert access is not None and access.read is not None
     assert access.write is not None
@@ -3580,6 +3589,7 @@ GOOGLE_PRODUCT_OWN = {
     "access",
     "access_profiles",
     "replaced_by",
+    "pick_level_at_connect",
 }
 GOOGLE_PRODUCT_OWN_CLI = {"name", "allow", "path_args"}
 
@@ -3626,6 +3636,18 @@ def test_google_drive_offers_drive_file_as_one_level_without_restricted_scopes()
     assert skill.startswith("---\nname: google-drive\n")
     offered = with_access_profiles(CATALOG, {"google-drive": "drive-file"})
     assert offered["google-drive"].definition.access == profile.access
+
+
+def test_only_the_google_products_ask_the_level_before_signing_in():
+    picking = {
+        slug
+        for slug, entry in CATALOG.items()
+        if entry.definition.pick_level_at_connect
+    }
+    assert picking == set(GOOGLE_PRODUCTS)
+    # Every other entry is signed in to at its highest level, as before.
+    assert connect_levels(CATALOG["linear"].definition) == ["write"]
+    assert connect_levels(CATALOG["google-docs"].definition) == ["read", "write"]
 
 
 def test_google_workspace_is_replaced_by_the_products():

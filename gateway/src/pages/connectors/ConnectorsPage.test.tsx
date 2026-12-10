@@ -518,13 +518,13 @@ describe("the Connectors catalogue", () => {
       name: "Docs",
       connectable: false,
       unavailable_code: "app_not_set_up",
-      unavailable_reason: "Google Workspace's connector app isn't set up on this server yet.",
-      app: { slug: "google-workspace", name: "Google Workspace" },
+      unavailable_reason: "Google's connector app isn't set up on this server yet.",
+      app: { slug: "google-workspace", name: "Google" },
     });
     answer({ "GET /service-connections": { connections: [docs] } });
     renderPage();
 
-    expect(await screen.findByText("Set up the Google Workspace app once, and everyone here can connect Docs.")).toBeTruthy();
+    expect(await screen.findByText("Set up the Google app once, and everyone here can connect Docs.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Set up / }));
     expect(screen.getByTestId("where").textContent).toBe("/settings/org/connector-apps?set_up=google-workspace");
 
@@ -532,7 +532,7 @@ describe("the Connectors catalogue", () => {
     signedIn();
     answer({ "GET /service-connections": { connections: [docs] } });
     renderPage();
-    expect(await screen.findByText("Waiting on whoever runs Switch to set up Google Workspace's app.")).toBeTruthy();
+    expect(await screen.findByText("Waiting on whoever runs Switch to set up the Google app.")).toBeTruthy();
   });
 
   it("sends an organization admin to set up their organization's app, in a workspace that belongs to an organization", async () => {

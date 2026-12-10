@@ -23,6 +23,7 @@ from switch_core.connections.broker import (
     ServiceError,
     organization_locked,
 )
+from switch_core.connections.loader import CATALOG, Connection
 from switch_core.connections.maintenance import maintain_once
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.db.audit import OrganizationAuditAction
@@ -52,6 +53,7 @@ from switch_core.gateway.organization_services import (
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     STORE,
     agent_with_key,
     build_service_harness,
@@ -79,11 +81,27 @@ def vendor() -> FakeVendor:
 async def harness(
     session_factory: async_sessionmaker[AsyncSession], vendor: FakeVendor
 ) -> Harness:
+    return await _organization_harness(session_factory, vendor, BEFORE_SPLIT_CATALOG)
+
+
+@pytest.fixture
+async def split_harness(
+    session_factory: async_sessionmaker[AsyncSession], vendor: FakeVendor
+) -> Harness:
+    """The shipped catalog, with Google's products beside Google Workspace."""
+    return await _organization_harness(session_factory, vendor, CATALOG)
+
+
+async def _organization_harness(
+    session_factory: async_sessionmaker[AsyncSession],
+    vendor: FakeVendor,
+    catalog: dict[str, Connection],
+) -> Harness:
     """Services gated per workspace, with organizations' say in force: the
     broker holds organizations' apps (none saved), as with
     `organization_connector_apps` on."""
     harness, broker = build_service_harness(
-        session_factory, vendor, workspace_gate=True
+        session_factory, vendor, workspace_gate=True, catalog=catalog
     )
     organization_apps = OrganizationApps(
         apps=cast(ConnectorApps, SimpleNamespace(specs={}, catalog={})),
@@ -826,3 +844,31 @@ class TestTheWorkspacesList:
             github["unavailable_code"],
             github["unavailable_reason"],
         ) == (True, "switched_off", "GitHub is switched off on this server.")
+
+
+class TestGoogleWorkspaceAndItsProducts:
+    async def test_google_workspace_is_listed_only_while_it_has_a_setting(
+        self, split_harness: Harness, session_factory
+    ) -> None:
+        admin = await _org_admin(session_factory)
+        listed = _by_slug(await _call(split_harness, admin, "GET", ORGANIZATION))
+        assert "google-workspace" not in listed
+        assert listed["google-docs"]["carried_over_from"] is None
+
+        locked = await _call(
+            split_harness,
+            admin,
+            "PUT",
+            f"{ORGANIZATION}/google-workspace",
+            {"enabled": False, "locked": True},
+        )
+        assert locked.status_code == 200, locked.text
+        listed = _by_slug(await _call(split_harness, admin, "GET", ORGANIZATION))
+        assert listed["google-workspace"]["setting"] == {
+            "enabled": False,
+            "locked": True,
+        }
+        # A product with no setting of its own shows the one it follows.
+        assert listed["google-docs"]["carried_over_from"] == "Google Workspace"
+        assert listed["google-docs"]["setting"] == {"enabled": False, "locked": True}
+        assert listed["google-docs"]["workspaces_on"] == 0

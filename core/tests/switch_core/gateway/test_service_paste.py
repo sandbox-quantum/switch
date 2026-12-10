@@ -32,6 +32,7 @@ from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeSites, FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     STORE,
     agent_with_key,
     build_service_harness,
@@ -102,7 +103,10 @@ def _world(
     sites = FakeSites("example.test", SITE)
     sites[SITE].account = {"id": "acct-eu", "email": "ada@eu.example.test"}
     harness, _ = build_service_harness(
-        session_factory, FakeVendor(), workspace_gate=workspace_gate
+        session_factory,
+        FakeVendor(),
+        workspace_gate=workspace_gate,
+        catalog=BEFORE_SPLIT_CATALOG,
     )
     broker = ServiceBroker(
         session_factory=session_factory,

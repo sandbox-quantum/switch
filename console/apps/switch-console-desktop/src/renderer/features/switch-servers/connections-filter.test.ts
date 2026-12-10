@@ -87,6 +87,10 @@ describe('filtering the connections grid', () => {
     expect(filterConnections([...catalog, connected], 'google').map((c) => c.name)).toEqual([
       'Google Workspace',
     ]);
+    const broken = { ...replaced, status: 'needs_reauthorization' as const };
+    expect(filterConnections([...catalog, broken], 'google').map((c) => c.name)).toEqual([
+      'Google Workspace',
+    ]);
   });
 
   it('shows nothing when no name or category matches', () => {
