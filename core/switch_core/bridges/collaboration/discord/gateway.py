@@ -43,6 +43,8 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DISCORD_GATEWAY,
     DISCORD_GATEWAY_KEY,
     DiscordAdapter,
+    bot_can_post,
+    opened_to_bot,
     prompt_guild,
 )
 from switch_core.bridges.collaboration.discord.connection import DiscordConnection
@@ -187,6 +189,7 @@ class DiscordGatewayClient:
         self._connection.set_guild_message_handler(self._on_guild_message)
         self._connection.set_interaction_handler(self._on_interaction)
         self._connection.set_channel_update_handler(self._on_channel_update)
+        self._connection.set_channel_create_handler(self._on_channel_create)
         self._connection.set_member_change_handler(self._member_changes.add)
         self._connection.set_permission_change_handler(self._permission_changes.add)
         self._connection.set_takeback_handlers(
@@ -417,8 +420,13 @@ class DiscordGatewayClient:
         """Route a guild channel's change to the bridge its guild resolves to,
         fresh and with no tenant bound, as a message is (G1). A guild with no
         install is dropped. Only a rename, or a channel's first update since
-        this process started, is resolved; the adapter makes the same cut."""
-        if before.name == after.name and after.id in self._channel_names_seen:
+        this process started, is resolved, or a change that let the bot into
+        the channel (`opened_to_bot`); the adapter makes the same cut."""
+        if (
+            before.name == after.name
+            and after.id in self._channel_names_seen
+            and not opened_to_bot(before, after)
+        ):
             return
         self._channel_names_seen.add(after.id)
         with no_tenant():
@@ -433,6 +441,25 @@ class DiscordGatewayClient:
                 return
             adapter.attach_shared_connection(self._connection)
             await adapter.dispatch_channel_update(before, after)
+
+    async def _on_channel_create(self, channel: discord.abc.GuildChannel) -> None:
+        """Route a channel the bot can post in from its creation to the bridge
+        its guild resolves to, as a change is (`DiscordAdapter.dispatch_channel_create`).
+        One it cannot post in is no one adding Switch, and is not resolved."""
+        if not bot_can_post(channel):
+            return
+        with no_tenant():
+            try:
+                target = await self._install_service.resolve_by_workspace(
+                    platform=_PLATFORM, workspace_id=str(channel.guild.id)
+                )
+            except (WebhookWorkspaceUnknown, WebhookBridgeUnavailable):
+                return
+            adapter = target.adapter
+            if not isinstance(adapter, DiscordAdapter):
+                return
+            adapter.attach_shared_connection(self._connection)
+            await adapter.dispatch_channel_create(channel)
 
     async def _on_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
         """Route a deleted message to its guild's bridge. The bot deleting its
