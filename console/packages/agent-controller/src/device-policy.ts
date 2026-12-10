@@ -98,6 +98,8 @@ export type DefinitionContext = {
   dataDir: string;
   workspaces: string;
   policy: DevicePolicy | null;
+  /** Whether Switch Console can ask the person on this device over IPC; absent where it cannot. */
+  consolePrompts?: boolean;
   /** Box mode: the providers this controller offers (`providersFor`); an agent naming another isn't run. Unset: every registered one. */
   offered?: readonly string[];
 };
@@ -233,7 +235,7 @@ export function bypassWithheldDetail(
   context: DefinitionContext
 ): string | null {
   if (!bypassWithheld(entry, context)) return null;
-  return `Switch asks for this agent to run without asking for approval (${bypassRequests(entry.definition).join('; ')}), and this device has not allowed that, so it asks. ${howToAllow(entry.agent_id, 'bypass', context.dataDir)}`;
+  return `Switch asks for this agent to run without asking for approval (${bypassRequests(entry.definition).join('; ')}), and this device has not allowed that, so it asks. ${howToAllow(entry.agent_id, 'bypass', context.dataDir, { consolePrompts: Boolean(context.consolePrompts) })}`;
 }
 
 /** Every assigned agent asking for something the device has not allowed. */
@@ -261,7 +263,8 @@ export function consentNeeds(
 export function howToAllow(
   agentId: string,
   what: { directory: string } | 'bypass',
-  dataDir: string
+  dataDir: string,
+  options: { consolePrompts: boolean }
 ): string {
   const flag = what === 'bypass' ? '--bypass' : `--directory ${shellQuoted(what.directory)}`;
   // The command and data directory this controller runs with: Switch Console
@@ -273,7 +276,10 @@ export function howToAllow(
     home: homedir(),
   });
   const dataDirFlag = dataDir === defaultDir ? '' : ` --data-dir ${shellQuoted(dataDir)}`;
-  return `Allow it on this device: Switch Console asks, or run \`${controllerCommand()} allow ${shellQuoted(agentId)} ${flag}${dataDirFlag}\`.`;
+  const command = `${controllerCommand()} allow ${shellQuoted(agentId)} ${flag}${dataDirFlag}`;
+  return options.consolePrompts
+    ? `Allow it on this device: Switch Console asks, or run \`${command}\`.`
+    : `Run \`${command}\` on the host to allow it.`;
 }
 
 function shellQuoted(value: string): string {
