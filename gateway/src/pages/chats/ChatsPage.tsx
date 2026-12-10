@@ -1,4 +1,4 @@
-import { Alert, Button, Snackbar, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, Snackbar, Stack, Typography } from "@mui/material";
 import {
   AgentProfileHeader,
   type AgentLine,
@@ -49,7 +49,7 @@ import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Laptop, MessageCircle, Plug, Settings, UserRound } from "lucide-react";
+import { Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -96,6 +96,7 @@ import {
   useFreshOwnManagedAgents,
 } from "./PendingBuddy";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
+import AgentSkillsSection from "../agents/AgentSkillsSection";
 import type { Machine } from "@switch-console/chat-ui/client/agents-client";
 
 const serverId = WEB_SERVER_ID;
@@ -760,6 +761,18 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : setParams({ section: "connectors" })
               }
             />
+            {own && managedAgent.data && (
+              <ProfileButton
+                label="Skills"
+                icon={Sparkles}
+                pressed={section === "skills"}
+                onClick={() =>
+                  section === "skills"
+                    ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
+                    : setParams({ section: "skills" })
+                }
+              />
+            )}
             {managementError && (
               <Alert severity="error" sx={{ mx: 2, mt: 2 }}>
                 Could not read agent management status: {managementError.message}
@@ -851,6 +864,13 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           />
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
+        ) : section === "skills" && own && managedAgent.data ? (
+          <Box sx={{ p: 3, maxWidth: 840, width: "100%", mx: "auto", overflow: "auto" }}>
+            <Typography variant="h6" sx={{ mb: 2 }}>
+              Skills
+            </Typography>
+            <AgentSkillsSection agentId={agentId} managedAgent={managedAgent.data} />
+          </Box>
         ) : shownRoom ? (
           shownChat && isConsoleGroupChatSummary(shownChat) ? (
             <RoomChat key={shownRoom} serverId={serverId} roomId={shownRoom} />
