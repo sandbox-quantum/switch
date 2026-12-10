@@ -112,67 +112,110 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
   };
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
-      <form onSubmit={handleSubmit}>
-        <DialogTitle>New skill</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
-            {error && <Alert severity="error">{error}</Alert>}
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-              <TextField
-                label="Title (optional)"
-                value={title}
-                onChange={(e) => handleTitleChange(e.target.value)}
-                placeholder="Release checklist"
-                fullWidth
-                autoFocus
-              />
-              <TextField
-                label="Short name"
-                value={slug}
-                onChange={(e) => handleSlugChange(e.target.value)}
-                placeholder="release-checklist"
-                error={Boolean(nameError)}
-                helperText={nameError ?? "Synced with frontmatter name (max 64 chars)."}
-                required
-                fullWidth
-                slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
-              />
-            </Stack>
+    <Dialog
+      open={open}
+      onClose={onClose}
+      maxWidth="md"
+      fullWidth
+      slotProps={{
+        paper: {
+          component: "form",
+          onSubmit: handleSubmit,
+          sx: {
+            height: "min(85vh, 760px)",
+            maxHeight: "90vh",
+            display: "flex",
+            flexDirection: "column",
+          },
+        },
+      }}
+    >
+      <DialogTitle sx={{ flexShrink: 0 }}>New skill</DialogTitle>
+      <DialogContent
+        dividers
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          flex: 1,
+          minHeight: 0,
+          overflow: "hidden",
+        }}
+      >
+        <Stack spacing={2} sx={{ flex: 1, minHeight: 0 }}>
+          {error && (
+            <Alert severity="error" sx={{ flexShrink: 0 }}>
+              {error}
+            </Alert>
+          )}
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ flexShrink: 0 }}>
             <TextField
-              label="When should an agent use this skill?"
-              value={description}
-              onChange={(e) => handleDescriptionChange(e.target.value)}
-              placeholder="Steps to verify, tag, and announce a release."
-              error={Boolean(descriptionError)}
-              helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}
-              required
+              label="Title (optional)"
+              value={title}
+              onChange={(e) => handleTitleChange(e.target.value)}
+              placeholder="Release checklist"
               fullWidth
+              autoFocus
             />
             <TextField
-              label="SKILL.md"
-              value={content}
-              onChange={(e) => handleContentChange(e.target.value)}
-              placeholder={
-                "# Release checklist\n\n1. Check CI is green on main.\n2. Tag the release and post the summary."
-              }
-              multiline
-              minRows={10}
+              label="Short name"
+              value={slug}
+              onChange={(e) => handleSlugChange(e.target.value)}
+              placeholder="release-checklist"
+              error={Boolean(nameError)}
+              helperText={nameError ?? "Synced with frontmatter name (max 64 chars)."}
               required
               fullWidth
-              sx={{ "& textarea": MONO_SX }}
+              slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
             />
           </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={onClose} disabled={submitting}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="contained" disabled={submitting || !formValid}>
-            {submitting ? "Creating…" : "Create skill"}
-          </Button>
-        </DialogActions>
-      </form>
+          <TextField
+            label="When should an agent use this skill?"
+            value={description}
+            onChange={(e) => handleDescriptionChange(e.target.value)}
+            placeholder="Steps to verify, tag, and announce a release."
+            error={Boolean(descriptionError)}
+            helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}
+            required
+            fullWidth
+            sx={{ flexShrink: 0 }}
+          />
+          <TextField
+            label="SKILL.md"
+            value={content}
+            onChange={(e) => handleContentChange(e.target.value)}
+            placeholder={
+              "# Release checklist\n\n1. Check CI is green on main.\n2. Tag the release and post the summary."
+            }
+            multiline
+            required
+            fullWidth
+            sx={{
+              flex: 1,
+              minHeight: 160,
+              display: "flex",
+              flexDirection: "column",
+              "& .MuiInputBase-root": {
+                flex: 1,
+                minHeight: 0,
+                alignItems: "stretch",
+              },
+              "& textarea": {
+                ...MONO_SX,
+                height: "100% !important",
+                overflow: "auto !important",
+              },
+            }}
+          />
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ flexShrink: 0 }}>
+        <Button onClick={onClose} disabled={submitting}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="contained" disabled={submitting || !formValid}>
+          {submitting ? "Creating…" : "Create skill"}
+        </Button>
+      </DialogActions>
     </Dialog>
   );
 }
