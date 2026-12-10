@@ -35,6 +35,7 @@ from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
 from switch_core.gateway.service_flows import router as service_flows_router
+from switch_core.gateway.workspace_services import router as workspace_services_router
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import (
     GOOGLE_AUTHORIZE,
@@ -49,6 +50,7 @@ from tests.switch_core.connections.service_harness import (
 )
 from tests.switch_core.management.harness import (
     Harness,
+    add_admin,
     add_member,
     build_harness,
     cookies_for,
@@ -144,6 +146,7 @@ def _build(
     )
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(service_flows_router)
+    harness.gateway_app.include_router(workspace_services_router)
     return harness, google
 
 
@@ -441,6 +444,53 @@ class TestTheReplacedEntrysSwitch:
             .startswith("Google Docs is not enabled in this workspace.")
         )
 
+    async def test_the_switch_page_lists_google_workspace_only_while_it_is_used(
+        self, session_factory
+    ) -> None:
+        harness, _ = _world(session_factory, CATALOG)
+        admin = await add_admin(session_factory, "admin")
+        async with harness.client() as client:
+            unused = await client.get(
+                "/gateway/workspace/services", cookies=cookies_for(admin)
+            )
+        assert "google-workspace" not in {s["slug"] for s in unused.json()["services"]}
+        # Someone connected to it before the split: its admin still manages it.
+        before, google = _world(session_factory, BEFORE_SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with before.client() as client:
+            await _connect(google, client, ada, "google-workspace", None)
+        async with harness.client() as client:
+            used = await client.get(
+                "/gateway/workspace/services", cookies=cookies_for(admin)
+            )
+            member = await client.get(
+                "/gateway/workspace/services", cookies=cookies_for(ada)
+            )
+        assert "google-workspace" in {s["slug"] for s in used.json()["services"]}
+        assert "google-workspace" not in {s["slug"] for s in member.json()["services"]}
+
+    async def test_the_switch_page_says_a_product_follows_google_workspace(
+        self, session_factory
+    ) -> None:
+        harness, _ = _world(session_factory, CATALOG)
+        admin = await add_admin(session_factory, "admin")
+        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+            store = WorkspaceServiceStore()
+            await store.set_enabled(session, "google-workspace", False, admin.id)
+            await store.set_enabled(session, "google-docs", True, admin.id)
+            await session.commit()
+        async with harness.client() as client:
+            listed = await client.get(
+                "/gateway/workspace/services", cookies=cookies_for(admin)
+            )
+        services = {s["slug"]: s for s in listed.json()["services"]}
+        assert services["google-drive"]["enabled"] is False
+        assert services["google-drive"]["carried_over_from"] == "Google Workspace"
+        assert services["google-drive"]["updated_by_name"] == "admin"
+        # Its own setting wins, and nothing is carried over.
+        assert services["google-docs"]["enabled"] is True
+        assert services["google-docs"]["carried_over_from"] is None
+
     async def test_a_products_own_switch_wins(self, session_factory) -> None:
         harness, _ = _build(
             session_factory,
@@ -501,11 +551,11 @@ class TestTheCatalog:
         for slug in GOOGLE_PRODUCTS:
             assert entries[slug]["app"] == {
                 "slug": "google-workspace",
-                "name": "Google Workspace",
+                "name": "Google",
             }
             assert entries[slug]["unavailable_code"] == "app_not_set_up"
             assert entries[slug]["unavailable_reason"] == (
-                "Google Workspace's connector app isn't set up on this server yet. "
+                "Google's connector app isn't set up on this server yet. "
                 "Whoever runs Switch can set it up."
             )
         assert entries["github"]["app"] == {"slug": "github", "name": "GitHub"}

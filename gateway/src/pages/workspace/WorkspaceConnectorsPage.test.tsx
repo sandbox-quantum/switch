@@ -193,6 +193,24 @@ describe("WorkspaceConnectorsPage", () => {
     expect(screen.queryByText(/\d+ (person|people)/)).toBeNull();
   });
 
+  it("says a connector follows the one it replaced, until it is switched itself", async () => {
+    asMember([
+      service({
+        slug: "google-docs",
+        name: "Google Docs",
+        enabled: false,
+        decided_by: "workspace",
+        updated_by_name: "Ines",
+        carried_over_from: "Google Workspace",
+      }),
+    ]);
+    serve();
+    renderPage();
+    await loaded();
+
+    expect(screen.getByText(/^Carried over from Google Workspace/)).toBeTruthy();
+  });
+
   it.each([
     ["an admin", asAdmin],
     ["a member", asMember],

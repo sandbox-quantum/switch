@@ -15,6 +15,7 @@ from switch_core.connections.loader import (
     ChoicesError,
     ConnectionDefinition,
     LevelAccess,
+    app_name,
     app_owner,
     apps_in_review,
     choice_key,
@@ -3537,9 +3538,26 @@ def test_each_google_product_signs_in_through_google_workspaces_app(slug):
     assert oauth is not None and workspace is not None
     assert oauth.shares_app == "google-workspace"
     assert app_owner(CATALOG[slug].definition) == "google-workspace"
-    assert oauth.model_dump(exclude={"shares_app"}) == workspace.model_dump(
-        exclude={"shares_app"}
+    assert oauth.model_dump(exclude={"shares_app", "app_name"}) == workspace.model_dump(
+        exclude={"shares_app", "app_name"}
     )
+    # People set up one app for all of them, and know it as Google's.
+    assert workspace.app_name == "Google"
+    assert app_name(CATALOG, CATALOG[slug].definition) == "Google"
+
+
+def test_rejects_an_app_name_on_an_entry_that_shares_another_app(catalog_copy):
+    path = catalog_copy / "google-docs" / "connection.yaml"
+    text = path.read_text()
+    path.write_text(
+        text.replace(
+            "    shares_app: google-workspace\n",
+            "    shares_app: google-workspace\n    app_name: Docs\n",
+            1,
+        )
+    )
+    with pytest.raises(CatalogError, match="app_name names the app on the entry"):
+        load_catalog(catalog_copy)
 
 
 def test_every_entry_that_runs_gws_pins_the_same_build():

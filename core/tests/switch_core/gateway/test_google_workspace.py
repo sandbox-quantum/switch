@@ -796,7 +796,7 @@ class TestAvailability:
             (
                 False,
                 {},
-                "Google Workspace's connector app isn't set up on this server "
+                "Google's connector app isn't set up on this server "
                 "yet. Whoever runs Switch can set it up.",
                 "app_not_set_up",
             ),

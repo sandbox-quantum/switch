@@ -86,7 +86,7 @@ from switch_core.connections.loader import (
     PasteMethod,
     PasteMethodName,
     TokenPolicy,
-    app_owner,
+    app_name,
     render,
 )
 from switch_core.connections.organization_apps import (
@@ -2521,8 +2521,10 @@ class ServiceBroker:
             if kind is not None:
                 # Said of the app it signs in through, which may be another
                 # entry's (`shares_app`): that is what gets set up.
-                owner = self._catalog[app_owner(entry.definition)].definition
-                return Unavailable("app_not_set_up", not_set_up(owner.name))
+                return Unavailable(
+                    "app_not_set_up",
+                    not_set_up(app_name(self._catalog, entry.definition)),
+                )
             return Unavailable("not_set_up", f"{name} is not set up here.")
         if not adapter.can_issue:
             return Unavailable(

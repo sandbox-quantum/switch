@@ -140,7 +140,8 @@ once Google passes the app.
 In Switch Console, open **Admin** in the sidebar and **Connector apps** under
 Server, or in the Switch dashboard open **Connectors** beside Users. Both are
 shown to the server's operator only, and only with the server's
-`service_connections` flag on. Choose **Set up Google Workspace**. The dialog
+`service_connections` flag on. Choose **Set up Google** (the one app Google
+Workspace and the products below sign in through). The dialog
 shows the redirect URI to register, with a copy button; paste the client's
 **Client ID** and **Client secret** as Google Cloud labels them, and choose
 **Check and save**. Switch first asks Google whether the two belong together,
@@ -229,6 +230,13 @@ keep working until their owners connect the products instead.
 They need nothing more from the operator than Google Workspace does: they sign
 in through the same Google client, come back to the same redirect URI, and ask
 for no scope Google Workspace doesn't.
+
+Connector apps lists that client once, as **Google**, used by the five. A
+product waiting on it says so and its **Set up** opens it. On the workspace and
+organization switch pages, Google Workspace is listed only while someone still
+has it connected (or, for an organization, while it has a setting), and a
+product with no switch of its own says it is carried over from Google
+Workspace's.
 
 Each product is connected on its own, for Read or for Read and write, and
 Google's consent page lists only that product. Disconnecting one product while

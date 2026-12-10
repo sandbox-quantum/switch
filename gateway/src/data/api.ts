@@ -2520,6 +2520,9 @@ export interface OrganizationService {
   workspaces_set_own: number;
   /** People across the organization's workspaces with it connected, each once. */
   connected_members: number;
+  /** The connector whose setting it follows, having none of its own (Google
+   * Workspace's, for Google Docs); null otherwise, and from older servers. */
+  carried_over_from?: string | null;
 }
 
 export interface OrganizationServices {
@@ -4494,6 +4497,9 @@ export interface WorkspaceService {
   /** How many people have connected it and agents are granted it; null for anyone but an admin. */
   connected_members: number | null;
   granted_agents: number | null;
+  /** The connector whose setting decides it, having none of its own (Google
+   * Workspace's, for Google Docs); null otherwise, and from older servers. */
+  carried_over_from?: string | null;
 }
 
 export interface WorkspaceServices {

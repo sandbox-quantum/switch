@@ -342,8 +342,28 @@ async def list_organization_services(
         definition = entry.definition
         if not definition.enabled:
             continue
+        # One others replace is listed only while it still has something to
+        # manage: a member connected to it, or the organization's setting.
+        if (
+            definition.replaced_by
+            and definition.slug not in settings
+            and connected.get(definition.slug, 0) == 0
+        ):
+            continue
+        # A replacement with no setting of its own follows the one it
+        # replaces (`stand_ins`), and says so.
+        replaces = broker.stand_ins.get(definition.slug)
+        carried = (
+            replaces is not None
+            and definition.slug not in settings
+            and replaces in settings
+        )
         setting = settings.get(definition.slug)
-        updated_at: datetime | None = None if setting is None else setting.updated_at
+        # Who made the setting that decides it: the replaced one's, if carried.
+        deciding = settings.get(
+            replaces if carried and replaces is not None else definition.slug
+        )
+        updated_at: datetime | None = None if deciding is None else deciding.updated_at
         server_off = broker.server_switched_off(definition.slug)
         services.append(
             {
@@ -356,8 +376,8 @@ async def list_organization_services(
                 else _setting_body(_setting_of(setting)),
                 "updated_by_name": (
                     None
-                    if setting is None or setting.updated_by is None
-                    else authors.get(setting.updated_by)
+                    if deciding is None or deciding.updated_by is None
+                    else authors.get(deciding.updated_by)
                 ),
                 "updated_at": None if updated_at is None else updated_at.isoformat(),
                 # Off on the whole server, whatever any workspace says.
@@ -367,6 +387,13 @@ async def list_organization_services(
                 # setting does not reach them.
                 "workspaces_set_own": own.get(definition.slug, 0),
                 "connected_members": connected.get(definition.slug, 0),
+                # The connector whose setting it follows, having none of its
+                # own; null where it has its own, or there is none to follow.
+                "carried_over_from": (
+                    _definition_name(broker, replaces)
+                    if carried and replaces is not None
+                    else None
+                ),
             }
         )
     return {"workspaces": len(workspaces), "services": services}

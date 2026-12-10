@@ -435,6 +435,11 @@ export const workspaceServiceSchema = z.object({
   can_change: z.boolean().default(true),
   /** Whether the workspace's organization locked it, out of the workspace admin's reach. */
   organization_locked: z.boolean().default(false),
+  /**
+   * The connector whose setting decides it, having none of its own (Google
+   * Workspace's, for Google Docs); null otherwise, and from an older server.
+   */
+  carried_over_from: z.string().nullable().default(null),
 });
 export type WorkspaceService = z.infer<typeof workspaceServiceSchema>;
 

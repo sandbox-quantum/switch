@@ -178,6 +178,7 @@ export function reachText(service: OrganizationService, workspaces: number): str
     parts.push(
       `${service.connected_members} ${service.connected_members === 1 ? "person" : "people"} connected`,
     );
+  if (service.carried_over_from) parts.push(`carried over from ${service.carried_over_from}`);
   if (service.updated_by_name && service.updated_at)
     parts.push(`set by ${service.updated_by_name}, ${formatDate(service.updated_at)}`);
   return parts.join(" · ");

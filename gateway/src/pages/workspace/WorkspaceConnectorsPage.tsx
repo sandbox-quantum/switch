@@ -65,6 +65,8 @@ export function defaultsTip(data: Pick<WorkspaceServices, "on_by_default" | "org
 
 /** Which setting decides it, in the card's words. */
 function deciderText(service: WorkspaceService, organization: string): string {
+  // Switching it here gives it a setting of its own.
+  if (service.carried_over_from) return `Carried over from ${service.carried_over_from}`;
   switch (service.decided_by) {
     case "organization_locked":
       return `Set by ${organization}`;
@@ -233,7 +235,10 @@ export default function WorkspaceConnectorsPage() {
                   const blocked = blockedText(service, organization);
                   // A way back to a default would decide no more than the switch.
                   const fallback =
-                    blocked === null && service.can_change && service.decided_by === "workspace"
+                    blocked === null &&
+                    service.can_change &&
+                    service.decided_by === "workspace" &&
+                    !service.carried_over_from
                       ? defaultOf(service, data)
                       : null;
                   return (

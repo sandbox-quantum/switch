@@ -23,6 +23,7 @@ function service(overrides: Partial<WorkspaceService> = {}): WorkspaceService {
     unavailable_reason: null,
     can_change: true,
     organization_locked: false,
+    carried_over_from: null,
     ...overrides,
   };
 }

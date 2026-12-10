@@ -166,6 +166,11 @@ export function WorkspaceSwitchesTab({
                 {switchStanding(service)}
               </span>
             )}
+            {service.carried_over_from !== null && (
+              <span className="mt-1 block text-xs text-foreground-muted">
+                Carried over from {service.carried_over_from}.
+              </span>
+            )}
             {service.organization_locked && (
               <span className="mt-1 block text-xs text-foreground-muted">
                 Set by your organization.

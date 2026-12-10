@@ -109,6 +109,25 @@ describe("Organization settings › Connectors", () => {
     );
   });
 
+  it("says a connector follows the one it replaced", async () => {
+    answer(
+      lists(
+        [
+          service({
+            setting: null,
+            carried_over_from: "Google Workspace",
+            updated_by_name: "Ada",
+            updated_at: "2026-11-03T10:00:00Z",
+          }),
+        ],
+        [],
+      ),
+    );
+    renderAt();
+
+    expect(await screen.findByText(/carried over from Google Workspace · set by Ada/)).toBeTruthy();
+  });
+
   it("asks before turning a connector off everywhere, then locks it off", async () => {
     const calls = answer({
       ...lists([service()], []),

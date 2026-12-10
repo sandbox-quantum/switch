@@ -63,6 +63,7 @@ from switch_core.connections.loader import (
     Connection,
     ConnectionDefinition,
     RedirectMode,
+    app_name,
     app_owner,
 )
 from switch_core.connections.registry import (
@@ -214,7 +215,7 @@ def app_specs(catalog: Mapping[str, Connection]) -> dict[str, AppSpec]:
             variables = (
                 client_settings_variable(definition.auth.oauth.client_settings),
             )
-        specs[slug] = AppSpec(slug, definition.name, kind, variables)
+        specs[slug] = AppSpec(slug, app_name(catalog, definition), kind, variables)
     if sum(spec.kind == "github_app" for spec in specs.values()) > 1:
         raise ValueError("The catalog names more than one GitHub App service.")
     return specs

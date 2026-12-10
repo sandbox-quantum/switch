@@ -21,6 +21,7 @@ admins may change it, or see how many people and agents a change reaches.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -85,6 +86,22 @@ def _deciding_setting(
     return None
 
 
+def _follows(
+    switch: ServiceSwitch,
+    service: str,
+    settings: Mapping[str, Any],
+    above: Mapping[str, Any],
+    replaces: str,
+) -> bool:
+    """Whether `switch` for `service` was decided by the setting of the
+    entry it replaces, `service` having none of its own on that side."""
+    if switch.decided_by == "workspace":
+        return service not in settings and replaces in settings
+    if switch.decided_by in ("organization_locked", "organization_default"):
+        return service not in above and replaces in above
+    return False
+
+
 async def _organization_name(session: AsyncSession) -> str | None:
     name: str | None = await session.scalar(
         select(Organization.name)
@@ -128,6 +145,9 @@ async def list_workspace_services(
     # Who a switch reaches is an admin's to weigh, and nobody else's to see.
     connected: Counter[str] = Counter()
     granted: dict[str, int] = {}
+    # Services someone here has a connection to, working or not: an admin
+    # still manages one others replace while it has any.
+    held: set[str] = set()
     if is_admin:
         connections = list(
             await session.scalars(
@@ -136,9 +156,9 @@ async def list_workspace_services(
                 )
             )
         )
+        held = {connection.service for connection in connections}
         standings = {
-            service: await broker.standing(session, service)
-            for service in {connection.service for connection in connections}
+            service: await broker.standing(session, service) for service in held
         }
         connected = Counter(
             connection.service
@@ -152,9 +172,21 @@ async def list_workspace_services(
         definition = entry.definition
         if not definition.enabled:
             continue
+        if definition.replaced_by and definition.slug not in held:
+            continue
         switch = switches[definition.slug]
-        organization = above.get(definition.slug)
-        setting = _deciding_setting(switch, settings.get(definition.slug), organization)
+        # A replacement with no setting of its own follows the one it
+        # replaces (`stand_ins`), and says so.
+        replaces = broker.stand_ins.get(definition.slug)
+        follows = (
+            replaces
+            if replaces is not None
+            and _follows(switch, definition.slug, settings, above, replaces)
+            else None
+        )
+        decided_for = definition.slug if follows is None else follows
+        organization = above.get(decided_for)
+        setting = _deciding_setting(switch, settings.get(decided_for), organization)
         updated_at: datetime | None = None if setting is None else setting.updated_at
         standing = await broker.standing(session, definition.slug)
         unavailable = standing.unavailable
@@ -208,6 +240,11 @@ async def list_workspace_services(
                     connected.get(definition.slug, 0) if is_admin else None
                 ),
                 "granted_agents": granted.get(definition.slug, 0) if is_admin else None,
+                # The connector whose setting decides it, having none of its
+                # own: a switch on Google Workspace holds for Google Docs.
+                "carried_over_from": (
+                    None if follows is None else broker.catalog[follows].definition.name
+                ),
             }
         )
     return {

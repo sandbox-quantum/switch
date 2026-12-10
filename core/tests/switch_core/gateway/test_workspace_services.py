@@ -293,6 +293,7 @@ class TestResults:
             "unavailable_code": "not_set_up",
             "connected_members": 0,
             "granted_agents": 0,
+            "carried_over_from": None,
         }
         assert listed.json()["on_by_default"] is on_by_default
 

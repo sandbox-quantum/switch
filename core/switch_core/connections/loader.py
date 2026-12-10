@@ -343,11 +343,17 @@ class OAuthClient(BaseModel):
     # Another entry whose app this one signs in through: one client the
     # operator registers once, for several products of one vendor.
     shares_app: str | None = Field(default=None, pattern=SLUG_PATTERN)
+    # What people call the app they set up, where others share it and it is
+    # not this entry's own name: Google Workspace's app is "Google", the one
+    # app Drive, Docs and the rest sign in through.
+    app_name: str | None = Field(default=None, min_length=1, max_length=64)
 
     @model_validator(mode="after")
     def _consistent(self) -> "OAuthClient":
         if self.shares_app is not None and self.registration != "static":
             raise ValueError("shares_app is for a static client")
+        if self.shares_app is not None and self.app_name is not None:
+            raise ValueError("app_name names the app on the entry that owns it")
         if self.allow_list is not None and "core" not in self.redirect:
             raise ValueError("allow_list is for an entry that lists core")
         if self.manual_sign_in and "loopback" not in self.redirect:
@@ -1907,6 +1913,18 @@ def app_owner(definition: ConnectionDefinition) -> str:
     if oauth is not None and oauth.shares_app is not None:
         return oauth.shares_app
     return definition.slug
+
+
+def app_name(
+    catalog: Mapping[str, Connection], definition: ConnectionDefinition
+) -> str:
+    """What people call the app `definition` signs in through: the owning
+    entry's `app_name`, else that entry's own name."""
+    owner = catalog[app_owner(definition)].definition
+    oauth = owner.auth.oauth
+    if oauth is not None and oauth.app_name is not None:
+        return oauth.app_name
+    return owner.name
 
 
 def offered_catalog(

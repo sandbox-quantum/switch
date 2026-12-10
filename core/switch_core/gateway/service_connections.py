@@ -46,6 +46,7 @@ from switch_core.connections.loader import (
     ConnectionMethod,
     PasteMethod,
     PasteMethodName,
+    app_name,
     app_owner,
 )
 from switch_core.connections.oauth_clients import core_callback
@@ -305,7 +306,7 @@ async def list_service_connections(
                 # lists it: its own, or the entry's whose app it shares.
                 "app": {
                     "slug": app_owner(definition),
-                    "name": broker.catalog[app_owner(definition)].definition.name,
+                    "name": app_name(broker.catalog, definition),
                 },
                 # What the levels offered leave out, in one line for people
                 # to read (an access profile's limit); null for most services.

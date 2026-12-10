@@ -24,7 +24,9 @@ auth:
   oauth:
     # Each server's operator registers a Google app (a Web client) and saves
     # it under Connectors in the dashboard, or names its settings in
-    # GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH.
+    # GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH. Google Drive, Docs, Sheets, Slides
+    # and Calendar sign in through it too, so people know it as Google's.
+    app_name: Google
     registration: static
     client_settings: GOOGLE_WORKSPACE
     redirect: [core]
