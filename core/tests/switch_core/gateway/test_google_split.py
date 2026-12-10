@@ -168,6 +168,20 @@ async def _connect(
 ) -> dict[str, str]:
     """Switch Console's side and the person's browser, through Core's
     callback, to the connection: what the vendor's consent page was asked."""
+    completed = await _complete(google, client, user, service, level)
+    assert completed.status_code == 200, completed.text
+    return google.authorizations[-1]
+
+
+async def _complete(
+    google: FakeGoogle,
+    client: httpx.AsyncClient,
+    user: User,
+    service: str,
+    level: str | None,
+) -> httpx.Response:
+    """A sign-in from its start to Console's completing it, as Core answers
+    that."""
     state = secrets.token_urlsafe(32)
     secret = secrets.token_urlsafe(32)
     started = await client.post(
@@ -189,13 +203,11 @@ async def _connect(
     returned = await client.get(f"{back.path}?{back.query}", cookies=cookie)
     assert returned.status_code == 303, returned.text
     code = parse_qs(back.query)["code"][0]
-    completed = await client.post(
+    return await client.post(
         f"{_flows(service)}/{state}/complete",
         json={"completion_secret": secret, "code": code},
         cookies=cookies_for(user),
     )
-    assert completed.status_code == 200, completed.text
-    return google.authorizations[-1]
 
 
 async def _connection(
@@ -314,33 +326,8 @@ class TestAReadSignIn:
         harness, google = _world(session_factory, SPLIT_CATALOG)
         google.added = [f"{GOOGLE_SCOPE}documents"]
         ada = await add_member(session_factory, "ada")
-        state = secrets.token_urlsafe(32)
-        secret = secrets.token_urlsafe(32)
         async with harness.client() as client:
-            started = await client.post(
-                _flows("google-docs"),
-                json={
-                    "port": PORT,
-                    "state": state,
-                    "completion_secret": secret,
-                    "level": "read",
-                },
-                cookies=cookies_for(ada),
-            )
-            left = await client.get(started.json()["url"].removeprefix(PUBLIC))
-            cookie = {
-                f"switch_service_{state}": left.cookies[f"switch_service_{state}"]
-            }
-            back = urlsplit(google.authorize(left.headers["location"]))
-            await client.get(f"{back.path}?{back.query}", cookies=cookie)
-            completed = await client.post(
-                f"{_flows('google-docs')}/{state}/complete",
-                json={
-                    "completion_secret": secret,
-                    "code": parse_qs(back.query)["code"][0],
-                },
-                cookies=cookies_for(ada),
-            )
+            completed = await _complete(google, client, ada, "google-docs", "read")
         assert completed.status_code == 400
         assert completed.json()["detail"].startswith(
             "Google Docs granted more than read access, which was asked for."
@@ -353,6 +340,35 @@ class TestAReadSignIn:
                 )
             )
         assert kept is None
+
+
+class TestOneHolderPerAccount:
+    async def test_another_member_cannot_connect_a_product_of_an_account_held(
+        self, session_factory
+    ) -> None:
+        harness, google = _world(session_factory, SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        bob = await add_member(session_factory, "bob")
+        async with harness.client() as client:
+            await _connect(google, client, ada, "google-drive", "read")
+            refused = await _complete(google, client, bob, "google-docs", "read")
+        assert refused.status_code == 409
+        assert refused.json()["detail"].startswith(
+            "This Google Docs account is already linked to another Switch user "
+            "in this Switch workspace, through Google Drive. Remove that link first."
+        )
+
+    async def test_the_same_member_connects_another_product_of_it(
+        self, session_factory
+    ) -> None:
+        harness, google = _world(session_factory, SPLIT_CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            await _connect(google, client, ada, "google-drive", "read")
+            await _connect(google, client, ada, "google-docs", "read")
+        assert (await _connection(session_factory, ada.id, "google-docs")).consent == (
+            "read"
+        )
 
 
 class TestGoogleWorkspaceReplaced:

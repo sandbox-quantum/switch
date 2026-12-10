@@ -51,7 +51,7 @@ from switch_core.connections.flows import (
     connect_level,
     get_service_flows,
 )
-from switch_core.connections.loader import AccessLevel, ChoicesError
+from switch_core.connections.loader import AccessLevel, ChoicesError, app_owner
 from switch_core.db.models import ServiceConnection, Tenant, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
@@ -714,22 +714,39 @@ async def _connect(
         await flows.failed(exchange.flow, str(error))
         return JSONResponse(status_code=400, content={"detail": str(error)})
     account, signed_in = exchange.account, exchange.signed_in
+    # The entries that sign in through the same app reach the same account
+    # at the vendor (and, at Google, the same grant): one Switch user holds it.
+    app = app_owner(broker.catalog[service].definition)
+    same_app = [
+        slug
+        for slug, entry in broker.catalog.items()
+        if app_owner(entry.definition) == app
+    ]
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"service-link:{require_tenant_id()}:{service}"},
+        {"key": f"service-link:{require_tenant_id()}:{app}"},
     )
     holder = await session.scalar(
-        select(ServiceConnection).where(
+        select(ServiceConnection)
+        .where(
             ServiceConnection.tenant_id == require_tenant_id(),
-            ServiceConnection.service == service,
+            ServiceConnection.service.in_(same_app),
             ServiceConnection.user_id != user_id,
             ServiceConnection.account_id == account.account_id,
         )
+        .order_by(ServiceConnection.service != service, ServiceConnection.service)
+        .limit(1)
     )
     if holder is not None:
         linked = (
             f"This {flow.name} account is already linked to another Switch "
-            "user in this Switch workspace. Remove that link first."
+            "user in this Switch workspace"
+            + (
+                ""
+                if holder.service == service
+                else f", through {broker.catalog[holder.service].definition.name}"
+            )
+            + ". Remove that link first."
         )
         try:
             note = await broker.discard_sign_in(
