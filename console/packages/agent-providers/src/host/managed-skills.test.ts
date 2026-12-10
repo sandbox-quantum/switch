@@ -7,6 +7,7 @@ import { prepareOpencodeHome } from '../opencode/home';
 import {
   buildFallbackSkillsContext,
   isSafeSkillFilePath,
+  managedSkillSchema,
   parseSkillDescription,
   prepareClaudeSkillsPlugin,
 } from './managed-skills';
@@ -191,5 +192,24 @@ describe('managed-skills', () => {
     expect(context).toContain('read_skill');
     expect(context).toContain('name: "switch-buddy-onboarding"');
     expect(buildFallbackSkillsContext([])).toBeNull();
+  });
+
+  it('accepts null, undefined, empty, or omitted files in managedSkillSchema', () => {
+    expect(
+      managedSkillSchema.parse({ name: 'switch-buddy', content: '# Buddy', files: null }).files
+    ).toBeUndefined();
+    expect(
+      managedSkillSchema.parse({ name: 'switch-buddy', content: '# Buddy', files: {} }).files
+    ).toBeUndefined();
+    expect(
+      managedSkillSchema.parse({ name: 'switch-buddy', content: '# Buddy' }).files
+    ).toBeUndefined();
+    expect(
+      managedSkillSchema.parse({
+        name: 'switch-buddy',
+        content: '# Buddy',
+        files: { 'a.md': 'ok' },
+      }).files
+    ).toEqual({ 'a.md': 'ok' });
   });
 });

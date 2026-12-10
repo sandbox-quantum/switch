@@ -23,8 +23,10 @@ from pydantic import (
     ConfigDict,
     Field,
     ModelWrapValidatorHandler,
+    SerializerFunctionWrapHandler,
     StrictBool,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -181,6 +183,15 @@ class SkillV1(_GatewayBody):
     def _total_size_fits(self) -> SkillV1:
         validate_skill_total_bytes(self.content, self.files)
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_files(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        dumped: dict[str, Any] = handler(self)
+        if not dumped.get("files"):
+            dumped.pop("files", None)
+        return dumped
 
 
 class DefinitionV1(_GatewayBody):
@@ -797,7 +808,12 @@ class CreateOperationRequest(_GatewayBody):
 def stored_definition(definition: dict[str, Any]) -> dict[str, Any]:
     """A stored v1 definition with the fields it may predate filled in as they
     read: a definition saved before `auto_mode` existed has it off."""
-    return {**definition, "auto_mode": definition.get("auto_mode", False)}
+    result = {**definition, "auto_mode": definition.get("auto_mode", False)}
+    if isinstance(result.get("skills"), list):
+        result["skills"] = _merge_assignment_skills(
+            [s for s in result["skills"] if isinstance(s, dict)], None
+        )
+    return result
 
 
 def assignment_entry(

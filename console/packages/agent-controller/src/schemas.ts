@@ -199,7 +199,10 @@ export const agentDefinitionSchema = z.object({
       z.object({
         name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
         content: z.string(),
-        files: z.record(z.string(), z.string()).optional(),
+        files: z
+          .record(z.string(), z.string())
+          .nullish()
+          .transform((v) => (v && Object.keys(v).length > 0 ? v : undefined)),
       })
     )
     .optional(),

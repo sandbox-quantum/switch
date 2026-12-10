@@ -702,3 +702,62 @@ class TestSkillsCRUDAndAttachments:
             )
             assert agent_bad.id not in loaded
             assert [b.skill.slug for b in loaded[agent_good.id]] == ["good-skill"]
+
+    async def test_template_skills_omit_null_files_in_storage_and_assignment(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from switch_core.db.models import AgentDefinition, require_tenant_id
+        from switch_core.management.schemas import (
+            DefinitionV1,
+            SkillV1,
+            assignment_entry,
+            stored_definition,
+        )
+
+        # Freshly dumped DefinitionV1 omits empty/None `files`.
+        defn = DefinitionV1(
+            provider="claude",
+            skills=[
+                SkillV1(name="switch-buddy", content="# Buddy"),
+                SkillV1(
+                    name="with-files",
+                    content="# With files",
+                    files={"ref.md": "hello"},
+                ),
+            ],
+        )
+        dumped = defn.model_dump()
+        assert "files" not in dumped["skills"][0]
+        assert dumped["skills"][1]["files"] == {"ref.md": "hello"}
+
+        # Already-stored definitions containing legacy `files: None` are stripped
+        # in both `stored_definition` and `assignment_entry`.
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice9")
+            agent = await add_agent(session, name="buddy-legacy", owner_id=alice.id)
+            row = AgentDefinition(
+                tenant_id=require_tenant_id(),
+                agent_id=agent.id,
+                owner_id=alice.id,
+                controller_id=None,
+                desired_state="running",
+                revision=1,
+                definition={
+                    "provider": "claude",
+                    "model": None,
+                    "instructions": "",
+                    "auto_approve": False,
+                    "directory": None,
+                    "isolation": "shared",
+                    "skills": [
+                        {"name": "switch-buddy", "content": "# Buddy", "files": None},
+                        {"name": "empty-dict", "content": "# Empty", "files": {}},
+                    ],
+                },
+            )
+            session.add(row)
+            await session.flush()
+            cleaned = stored_definition(row.definition)
+            assert all("files" not in s for s in cleaned["skills"])
+            entry = assignment_entry(row, agent, workspace_archived=False)
+            assert all("files" not in s for s in entry["definition"]["skills"])

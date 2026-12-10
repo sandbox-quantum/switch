@@ -216,6 +216,18 @@ def render_skill_markdown(slug: str, description: str, content: str) -> str:
     )
 
 
+def _clean_wire_skill(skill: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a wire skill entry, omitting `files` when None or empty."""
+    files = skill.get("files")
+    cleaned: dict[str, Any] = {
+        "name": str(skill.get("name") or ""),
+        "content": str(skill.get("content") or ""),
+    }
+    if isinstance(files, dict) and files:
+        cleaned["files"] = dict(files)
+    return cleaned
+
+
 def merge_assignment_skills(
     base_skills: list[dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None,
@@ -229,7 +241,7 @@ def merge_assignment_skills(
         if not name or name in seen:
             continue
         seen.add(name)
-        merged.append(skill)
+        merged.append(_clean_wire_skill(skill))
     for skill in attached_skills or []:
         name = str(skill.get("name") or "")
         if not name or name in seen:
@@ -242,5 +254,5 @@ def merge_assignment_skills(
             )
             continue
         seen.add(name)
-        merged.append(skill)
+        merged.append(_clean_wire_skill(skill))
     return merged

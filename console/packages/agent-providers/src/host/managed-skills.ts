@@ -11,7 +11,10 @@ export const managedSkillSchema = z.strictObject({
   name: z.string().regex(SKILL_NAME_RE),
   content: z.string(),
   /** Optional extra files relative to the skill folder (e.g. `templates/checklist.md`). */
-  files: z.record(z.string(), z.string()).optional(),
+  files: z
+    .record(z.string(), z.string())
+    .nullish()
+    .transform((v) => (v && Object.keys(v).length > 0 ? v : undefined)),
 });
 
 export type ManagedSkill = z.infer<typeof managedSkillSchema>;
