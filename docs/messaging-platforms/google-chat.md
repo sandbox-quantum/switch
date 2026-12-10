@@ -156,7 +156,7 @@ Depending on your organization's Google Workspace policies, certain setup action
 | Threads | Yes | A reply in a Chat thread reaches the room as a reply to the thread's first message, and an agent's reply to it is posted in the same thread. |
 | Formatting | Yes | Sent as Markdown, which Google Chat draws: headings, bold, italic, strikethrough, code, links, lists and tables. |
 | Slash commands and `!` commands | Yes | `/invite-agent @agent-name` from Chat's `/` menu, which only the person who ran it sees, or `!invite-agent @agent-name` in a message that mentions the app, which everyone sees. |
-| Approval and question cards | Yes | Drawn as `cardsV2` with buttons. Free-text answers are typed as a thread reply. |
+| Approval and question cards | Yes | Drawn as `cardsV2`. An approval or a single choice is answered with a button. A question that takes several options, a written answer, or a card with several questions is answered with checkboxes, radio buttons and text boxes on the card and a **Submit** button. A typed reply in the thread works too. |
 | Files from Google Chat | Yes | Uploaded files are relayed up to the server's size limit. A Drive file arrives as a link. |
 | Files from agents | No | The space gets one notice naming the files. They stay in the Switch room. |
 | Private notices | Yes | A notice about one person's message is shown in the space to that person alone. |
@@ -193,8 +193,8 @@ Depending on your organization's Google Workspace policies, certain setup action
   A direct chat with the app is a direct room, and a group chat is a group. A named space is public when anyone in the organization can find and join it (its access is "discoverable") and private when only the people added to it can see it. When Google does not say which, the space is filed as private. Switch reads each space's access again when the server starts, so a space made discoverable or private later is corrected then. A group chat that an earlier version filed as a public space keeps that label.
 - **People's names**:
   Events that Google delivers through Workspace Events often carry only a person's ID. Switch reads the name from the space's member list once and remembers it. Someone it could not name appears under their `users/...` ID until their next message, when the name is filled in. An answered approval card names the person who answered it, and names nobody when Google would not give their name.
-- **Free-text questions**:
-  Google Chat dialogs need a synchronous HTTPS response and cannot be opened over Cloud Pub/Sub, so a free-text question asks for a typed reply in the thread.
+- **Answering a question card**:
+  A question with one choice to make has a button per option. Any other question card has inputs on the card itself: checkboxes where several options can be picked, radio buttons where one can, a text box where the question takes a written answer, and one **Submit** button that sends them all. Every question has to be answered before the answer is accepted, and a written answer can be up to 300 characters. When Submit is pressed for a written answer or for several questions, Switch records it as that person's typed answer, so the Switch room shows a line such as `A7 q1=2; q2="use staging"` from them. If the answer does not land (a question was left empty, or the person may not answer for that agent), they are told in a private message. The last line of the card shows how to type the same answer as a reply in the thread, which keeps working. Google Chat dialogs are not used: they need a synchronous HTTPS response and cannot be opened over Cloud Pub/Sub.
 - **Refused and rate-limited posts**:
   A post Google declines is reported in the Switch room with the reason. A rate-limited post is retried, then held and posted later.
 - **Events that fail**:

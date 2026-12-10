@@ -53,6 +53,12 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Questions are answered on the Google Chat card.** A question that takes
+  several options, a written answer, or a card asking several questions now
+  has checkboxes, radio buttons and text boxes on the card, with a Submit
+  button. It used to ask for a reply typed in the thread, which still works.
+  A submitted written answer shows in the Switch room as that person's typed
+  answer.
 - **Google Chat tells one person what only they need to know.** A notice
   about your own message (it was blocked or redacted, the answer to an
   account command, an answer to a card that did not land) is shown in the

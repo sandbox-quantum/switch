@@ -11,6 +11,10 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from switch_core.bridges.collaboration.google_chat.cards import (
+    FORM_ACTION,
+    options_input,
+)
 from switch_core.bridges.collaboration.google_chat.client import GoogleChatClient
 from switch_core.bridges.collaboration.google_chat.formatting import (
     ThreadsSeen,
@@ -36,6 +40,9 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
 )
+from switch_core.bridges.collaboration.session.refusal import Refused
+from switch_core.bridges.collaboration.session.renderers import PICKS_ACTION
+from switch_core.bridges.collaboration.session.text import parse_text_answer
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 
@@ -141,6 +148,60 @@ def channel_type_of_space(space: dict[str, Any]) -> ChannelType | None:
     return None
 
 
+_FORM_INPUT = re.compile(r"^q([1-9]\d?)_(options|text)$")
+# A written answer is quoted, and ends at the first closing mark of its pair.
+_QUOTE_PAIRS = (('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"))
+
+
+def _form_inputs(payload: dict[str, Any]) -> dict[str, Any]:
+    """What was entered in a card's inputs when one of its buttons was
+    pressed: under `common` in a Chat app's event, under `commonEventObject`
+    in a Workspace add-on's."""
+    for key in ("common", "commonEventObject"):
+        inputs = (payload.get(key) or {}).get("formInputs")
+        if isinstance(inputs, dict):
+            return inputs
+    return {}
+
+
+def _input_values(payload: dict[str, Any], name: str) -> list[str]:
+    """The values of one input: the items ticked, or the one text typed."""
+    entered = _form_inputs(payload).get(name)
+    values = (entered or {}).get("stringInputs", {}).get("value") or []
+    return [str(value) for value in values]
+
+
+def _quoted(text: str) -> str:
+    """`text` as a written answer: inside the first pair of quotation marks
+    whose closing mark it does not use, so none of it reads as grammar."""
+    for opener, closer in _QUOTE_PAIRS:
+        if closer not in text:
+            return f"{opener}{text}{closer}"
+    return "“" + text.replace("”", '"') + "”"
+
+
+def typed_answer(handle: str, payload: dict[str, Any]) -> str | None:
+    """A card's submitted inputs as the answer typed in words, one part per
+    question that was given anything, or None when nothing was."""
+    given: dict[int, list[str]] = {}
+    for name in sorted(_form_inputs(payload)):
+        found = _FORM_INPUT.match(name)
+        if found is None:
+            continue
+        position = int(found.group(1))
+        values = _input_values(payload, name)
+        if found.group(2) == "options":
+            items = [value for value in values if value.isascii() and value.isdecimal()]
+        else:
+            items = [_quoted(text) for value in values if (text := value.strip())]
+        if items:
+            given.setdefault(position, []).extend(items)
+    if not handle or not given:
+        return None
+    parts = [f"q{position}={','.join(given[position])}" for position in sorted(given)]
+    return f"{handle} {'; '.join(parts)}"
+
+
 class InboundConsumer:
     """Consumes and dispatches Google Chat interaction events and Workspace CloudEvents from Pub/Sub."""
 
@@ -203,6 +264,11 @@ class InboundConsumer:
         self.on_message_edited: Callable[[str, str, str], Awaitable[None]] | None = None
         self.on_message_deleted: Callable[[str, str], Awaitable[None]] | None = None
         self.on_space_deleted: Callable[[str], Awaitable[None]] | None = None
+        # Called with (space, person's id, their name, thread, words) to say
+        # something to one person about what they just did.
+        self.on_tell: (
+            Callable[[str, str, str, str | None, str], Awaitable[None]] | None
+        ) = None
 
         self._running = False
         self._pull_task: asyncio.Task[None] | None = None
@@ -231,6 +297,9 @@ class InboundConsumer:
         on_message_edited: Callable[[str, str, str], Awaitable[None]] | None = None,
         on_message_deleted: Callable[[str, str], Awaitable[None]] | None = None,
         on_space_deleted: Callable[[str], Awaitable[None]] | None = None,
+        on_tell: (
+            Callable[[str, str, str, str | None, str], Awaitable[None]] | None
+        ) = None,
     ) -> None:
         self.on_message = on_message
         self.on_command = on_command
@@ -242,6 +311,7 @@ class InboundConsumer:
         self.on_message_edited = on_message_edited
         self.on_message_deleted = on_message_deleted
         self.on_space_deleted = on_space_deleted
+        self.on_tell = on_tell
 
     # ── People and spaces ────────────────────────────────────────────────────
 
@@ -774,6 +844,13 @@ class InboundConsumer:
         if not action_id or not token:
             logger.warning("CARD_CLICKED event missing action_id or token: %r", params)
             return True
+        if action_id == FORM_ACTION:
+            return await self._handle_claimed(
+                f"click:{event_id}",
+                lambda: self._hand_in_form(
+                    payload, space_name, str(params.get("handle") or ""), event_id
+                ),
+            )
         if self.on_interaction is None:
             logger.warning(
                 "A press on a Switch card in %s has nowhere to go: this bridge "
@@ -790,11 +867,70 @@ class InboundConsumer:
             sender_display_name=display_name,
             action_id=action_id,
             value=token,
+            picked=(
+                _input_values(payload, options_input(1))
+                if action_id == PICKS_ACTION
+                else []
+            ),
             message_ref=payload.get("message", {}).get("name"),
         )
         return await self._handle_claimed(
             f"click:{event_id}", lambda: on_interaction(interaction)
         )
+
+    async def _hand_in_form(
+        self, payload: dict[str, Any], space_name: str, handle: str, event_id: str
+    ) -> None:
+        """Hand a card's submitted inputs to core as the answer typed in words.
+
+        Core takes a press for one option or one list of ticks. A written
+        answer, or answers to several questions, it reads only from a message
+        in its own grammar (`A3 q1=2; q2="use staging"`), so the inputs are
+        written out that way and handed on as a message from whoever pressed
+        Submit, in the card's thread. Core checks it like any typed answer and
+        tells the person when it does not land. Inputs that come to no answer
+        core could read are never sent on as chat: the person is told instead.
+        """
+        user = payload.get("user", {})
+        card = payload.get("message", {})
+        card_name = str(card.get("name") or "")
+        self.threads.note(card)
+        thread_root = self.threads.root_of(self.threads.thread_of(card_name))
+        sender_name = await self._sender_name(user, space_name)
+        answer = typed_answer(handle, payload)
+        if answer is None or parse_text_answer(answer) is None:
+            reason = (
+                "nothing was filled in"
+                if answer is None
+                else "it is too long to send from the card, so reply in the "
+                "thread instead"
+            )
+            if self.on_tell:
+                await self.on_tell(
+                    space_name,
+                    str(user.get("name") or ""),
+                    sender_name,
+                    thread_root or card_name or None,
+                    Refused(reason=reason, handle=handle or None).told(),
+                )
+            return
+        if self.on_message:
+            await self.on_message(
+                InboundMessage(
+                    channel_id=space_name,
+                    channel_type=await self._kind_of_event_space(
+                        payload.get("space", {}), space_name
+                    ),
+                    sender_id=user.get("name", ""),
+                    sender_name=sender_name,
+                    content=answer,
+                    # No Chat message carries a submitted card, so the answer
+                    # is filed under a name of its own beside the card's.
+                    message_ref=f"{card_name}-answer-{event_id}",
+                    root_id=thread_root,
+                    channel_name=self._space_display_names.get(space_name),
+                )
+            )
 
     def _command_name(self, command_id: object, typed: object = None) -> str:
         """The Switch command a Chat command id runs.

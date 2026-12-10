@@ -15,19 +15,36 @@ from switch_core.bridges.collaboration.adapter import (
     RequestReference,
 )
 from switch_core.bridges.collaboration.google_chat.adapter import GoogleChatAdapter
+from switch_core.bridges.collaboration.google_chat.cards import (
+    FORM_ACTION,
+    render_request_card,
+)
 from switch_core.bridges.collaboration.google_chat.client import GoogleChatRefused
 from switch_core.bridges.collaboration.google_chat.consumer import (
     channel_type_of_space,
+    typed_answer,
 )
 from switch_core.bridges.collaboration.models import (
     ChannelType,
     InboundAppJoin,
+    InboundInteraction,
     InboundMessage,
 )
+from switch_core.bridges.collaboration.session.form import (
+    posted_form,
+    resolve_text_answer,
+)
+from switch_core.bridges.collaboration.session.renderers import PICKS_ACTION
+from switch_core.bridges.collaboration.session.text import parse_text_answer
 from switch_core.sessions.contract import (
+    Answer,
     ApprovalContent,
     ApprovalOption,
     ApprovalResult,
+    Question,
+    QuestionOption,
+    QuestionsContent,
+    QuestionsResult,
     RequestSettled,
     SnapshotRequest,
 )
@@ -273,3 +290,336 @@ class TestKindsOfSpace:
             ("spaces/S3", "channel_public"),
         ]
         assert await adapter.get_channel_type("spaces/S1") == "channel_private"
+
+
+def _question(
+    question_id: str,
+    *,
+    options: list[str] | None = None,
+    multi: bool = False,
+    written: bool = False,
+    title: str = "Database",
+) -> Question:
+    return Question(
+        question_id=question_id,
+        title=title,
+        prompt="Which one?",
+        options=[
+            QuestionOption(
+                option_id=f"{question_id}-{n}", label=label, description=None
+            )
+            for n, label in enumerate(options or [], start=1)
+        ],
+        multi_select=multi,
+        allow_custom_answer=written,
+    )
+
+
+def _questions(*questions: Question, state: str = "open") -> RequestCard:
+    request = SnapshotRequest(
+        request_id="req-q",
+        turn_id="turn-1",
+        revision=1,
+        state=state,
+        content=QuestionsContent(
+            kind="questions", title="Input needed", questions=list(questions)
+        ),
+        expires_at=None,
+        result=None,
+        decided_by=None,
+    )
+    return RequestCard(
+        request=request, reference=RequestReference(token="tok-q", handle="A7")
+    )
+
+
+def _widgets(card: dict[str, Any], kind: str) -> list[dict[str, Any]]:
+    return [
+        widget[kind]
+        for section in card["card"]["sections"]
+        for widget in section["widgets"]
+        if kind in widget
+    ]
+
+
+def _buttons(card: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        button
+        for button_list in _widgets(card, "buttonList")
+        for button in button_list["buttons"]
+    ]
+
+
+def _parameters(button: dict[str, Any]) -> dict[str, str]:
+    return {
+        parameter["key"]: parameter["value"]
+        for parameter in button["onClick"]["action"]["parameters"]
+    }
+
+
+def _submitted(
+    inputs: dict[str, list[str]],
+    *,
+    action_id: str,
+    handle: str = "A7",
+    where: str = "common",
+) -> dict[str, Any]:
+    """The CARD_CLICKED event a press on a card's Submit button delivers,
+    with what its inputs held."""
+    return {
+        "type": "CARD_CLICKED",
+        "eventTime": "2026-12-10T10:00:00.000000Z",
+        "space": {
+            "name": "spaces/S1",
+            "spaceType": "SPACE",
+            "accessSettings": {"accessState": "PRIVATE"},
+        },
+        "user": {"name": "users/1085", "displayName": "Ana", "type": "HUMAN"},
+        "message": {
+            "name": "spaces/S1/messages/T1.CARD",
+            "thread": {"name": "spaces/S1/threads/T1"},
+            "sender": {"name": "users/999", "type": "BOT"},
+            "threadReply": True,
+        },
+        "action": {
+            "actionMethodName": "card_action",
+            "parameters": [
+                {"key": "token", "value": "tok-q"},
+                {"key": "action_id", "value": action_id},
+                {"key": "handle", "value": handle},
+            ],
+        },
+        where: {
+            "formInputs": {
+                name: {"stringInputs": {"value": values}}
+                for name, values in inputs.items()
+            }
+        },
+    }
+
+
+def _resolved(card: RequestCard, typed: str) -> Any:
+    """What core makes of a typed answer to `card`."""
+    answer = parse_text_answer(typed)
+    assert answer is not None, typed
+    return resolve_text_answer(posted_form(card.request), answer)
+
+
+class TestQuestionCardInputs:
+    def test_one_choice_is_a_button_per_option(self) -> None:
+        card = render_request_card(
+            _questions(_question("q1", options=["Postgres", "MySQL"])), "Scout"
+        )
+
+        assert [b["text"] for b in _buttons(card)] == ["Postgres", "MySQL"]
+        assert _parameters(_buttons(card)[1]) == {
+            "token": "tok-q",
+            "action_id": "switch:request-option:2",
+        }
+        assert not _widgets(card, "selectionInput")
+        assert "A7 1" in _paragraphs(card)[-1]
+
+    def test_several_options_are_ticked_and_sent_as_picks(self) -> None:
+        card = render_request_card(
+            _questions(_question("q1", options=["A <b>", "B & C"], multi=True)),
+            "Scout",
+        )
+
+        (ticks,) = _widgets(card, "selectionInput")
+        assert ticks["name"] == "q1_options"
+        assert ticks["type"] == "CHECK_BOX"
+        assert [(item["text"], item["value"]) for item in ticks["items"]] == [
+            ("1. A <​b>", "1"),
+            ("2. B &​ C", "2"),
+        ]
+        (submit,) = _buttons(card)
+        assert submit["text"] == "Submit"
+        assert _parameters(submit) == {
+            "token": "tok-q",
+            "action_id": PICKS_ACTION,
+            "handle": "A7",
+        }
+
+    def test_a_written_answer_gets_a_text_box_and_a_short_note(self) -> None:
+        card = render_request_card(_questions(_question("q1", written=True)), "Scout")
+
+        (box,) = _widgets(card, "textInput")
+        assert box["name"] == "q1_text"
+        assert box["validation"] == {"characterLimit": 300}
+        assert _parameters(_buttons(card)[0])["action_id"] == FORM_ACTION
+        assert _paragraphs(card)[-1] == (
+            '<i>Or reply in this thread: <b>A7 "your answer"</b></i>'
+        )
+
+    def test_several_questions_each_get_their_inputs_and_one_submit(self) -> None:
+        card = render_request_card(
+            _questions(
+                _question("q1", options=["Postgres", "MySQL"], written=True),
+                _question("q2", options=["eu", "us"], multi=True),
+                _question("q3", title="Why <now>?", written=True),
+            ),
+            "Scout",
+        )
+
+        assert [(s["name"], s["type"]) for s in _widgets(card, "selectionInput")] == [
+            ("q1_options", "RADIO_BUTTON"),
+            ("q2_options", "CHECK_BOX"),
+        ]
+        assert [t["name"] for t in _widgets(card, "textInput")] == [
+            "q1_text",
+            "q3_text",
+        ]
+        assert [b["text"] for b in _buttons(card)] == ["Submit"]
+        assert "<b>3. Why &lt;now&gt;?</b>" in _paragraphs(card)[2]
+        assert 'A7 q1=1; q2=1,2; q3="your answer"' in _paragraphs(card)[-1].replace(
+            "&quot;", '"'
+        )
+
+    def test_an_answered_or_unanswerable_card_offers_no_inputs(self) -> None:
+        answered = render_request_card(
+            _questions(_question("q1", written=True), state="resolved"),
+            "Scout",
+            responder_name="Ana",
+        )
+        stuck = render_request_card(_questions(_question("q1")), "Scout")
+
+        for card in (answered, stuck):
+            assert not _widgets(card, "textInput")
+            assert not _buttons(card)
+        assert _paragraphs(answered)[-1] == "<b>Answers submitted by Ana.</b>"
+        assert "cannot be answered" in _paragraphs(stuck)[-1]
+
+
+class TestSubmittedCardInputs:
+    @pytest.mark.asyncio
+    async def test_ticked_options_reach_core_as_picked_positions(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        pressed: list[InboundInteraction] = []
+
+        async def on_interaction(interaction: InboundInteraction) -> None:
+            pressed.append(interaction)
+
+        adapter.consumer.set_callbacks(on_interaction=on_interaction)
+        payload = _submitted({"q1_options": ["1", "3"]}, action_id=PICKS_ACTION)
+
+        assert await adapter.consumer._handle_interaction_event(payload, "evt-1")
+
+        (press,) = pressed
+        assert press.action_id == PICKS_ACTION
+        assert press.picked == ["1", "3"]
+        assert press.value == "tok-q"
+        assert press.message_ref == "spaces/S1/messages/T1.CARD"
+        assert press.sender_id == "users/1085"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("where", ["common", "commonEventObject"])
+    async def test_a_submitted_form_reaches_core_as_the_typed_answer(
+        self, where: str
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        heard: list[InboundMessage] = []
+
+        async def on_message(message: InboundMessage) -> None:
+            heard.append(message)
+
+        adapter.consumer.set_callbacks(on_message=on_message)
+        payload = _submitted(
+            {
+                "q1_options": ["2"],
+                "q1_text": ['  the "old" one; not q2=1  '],
+                "q2_options": ["1", "2"],
+                "q3_text": ["because\nit's due"],
+                "unrelated": ["x"],
+            },
+            action_id=FORM_ACTION,
+            where=where,
+        )
+
+        assert await adapter.consumer._handle_interaction_event(payload, "evt-9")
+        # A redelivery of the same press hands nothing in twice.
+        assert await adapter.consumer._handle_interaction_event(payload, "evt-9")
+
+        (message,) = heard
+        assert message.sender_id == "users/1085"
+        assert message.sender_name == "Ana"
+        assert message.channel_type == "channel_private"
+        assert message.message_ref == "spaces/S1/messages/T1.CARD-answer-evt-9"
+        assert message.root_id == "spaces/S1/messages/T1.T1"
+        card = _questions(
+            _question("q1", options=["Postgres", "MySQL"], written=True),
+            _question("q2", options=["eu", "us"], multi=True),
+            _question("q3", written=True),
+        )
+        assert _resolved(card, message.content) == QuestionsResult(
+            kind="questions",
+            answers=[
+                Answer(
+                    question_id="q1",
+                    selected_option_ids=["q1-2"],
+                    custom_text='the "old" one; not q2=1',
+                ),
+                Answer(
+                    question_id="q2",
+                    selected_option_ids=["q2-1", "q2-2"],
+                    custom_text=None,
+                ),
+                Answer(
+                    question_id="q3",
+                    selected_option_ids=[],
+                    custom_text="because\nit's due",
+                ),
+            ],
+        )
+        # An agent's reply to the answer goes in the card's thread.
+        assert await adapter._thread_for(message.message_ref) == "spaces/S1/threads/T1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("inputs", "reason"),
+        [
+            ({"q1_text": ["   "]}, "nothing was filled in"),
+            ({"q1_text": ["x" * 600]}, "too long"),
+        ],
+    )
+    async def test_inputs_core_could_not_read_are_told_not_relayed(
+        self, inputs: dict[str, list[str]], reason: str
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        heard: list[InboundMessage] = []
+        told: list[tuple[str, str, str, str | None, str]] = []
+
+        async def on_message(message: InboundMessage) -> None:
+            heard.append(message)
+
+        async def on_tell(
+            space: str, user: str, name: str, thread: str | None, text: str
+        ) -> None:
+            told.append((space, user, name, thread, text))
+
+        adapter.consumer.set_callbacks(on_message=on_message, on_tell=on_tell)
+
+        assert await adapter.consumer._handle_interaction_event(
+            _submitted(inputs, action_id=FORM_ACTION), "evt-1"
+        )
+
+        assert heard == []
+        ((space, user, name, thread, text),) = told
+        assert (space, user, name) == ("spaces/S1", "users/1085", "Ana")
+        assert thread == "spaces/S1/messages/T1.T1"
+        assert text.startswith("Your answer to A7 did not land, because")
+        assert reason in text
+
+    def test_a_written_answer_using_every_quotation_mark_still_reads(self) -> None:
+        awkward = 'say "hi", it\'s “fine” and ‘ok’'
+        typed = typed_answer(
+            "A7",
+            {
+                "common": {
+                    "formInputs": {"q1_text": {"stringInputs": {"value": [awkward]}}}
+                }
+            },
+        )
+
+        assert typed is not None
+        resolved = _resolved(_questions(_question("q1", written=True)), typed)
+        assert resolved.answers[0].custom_text == awkward.replace("”", '"')

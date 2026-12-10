@@ -422,6 +422,7 @@ class GoogleChatAdapter(PlatformAdapter):
             on_message_edited=self.report_message_edited,
             on_message_deleted=self.report_message_deleted,
             on_space_deleted=self._space_deleted,
+            on_tell=self.tell_actor,
         )
 
         # Multi-pod lease safety: Only pull and renew when holding lease!

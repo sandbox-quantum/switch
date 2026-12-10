@@ -1815,10 +1815,11 @@ class TestGoogleChatCardsV2AndInteractions:
         text_paragraphs = [
             w["textParagraph"]["text"] for w in widgets if "textParagraph" in w
         ]
-        assert any(
-            "Free-text answer: Please reply in this thread with "
-            "<b>qhandle &lt;your answer&gt;</b>" in t
-            for t in text_paragraphs
+        assert [w["textInput"]["name"] for w in widgets if "textInput" in w] == [
+            "q1_text"
+        ]
+        assert text_paragraphs[-1] == (
+            '<i>Or reply in this thread: <b>qhandle "your answer"</b></i>'
         )
 
 
