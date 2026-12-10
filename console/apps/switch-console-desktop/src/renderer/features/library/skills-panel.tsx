@@ -5,7 +5,6 @@ import { ArrowLeft, Bot, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import {
-  NEW_SKILL_STARTER,
   parseSkillFrontmatter,
   setFrontmatterKeyInPlace,
   slugifySkillTitle,
@@ -334,7 +333,7 @@ function SkillEditor({
   const [slug, setSlug] = useState(initial?.slug ?? '');
   const [slugTouched, setSlugTouched] = useState(Boolean(initial?.slug));
   const [description, setDescription] = useState(initial?.description ?? '');
-  const [content, setContent] = useState(initial?.content ?? NEW_SKILL_STARTER);
+  const [content, setContent] = useState(initial?.content ?? '');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -543,7 +542,9 @@ function SkillEditor({
             value={content}
             onChange={(e) => handleContentChange(e.target.value)}
             rows={14}
-            placeholder={"---\nname: release-checklist\ndescription: Steps to verify, tag, and announce a release.\n---\n\n# Release checklist\n\n1. Check CI is green on main..."}
+            placeholder={
+              '# Release checklist\n\n1. Check CI is green on main.\n2. Tag the release and post the summary.'
+            }
             className="rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
             required
           />

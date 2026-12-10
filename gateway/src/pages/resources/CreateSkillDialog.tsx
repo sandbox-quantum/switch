@@ -12,7 +12,6 @@ import { useState } from "react";
 import { createSkill } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
 import {
-  NEW_SKILL_STARTER,
   parseSkillFrontmatter,
   setFrontmatterKeyInPlace,
   slugifySkillTitle,
@@ -31,7 +30,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
   const [description, setDescription] = useState("");
-  const [content, setContent] = useState(NEW_SKILL_STARTER);
+  const [content, setContent] = useState("");
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,7 +154,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
               value={content}
               onChange={(e) => handleContentChange(e.target.value)}
               placeholder={
-                "---\nname: release-checklist\ndescription: Steps to verify, tag, and announce a release.\n---\n\n# Release checklist\n\n1. Check CI is green on main..."
+                "# Release checklist\n\n1. Check CI is green on main.\n2. Tag the release and post the summary."
               }
               multiline
               minRows={10}
