@@ -91,7 +91,7 @@ path. The modal says so and offers Console as the stronger choice.
 The AAD binds the grant's scope to the ciphertext: a new label, then the
 controller id, agent id, secret id, variable name, delivery mode, the
 stored secret's expiry and the session limit, and for hidden mode the
-origin and header template. So a sealed secret cannot open as a provider login, as
+server's full URL and the header template. So a sealed secret cannot open as a provider login, as
 another secret, or for another agent or destination.
 
 ```mermaid
@@ -143,7 +143,7 @@ The owner gives, in Console:
   (`Authorization: Bearer {EXAMPLE_API_KEY}`).
 
 Core stores the URL and the header template as plain settings, and the value
-as ciphertext. The origin and the template are also sealed into the AAD.
+as ciphertext. The full URL and the template are also sealed into the AAD.
 Before it serves the server, the host checks that the settings Core sends
 match the AAD, and refuses on any mismatch. So Core cannot point the machine
 at another destination. A change to the agent, machine, origin or header
