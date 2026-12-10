@@ -91,6 +91,10 @@ vi.mock('@renderer/features/managed-agents/agent-connections-tab', () => ({
     </div>
   ),
 }));
+vi.mock('@renderer/features/managed-agents/agent-secrets-tab', () => ({
+  useAgentSecrets: () => ({ data: null }),
+  AgentSecretsTab: () => null,
+}));
 vi.mock('@renderer/features/managed-agents/managed-agent-page', () => ({
   ManagedAgentPage: (props: { serviceGrants: boolean }) => (
     <div data-testid="settings">

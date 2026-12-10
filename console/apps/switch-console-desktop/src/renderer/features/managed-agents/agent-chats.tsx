@@ -47,6 +47,7 @@ import {
   useAgentServiceGrants,
 } from "./agent-connections-tab";
 import { AgentProfile, managedAgentMachineLine } from "./agent-profile";
+import { AgentSecretsTab, useAgentSecrets } from "./agent-secrets-tab";
 import { AgentProfileActions } from "./agent-profile-actions";
 import {
   type AgentSection,
@@ -75,7 +76,12 @@ export function useAgentSection(
     agent?.workspaceId ?? null,
     agent?.agentId ?? "",
   );
-  const sections = agentSections(flags.service_connections, grants.data);
+  const secrets = useAgentSecrets(serverId);
+  const sections = agentSections(
+    flags.service_connections,
+    grants.data,
+    secrets.data,
+  );
   return { sections, section: shownAgentSection(chosen, sections) };
 }
 
@@ -368,6 +374,8 @@ export const AgentChats = observer(function AgentChats({
             agent={agent}
             serviceGrants={!sections.includes("connections")}
           />
+        ) : section === "secrets" ? (
+          <AgentSecretsTab agent={agent} />
         ) : section === "connections" ? (
           <AgentConnectionsTab
             serverId={serverId}

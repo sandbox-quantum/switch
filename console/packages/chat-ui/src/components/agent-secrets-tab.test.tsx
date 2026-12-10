@@ -1,0 +1,196 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { userEvent } from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AgentSecret, GiveAgentSecretInput } from '../contracts/agent-secrets';
+import { AgentSecretsTab, secretWarnings } from './agent-secrets-tab';
+
+afterEach(cleanup);
+
+const VALUE = 'example-secret-value';
+
+function read<T>(data: T) {
+  return { data, isPending: false, isError: false, error: null };
+}
+
+const OWNED: AgentSecret = {
+  id: 'secret-1',
+  name: 'EXAMPLE_API_KEY',
+  note: 'for the example API',
+  expires_at: '2026-12-31T00:00:00+00:00',
+  created_at: '2026-12-01T00:00:00+00:00',
+  updated_at: '2026-12-01T00:00:00+00:00',
+  grants: [
+    {
+      grant_id: 'grant-1',
+      agent_id: 'agent-1',
+      controller_id: 'controller-1',
+      delivery: 'hidden',
+      revision: 1,
+      scope: { sessionMaxSeconds: 86400, url: 'https://mcp.example.com/mcp' },
+      created_at: '2026-12-01T00:00:00+00:00',
+      updated_at: '2026-12-01T00:00:00+00:00',
+    },
+  ],
+};
+
+function renderTab(
+  extra: {
+    give?: (input: GiveAgentSecretInput) => Promise<void>;
+    revoke?: (secretId: string) => Promise<void>;
+    ready?: boolean;
+    machineName?: string | null;
+    addressingOpen?: boolean;
+    cloud?: boolean;
+    secrets?: AgentSecret[];
+  } = {}
+) {
+  const give = vi.fn(extra.give ?? (async () => {}));
+  const revoke = vi.fn(extra.revoke ?? (async () => {}));
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <AgentSecretsTab
+        agentId="agent-1"
+        agentName="Helper"
+        machineName={extra.machineName === undefined ? 'build-box' : extra.machineName}
+        cloud={extra.cloud ?? false}
+        addressingOpen={extra.addressingOpen ?? false}
+        secrets={read(extra.secrets ?? [])}
+        deliveries={read([])}
+        sealing={{ ready: extra.ready ?? true, note: <p>Sealed to build-box’s key.</p> }}
+        checkName={async (name) =>
+          name.toUpperCase().startsWith('SWITCH_') ? 'is reserved for Switch' : null
+        }
+        give={give}
+        revoke={revoke}
+        setNote={vi.fn(async () => {})}
+        deleteSecret={vi.fn(async () => {})}
+      />
+    </QueryClientProvider>
+  );
+  return { give, revoke };
+}
+
+const submit = () => screen.getByRole('button', { name: 'Give secret' });
+
+describe("an agent's Secrets section", () => {
+  it('lists what is given to the agent, and revokes only after asking', async () => {
+    const { revoke } = renderTab({ secrets: [OWNED] });
+    expect(screen.getByText('EXAMPLE_API_KEY')).toBeInTheDocument();
+    expect(screen.getByText(/Hidden: https:\/\/mcp\.example\.com\/mcp/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(revoke).not.toHaveBeenCalled();
+    await userEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke' })
+    );
+    expect(revoke).toHaveBeenCalledWith('secret-1');
+  });
+
+  it('blocks a reserved name as it is typed', async () => {
+    renderTab();
+    await userEvent.type(screen.getByLabelText('Name'), 'SWITCH_TOKEN');
+    await userEvent.type(screen.getByLabelText('Value'), VALUE);
+    expect(await screen.findByText('SWITCH_TOKEN is reserved for Switch.')).toBeInTheDocument();
+    expect(submit()).toBeDisabled();
+  });
+
+  it('gives a new secret once, and clears the value after', async () => {
+    const { give } = renderTab();
+    await userEvent.type(screen.getByLabelText('Name'), 'EXAMPLE_API_KEY');
+    await userEvent.type(screen.getByLabelText('Value'), VALUE);
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+    expect(give).toHaveBeenCalledWith({
+      name: 'EXAMPLE_API_KEY',
+      value: VALUE,
+      note: '',
+      expiresAt: null,
+      delivery: 'env',
+      sessionMaxSeconds: 86400,
+      hidden: null,
+    });
+    await waitFor(() => expect(screen.getByLabelText('Value')).toHaveValue(''));
+    expect(document.body.textContent).not.toContain(VALUE);
+  });
+
+  it('clears the value after a refusal too, and shows the refusal', async () => {
+    renderTab({
+      give: async () => {
+        throw new Error('The agent’s machine has no key to seal a secret to yet.');
+      },
+    });
+    await userEvent.type(screen.getByLabelText('Name'), 'EXAMPLE_API_KEY');
+    await userEvent.type(screen.getByLabelText('Value'), VALUE);
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+    expect(await screen.findByText(/has no key to seal a secret to yet/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Value')).toHaveValue('');
+  });
+
+  it('prefills a hidden server’s header with the name, and sends its address', async () => {
+    const { give } = renderTab();
+    await userEvent.type(screen.getByLabelText('Name'), 'EXAMPLE_API_KEY');
+    await userEvent.type(screen.getByLabelText('Value'), VALUE);
+    await userEvent.click(screen.getByRole('button', { name: 'Hidden MCP server' }));
+    expect(screen.getByLabelText('Header value')).toHaveValue('Bearer {EXAMPLE_API_KEY}');
+    expect(submit()).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('MCP server URL'), 'https://mcp.example.com/mcp');
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+    expect(give.mock.calls[0]![0]).toMatchObject({
+      delivery: 'hidden',
+      hidden: {
+        url: 'https://mcp.example.com/mcp',
+        headerName: 'Authorization',
+        headerTemplate: 'Bearer {EXAMPLE_API_KEY}',
+      },
+    });
+  });
+
+  it('reuses a secret the owner has by name, with its own note and expiry', async () => {
+    const { give } = renderTab({ secrets: [{ ...OWNED, grants: [] }] });
+    await userEvent.type(screen.getByLabelText('Name'), 'EXAMPLE_API_KEY');
+    expect(screen.getByText(/You already have EXAMPLE_API_KEY/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Note')).toBeNull();
+    await userEvent.type(screen.getByLabelText('Value'), VALUE);
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+    expect(give.mock.calls[0]![0]).toMatchObject({
+      note: 'for the example API',
+      expiresAt: '2026-12-31T00:00:00+00:00',
+    });
+  });
+
+  it('cannot give without a key to seal to, or a machine', async () => {
+    renderTab({ ready: false });
+    await userEvent.type(screen.getByLabelText('Name'), 'EXAMPLE_API_KEY');
+    await userEvent.type(screen.getByLabelText('Value'), VALUE);
+    expect(submit()).toBeDisabled();
+    cleanup();
+    renderTab({ machineName: null });
+    expect(screen.getByText(/runs on no machine/)).toBeInTheDocument();
+    expect(submit()).toBeDisabled();
+  });
+
+  it('shows the warnings that apply', async () => {
+    renderTab({ addressingOpen: true, cloud: true });
+    const alert = screen.getByText(/could leak it/).closest('[role="alert"]') as HTMLElement;
+    expect(within(alert).getByText(/Others who can address Helper/)).toBeInTheDocument();
+    expect(within(alert).getByText(/cloud machine can read its secrets/)).toBeInTheDocument();
+    expect(within(alert).getByText(/prefer short-lived keys/)).toBeInTheDocument();
+  });
+});
+
+describe('secret warnings', () => {
+  it('says nothing for a hidden, expiring secret on an owner-only agent on the owner’s machine', () => {
+    expect(
+      secretWarnings({
+        agentName: 'Helper',
+        delivery: 'hidden',
+        addressingOpen: false,
+        cloud: false,
+        expires: true,
+      })
+    ).toEqual([]);
+  });
+});

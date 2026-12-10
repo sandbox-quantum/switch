@@ -329,6 +329,8 @@ async function openAgent(
 const DASHBOARD_AGENT_SECTIONS: Record<AgentSection, string> = {
   settings: 'settings',
   connections: 'connectors',
+  // The dashboard has no secrets page: a person's secrets are sealed in Console only.
+  secrets: 'settings',
 };
 
 /**
