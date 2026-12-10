@@ -45,6 +45,8 @@ vi.mock('@renderer/features/chats/stores/chats', async () => {
       serverId: 'srv',
       chats: new Map<string, unknown>(),
       unlisted: new Set<string>(),
+      // The chats the user was taken out of since the list was read.
+      removed: new Set<string>(),
       archived: new Map<string, unknown>(),
       archivedError: null,
       unreadCounts: new Map<string, number>(),
@@ -81,6 +83,11 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
 // The store's own rule for "yours": owned, a member, or an agent of yours inside.
 vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
   switchRoomsStore: {
+    // Owned or a member, as the workspace's room list says.
+    isYourRoom: (roomId: string) =>
+      rooms.list.all.some(
+        (room) => room.id === roomId && (room.ownerId === 'me' || room.viewerIsMember)
+      ),
     workspacesNotSignedIn: [],
     workspacesThatFailedToLoad: [],
     localMemberIds: () => [],

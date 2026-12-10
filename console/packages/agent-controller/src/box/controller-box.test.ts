@@ -289,7 +289,7 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
-  it('holds a login given while a turn runs, then restarts once, unasked, within a status poll of the turn ending', async () => {
+  it('restarts at once, unasked, onto a login given while a turn runs where the agent had none, and only once', async () => {
     runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
@@ -321,21 +321,22 @@ describe('runController in box mode', () => {
       agent_id: null,
     });
     await waitFor(() => core.results.has('op-give'), 'the login taken up');
-    // Several status polls pass with the turn still running: no restart.
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(runtime.launches('agent-1')).toHaveLength(1);
-
-    // The turn ends. Nothing reported changes; the status poll brings it round.
-    health.busy = [];
-    // Status polls run every 20 ms here and the periodic report is a minute
-    // off, so a restart inside a second came from a poll, not a report.
-    await waitFor(() => runtime.launches('agent-1').length === 2, 'the owed restart', 1_000);
+    // The agent had no login, so no turn of its can be using one: the host
+    // restarts onto it with the turn still running, not once the turn ends.
+    await waitFor(
+      () => runtime.launches('agent-1').length === 2,
+      'the restart onto the login',
+      1_000
+    );
+    expect(runtime.credentials.get('agent-1')?.providerLogin?.revision).toBe('1');
     expect(runtime.launches('agent-1')[1]!.options).toMatchObject({
       restart: true,
       asked: false,
       isolation: 'isolated',
     });
-    // Paid once: later polls owe nothing.
+    // Paid once: later polls owe nothing, whether the turn runs or ends.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    health.busy = [];
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(runtime.launches('agent-1')).toHaveLength(2);
     stop.abort();

@@ -57,6 +57,8 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
   switchRoomsStore: {
     watchMembership: () => () => {},
     roomsFor: () => rooms.list,
+    // The user is in each of the agent's rooms here themselves, so each is listed.
+    isYourRoom: () => true,
     errorFor: () => null,
     roomNameById: () => undefined,
     roomBridgeTypeById: (roomId: string) => rooms.bridges[roomId] ?? null,

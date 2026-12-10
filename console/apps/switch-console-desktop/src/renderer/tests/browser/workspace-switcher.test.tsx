@@ -389,18 +389,32 @@ describe('the workspaces the switcher offers', () => {
 });
 
 /**
- * Two rows the gateway will refuse every call scoped to. Both are kept in the
- * list rather than hidden, because their agents are still here and the row is
- * the only thing that says where they went — so both have to be unclickable and
- * both have to say why, or the app turns a fact it already knows into an error
- * after the click.
+ * Two rows the gateway will refuse every call scoped to. A row shown for one
+ * has to be unclickable and has to say why, or the app turns a fact it already
+ * knows into an error after the click. One this account is no longer a member
+ * of is left out of the list (its agents stay on this computer), unless it is
+ * still the open workspace, where the row is the only thing that says why.
  */
 describe('a workspace that cannot be opened', () => {
-  it('refuses one this account is no longer a member of', async () => {
+  it('leaves out one this account is no longer a member of', async () => {
     await openSwitcher(
       [server('srv-1', 'Acme')],
       [workspace('ws-a', 'srv-1'), workspace('ws-gone', 'srv-1', { role: null })],
       'ws-a'
+    );
+
+    const names = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"] [data-row-name]'),
+    ].map((name) => name.textContent ?? '');
+    expect(names.some((name) => name.startsWith('ws-a'))).toBe(true);
+    expect(names.some((name) => name.startsWith('ws-gone'))).toBe(false);
+  });
+
+  it('refuses the open one this account is no longer a member of', async () => {
+    await openSwitcher(
+      [server('srv-1', 'Acme')],
+      [workspace('ws-a', 'srv-1'), workspace('ws-gone', 'srv-1', { role: null })],
+      'ws-gone'
     );
 
     const gone = row('ws-gone');
