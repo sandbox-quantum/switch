@@ -4782,6 +4782,35 @@ describe('agent management calls', () => {
     ]);
   });
 
+  it('reads whether a machine delivers secrets from the features its controller last reported', async () => {
+    const base = {
+      description: null,
+      kind: 'daemon',
+      state: 'online',
+      last_seen_at: null,
+      revoked_at: null,
+    };
+    const features = (list: unknown) => ({ controller: { features: list } });
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        {
+          ...base,
+          id: 'in-process',
+          name: 'a',
+          status: features(['provider.login.browser', 'agent.secrets']),
+        },
+        { ...base, id: 'separate-users', name: 'b', status: features(['provider.login.browser']) },
+        { ...base, id: 'never-reported', name: 'c', status: null },
+      ])
+    );
+    const machines = await fetchManagementControllers(SERVER);
+    expect(machines.map((machine) => [machine.id, machine.deliversSecrets])).toEqual([
+      ['in-process', true],
+      ['separate-users', false],
+      ['never-reported', false],
+    ]);
+  });
+
   it('starts a browser sign-in on a machine, follows it, and sends it the code', async () => {
     const PAGE = 'https://claude.ai/oauth/authorize?code=true';
     fetchMock.mockImplementation(async () =>

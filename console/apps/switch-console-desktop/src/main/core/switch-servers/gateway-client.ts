@@ -6042,6 +6042,8 @@ export type ManagementController = {
    * server's `browser_sign_in`); null from a server too old to say.
    */
   browserSignIn: boolean | null;
+  /** Its controller's last report lists `agent.secrets`: it can deliver agent secrets. */
+  deliversSecrets: boolean;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -6298,6 +6300,7 @@ export async function fetchManagementControllers(
       : null,
     version: json.version ?? null,
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
+    deliversSecrets: reportsFeature(json.status, 'agent.secrets'),
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -6513,6 +6516,11 @@ function jsonCount(value: unknown): number {
  * defensively: the report is the controller's own JSON, stored as it sent it,
  * so an older controller can leave any part out. Null before it has reported.
  */
+function reportsFeature(status: unknown, feature: string): boolean {
+  const features = jsonRecord(jsonRecord(status)?.controller)?.features;
+  return Array.isArray(features) && features.includes(feature);
+}
+
 function controllerReport(status: unknown): ControllerReport | null {
   const report = jsonRecord(status);
   if (!report) return null;

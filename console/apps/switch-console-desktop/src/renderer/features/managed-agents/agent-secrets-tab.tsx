@@ -37,10 +37,11 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
     queryKey: ['agent-addressing-policy', workspaceId, agentId],
     queryFn: () => rpc.workspaces.getAddressingPolicy({ workspaceId, agentId }),
   });
-  const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'sealing-key', machine?.id];
+  // Its own key: refused also where the machine cannot deliver secrets, which a login does not mind.
+  const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'secret-sealing-key', machine?.id];
   const sealingKey = useQuery({
     queryKey: sealingKeyQueryKey,
-    queryFn: () => rpc.managedAgents.machineSealingKey({ serverId, machineId: machine!.id }),
+    queryFn: () => rpc.managedAgents.secretSealingKey({ serverId, machineId: machine!.id }),
     enabled: machine !== null,
     staleTime: 0,
   });

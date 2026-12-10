@@ -23,6 +23,7 @@ function controller(patch: Partial<ManagementController> & { id: string }): Mana
     platform: null,
     version: null,
     browserSignIn: false,
+    deliversSecrets: false,
     connection: null,
     release: null,
     report: null,

@@ -152,6 +152,19 @@ async function sealingKeyFor(
   };
 }
 
+export const CANNOT_DELIVER_SECRETS =
+  'This machine cannot deliver secrets yet: it runs agents as separate users (cloud machines included). A controller older than agent secrets does not say it can either; update it.';
+
+/** `sealingKeyFor`, refused for a machine whose controller does not report delivering secrets. */
+async function secretSealingKeyFor(
+  server: SwitchServer,
+  machineId: string
+): Promise<{ controller: ManagementController; key: ResolvedSealingKey }> {
+  const found = await sealingKeyFor(server, machineId);
+  if (found.key.state === 'refused' || found.controller.deliversSecrets) return found;
+  return { ...found, key: { state: 'refused', reason: CANNOT_DELIVER_SECRETS } };
+}
+
 /** The owner's controllers on a server, as `view` makes them; null without agent management. */
 async function controllersOn<T>(
   serverId: string,
@@ -370,6 +383,12 @@ export const managedAgentsController = createRPCController({
   agentSecretDeliveries: (serverId: string): Promise<AgentSecretDelivery[]> =>
     withReachableServerWorkspaceSession(serverId, fetchAgentSecretDeliveries),
 
+  /** `machineSealingKey` for a secret: refused too where the machine cannot deliver one. */
+  secretSealingKey: (params: { serverId: string; machineId: string }): Promise<MachineSealingKey> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) =>
+      sealingKeyView((await secretSealingKeyFor(server, params.machineId)).key)
+    ),
+
   /** Why `name` cannot carry a secret, or null when it can. */
   secretNameProblem: async (name: string): Promise<string | null> => secretNameProblem(name),
 
@@ -389,7 +408,7 @@ export const managedAgentsController = createRPCController({
   }): Promise<void> =>
     withReachableServerWorkspaceSession(params.serverId, async (server) => {
       const given = params.secret;
-      const { controller, key } = await sealingKeyFor(server, params.machineId);
+      const { controller, key } = await secretSealingKeyFor(server, params.machineId);
       const publicKey = keyToSealTo(controller.name, key, params.fingerprint);
       if (!given.value || Buffer.byteLength(given.value, 'utf8') > MAX_SECRET_VALUE_BYTES)
         throw new Error(`A secret's value must be 1 to ${MAX_SECRET_VALUE_BYTES} bytes.`);

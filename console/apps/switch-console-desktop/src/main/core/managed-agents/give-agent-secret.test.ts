@@ -48,7 +48,7 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({
   putAgentSecretGrant: mocks.putAgentSecretGrant,
 }));
 
-const { managedAgentsController } = await import('./controller');
+const { CANNOT_DELIVER_SECRETS, managedAgentsController } = await import('./controller');
 
 const VALUE = 'example-secret-value-1234';
 const keys = generateSealingKeyPair();
@@ -61,6 +61,7 @@ function keyed(publicKey: string) {
     id: 'controller-1',
     name: 'build-box',
     sealingKey: { key: publicKey, keyId: sealingKeyId(publicKey) },
+    deliversSecrets: true,
   };
 }
 
@@ -193,6 +194,21 @@ describe('giving an agent a secret', () => {
     await expect(give(input(), sealingKeyFingerprint(attacker.publicKey))).rejects.toThrow(
       /another key for build-box/
     );
+    expect(mocks.createAgentSecret).not.toHaveBeenCalled();
+    expect(mocks.putAgentSecretGrant).not.toHaveBeenCalled();
+  });
+
+  it('refuses a machine whose controller does not report delivering secrets', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      { ...keyed(keys.publicKey), deliversSecrets: false },
+    ]);
+    expect(
+      await managedAgentsController.secretSealingKey({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+      })
+    ).toEqual({ state: 'refused', reason: CANNOT_DELIVER_SECRETS });
+    await expect(give(input())).rejects.toThrow('This machine cannot deliver secrets yet');
     expect(mocks.createAgentSecret).not.toHaveBeenCalled();
     expect(mocks.putAgentSecretGrant).not.toHaveBeenCalled();
   });
