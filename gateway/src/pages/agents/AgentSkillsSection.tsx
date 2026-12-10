@@ -27,6 +27,7 @@ import { MONO_SX } from "../../theme/format";
 interface ManagedAgentSkillsInfo {
   controller_name?: string | null;
   controller_kind?: string | null;
+  controller_state?: string | null;
   controller_supports_skills?: boolean;
 }
 
@@ -127,10 +128,19 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
 
       {error && <Alert severity="error">{error}</Alert>}
 
-      {!loading && managedAgent?.controller_supports_skills === false && (
+      {!loading && managedAgent?.controller_supports_skills === false ? (
         <Alert severity="warning">
           {outdatedControllerNotice(managedAgent, attachedList.length > 0)}
         </Alert>
+      ) : (
+        !loading &&
+        attachedList.length > 0 &&
+        managedAgent?.controller_state === "offline" && (
+          <Alert severity="info">
+            Waiting for {managedAgent.controller_name || "this agent's machine"} to come online.
+            Attached skills will load from the agent&apos;s next session once it reconnects.
+          </Alert>
+        )
       )}
 
       {loading ? (

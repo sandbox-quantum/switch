@@ -111,10 +111,18 @@ export function AgentSkillsTab({
           </div>
         )}
 
-        {controllerSupportsSkills === false && (
+        {controllerSupportsSkills === false ? (
           <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
             {outdatedControllerNotice(machine, attachedList.length > 0)}
           </div>
+        ) : (
+          attachedList.length > 0 &&
+          machine?.state === 'offline' && (
+            <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+              Waiting for {machine.name || "this agent's machine"} to come online. Attached skills
+              will load from the agent&apos;s next session once it reconnects.
+            </div>
+          )
         )}
 
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3">
