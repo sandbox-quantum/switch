@@ -5,16 +5,20 @@ import { SealingKeyNote } from '@renderer/features/locations/components/add-agen
 import { rpc } from '@renderer/lib/ipc';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { managedAgentLabel } from './managed-agent-state';
-import { MANAGED_AGENTS_KEY } from './use-managed-agents-key';
+import { agentSecretsKey, MANAGED_AGENTS_KEY } from './use-managed-agents-key';
 
-const secretsKey = (serverId: string) => [MANAGED_AGENTS_KEY, serverId, 'agent-secrets'];
+// No notice is about secrets: they are reread after the owner's own changes,
+// and what the agent asks for or holds is watched while the section shows.
+const SECRETS_STALE_MS = 60_000;
+const WATCHED_MS = 30_000;
 
 /** The owner's secrets on a server; null when it keeps none. */
 export function useAgentSecrets(serverId: string) {
   return useQuery({
-    queryKey: secretsKey(serverId),
+    queryKey: agentSecretsKey(serverId),
     queryFn: () => rpc.managedAgents.agentSecrets(serverId),
     retry: false,
+    staleTime: SECRETS_STALE_MS,
   });
 }
 
@@ -29,14 +33,18 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
   const queryClient = useQueryClient();
   const secrets = useAgentSecrets(serverId);
   const deliveries = useQuery({
-    queryKey: [...secretsKey(serverId), 'deliveries'],
+    queryKey: [...agentSecretsKey(serverId), 'deliveries'],
     queryFn: () => rpc.managedAgents.agentSecretDeliveries(serverId),
     retry: false,
+    staleTime: WATCHED_MS,
+    refetchInterval: WATCHED_MS,
   });
   const requests = useQuery({
-    queryKey: [...secretsKey(serverId), 'requests'],
+    queryKey: [...agentSecretsKey(serverId), 'requests'],
     queryFn: () => rpc.managedAgents.agentSecretRequests(serverId),
     retry: false,
+    staleTime: WATCHED_MS,
+    refetchInterval: WATCHED_MS,
   });
   const addressing = useQuery({
     queryKey: ['agent-addressing-policy', workspaceId, agentId],
@@ -58,7 +66,7 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
   const key = sealingKey.data;
   const sealTo =
     key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
-  const reread = () => queryClient.invalidateQueries({ queryKey: secretsKey(serverId) });
+  const reread = () => queryClient.invalidateQueries({ queryKey: agentSecretsKey(serverId) });
   const name = managedAgentLabel(agent);
 
   return (
