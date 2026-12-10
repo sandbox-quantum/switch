@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import httpx
@@ -32,6 +32,7 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
 )
 from switch_core.bridges.collaboration.google_chat.auth import (
+    SPACE_MANAGEMENT_SCOPES,
     GoogleAuthManager,
     validate_token_uri,
 )
@@ -116,6 +117,18 @@ _PROMPT_NO_DIRECT_CHAT = (
 # never configured, lowercased.
 _NO_CHAT_APP = "chat app not found"
 
+_NEEDS_SIGN_IN = (
+    "This Google Chat connection needs the optional sign-in step before "
+    "Switch can create spaces or add people to them: Google lets only a "
+    "person do either. Fill in user_client_id, user_client_secret and "
+    "user_refresh_token, from a sign-in granted "
+    + ", ".join(scope.rsplit("/", 1)[-1] for scope in SPACE_MANAGEMENT_SCOPES.split())
+    + ". Until then, create the space in Google Chat and add the Switch app "
+    "to it; Switch adopts it as a room."
+)
+# How many names are tried for a new space when Google says a name is taken.
+_SPACE_NAME_ATTEMPTS = 5
+
 # How long a throttled card waits when Google Chat names no wait of its own.
 _DEFAULT_THROTTLE_WAIT_SECONDS = 30.0
 # People in connected spaces, as an account search finds them: how long one
@@ -151,16 +164,16 @@ class GoogleChatConnectionConfig(BridgeConnectionConfig):
     )
     user_client_id: str | None = Field(
         default=None,
-        description="Optional OAuth2 client ID for Workspace Events space subscriptions.",
+        description="Optional OAuth2 client ID of the person Switch acts as: to read every message in a space, and to create spaces and add people to them.",
     )
     user_client_secret: str | None = Field(
         default=None,
-        description="Optional OAuth2 client secret for Workspace Events space subscriptions.",
+        description="Optional OAuth2 client secret for that sign-in.",
         json_schema_extra={"format": "password"},
     )
     user_refresh_token: str | None = Field(
         default=None,
-        description="Optional OAuth2 refresh token for Workspace Events space subscriptions.",
+        description="Optional OAuth2 refresh token for that sign-in, granted the scopes the setup guide lists.",
         json_schema_extra={"format": "password"},
     )
     slash_command_map: dict[str, str] | None = Field(
@@ -259,7 +272,9 @@ class GoogleChatAdapter(PlatformAdapter):
     #: nothing is left on the asking message in its place.
     removes_finished_status: ClassVar[bool] = True
     keeps_stopped_status: ClassVar[bool] = True
-    supports_channel_creation: ClassVar[bool] = False
+    #: Only as a person: a connection that holds someone's sign-in creates
+    #: spaces as them (`channel_creation_blocker` says when it holds none).
+    supports_channel_creation: ClassVar[bool] = True
     #: An app cannot search the organization's directory, so the search
     #: covers the people in the spaces this app is in, by the name Chat shows.
     supports_directory_search: ClassVar[bool] = True
@@ -1277,6 +1292,19 @@ class GoogleChatAdapter(PlatformAdapter):
                 f"Google Chat did not confirm deleting {message_ref}: {exc}"
             ) from exc
 
+    @classmethod
+    def channel_creation_blocker(
+        cls, connection_config: Mapping[str, object]
+    ) -> str | None:
+        """A space is created as a person, so a connection without a
+        person's sign-in creates none."""
+        if all(
+            connection_config.get(key)
+            for key in ("user_client_id", "user_client_secret", "user_refresh_token")
+        ):
+            return None
+        return _NEEDS_SIGN_IN
+
     async def create_channel(
         self,
         name: str,
@@ -1285,8 +1313,83 @@ class GoogleChatAdapter(PlatformAdapter):
         channel_type: ChannelType = "channel_public",
         owner_external_id: str | None = None,
     ) -> CreatedChannel:
-        raise ChannelCreationUnsupported(
-            "Google Chat app-authenticated bot cannot create spaces directly."
+        """Create a named space as the person whose sign-in the connection
+        holds, add this app to it, and subscribe to its events.
+
+        A public channel is a space anyone in the organization can find and
+        join; a private one is seen only by the people added to it. Google
+        keeps space names unique in an organization, so a taken name is
+        tried again with a number after it. The person who signed in is the
+        space's first member and its manager.
+
+        Where Google will not let the app be added, the space exists and
+        Switch cannot post in it: it is returned with a note saying to add
+        the app by hand, which is what makes it a room's channel.
+        """
+        if not self.auth_manager.has_user_oauth:
+            raise ChannelCreationUnsupported(_NEEDS_SIGN_IN)
+        if channel_type not in ("channel_public", "channel_private"):
+            raise ChannelCreationUnsupported(
+                "Google Chat lets Switch create named spaces only. A group chat "
+                "or a direct chat is started by a person in Google Chat."
+            )
+        try:
+            space = await self._create_space_named(
+                name, topic, discoverable=channel_type == "channel_public"
+            )
+        except BridgeCredentialError as exc:
+            raise BridgeOperationError(
+                f"Google would not accept this connection's sign-in: {exc}"
+            ) from exc
+        space_name = str(space.get("name") or "")
+        if not space_name:
+            raise BridgeOperationError(
+                f"Google Chat created the space {name!r} and gave it no name"
+            )
+        self._channel_types[space_name] = channel_type
+        setup_note: str | None = None
+        try:
+            await self.client.add_member(space_name, "users/app", app=True)
+        except (GoogleChatRefused, BridgeCredentialError) as refused:
+            if not isinstance(refused, GoogleChatRefused) or refused.status != 409:
+                logger.error(
+                    "Google Chat created %s and would not add the Switch app to it: %s",
+                    space_name,
+                    refused,
+                )
+                setup_note = (
+                    "Google Chat created the space but would not let Switch add "
+                    "its app to it, so Switch can't post there yet. Open the "
+                    "space in Google Chat, choose Add apps, and add the Switch "
+                    f"app. Google said: {refused}"
+                )
+        if setup_note is None:
+            await self.workspace_events_mgr.ensure_space_subscription(space_name)
+        return CreatedChannel(
+            id=space_name,
+            name=str(space.get("displayName") or name),
+            setup_note=setup_note,
+        )
+
+    async def _create_space_named(
+        self, name: str, topic: str, *, discoverable: bool
+    ) -> dict[str, Any]:
+        """Create the space under `name`, or under `name 2`, `name 3` and so
+        on while Google answers that the name is taken."""
+        refused: GoogleChatRefused | None = None
+        for attempt in range(1, _SPACE_NAME_ATTEMPTS + 1):
+            display_name = name if attempt == 1 else f"{name} {attempt}"
+            try:
+                return await self.client.create_space(
+                    display_name, topic, discoverable=discoverable
+                )
+            except GoogleChatRefused as error:
+                if error.status != 409:
+                    raise
+                refused = error
+        raise BridgeOperationError(
+            f"Google Chat already has spaces named {name!r} and the next "
+            f"{_SPACE_NAME_ATTEMPTS - 1} names tried: {refused}"
         )
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
@@ -1408,7 +1511,47 @@ class GoogleChatAdapter(PlatformAdapter):
         user_names: list[str],
         user_external_ids: list[str],
     ) -> list[str]:
-        return []
+        """Add people to a space as the person whose sign-in the connection
+        holds, who has to be in the space themselves. Someone already in it
+        counts as added, and so does someone Google invites instead of
+        adding. Without a sign-in nobody can be added, and everyone is handed
+        back as left out."""
+        if not user_external_ids:
+            return []
+        if not self.auth_manager.has_user_oauth:
+            logger.warning(
+                "Nobody was added to Google Chat space %s: the connection "
+                "holds no person's sign-in, and an app cannot add people.",
+                channel_id,
+            )
+            return list(user_external_ids)
+        left_out: list[str] = []
+        for user_id in user_external_ids:
+            try:
+                await self.client.add_member(channel_id, user_id, app=False)
+            except GoogleChatRefused as refused:
+                if refused.status == 409:
+                    continue
+                logger.warning(
+                    "Google Chat would not add %s to %s: %s",
+                    user_id,
+                    channel_id,
+                    refused,
+                )
+                left_out.append(user_id)
+            except (
+                BridgeOperationError,
+                BridgeCredentialError,
+                httpx.HTTPError,
+            ) as exc:
+                logger.warning(
+                    "Could not add %s to Google Chat space %s: %s",
+                    user_id,
+                    channel_id,
+                    exc,
+                )
+                left_out.append(user_id)
+        return left_out
 
     async def get_channel_agent_names(self, channel_id: str) -> list[str]:
         return []

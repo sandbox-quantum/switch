@@ -547,6 +547,60 @@ class GoogleChatClient:
                 break
         return memberships[:limit]
 
+    async def _as_person(
+        self, method: str, url: str, *, json_data: dict[str, Any]
+    ) -> httpx.Response:
+        """A call made as the person whose sign-in the connection holds, and
+        never as the app: Google lets only a person create a space or add
+        members to one."""
+        if not self.auth_manager.has_user_oauth:
+            raise BridgeCredentialError(
+                "This Google Chat connection holds no person's sign-in to make "
+                "the call with."
+            )
+        return await self._request(
+            method, url, use_user_oauth=True, json_data=json_data
+        )
+
+    async def create_space(
+        self, display_name: str, description: str, *, discoverable: bool
+    ) -> dict[str, Any]:
+        """Create a named space as the signed-in person, who becomes its
+        first member. `discoverable` lets anyone in the organization find
+        and join it; otherwise only people added to it see it."""
+        body: dict[str, Any] = {"spaceType": "SPACE", "displayName": display_name}
+        if description:
+            body["spaceDetails"] = {"description": description}
+        if discoverable:
+            body["accessSettings"] = {"audience": "audiences/default"}
+        resp = await self._as_person(
+            "POST", f"{self.chat_api_base}/spaces", json_data=body
+        )
+        if resp.status_code not in (200, 201):
+            raise _refused(
+                f"Google Chat would not create the space {display_name!r}", resp
+            )
+        return cast(dict[str, Any], resp.json())
+
+    async def add_member(
+        self, space_id: str, member_name: str, *, app: bool
+    ) -> dict[str, Any]:
+        """Add someone to a space as the signed-in person: a person by their
+        `users/…` name, or this app itself as `users/app`."""
+        space_name = self._normalize_space_name(space_id)
+        resp = await self._as_person(
+            "POST",
+            f"{self.chat_api_base}/{space_name}/members",
+            json_data={
+                "member": {"name": member_name, "type": "BOT" if app else "HUMAN"}
+            },
+        )
+        if resp.status_code not in (200, 201):
+            raise _refused(
+                f"Google Chat would not add {member_name} to {space_name}", resp
+            )
+        return cast(dict[str, Any], resp.json())
+
     async def find_direct_message(self, user_name: str) -> dict[str, Any] | None:
         """The direct chat between the app and `user_name`, or None when the
         person has never opened one. An app cannot open it for them."""

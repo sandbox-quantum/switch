@@ -31,14 +31,20 @@ from switch_core.bridges.collaboration.google_chat.cards import (
     render_request_card,
     render_turn_activity_card,
 )
-from switch_core.bridges.collaboration.google_chat.client import GoogleChatRefused
+from switch_core.bridges.collaboration.google_chat.client import (
+    CHAT_API_BASE,
+    GoogleChatClient,
+    GoogleChatRefused,
+)
 from switch_core.bridges.collaboration.google_chat.consumer import (
     channel_type_of_space,
     chat_app_event,
     typed_answer,
 )
 from switch_core.bridges.collaboration.models import (
+    BridgeCredentialError,
     BridgeOperationError,
+    ChannelCreationUnsupported,
     ChannelType,
     InboundAppJoin,
     InboundCommand,
@@ -1261,3 +1267,232 @@ class TestWorkspaceAddOnEvents:
         assert command.command == "help"
         assert command.args == ""
         assert command.sender_name == "Ana"
+
+
+_SIGN_IN = {
+    "user_client_id": "client-id.apps.googleusercontent.com",
+    "user_client_secret": "client-secret",
+    "user_refresh_token": "refresh-token",
+}
+
+
+def _signed_in_client(responses: list[httpx.Response]) -> GoogleChatClient:
+    """A client holding a person's sign-in, answered with `responses`."""
+    client = _answering(responses)
+    client.auth_manager.has_user_oauth = True
+    client.auth_manager.get_user_token = AsyncMock(return_value="user-token")
+    return client
+
+
+class TestSpacesMadeFromSwitch:
+    def test_creation_needs_the_optional_sign_in_step(self) -> None:
+        assert GoogleChatAdapter.supports_channel_creation is True
+        blocker = GoogleChatAdapter.channel_creation_blocker(
+            {"project_id": "p", "user_client_id": "id", "user_client_secret": "s"}
+        )
+        assert blocker is not None
+        assert "optional sign-in step" in blocker
+        for scope in ("chat.spaces.create", "chat.memberships.app", "chat.memberships"):
+            assert scope in blocker
+        assert GoogleChatAdapter.channel_creation_blocker(_SIGN_IN) is None
+
+    @pytest.mark.asyncio
+    async def test_without_a_sign_in_no_space_is_created_and_nobody_is_added(
+        self,
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.client.create_space = AsyncMock()
+        adapter.client.add_member = AsyncMock()
+
+        with pytest.raises(ChannelCreationUnsupported, match="optional sign-in step"):
+            await adapter.create_channel("Launch", "Plans")
+        assert await adapter.add_users_to_channel(
+            "spaces/S1", ["Ana"], ["users/1"]
+        ) == ["users/1"]
+        adapter.client.create_space.assert_not_called()
+        adapter.client.add_member.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("channel_type", "discoverable"),
+        [("channel_public", True), ("channel_private", False)],
+    )
+    async def test_a_space_is_created_joined_by_the_app_and_subscribed(
+        self, channel_type: ChannelType, discoverable: bool
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config(**_SIGN_IN))
+        adapter.client.create_space = AsyncMock(
+            return_value={
+                "name": "spaces/NEW",
+                "spaceType": "SPACE",
+                "displayName": "Launch",
+            }
+        )
+        adapter.client.add_member = AsyncMock(return_value={})
+        adapter.workspace_events_mgr.ensure_space_subscription = AsyncMock()
+
+        created = await adapter.create_channel(
+            "Launch", "Plans", channel_type=channel_type
+        )
+
+        assert (created.id, created.name, created.setup_note) == (
+            "spaces/NEW",
+            "Launch",
+            None,
+        )
+        adapter.client.create_space.assert_awaited_once_with(
+            "Launch", "Plans", discoverable=discoverable
+        )
+        adapter.client.add_member.assert_awaited_once_with(
+            "spaces/NEW", "users/app", app=True
+        )
+        adapter.workspace_events_mgr.ensure_space_subscription.assert_awaited_once_with(
+            "spaces/NEW"
+        )
+        assert await adapter.get_channel_type("spaces/NEW") == channel_type
+
+    @pytest.mark.asyncio
+    async def test_a_taken_name_is_tried_again_with_a_number(self) -> None:
+        adapter = GoogleChatAdapter(_make_config(**_SIGN_IN))
+        adapter.client.create_space = AsyncMock(
+            side_effect=[
+                GoogleChatRefused("taken", status=409, code="ALREADY_EXISTS"),
+                {"name": "spaces/NEW", "displayName": "Launch 2"},
+            ]
+        )
+        adapter.client.add_member = AsyncMock(return_value={})
+        adapter.workspace_events_mgr.ensure_space_subscription = AsyncMock()
+
+        created = await adapter.create_channel("Launch", "")
+
+        assert created.name == "Launch 2"
+        assert [
+            call.args[0] for call in adapter.client.create_space.await_args_list
+        ] == [
+            "Launch",
+            "Launch 2",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_space_says_what_google_said(self) -> None:
+        adapter = GoogleChatAdapter(_make_config(**_SIGN_IN))
+        adapter.client.create_space = AsyncMock(
+            side_effect=GoogleChatRefused(
+                "PERMISSION_DENIED (HTTP 403): Request had insufficient "
+                "authentication scopes.",
+                status=403,
+            )
+        )
+
+        with pytest.raises(BridgeOperationError, match="insufficient"):
+            await adapter.create_channel("Launch", "")
+
+        adapter.client.create_space = AsyncMock(
+            side_effect=BridgeCredentialError("Google OAuth rejected the token")
+        )
+        with pytest.raises(BridgeOperationError, match="sign-in"):
+            await adapter.create_channel("Launch", "")
+
+    @pytest.mark.asyncio
+    async def test_only_named_spaces_are_created(self) -> None:
+        adapter = GoogleChatAdapter(_make_config(**_SIGN_IN))
+        adapter.client.create_space = AsyncMock()
+
+        with pytest.raises(ChannelCreationUnsupported, match="named spaces"):
+            await adapter.create_channel("Launch", "", channel_type="group")
+        adapter.client.create_space.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_space_the_app_could_not_join_says_how_to_add_it(self) -> None:
+        adapter = GoogleChatAdapter(_make_config(**_SIGN_IN))
+        adapter.client.create_space = AsyncMock(
+            return_value={"name": "spaces/NEW", "displayName": "Launch"}
+        )
+        adapter.client.add_member = AsyncMock(
+            side_effect=GoogleChatRefused("PERMISSION_DENIED", status=403)
+        )
+        adapter.workspace_events_mgr.ensure_space_subscription = AsyncMock()
+
+        created = await adapter.create_channel("Launch", "")
+
+        assert created.id == "spaces/NEW"
+        assert created.setup_note is not None
+        assert "Add apps" in created.setup_note
+        assert "PERMISSION_DENIED" in created.setup_note
+        adapter.workspace_events_mgr.ensure_space_subscription.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_people_are_added_and_those_google_refuses_are_handed_back(
+        self,
+    ) -> None:
+        adapter = GoogleChatAdapter(_make_config(**_SIGN_IN))
+
+        async def add_member(space: str, member: str, *, app: bool) -> dict[str, Any]:
+            assert space == "spaces/S1" and app is False
+            if member == "users/2":
+                raise GoogleChatRefused("already in", status=409)
+            if member == "users/3":
+                raise GoogleChatRefused("not allowed", status=403)
+            if member == "users/4":
+                raise BridgeOperationError("Network error")
+            return {"name": f"spaces/S1/members/{member[6:]}", "state": "INVITED"}
+
+        adapter.client.add_member = AsyncMock(side_effect=add_member)
+
+        left_out = await adapter.add_users_to_channel(
+            "spaces/S1",
+            ["Ana", "Bruno", "Carla", "Dinis"],
+            ["users/1", "users/2", "users/3", "users/4"],
+        )
+
+        assert left_out == ["users/3", "users/4"]
+        assert adapter.client.add_member.await_count == 4
+
+    @pytest.mark.asyncio
+    async def test_the_calls_are_made_as_the_person_in_google_s_shapes(self) -> None:
+        client = _signed_in_client(
+            [
+                httpx.Response(
+                    200, json={"name": "spaces/NEW", "displayName": "Launch"}
+                ),
+                httpx.Response(200, json={"name": "spaces/NEW/members/app"}),
+                httpx.Response(200, json={"name": "spaces/NEW/members/1"}),
+                httpx.Response(200, json={"name": "spaces/P", "displayName": "Quiet"}),
+            ]
+        )
+
+        await client.create_space("Launch", "Plans", discoverable=True)
+        await client.add_member("spaces/NEW", "users/app", app=True)
+        await client.add_member("spaces/NEW", "users/1", app=False)
+        await client.create_space("Quiet", "", discoverable=False)
+
+        calls = client._http_client.request.await_args_list
+        assert [(c.args[0], c.args[1].removeprefix(CHAT_API_BASE)) for c in calls] == [
+            ("POST", "/spaces"),
+            ("POST", "/spaces/NEW/members"),
+            ("POST", "/spaces/NEW/members"),
+            ("POST", "/spaces"),
+        ]
+        assert [c.kwargs["json"] for c in calls] == [
+            {
+                "spaceType": "SPACE",
+                "displayName": "Launch",
+                "spaceDetails": {"description": "Plans"},
+                "accessSettings": {"audience": "audiences/default"},
+            },
+            {"member": {"name": "users/app", "type": "BOT"}},
+            {"member": {"name": "users/1", "type": "HUMAN"}},
+            {"spaceType": "SPACE", "displayName": "Quiet"},
+        ]
+        assert all(
+            c.kwargs["headers"]["Authorization"] == "Bearer user-token" for c in calls
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_call_as_a_person_is_never_made_as_the_app(self) -> None:
+        client = _answering([])
+        client.auth_manager.has_user_oauth = False
+
+        with pytest.raises(BridgeCredentialError, match="no person's sign-in"):
+            await client.create_space("Launch", "", discoverable=False)
+        client._http_client.request.assert_not_called()

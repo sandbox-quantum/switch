@@ -77,15 +77,24 @@ gcloud iam service-accounts keys create switch-chat-bot.json \
 
 If a command is refused by an organization policy, see the troubleshooting table.
 
-### 4. (Optional) Configure User OAuth for Workspace Events
-Without this step a space delivers only messages that mention the Switch app, slash commands and button presses, and Switch never hears about edits, deletions or people leaving. To receive every message in a space:
+### 4. (Optional) Sign In as a Person
+A Chat app on its own is handed only the messages that mention it, slash commands and button presses, and it cannot create a space or add anyone to one. Google lets a person do those things, so this step gives the connection one person's sign-in. It is optional, and each part of it is optional too: grant only the scopes for what you want.
+
 1. Navigate to **APIs & Services → OAuth consent screen**:
    - User Type: **Internal** (recommended for Workspace organizations).
-   - Scopes: Add `https://www.googleapis.com/auth/chat.messages.readonly`, `https://www.googleapis.com/auth/chat.spaces.readonly`, `https://www.googleapis.com/auth/chat.memberships.readonly`.
+   - Scopes, to read every message in a space, with edits, deletions and people leaving:
+     - `https://www.googleapis.com/auth/chat.messages.readonly`: read the messages of the spaces that person is in.
+     - `https://www.googleapis.com/auth/chat.spaces.readonly`: hear when a space is deleted.
+     - `https://www.googleapis.com/auth/chat.memberships.readonly`: hear when people join and leave.
+   - Scopes, to create a space for a room and put people in it:
+     - `https://www.googleapis.com/auth/chat.spaces.create`: create the space. The person who signed in becomes its first member and its manager.
+     - `https://www.googleapis.com/auth/chat.memberships.app`: add the Switch app to the space it just created. Without it the space is created and Switch says to add the app by hand.
+     - `https://www.googleapis.com/auth/chat.memberships`: add people to a space. That person has to be in the space themselves.
 2. Navigate to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
    - Application type: **Web application** or **Desktop app**.
-3. Obtain a refresh token for your operator user account with the requested scopes, and provide `user_client_id`, `user_client_secret`, `user_refresh_token` and `topic_id` in the Switch connection settings. All four are needed: with any of them missing, Switch creates no space subscriptions.
+3. Obtain a refresh token for your operator user account with the requested scopes, and provide `user_client_id`, `user_client_secret` and `user_refresh_token` in the Switch connection settings. To read every message, `topic_id` is needed as well: with any of the four missing, Switch creates no space subscriptions.
 4. The account behind the refresh token must be a member of each space Switch should read in full. Google refuses a subscription to a space that account is not in, and the connection's status then says how many spaces are affected and what Google answered.
+5. To let Switch create spaces, also allow channel creation for this messaging app in Switch. A connection without the sign-in refuses, saying this step is needed. A refresh token granted before the space scopes were added does not carry them: sign in again and replace `user_refresh_token`.
 
 ### 5. Configure the Google Chat App
 
@@ -126,9 +135,11 @@ Depending on your organization's Google Workspace policies, certain setup action
 - **Chat App Visibility and Installation**:
   If your organization restricts external or unpublished Chat apps, an admin must approve or allowlist the Chat app in the [Google Workspace Admin Console](https://admin.google.com/) under **Apps → Google Workspace → Google Chat → Chat apps**.
 - **OAuth App Data Access Consent**:
-  If user consent for third-party apps is restricted, an admin must grant consent or trust the OAuth client ID for the Workspace Events read scopes.
+  If user consent for third-party apps is restricted, an admin must grant consent or trust the OAuth client ID for the scopes step 4 asks for: the read scopes, and the space and membership scopes if Switch is to create spaces.
+- **Discoverable spaces**:
+  A public room's space is made discoverable to the organization's default audience. An organization that does not let people create discoverable spaces refuses it, and Switch reports what Google answered.
 - **Why Domain-Wide Delegation is Avoided**:
-  Switch explicitly avoids requiring domain-wide delegation or admin-level `chat.app.*` scopes. All app interactions authenticate via standard Service Account token exchange (`chat.bot`), and space subscription creation uses standard user-delegated OAuth consent.
+  Switch explicitly avoids requiring domain-wide delegation or admin-level `chat.app.*` scopes. All app interactions authenticate via standard Service Account token exchange (`chat.bot`), and space subscriptions, new spaces and added members use standard user-delegated OAuth consent.
 
 ---
 
@@ -140,9 +151,9 @@ Depending on your organization's Google Workspace policies, certain setup action
 | `project_id` | string | Google Cloud Project ID. |
 | `subscription_id` | string | Cloud Pub/Sub pull subscription name or full resource path. |
 | `topic_id` | string (optional) | Cloud Pub/Sub topic for Workspace Events notifications: its name (`switch-chat-topic`) or its full path (`projects/<PROJECT_ID>/topics/switch-chat-topic`). |
-| `user_client_id` | string (optional) | OAuth2 client ID for Workspace Events space subscriptions. |
-| `user_client_secret` | string (optional, password) | OAuth2 client secret for Workspace Events space subscriptions. |
-| `user_refresh_token` | string (optional, password) | OAuth2 refresh token for Workspace Events space subscriptions. |
+| `user_client_id` | string (optional) | OAuth2 client ID of the person Switch acts as (step 4): to read every message in a space, and to create spaces and add people to them. |
+| `user_client_secret` | string (optional, password) | OAuth2 client secret for that sign-in. |
+| `user_refresh_token` | string (optional, password) | OAuth2 refresh token for that sign-in, granted the scopes step 4 lists for what you want. |
 | `slash_command_map` | string (optional) | Only for slash commands registered under a name other than the Switch command's. Each Google Chat command ID and the Switch command it runs, typed as `1=invite-agent, 2=help`. A JSON object (`{"1": "invite-agent"}`) is accepted too. |
 
 ---
@@ -163,7 +174,7 @@ Depending on your organization's Google Workspace policies, certain setup action
 | Direct chats with the app | Partly | Switch can message someone who has already opened a chat with the app, as it does to confirm an account link. It cannot open a chat, and a direct room cannot be created from Switch. |
 | Edits and deletions in Google Chat | Yes | Needs the Workspace Events subscription. The room's copy follows. See "Edits and deletions" below for what can be missed. |
 | People joining and leaving, a deleted space | Yes | Needs the Workspace Events subscription. |
-| Creating spaces from Switch | No | A Chat app cannot create a space with app credentials. |
+| Creating spaces from Switch | With step 4 | A Chat app cannot create a space with its own credentials. With a person's sign-in (step 4), Switch creates a named space as that person, private or discoverable, adds the Switch app to it and adds people. Group chats and direct chats cannot be created. Not yet run against a real Google Workspace. |
 | Finding people | Partly | Linking an account can search by name among the members of the spaces the app is in. Google gives an app no organization directory and no email addresses, so someone in none of those spaces is found only once they write to the app. |
 | Typing indicators and reactions | No | The Chat API offers an app no typing indicator. Reactions are not read. |
 
@@ -189,6 +200,8 @@ Depending on your organization's Google Workspace policies, certain setup action
   Google Chat lets an app write only to someone who already has a chat with it. The message Switch sends to confirm an account link uses that existing chat. For someone who has never opened one, Switch says to open a chat with the Switch app in Google Chat and send it anything first. Linking an account still works with the code. A direct room cannot be created from Switch on Google Chat.
 - **Edits and deletions**:
   When someone edits or deletes their message in Google Chat, the room's copy follows. Only a change to the words counts as an edit: a link preview arriving does not. Edits and deletes of the app's own messages from Switch are supported too. Google does not promise to deliver edits in the order they were made. Switch drops an edit older than one it has already applied, which it remembers until the server restarts, so an old edit delivered after a restart can replace a newer one. An edit that arrives before the message it changes is dropped.
+- **Spaces made from Switch**:
+  With a person's sign-in on the connection (step 4) and channel creation allowed for the messaging app, creating a room can create its space. Switch creates it as that person, who becomes its first member and manager. A public room gets a space anyone in the organization can find and join; a private room gets one only its members see. Google keeps space names unique within an organization, so a name already in use is tried again as `name 2`, up to `name 5`. Switch then adds its own app to the space and subscribes to its events. If Google will not add the app, the space is still created and Switch says to add the app by hand from **Add apps**. People are added as that person too: someone already in the space counts as added, someone whose settings make Google send an invitation counts as added, and anyone Google refuses is reported as left out. Without the sign-in, Switch creates no space and adds nobody, and says the sign-in step is needed. This path follows Google's API reference and has not yet been run against a real Google Workspace.
 - **Kinds of space**:
   A direct chat with the app is a direct room, and a group chat is a group. A named space is public when anyone in the organization can find and join it (its access is "discoverable") and private when only the people added to it can see it. When Google does not say which, the space is filed as private. Switch reads each space's access again when the server starts, so a space made discoverable or private later is corrected then. A group chat that an earlier version filed as a public space keeps that label.
 - **Finding people**:

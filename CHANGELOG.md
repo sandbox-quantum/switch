@@ -53,6 +53,13 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Switch can create Google Chat spaces and add people, signed in as a
+  person.** A Chat app can do neither with its own credentials. A connection
+  that holds a person's sign-in (the optional OAuth step, with three more
+  scopes) now creates a room's space as that person, private or discoverable,
+  adds the Switch app to it and adds people. Without the sign-in, Switch
+  says the step is needed. Follows Google's API reference; not yet run
+  against a real Google Workspace.
 - **Google Chat events in the Workspace add-on format are read.** New Chat
   apps are created as add-ons unless a box is cleared, and Google sends those
   the same events in a different wrapping, which Switch did not read: nothing
