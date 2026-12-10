@@ -10,7 +10,7 @@ import {
   slugifySkillTitle,
   validateSkillDescriptionInput,
   validateSkillNameInput,
-} from './skill-frontmatter';
+} from '@switch-console/chat-ui/model/skill-frontmatter';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { SearchInput } from '@renderer/lib/ui/search-input';

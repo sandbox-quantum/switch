@@ -41,9 +41,35 @@ def validate_skill_description(value: str) -> str:
 
 
 def validate_skill_content(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("binary skill files are not supported yet")
     if len(value.encode()) > MAX_SKILL_BYTES:
         raise ValueError(f"skill content must be at most {MAX_SKILL_BYTES} bytes")
     return value
+
+
+def normalize_skill_file_path(rel_path: str, *, allow_main: bool = False) -> str:
+    """Validate and normalize a relative path inside a skill bundle."""
+    if (
+        not rel_path
+        or rel_path.startswith("/")
+        or "\\" in rel_path
+        or "\x00" in rel_path
+    ):
+        raise ValueError(f"invalid skill file path: {rel_path!r}")
+    normalized = posixpath.normpath(rel_path)
+    if (
+        not normalized
+        or normalized in {".", ".."}
+        or normalized.startswith("../")
+        or normalized.startswith("/")
+    ):
+        raise ValueError(f"invalid skill file path: {rel_path!r}")
+    if normalized.lower() == "skill.md":
+        if allow_main:
+            return "SKILL.md"
+        raise ValueError(f"invalid skill file path: {rel_path!r}")
+    return normalized
 
 
 def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
@@ -55,22 +81,11 @@ def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
         )
     normalized_files: dict[str, str] = {}
     for rel_path, file_content in value.items():
-        if (
-            not rel_path
-            or rel_path.startswith("/")
-            or "\\" in rel_path
-            or "\x00" in rel_path
-        ):
-            raise ValueError(f"invalid skill file path: {rel_path!r}")
-        normalized = posixpath.normpath(rel_path)
-        if (
-            not normalized
-            or normalized in {".", ".."}
-            or normalized.startswith("../")
-            or normalized.startswith("/")
-            or normalized.lower() == "skill.md"
-        ):
-            raise ValueError(f"invalid skill file path: {rel_path!r}")
+        if "\x00" in file_content:
+            raise ValueError(
+                f"binary skill file {rel_path!r} is not supported yet"
+            )
+        normalized = normalize_skill_file_path(rel_path, allow_main=False)
         if normalized in normalized_files:
             raise ValueError(f"duplicate skill file path: {normalized!r}")
         normalized_files[normalized] = file_content

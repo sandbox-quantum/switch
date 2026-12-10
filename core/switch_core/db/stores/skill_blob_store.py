@@ -15,6 +15,7 @@ from typing import Protocol
 
 from sqlalchemy import delete, exists, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import SkillBlob, SkillFile, require_tenant_id
@@ -87,16 +88,25 @@ class PostgresSkillBlobStore:
         hashes = list(dict.fromkeys(candidate_sha256s))
         if not hashes:
             return 0
+        deleted = 0
         referenced = exists(
             select(1).where(
                 SkillFile.tenant_id == SkillBlob.tenant_id,
                 SkillFile.content_sha256 == SkillBlob.content_sha256,
             )
         )
-        result = await session.execute(
-            delete(SkillBlob).where(
-                SkillBlob.content_sha256.in_(hashes),
-                ~referenced,
-            )
-        )
-        return int(result.rowcount or 0)
+        for digest in hashes:
+            # Guard each delete with a savepoint: `fk_skill_files_blob` (ON DELETE RESTRICT)
+            # blocks deleting a blob if a concurrent transaction just referenced it.
+            try:
+                async with session.begin_nested():
+                    result = await session.execute(
+                        delete(SkillBlob).where(
+                            SkillBlob.content_sha256 == digest,
+                            ~referenced,
+                        )
+                    )
+                    deleted += int(result.rowcount or 0)
+            except IntegrityError:
+                continue
+        return deleted

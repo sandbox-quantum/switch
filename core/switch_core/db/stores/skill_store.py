@@ -58,8 +58,21 @@ def _decode_bundle(
     content = ""
     extra: dict[str, str] = {}
     for entry in sorted(manifest, key=lambda f: f.path):
-        raw = blobs.get(entry.content_sha256, b"")
-        text = raw.decode("utf-8", errors="replace")
+        raw = blobs.get(entry.content_sha256)
+        if raw is None:
+            raise ValueError(
+                f"Missing blob for skill {skill.id} file {entry.path!r}"
+            )
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"Binary skill file {entry.path!r} is not supported yet"
+            ) from exc
+        if "\x00" in text:
+            raise ValueError(
+                f"Binary skill file {entry.path!r} is not supported yet"
+            )
         if entry.path == SKILL_MAIN_PATH:
             content = text
         else:

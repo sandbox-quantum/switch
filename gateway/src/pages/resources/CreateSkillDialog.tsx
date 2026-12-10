@@ -17,7 +17,7 @@ import {
   slugifySkillTitle,
   validateSkillDescriptionInput,
   validateSkillNameInput,
-} from "./skillFrontmatter";
+} from "@switch-console/chat-ui/model/skill-frontmatter";
 
 interface Props {
   open: boolean;

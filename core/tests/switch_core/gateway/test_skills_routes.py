@@ -563,7 +563,83 @@ class TestSkillsCRUDAndAttachments:
                 assert l_extra["content"] == "We shipped!"
 
                 # Path traversal and unknown skills are refused.
-                with pytest.raises(ValueError, match="Invalid skill file path"):
+                with pytest.raises(ValueError, match="invalid skill file path"):
                     await read_skill("release-checklist", "../secret.txt")
                 with pytest.raises(ValueError, match="not attached"):
                     await read_skill("nonexistent-skill")
+
+    async def test_binary_file_rejected_and_concurrent_blob_delete_preserved(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        import asyncio
+
+        from pydantic import ValidationError
+
+        from switch_core.db.models import Skill, require_tenant_id
+
+        # Non-text (NUL byte) skill content and extra files are rejected on save.
+        with pytest.raises(ValidationError, match="binary"):
+            SkillCreateRequest(slug="bin-test", content="hello\x00world")
+        with pytest.raises(ValidationError, match="binary"):
+            SkillCreateRequest(
+                slug="bin-extra",
+                content="# OK",
+                files={"assets/logo.png": "\x89PNG\x00data"},
+            )
+
+        # Two-session race: Session A deletes skill 1 while Session B concurrently
+        # creates skill 2 referencing the exact same content hash. The FK
+        # (`fk_skill_files_blob` ON DELETE RESTRICT) + savepoint guard prevents
+        # Session A from deleting the shared blob out from under Session B.
+        shared_body = "---\nname: shared-a\ndescription: Shared.\n---\n# Body\n"
+        shared_extra = {"templates/common.md": "Identical companion content"}
+        async with session_factory() as setup_session:
+            alice = await add_user(setup_session, name="alice7")
+            skill_a = await create_skill(
+                SkillCreateRequest(
+                    slug="shared-a",
+                    description="Shared.",
+                    content=shared_body,
+                    files=shared_extra,
+                ),
+                alice,
+                setup_session,
+                _SKILL_STORE,
+            )
+            await setup_session.commit()
+
+        b_flushed = asyncio.Event()
+        skill_b_id: str | None = None
+
+        async def session_b_create() -> None:
+            nonlocal skill_b_id
+            async with session_factory() as s_b:
+                skill_b = Skill(
+                    tenant_id=require_tenant_id(),
+                    slug="shared-b",
+                    title="shared-b",
+                    description="Shared.",
+                    owner_id=alice.id,
+                )
+                created_b = await _SKILL_STORE.create_with_files(
+                    s_b, skill_b, content=shared_body, files=shared_extra
+                )
+                skill_b_id = created_b.skill.id
+                b_flushed.set()
+                await asyncio.sleep(0.05)
+                await s_b.commit()
+
+        async def session_a_delete() -> None:
+            await b_flushed.wait()
+            async with session_factory() as s_a:
+                await _SKILL_STORE.delete(s_a, skill_a.id)
+                await s_a.commit()
+
+        await asyncio.gather(session_b_create(), session_a_delete())
+
+        assert skill_b_id is not None
+        async with session_factory() as verify_session:
+            bundle_b = await _SKILL_STORE.get_bundle(verify_session, skill_b_id)
+            assert bundle_b is not None
+            assert bundle_b.files == shared_extra
+            assert "# Body" in bundle_b.content

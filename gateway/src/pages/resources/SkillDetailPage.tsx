@@ -25,7 +25,7 @@ import {
   setFrontmatterKeyInPlace,
   validateSkillDescriptionInput,
   validateSkillNameInput,
-} from "./skillFrontmatter";
+} from "@switch-console/chat-ui/model/skill-frontmatter";
 
 export default function SkillDetailPage() {
   const { id } = useParams<{ id: string }>();

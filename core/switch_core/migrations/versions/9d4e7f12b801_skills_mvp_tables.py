@@ -140,6 +140,12 @@ def upgrade() -> None:
             name="fk_skill_files_skill",
             ondelete="CASCADE",
         ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "content_sha256"],
+            ["skill_blobs.tenant_id", "skill_blobs.content_sha256"],
+            name="fk_skill_files_blob",
+            ondelete="RESTRICT",
+        ),
     )
     op.create_index("ix_skill_files_tenant_id", "skill_files", ["tenant_id"])
     op.create_index("ix_skill_files_skill_id", "skill_files", ["skill_id"])

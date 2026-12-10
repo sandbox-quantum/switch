@@ -1625,6 +1625,12 @@ class SkillFile(TenantScoped, Base):
             name="fk_skill_files_skill",
             ondelete="CASCADE",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "content_sha256"],
+            ["skill_blobs.tenant_id", "skill_blobs.content_sha256"],
+            name="fk_skill_files_blob",
+            ondelete="RESTRICT",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
