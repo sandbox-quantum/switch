@@ -264,6 +264,20 @@ type Emittable<T = ProviderRuntimeEvent> = T extends ProviderRuntimeEvent
  * (`session/load` or `session/resume`, a models list or a `model` config
  * option); what differs between CLIs comes from {@link AcpProviderHooks}.
  */
+/** Format `read_skill` MCP calls across ACP providers with the skill name and optional path. */
+function readSkillToolTitle(call: AcpToolCall): string | undefined {
+  const title = call.title?.trim() ?? '';
+  if (title !== 'read_skill' && !/(?:__|[_/:.])read_skill$/.test(title)) return undefined;
+  const input = call.rawInput;
+  if (!input || typeof input !== 'object') return undefined;
+  const rawName = (input as Record<string, unknown>).name;
+  const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : undefined;
+  if (!name) return undefined;
+  const rawPath = (input as Record<string, unknown>).path;
+  const path = typeof rawPath === 'string' && rawPath.trim() ? rawPath.trim() : undefined;
+  return path ? `read_skill: ${name}/${path}` : `read_skill: ${name}`;
+}
+
 export class AcpAdapter implements ProviderAdapter {
   readonly provider: string;
   readonly capabilities: ProviderCapabilities;
@@ -1309,10 +1323,15 @@ export class AcpAdapter implements ProviderAdapter {
             : kind === 'edit'
               ? 'file_change'
               : 'tool_call'),
-      // A later update repeating the bare tool name keeps the hook's title.
+      // A later update repeating the bare tool name keeps the hook's or read_skill title.
       title:
         this.hooks.toolTitle?.(update) ??
-        (this.hooks.toolTitle && old ? old.title : (update.title ?? old?.title)) ??
+        readSkillToolTitle(update) ??
+        (old?.title.startsWith('read_skill: ')
+          ? old.title
+          : this.hooks.toolTitle && old
+            ? old.title
+            : (update.title ?? old?.title)) ??
         'Tool',
       status: outputFailed
         ? 'failed'
