@@ -392,13 +392,6 @@ async def create(
     except CustomConnectorError as error:
         raise _unprocessable(error) from None
     slug = f"{SLUG_PREFIX}{secrets.token_hex(4)}"
-    if body.auth_type == "api_key" and not broker.keys_allowed(slug):
-        raise HTTPException(
-            status_code=403,
-            detail="This Switch server doesn't hand agents keys that never "
-            "expire, so a connector that takes a key cannot be added here. Ask "
-            "the server's operator about ALLOW_NON_EXPIRING_KEYS.",
-        )
     row = CustomConnector(
         tenant_id=require_tenant_id(),
         slug=slug,

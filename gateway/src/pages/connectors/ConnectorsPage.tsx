@@ -194,7 +194,8 @@ export default function ConnectorsPage() {
         connectorCardView(
           connection,
           viewer,
-          catalogueMeta(connection, admin && connection.enabled && people ? (people.get(connection.slug) ?? 0) : null),
+          // Custom connectors are not among the workspace services counted, so they show no count.
+          catalogueMeta(connection, admin && connection.enabled && people ? (people.get(connection.slug) ?? null) : null),
           leaving === connection.slug || turningOn.has(connection.slug),
         ),
       )

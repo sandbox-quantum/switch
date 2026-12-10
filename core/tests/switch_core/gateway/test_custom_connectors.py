@@ -109,7 +109,7 @@ def world(session_factory, monkeypatch) -> World:
         workspace_services=WorkspaceServiceStore(),
         workspace_gate=False,
         public_url=PUBLIC_URL,
-        allow_non_expiring_keys=True,
+        allow_non_expiring_keys=False,
     )
     broker.use_custom_connectors(
         CustomConnectors(
@@ -286,6 +286,7 @@ async def test_a_workspace_connector_is_edited_by_its_adder_or_an_admin(
     seen = (await _listed(world, bob))[slug]
     assert seen["status"] == "not_connected"
     assert not seen["custom"]["can_edit"]
+    assert seen["links"] == {"documentation": "https://docs.example.com"}
     assert seen["custom"]["icon_data_url"].startswith("data:image/png;base64,")
     assert (
         await world.call("PATCH", f"/custom-connectors/{slug}", bob, {"name": "X"})
@@ -343,7 +344,7 @@ async def test_a_keyless_connector_is_granted_with_no_header(world, session_fact
     assert token.token
 
 
-async def test_a_key_connector_is_granted_with_the_key_in_its_header(
+async def test_a_key_connector_is_granted_with_its_key_without_allow_non_expiring_keys(
     world, session_factory
 ):
     ada = await add_member(session_factory, "ada")

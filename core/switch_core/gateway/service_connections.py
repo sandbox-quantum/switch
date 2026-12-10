@@ -237,16 +237,11 @@ async def custom_items(
             connections.get(entry.slug),
             ServiceSwitch(True, "workspace"),
         )
-        links = entry.links or {}
         item.update(
             {
                 "publisher": workspace,
-                "links": None
-                if entry.links is None
-                else {
-                    name: links.get(name)
-                    for name in ("documentation", "support", "privacy")
-                },
+                # Only the links that were given: clients read a missing one as unset.
+                "links": entry.links,
                 "auth_type": entry.auth_type,
                 "decided_by": None,
                 "custom": {

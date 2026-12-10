@@ -23,8 +23,9 @@ How it signs in, fixed for its life:
   connection is write; a grant's level follows the server's tool annotations
   (`vendor_labels`), as Stripe's do.
 - `api_key`: a key the person pastes, sent in the header the connector names
-  with its prefix. A key does not expire, so it is handed to agents only
-  where the server allows that (`ALLOW_NON_EXPIRING_KEYS`), as Marketo's is.
+  with its prefix. A key does not expire, and it is handed to agents
+  whatever `ALLOW_NON_EXPIRING_KEYS` says: the person adding the connector
+  chose a server that takes one.
 - `none`: nothing to send. A connection holds a random value only so that a
   grant has a token to hand out, which goes in no header.
 

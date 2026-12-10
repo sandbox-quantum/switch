@@ -74,7 +74,12 @@ from switch_core.connections.app_credentials import (
     not_set_up,
     reads_only,
 )
-from switch_core.connections.custom import CustomConnectors, WithCustom, keyless
+from switch_core.connections.custom import (
+    SLUG_PREFIX,
+    CustomConnectors,
+    WithCustom,
+    keyless,
+)
 from switch_core.connections.loader import (
     TOKEN_PLACEHOLDER,
     AccessLevel,
@@ -1110,12 +1115,12 @@ class ServiceBroker:
             )
         return choice.adapter
 
-    def keys_allowed(self, service: str) -> bool:
-        """Whether `service`'s credentials that never expire are taken here."""
-        return self._keys_allowed(service)
-
     def _keys_allowed(self, service: str) -> bool:
-        """Whether `service`'s credentials that never expire are taken here."""
+        """Whether `service`'s credentials that never expire are taken here.
+        A custom connector's always are: a key is the only way some servers
+        take, and the person adding one chose it."""
+        if service.startswith(SLUG_PREFIX):
+            return True
         allowed = self._allow_non_expiring_keys
         return allowed if isinstance(allowed, bool) else service in allowed
 
