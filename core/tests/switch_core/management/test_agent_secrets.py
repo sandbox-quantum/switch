@@ -353,6 +353,7 @@ class TestGrants:
                     says,
                 )
                 for url, says in [
+                    ("https://[", "not a URL"),
                     ("http://mcp.example.com/mcp", "HTTPS"),
                     ("https://mcp.example.com:8443/mcp", "port"),
                     ("https://user@mcp.example.com/mcp", "user"),

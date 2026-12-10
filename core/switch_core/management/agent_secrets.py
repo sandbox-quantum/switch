@@ -98,7 +98,10 @@ def _url_problem(url: str) -> str | None:
     URL is canonical when it is lower case up to its path and has a path and
     query only of characters WHATWG leaves unescaped, without dot segments: a
     subset of what the TypeScript check accepts, so it never accepts more."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "is not a URL"
     if parts.scheme != "https" or not url.startswith("https://"):
         return "is not served over HTTPS"
     if "@" in parts.netloc or ":" in parts.netloc:
