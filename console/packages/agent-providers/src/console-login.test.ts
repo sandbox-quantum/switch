@@ -28,12 +28,23 @@ describe('the sign-in Console runs with no terminal', () => {
         expect(consoleLoginCommandOf(runtime, ''), runtime.id).toBe(runtime.loginCommand);
   });
 
+  it('is none for Pi, whose `/login` offers a Claude subscription: it takes a key instead', () => {
+    const runtime = providerRuntime('pi');
+    expect(runtime.loginCommand).toBeNull();
+    expect(consoleLoginCommandOf(runtime, '/bin/pi')).toBeNull();
+    expect(runtime.loginKinds).toEqual(['model-key']);
+    // Only Pi has none.
+    expect(
+      PROVIDER_RUNTIMES.filter((each) => each.loginCommand === null).map((each) => each.id)
+    ).toEqual(['pi']);
+  });
+
   it('is never a terminal app: those sign in with a key from Console instead', () => {
     const terminalOnly = PROVIDER_RUNTIMES.filter(
       (runtime) => runtime.terminalLogin && !runtime.deviceLoginCommand
     ).map((runtime) => runtime.id);
     expect(terminalOnly.sort()).toEqual(
-      ['cline', 'deepseek-harness', 'droid', 'goose', 'junie', 'mistral-vibe', 'pi', 'qwen'].sort()
+      ['cline', 'deepseek-harness', 'droid', 'goose', 'junie', 'mistral-vibe', 'qwen'].sort()
     );
     // Each can be given a key from the form.
     for (const id of terminalOnly)

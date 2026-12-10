@@ -148,6 +148,9 @@ process.exit(2);`
     });
     expect(result.status).toBe('unauthenticated');
     expect(result.message).toContain('invalid_state');
+    // Never "sign in again": Pi's own sign-in offers a Claude subscription.
+    expect(result.message).not.toMatch(/sign in again|\/login/);
+    expect(result.message).toContain(PI_SIGN_IN_REQUIRED);
   });
 
   it('does not take an auth check it cannot read for signed in', async () => {

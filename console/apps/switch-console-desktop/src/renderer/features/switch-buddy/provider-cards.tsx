@@ -217,7 +217,8 @@ export function SelectedPanel({
         );
       const links = login ? linksIn(login.lines) : [];
       const code = login && running ? deviceCodeIn(login.lines) : null;
-      const terminalFallback = (
+      // None for Pi: its own sign-in offers a Claude subscription.
+      const terminalFallback = loginCommand !== null && (
         <p className="text-xs text-foreground-muted">
           Or run <code className="rounded bg-background-tertiary px-1">{loginCommand}</code> in a
           terminal, then press Check again.
@@ -234,7 +235,9 @@ export function SelectedPanel({
               <p className="text-xs text-foreground-muted">
                 {keyForm
                   ? `Give ${provider.name} an API key here. It signs in with it on this computer, without a terminal.`
-                  : `${provider.name} signs in only in a terminal.`}
+                  : loginCommand === null
+                    ? `${provider.name} signs in only with an API key.`
+                    : `${provider.name} signs in only in a terminal.`}
               </p>
               {provider.detail && (
                 <p className="text-xs text-foreground-warning">{provider.detail}</p>
@@ -300,7 +303,7 @@ export function SelectedPanel({
           )}
           {login?.ended && !login.ended.ok && (
             <p className="text-xs text-destructive">
-              {login.ended.error ?? `${loginCommand} ended without signing in.`}
+              {login.ended.error ?? `${loginCommand ?? provider.name} ended without signing in.`}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">

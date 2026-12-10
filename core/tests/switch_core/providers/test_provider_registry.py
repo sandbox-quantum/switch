@@ -109,7 +109,11 @@ _CONSOLE_SIGN_IN = {
         "deepseek-harness/deepseek-harness-acp.ts",
         r"DSH_LOGIN = '([^']+)'",
     ),
-    "pi": ("pi/sign-in.ts", r"PI_LOGIN = '([^']+)'"),
+    # None offered: Pi's own sign-in offers a Claude subscription.
+    "pi": (
+        "providers/registry.ts",
+        r"id: 'pi',(?:\s*//[^\n]*)*\s*loginCommand: (null)",
+    ),
     "copilot": ("copilot/sign-in.ts", r"COPILOT_LOGIN = '([^']+)'"),
     "kiro": ("kiro/kiro-acp.ts", r"KIRO_LOGIN = '([^']+)'"),
     "mistral-vibe": (
@@ -133,7 +137,8 @@ def test_each_sign_in_command_is_the_one_switch_console_runs() -> None:
         path, pattern = _CONSOLE_SIGN_IN[provider.id]
         found = re.search(pattern, (_AGENT_PROVIDERS_SRC / path).read_text())
         assert found is not None, provider.id
-        assert provider.sign_in_command == found.group(1), provider.id
+        expected = provider.sign_in_command or "null"
+        assert found.group(1) == expected, provider.id
 
 
 def test_an_unknown_provider_is_refused_with_the_ones_there_are() -> None:

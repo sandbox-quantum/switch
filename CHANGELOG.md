@@ -81,6 +81,11 @@ version of their own to them without also giving them a release of their own.
   Qwen Code, Factory Droid and Cline were missing from `get_template_guide`;
   it now lists the five every server offers, then the ten experimental ones a
   server offers only with `additional_agent_providers` on.
+- **An offline Pi agent no longer tells its owner to run `pi`.** Pi's own
+  sign-in offers a Claude Pro or Max subscription, which Anthropic does not
+  allow through a third-party tool, so Pi has no sign-in command
+  (`sign_in_command` is `None`), and the reply says to sign it in from
+  Settings → AI providers in Switch Console instead.
 - **A critical box update reaches every box straight away.** The box operator
   now knows the update's urgency (`rollout.urgency`, the same word Core gets in
   `HOSTED_BOX_UPDATE`; `low` when unset). A critical update moves every asleep
@@ -6891,6 +6896,13 @@ version of their own to them without also giving them a release of their own.
   review for auto mode to turn on, so New agent no longer offers it for them,
   and their new agents ask before acting. The auto mode warning now reads "With this on,
   <provider> can run risky commands without asking you."
+- **Pi signs in only with a key.** Its own sign-in, `/login` inside `pi`,
+  offers a Claude Pro or Max subscription, which Anthropic does not allow
+  through a third-party tool, so Console no longer offers "run `pi` in a
+  terminal" on Pi's cards, its status on Settings → Agents or the session
+  status, and a room is not told to run it. Pi still takes a model provider's
+  key from the key form, and AWS credentials or a Bedrock API key from the
+  environment.
 
 ### [0.42.1] - 2026-12-09
 

@@ -57,7 +57,7 @@ let boxMode = false;
  * `main` has read the configuration: what a failure to start for want of a
  * sign-in tells the room to do. Null until then.
  */
-let hosted: { provider: string; loginCommand: string } | null = null;
+let hosted: { provider: string; loginCommand: string | null } | null = null;
 // In a box, the supervisors and hosts that write supervisor.log and
 // worker.log put the time on every line; a helper whose output its caller
 // parses never does. Keyed on the image's marker, not box mode: this runs

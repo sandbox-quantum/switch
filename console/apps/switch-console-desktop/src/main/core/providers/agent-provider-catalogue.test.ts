@@ -159,7 +159,11 @@ describe('buildAgentProviderCatalogue', () => {
   });
 
   it('runs a sign-in itself only where it needs no terminal, or has a device flow', () => {
-    const signsIn = (overrides: { terminalLogin?: boolean; deviceLoginCommand?: string }) =>
+    const signsIn = (overrides: {
+      loginCommand?: string | null;
+      terminalLogin?: boolean;
+      deviceLoginCommand?: string;
+    }) =>
       buildAgentProviderCatalogue(
         [plugin({ id: 'acme' })],
         [{ ...runtime('acme'), ...overrides }]
@@ -167,6 +171,8 @@ describe('buildAgentProviderCatalogue', () => {
     expect(signsIn({})).toBe(true);
     expect(signsIn({ terminalLogin: true })).toBe(false);
     expect(signsIn({ terminalLogin: true, deviceLoginCommand: 'acme login --device' })).toBe(true);
+    // None offered (Pi): only a key.
+    expect(signsIn({ loginCommand: null })).toBe(false);
   });
 
   it('passes on how it takes a model provider key', () => {

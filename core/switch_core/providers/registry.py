@@ -131,10 +131,12 @@ class AgentProvider:
     label: str
     """How people see it named."""
 
-    sign_in_command: str
+    sign_in_command: str | None
     """What its owner runs, on the machine an agent runs on, to sign the CLI
     in: Switch Console's `loginCommand` for the provider, which a test holds
-    this to."""
+    this to. None where no command is offered (Pi, whose own sign-in offers a
+    Claude subscription, which Anthropic does not allow through it): it signs
+    in only with a key given through Switch."""
 
     flag: str | None
     """The feature flag that offers it, or None when every deployment does.
@@ -418,7 +420,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     AgentProvider(
         id="pi",
         label="Pi",
-        sign_in_command="pi",
+        # Never Pi's own `/login`: it offers a Claude Pro or Max subscription.
+        sign_in_command=None,
         flag=ADDITIONAL_AGENT_PROVIDERS,
         # Pi never asks before a tool runs; only Switch's own gate does.
         supports_auto_mode=False,

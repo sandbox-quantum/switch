@@ -110,7 +110,7 @@ Add hooks only for what really differs:
 | `launch` (required) | The binary, its arguments and its environment. It may prepare the host first, as Antigravity does with its profile directory. The environment is complete and not merged with anything, so add to `env`, never to `process.env`. It is told the session's runtime mode, for an agent whose permission policy is set at launch (DeepSeek Harness). |
 | `loginCommand` (required) | The command a person runs on the execution machine to sign in. It is shown whenever the CLI is signed out. |
 | `deviceLoginCommand` | A sign-in that needs no terminal: it prints a page and a one-time code, waits, and exits once the person signed in (Copilot's `copilot login --device-code`, Kiro's `kiro-cli login --use-device-flow`). Console runs it in place of `loginCommand`. `deviceLoginCommandFor` picks it by the executable found, where that matters (Grok Build's `grok`). |
-| `terminalLogin` | `loginCommand` is a terminal app (a wizard, an account screen: a bare `pi`, `qwen`, `droid`, `junie`, `goose configure`, `vibe-acp --setup`) that cannot run without a terminal. Console then does not run it: it offers the device flow, or the key form, and says to run the command in a terminal. |
+| `terminalLogin` | `loginCommand` is a terminal app (a wizard, an account screen: a bare `qwen`, `droid`, `junie`, `goose configure`, `vibe-acp --setup`) that cannot run without a terminal. Console then does not run it: it offers the device flow, or the key form, and says to run the command in a terminal. |
 | `checkSignIn` | Answers "is this CLI signed in?" **without signing it in**, or `unconfirmed` for a login it can't read. Use the `handshake()` it's given (and `request()` for a read-only call over the same connection, as Mistral Vibe does with `_auth/status`), the `connection()` that opened for anything more (Junie reads the account an empty session reports), or the CLI's own status command. Without it, the check runs the handshake and reports the sign-in as unknown. |
 | `verifySignIn` | One small real request with the login `checkSignIn` found, for a CLI whose check can't tell whether it works (see Sign-in checks). Run only when a login is given or rechecked. |
 | `mcpServersAtLaunch` | The agent ignores the MCP servers sent in `session/new` and reads its own configuration instead (Cline). `launch` is given the session's servers in `mcpServers` and writes them where the agent reads them, returning a `cleanup` that removes what it wrote; `session/new` is then sent an empty list. |
@@ -335,7 +335,14 @@ Console runs the provider's sign-in itself
 relays each line it prints to the Sign in card in Meet switch-buddy, with a
 button for each page it prints and the one-time code it reads (`deviceCodeIn`
 in `plugins/src/provider-login/output.ts`). The person can paste a code back.
-Every card keeps "Or run `<loginCommand>` in a terminal" as the fallback.
+Every card keeps "Or run `<loginCommand>` in a terminal" as the fallback,
+except where the runtime's `loginCommand` is null: Switch offers no sign-in
+command there, and no card, hint or room message names one. Pi is the only
+such provider. Its own sign-in, `/login` inside a bare `pi`, offers a Claude
+Pro or Max subscription, which Anthropic does not allow through a third-party
+tool, so Pi signs in only with a key it is given (`model-key`) or with AWS
+credentials or a Bedrock API key in its environment. Core's `sign_in_command`
+is `None` for it to match.
 
 This works for a command that prints a link or a device code and exits:
 `claude auth login`, `codex login`, `agent login`, `copilot login

@@ -19,8 +19,11 @@ vi.mock('@tanstack/react-query', async (actual) => ({
   useMutation: () => ({ isPending: false, mutate: () => {} }),
   useQuery: () => ({ data: undefined, isPending: true }),
 }));
+const registered = vi.hoisted(() => ({
+  provider: { name: 'Codex', loginCommand: 'codex login' as string | null },
+}));
 vi.mock('@shared/core/providers/agent-provider-registry', () => ({
-  getProvider: () => ({ name: 'Codex', loginCommand: 'codex login' }),
+  getProvider: () => registered.provider,
 }));
 const keyForm = vi.hoisted(() => ({ offered: false }));
 vi.mock('@renderer/features/machines/this-computer-key-form', () => ({
@@ -45,6 +48,7 @@ const notSignedIn = (patch: Partial<MachineProvider>): MachineProvider => ({
 beforeEach(() => {
   report.provider = null;
   keyForm.offered = false;
+  registered.provider = { name: 'Codex', loginCommand: 'codex login' };
 });
 
 it('suggests the login command for a provider that is not signed in', () => {
@@ -77,4 +81,14 @@ it('keeps only "run it in a terminal" for a provider that takes no key', () => {
   const html = render();
   expect(html).not.toContain('Sign in with an API key');
   expect(html).toContain('codex login');
+});
+
+it('offers only the key form for Pi, never a command to run in a terminal', () => {
+  registered.provider = { name: 'Pi', loginCommand: null };
+  keyForm.offered = true;
+  report.provider = notSignedIn({});
+  const html = render();
+  expect(html).toContain('Sign in with an API key');
+  expect(html).not.toContain('in a terminal');
+  expect(html).not.toContain('Or run');
 });

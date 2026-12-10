@@ -15,9 +15,6 @@ import { piNodeProblem } from './node-version';
  */
 export const PI_LOGIN_MODEL = 'SWITCH_PI_LOGIN_MODEL';
 
-/** Pi has no sign-in command of its own: `/login` is a command inside its interactive mode. */
-export const PI_LOGIN = 'pi';
-
 /**
  * What Pi reads besides the keys every provider is passed (`AGENT_ENV_VARS`):
  * where it keeps its configuration, sessions and packages, and the
@@ -189,7 +186,7 @@ export function piAuthReadiness(
   if (invalid)
     return readiness(
       'unauthenticated',
-      `Pi can't use its saved credentials for ${invalid.provider} (${invalid.reason ?? 'invalid'}): check ~/.pi/agent/auth.json, or sign in again. ${PI_SIGN_IN_REQUIRED}`
+      `Pi can't use its saved credentials for ${invalid.provider} (${invalid.reason ?? 'invalid'}): check ~/.pi/agent/auth.json. ${PI_SIGN_IN_REQUIRED}`
     );
   return readiness(
     'unauthenticated',

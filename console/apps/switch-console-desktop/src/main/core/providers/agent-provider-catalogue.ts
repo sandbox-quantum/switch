@@ -62,11 +62,17 @@ export function buildAgentProviderCatalogue(
 }
 
 /**
- * Whether Console can run the provider's sign-in with no terminal: its
- * sign-in command, unless that is a terminal app with no device flow.
+ * Whether Console can run the provider's sign-in with no terminal: its device
+ * flow, or its sign-in command unless that is a terminal app. Never for a
+ * provider with no sign-in command offered (Pi).
  */
-function consoleSignsIn(runtime: Pick<ProviderRuntime, 'terminalLogin' | 'deviceLoginCommand'>) {
-  return !runtime.terminalLogin || runtime.deviceLoginCommand !== undefined;
+function consoleSignsIn(
+  runtime: Pick<ProviderRuntime, 'loginCommand' | 'terminalLogin' | 'deviceLoginCommand'>
+) {
+  return (
+    runtime.deviceLoginCommand !== undefined ||
+    (runtime.loginCommand !== null && !runtime.terminalLogin)
+  );
 }
 
 /** What the interface reads of a runtime's support: plain data, as it crosses to the renderer. */

@@ -4,6 +4,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const query = vi.hoisted(() => ({ data: undefined as unknown, error: null as unknown }));
+const registered = vi.hoisted(() => ({
+  provider: { name: 'Claude Code', loginCommand: 'claude auth login' as string | null },
+}));
 vi.mock('@renderer/lib/ipc', () => ({ rpc: {} }));
 vi.mock('@tanstack/react-query', async (actual) => ({
   ...(await actual<typeof ReactQuery>()),
@@ -11,7 +14,7 @@ vi.mock('@tanstack/react-query', async (actual) => ({
   useMutation: () => ({ isSuccess: false, error: null, mutate: () => {} }),
 }));
 vi.mock('@shared/core/providers/agent-provider-registry', () => ({
-  getProvider: () => ({ name: 'Claude Code', loginCommand: 'claude auth login' }),
+  getProvider: () => registered.provider,
 }));
 
 const { QueryClient } = await import('@tanstack/react-query');
@@ -34,6 +37,7 @@ const NOT_SET_UP =
 beforeEach(() => {
   query.data = undefined;
   query.error = null;
+  registered.provider = { name: 'Claude Code', loginCommand: 'claude auth login' };
 });
 
 it('gives the compact status the reason a sign-in could not be checked', () => {
@@ -69,6 +73,19 @@ it('suggests signing in when the CLI says it is signed out', () => {
   query.data = { installed: true, status: 'unauthenticated', message: 'Signed out', models: [] };
 
   expect(render(false)).toContain('claude auth login');
+});
+
+it('offers no command to run for a provider with none offered (Pi), only what its check says', () => {
+  registered.provider = { name: 'Pi', loginCommand: null };
+  const keyOnly = 'Pi has no model it can use on the execution machine. Give it an API key.';
+  query.data = { installed: true, status: 'unauthenticated', message: keyOnly, models: [] };
+
+  const html = render(false);
+
+  expect(html).toContain('Not signed in');
+  expect(html).toContain(keyOnly);
+  expect(html).not.toContain('Run in a terminal');
+  expect(html).not.toContain('Copy sign-in command');
 });
 
 it('does not suggest signing in when the check says it would not help', () => {

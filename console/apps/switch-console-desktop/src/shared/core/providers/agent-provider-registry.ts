@@ -27,13 +27,17 @@ export type AgentProviderDefinition = {
   cliLabel: string;
   /** The bare product name, without the vendor `name` may carry: "Codex". */
   shortName: string;
-  /** The command a person runs on the execution machine to sign the CLI in. */
-  loginCommand: string;
+  /**
+   * The command a person runs on the execution machine to sign the CLI in.
+   * Null where none is offered (Pi, whose own sign-in offers a Claude
+   * subscription): it signs in only with a key, and no command is shown.
+   */
+  loginCommand: string | null;
   /**
    * Whether Console can run the sign-in itself with no terminal (its device
    * flow, or a sign-in command that prints a page and exits). False where
-   * the sign-in is a terminal app: Console offers the key form instead, and
-   * says to run `loginCommand` in a terminal.
+   * the sign-in is a terminal app, or there is none: Console offers the key
+   * form instead, and says to run `loginCommand` in a terminal where there is one.
    */
   consoleSignIn: boolean;
   /** The Switch gateway's known-agent type, sent when an agent registers. */

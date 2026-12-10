@@ -155,7 +155,8 @@ export function ProviderConnectionStatus({
         {data?.installed === true ? ' · CLI installed' : ''}
       </p>
       {reason && <p className="mt-2 text-foreground-muted">{reason}</p>}
-      {!checking && data?.installed && loginMayHelp && provider && (
+      {/* No command for Pi: its own sign-in offers a Claude subscription. */}
+      {!checking && data?.installed && loginMayHelp && provider && loginCommand && (
         <div className="mt-2 space-y-1">
           <p>Run in a terminal {sshHost ? `on ${sshHost}` : 'on this computer'}, then Recheck:</p>
           <div className="flex items-center gap-2 rounded bg-background px-2 py-1">

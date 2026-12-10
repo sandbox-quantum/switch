@@ -37,7 +37,10 @@ export async function checkProviderReadiness(input: {
         error.code === -32000 &&
         /auth|log.?in|sign.?in|API key is missing|no API key/i.test(error.message)
       )
-        return readiness('unauthenticated', signInWith(loginCommand));
+        return readiness(
+          'unauthenticated',
+          loginCommand === null ? 'It is not signed in.' : signInWith(loginCommand)
+        );
       return readiness(
         'unknown',
         `Could not verify authentication. Check the connection and provider setup, then retry. (${failureDetail(error)})`
@@ -61,7 +64,9 @@ export async function checkProviderReadiness(input: {
     tested !== result && tested.status === 'authenticated' && result.warning && !tested.warning
       ? { ...tested, warning: result.warning }
       : tested;
-  return loginCommand === runtime.loginCommand ? answer : { ...answer, loginCommand };
+  return loginCommand === null || loginCommand === runtime.loginCommand
+    ? answer
+    : { ...answer, loginCommand };
 }
 
 /** What went wrong, short enough for a status line: the error and each cause, the last 1000 characters. */

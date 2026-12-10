@@ -39,6 +39,9 @@ class ProviderLoginRunner {
     // app is run by its device flow, where it has one.
     const dependency = localDependencyManager.get(providerId);
     const loginCommand = consoleLoginCommandOf(providerRuntime(providerId), dependency?.path ?? '');
+    // Pi: no sign-in is run, since its own offers a Claude subscription. It takes a key.
+    if (loginCommand === null)
+      throw new Error(`${provider.cliLabel} signs in only with an API key given to it.`);
     // Only OpenCode 1 is given a database of its own; OpenCode 2 reads the shared one.
     const opencode1 =
       providerId === 'opencode' && !(Number.parseInt(dependency?.version ?? '', 10) >= 2);

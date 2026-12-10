@@ -19,7 +19,7 @@ import { mistralVibeAcp } from '../mistral-vibe/mistral-vibe-acp';
 import { checkOpencodeSignInAnyLine, createOpencodeRuntimeAdapter } from '../opencode/runtime';
 import { OPENCODE_LOGIN } from '../opencode/sign-in';
 import { createPiAdapter } from '../pi/pi-adapter';
-import { checkPiSignIn, PI_INHERIT_ENV, PI_LOGIN } from '../pi/sign-in';
+import { checkPiSignIn, PI_INHERIT_ENV } from '../pi/sign-in';
 import { qwenAcp } from '../qwen/qwen-acp';
 import type { ProviderReadiness, SignInCheckInput } from '../readiness';
 import type { ProviderLogger } from '../transport/stdio-json-rpc';
@@ -69,8 +69,13 @@ export interface ProviderRuntimeOptions {
  */
 export interface ProviderRuntime extends ProviderSupport {
   id: string;
-  /** The command a person runs on the execution machine to sign the CLI in. */
-  loginCommand: string;
+  /**
+   * The command a person runs on the execution machine to sign the CLI in.
+   * Null where Switch offers none, and says to give it a key instead: Pi's
+   * own sign-in (`/login` in its terminal app) offers a Claude Pro or Max
+   * subscription, which Anthropic does not allow through a third-party tool.
+   */
+  loginCommand: string | null;
   /**
    * The sign-in command for the executable at `binaryPath`, where it is not
    * `loginCommand` for every one. Read it through `loginCommandOf`.
@@ -288,9 +293,10 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   {
     ...PI_SUPPORT,
     id: 'pi',
-    loginCommand: PI_LOGIN,
-    // A bare `pi` is its interactive mode, where `/login` signs in.
-    terminalLogin: true,
+    // No sign-in command is offered: Pi's `/login` offers a Claude Pro or Max
+    // subscription. Pi signs in with a model provider's key or AWS credentials.
+    loginCommand: null,
+    terminalLogin: false,
     inheritEnv: PI_INHERIT_ENV,
     // Pi never updates itself; this stops its startup check for a newer release.
     selfUpdateOffEnv: { PI_SKIP_VERSION_CHECK: '1' },

@@ -53,11 +53,14 @@ export function loginWontHelp(result: ProviderReadiness): ProviderReadiness {
 export const SIGNED_OUT_ERROR =
   /sign in|auth required|authentication required|unauthenticated|not logged in|not signed in/i;
 
-/** The command that signs in `provider`'s executable at `binaryPath`. */
-export function loginCommandOf(
-  provider: { loginCommand: string; loginCommandFor?(binaryPath: string): string },
+/**
+ * The command that signs in `provider`'s executable at `binaryPath`; null for
+ * a provider Switch offers none for (Pi).
+ */
+export function loginCommandOf<Command extends string | null>(
+  provider: { loginCommand: Command; loginCommandFor?(binaryPath: string): string },
   binaryPath: string
-): string {
+): string | Command {
   return provider.loginCommandFor?.(binaryPath) ?? provider.loginCommand;
 }
 
@@ -66,15 +69,15 @@ export function loginCommandOf(
  * no terminal: the provider's device flow where it has one, else its
  * sign-in command (`loginCommandOf`).
  */
-export function consoleLoginCommandOf(
+export function consoleLoginCommandOf<Command extends string | null>(
   provider: {
-    loginCommand: string;
+    loginCommand: Command;
     loginCommandFor?(binaryPath: string): string;
     deviceLoginCommand?: string;
     deviceLoginCommandFor?(binaryPath: string): string | undefined;
   },
   binaryPath: string
-): string {
+): string | Command {
   return (
     provider.deviceLoginCommandFor?.(binaryPath) ??
     provider.deviceLoginCommand ??

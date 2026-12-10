@@ -95,11 +95,14 @@ export function ThisComputerProviderStatus({
                 onDone={() => recheck.mutate()}
               />
             )}
-            <p className="mt-2 text-foreground-muted">
-              {offersKeyForm(providerId) ? 'Or run ' : 'Run '}
-              <code className="text-xs select-all">{provider.loginCommand}</code> in a terminal on
-              this computer, then Recheck.
-            </p>
+            {/* None for Pi: its own sign-in offers a Claude subscription. */}
+            {provider.loginCommand !== null && (
+              <p className="mt-2 text-foreground-muted">
+                {offersKeyForm(providerId) ? 'Or run ' : 'Run '}
+                <code className="text-xs select-all">{provider.loginCommand}</code> in a terminal on
+                this computer, then Recheck.
+              </p>
+            )}
           </>
         )}
     </div>
