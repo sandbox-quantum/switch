@@ -161,6 +161,7 @@ it('serves requests on the host side once it has handlers', async () => {
     command: async () => ({ applied: true }),
     room: async () => null,
     snapshot: async () => 'snapshot',
+    notice: async () => null,
     approvals: async () => null,
     reasoning: async () => null,
   });

@@ -9,6 +9,7 @@ import {
   deliverAgentSecrets,
   keepDeliveredAt,
   receiveSessionSecrets,
+  SecretLeases,
   type SecretOpener,
 } from './agent-secrets';
 import { SDK_SESSIONS_DIR_ENV } from './launch';
@@ -50,10 +51,16 @@ const HIDDEN: SecretScope = {
 };
 
 let keys: SealingKeyPair;
-beforeEach(() => {
+/** The delivered session's root, where when each grant was first delivered is kept. */
+let sessionRoot: string;
+beforeEach(async () => {
   keys = generateSealingKeyPair();
+  sessionRoot = await mkdtemp(join(tmpdir(), 'agent-secrets-session-'));
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await rm(sessionRoot, { recursive: true, force: true });
+});
 
 /** The opener the controller binds: its own controller and agent, never what Switch names. */
 function opener(expected = { controllerId: 'controller-1', agentId: 'agent-1' }): SecretOpener {
@@ -92,13 +99,18 @@ function core(
 async function deliver(
   fetchImpl: typeof fetch,
   openSecret: SecretOpener | null = opener(),
-  redactions = new Redactions()
+  redactions = new Redactions(),
+  leases = new SecretLeases(),
+  now = NOW
 ): Promise<AgentSecretsAnswer> {
   return deliverAgentSecrets({
     endpoint: ENDPOINT,
     sessionId: 'session-1',
+    sessionRoot,
     openSecret,
     redactions,
+    leases,
+    now: () => now,
     fetch: fetchImpl,
   });
 }
@@ -319,5 +331,126 @@ describe('a session host receiving its secrets', () => {
         'grant-file': '2026-06-01T14:00:00.000Z',
       },
     });
+  });
+});
+
+describe('rechecking the secrets running sessions hold', () => {
+  const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+  const live = () => true;
+
+  /** Delivers `grants` into session-1 at NOW and returns the leases holding them. */
+  async function delivered(grants: ReturnType<typeof grant>[]): Promise<SecretLeases> {
+    const leases = new SecretLeases();
+    const answer = await deliver(core(grants).fetchImpl, opener(), new Redactions(), leases);
+    expect(answer.secrets).toHaveLength(grants.length);
+    return leases;
+  }
+
+  function recheck(leases: SecretLeases, grants: unknown[] | Error, now: Date) {
+    const read = vi.fn(async () => {
+      if (grants instanceof Error) throw grants;
+      return grants as ReturnType<typeof grant>[];
+    });
+    return { read, ended: leases.recheck({ live, read, now: () => now }) };
+  }
+
+  it('reads nothing when no running session holds a secret', async () => {
+    const leases = new SecretLeases();
+    const { read, ended } = recheck(leases, [], at(1));
+    expect(await ended).toEqual(new Map());
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('forgets a session whose host is gone, and then reads nothing', async () => {
+    const leases = await delivered([grant('grant-env', ENV)]);
+    const read = vi.fn(async () => []);
+    expect(await leases.recheck({ live: () => false, read, now: () => at(1) })).toEqual(new Map());
+    expect(read).not.toHaveBeenCalled();
+    expect(leases.size).toBe(0);
+  });
+
+  it('keeps a session whose grants are unchanged', async () => {
+    const leases = await delivered([grant('grant-env', ENV)]);
+    expect(await recheck(leases, [grant('grant-env', ENV)], at(1)).ended).toEqual(new Map());
+    expect(leases.size).toBe(1);
+  });
+
+  it.each([
+    ['revoked', () => [], /EXAMPLE_API_KEY and its owner revoked it/],
+    [
+      'changed',
+      () => [grant('grant-env', ENV, VALUE, 2)],
+      /EXAMPLE_API_KEY and its owner changed it/,
+    ],
+  ])('ends a session whose grant was %s', async (_, now, why) => {
+    const leases = await delivered([grant('grant-env', ENV), grant('grant-file', FILE)]);
+    const ended = await recheck(leases, [...now(), grant('grant-file', FILE)], at(1)).ended;
+    expect([...ended]).toEqual([['session-1', [expect.stringMatching(why)]]]);
+    expect(leases.size).toBe(0);
+  });
+
+  it('ends a session whose grant was revoked during its launch, at the first check after it', async () => {
+    const leases = new SecretLeases();
+    let answerRead: (grants: unknown[]) => void = () => {};
+    const read = vi.fn(
+      () => new Promise<ReturnType<typeof grant>[]>((resolve) => (answerRead = resolve as never))
+    );
+    // A check already reading when the session is delivered to holds it on to the next.
+    const racing = leases.recheck({ live, read: () => read(), now: () => at(1) });
+    await deliver(core([grant('grant-env', ENV)]).fetchImpl, opener(), new Redactions(), leases);
+    answerRead([]);
+    expect(await racing).toEqual(new Map());
+    const ended = await recheck(leases, [], at(2)).ended;
+    expect([...ended.keys()]).toEqual(['session-1']);
+  });
+
+  it('keeps a session Switch cannot confirm for an hour after it last did, and no longer', async () => {
+    const leases = await delivered([grant('grant-env', { ...ENV, sessionMaxSeconds: 86_400 })]);
+    const unreachable = new Error('connect ECONNREFUSED');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await recheck(leases, unreachable, at(30)).ended).toEqual(new Map());
+    // A check Switch answers moves the hour on; a failed one never does.
+    expect(
+      await recheck(leases, [grant('grant-env', { ...ENV, sessionMaxSeconds: 86_400 })], at(40))
+        .ended
+    ).toEqual(new Map());
+    expect(await recheck(leases, unreachable, at(99)).ended).toEqual(new Map());
+    const ended = await recheck(leases, unreachable, at(100)).ended;
+    expect(ended.get('session-1')).toEqual([
+      expect.stringMatching(/Switch could not be reached to confirm it for an hour/),
+    ]);
+  });
+
+  it('ends a session at its secret’s session limit, and a restarted host is not given it again', async () => {
+    const scope: SecretScope = { ...ENV, sessionMaxSeconds: 600 };
+    const leases = await delivered([grant('grant-env', scope)]);
+    expect(await recheck(leases, [grant('grant-env', scope)], at(9)).ended).toEqual(new Map());
+    const ended = await recheck(leases, [grant('grant-env', scope)], at(10)).ended;
+    expect(ended.get('session-1')).toEqual([
+      expect.stringMatching(/EXAMPLE_API_KEY and its time in this session is up/),
+    ]);
+
+    const { fetchImpl, deliveries } = core([grant('grant-env', scope)]);
+    const again = await deliver(fetchImpl, opener(), new Redactions(), leases, at(11));
+    expect(again).toEqual({
+      secrets: [],
+      notices: [
+        'The secret EXAMPLE_API_KEY was not delivered to this session: its time in this session is up.',
+      ],
+    });
+    expect(deliveries).toEqual([]);
+    expect(leases.size).toBe(0);
+    expect(JSON.parse(await readFile(join(sessionRoot, 'secrets.json'), 'utf8'))).toEqual({
+      deliveredAt: { 'grant-env': NOW.toISOString() },
+    });
+  });
+
+  it('ends a session when its secret’s stored expiry passes', async () => {
+    const scope: SecretScope = { ...ENV, expiresAt: at(5).toISOString() };
+    const leases = await delivered([grant('grant-env', scope)]);
+    const ended = await recheck(leases, [grant('grant-env', scope)], at(5)).ended;
+    expect(ended.get('session-1')).toEqual([
+      expect.stringMatching(new RegExp(`it expired at ${at(5).toISOString()}`)),
+    ]);
   });
 });

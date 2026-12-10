@@ -1166,6 +1166,7 @@ export async function runSharedHost(
         return { accepted: true };
       },
       snapshot: async () => host!.snapshot(),
+      notice: async ({ message }) => host!.serviceFallback(message),
       reasoning: async ({ turnIds }) => host!.reasoning(turnIds),
       ...(options.box
         ? {

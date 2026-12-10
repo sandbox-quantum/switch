@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import type * as runtime from '@sandboxaq/switch-agent-runtime';
 import type { AgentBridgeEvent, SwitchEventStreamDeps } from '@sandboxaq/switch-agent-runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { generateSealingKeyPair } from '../sealed-login';
+import { sealAgentSecret, type SecretScope } from '../sealed-secret';
 import { removeTestRoot } from '../testing/remove-test-root';
 import {
   MAX_HOST_RESTARTS,
@@ -31,6 +33,7 @@ import {
   STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
   WAITING_FOR_A_SESSION_MESSAGE,
 } from './session-room';
+import { createSessionSecretsDir, sessionSecretsDir } from './session-secret-files';
 import type * as sessionServices from './session-services';
 import { sharedConfigSchema } from './shared-config';
 import { clearTakenOver, recordTakenOver } from './taken-over';
@@ -191,7 +194,10 @@ function sessionHosts() {
     ask: async (
       root: string,
       identity: { agentId: string; sessionId: string },
-      ask: { type: 'tools' } | { type: 'tool'; name: string; arguments: Record<string, unknown> }
+      ask:
+        | { type: 'tools' }
+        | { type: 'agent-secrets' }
+        | { type: 'tool'; name: string; arguments: Record<string, unknown> }
     ) => {
       const child = children.get(root)!;
       child.emit('message', {
@@ -2077,6 +2083,101 @@ it('checks granted services without reading the agent’s config.json again unti
     abort.abort();
     await run;
     grantsNow.shape = null;
+  }
+});
+
+it('stops a session holding a secret its owner revoked at the next grants check, saying why, and removes its secret files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-watch-secret-revoked-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const session = await existing(root, config);
+  await assignTo(root, config, 1, 'room', session.sessionId);
+  const scope: SecretScope = {
+    controllerId: 'controller-1',
+    agentId: config.session.agentId,
+    secretId: 'secret-1',
+    name: 'EXAMPLE_API_KEY',
+    expiresAt: null,
+    sessionMaxSeconds: 3600,
+    delivery: 'env',
+  };
+  const granted = {
+    grant_id: 'grant-1',
+    revision: 1,
+    scope,
+    sealed: sealAgentSecret({
+      publicKey: generateSealingKeyPair().publicKey,
+      scope,
+      value: 'example-secret-value',
+    }),
+  };
+  const switchGrants = { now: [granted] as unknown[], reads: 0 };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (url) => {
+      if (!String(url).endsWith('/secret-grants')) return Response.json({ recorded: 1 });
+      switchGrants.reads++;
+      return Response.json({ grants: switchGrants.now });
+    })
+  );
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const hosts = sessionHosts();
+  const stop = vi.fn(async (sessionRoot: string) => void hosts.exit(sessionRoot));
+  hosts.supervision.stop = stop;
+  await hosts.start(session.sessionRoot);
+  hosts.busy(session.sessionRoot, false);
+  const openStream: OpenAgentStream = Object.assign(
+    (deps: AgentStreamDeps) => openSwitchStream(deps),
+    {
+      openSecret: () => 'example-secret-value',
+    }
+  );
+
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    config,
+    abort.signal,
+    hosts.supervision,
+    new WatcherControl(),
+    openStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    // Several checks (every 20 ms here) with no session holding a secret read none.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(switchGrants.reads).toBe(0);
+    const answer = await hosts.ask(
+      session.sessionRoot,
+      { agentId: config.session.agentId, sessionId: session.sessionId },
+      { type: 'agent-secrets' }
+    );
+    expect(answer).toMatchObject({ ok: true, value: { secrets: [{ grantId: 'grant-1' }] } });
+    await createSessionSecretsDir(session.sessionId);
+    switchGrants.now = [];
+    await eventually(() => stop.mock.calls.length === 1);
+    expect(stop.mock.calls[0]![0]).toBe(session.sessionRoot);
+    expect(hosts.to(session.sessionRoot)).toContainEqual({
+      type: 'notice',
+      message: expect.stringMatching(/holds the secret EXAMPLE_API_KEY and its owner revoked it/),
+    });
+    await eventually(async () => {
+      try {
+        await stat(sessionSecretsDir(session.sessionId));
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    // Its leases went with it: no more reads, and no second stop.
+    const reads = switchGrants.reads;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(switchGrants.reads).toBe(reads);
+    expect(stop).toHaveBeenCalledTimes(1);
+  } finally {
+    abort.abort();
+    await run;
   }
 });
 

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateSealingKeyPair } from '../sealed-login';
 import { openAgentSecret, sealAgentSecret } from '../sealed-secret';
+import { SecretLeases } from './agent-secrets';
 import { SessionPlacements } from './placements';
 import { Redactions } from './redaction';
 import type { Caller } from './session-channel';
@@ -61,6 +62,7 @@ it('moves rooms one at a time, so a refused move puts back only what it replaced
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
     openSecret: null,
+    secretLeases: new SecretLeases(),
   });
   let refuseFirst!: () => void;
   calls.connect.mockImplementation((sessionId: string) =>
@@ -102,6 +104,7 @@ it('scrubs every service token handed out from what it sends to Switch', async (
     placementsNameCallRooms: () => false,
     redactions,
     openSecret: null,
+    secretLeases: new SecretLeases(),
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: 'posted' }] });
   await answer(await caller(base, 'session'), {
@@ -163,6 +166,7 @@ it('scrubs a delivered secret from messages, cards and captions it sends to Swit
           sealed,
           now: new Date(),
         }),
+      secretLeases: new SecretLeases(),
     });
     const session = await caller(base, 'session');
     expect(await answer(session, { type: 'agent-secrets' })).toMatchObject({
@@ -220,6 +224,7 @@ it('answers a service token ask from Switch, as the agent, and scrubs the token 
       placementsNameCallRooms: () => false,
       redactions,
       openSecret: null,
+      secretLeases: new SecretLeases(),
     });
     const answered = await answer(await caller(base, 'session'), {
       type: 'service-token',
@@ -295,6 +300,7 @@ it('posts a session’s room reply only into the room it still attends', async (
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
     openSecret: null,
+    secretLeases: new SecretLeases(),
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: '{"event_id":"e"}' }] });
   const session = await caller(base, 'session');
@@ -333,6 +339,7 @@ it('reads the instructions of the room a session attends, without moving it', as
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
     openSecret: null,
+    secretLeases: new SecretLeases(),
   });
   const session = await caller(base, 'session');
   await placements.place('session', 'room');
@@ -387,6 +394,7 @@ describe('a move behind an agent controller, whose relay names each call’s roo
       placementsNameCallRooms: () => true,
       redactions: new Redactions(),
       openSecret: null,
+      secretLeases: new SecretLeases(),
     });
     calls.connect.mockResolvedValue({
       content: [{ type: 'text', text: 'connected' }],
@@ -472,6 +480,7 @@ it('keeps a move Switch recorded itself when the stream does not take the placem
     placementsNameCallRooms: () => false,
     redactions: new Redactions(),
     openSecret: null,
+    secretLeases: new SecretLeases(),
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: 'connected' }] });
   const result = (await answer(await caller(base, 'session'), {
@@ -497,6 +506,7 @@ describe('the tool list', () => {
       placementsNameCallRooms: () => false,
       redactions: new Redactions(),
       openSecret: null,
+      secretLeases: new SecretLeases(),
     });
     return { answer, who: await caller(base, 'session') };
   }

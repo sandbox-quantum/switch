@@ -10,7 +10,7 @@ import {
   type ToolResult,
 } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
-import { deliverAgentSecrets, type SecretOpener } from './agent-secrets';
+import { deliverAgentSecrets, type SecretLeases, type SecretOpener } from './agent-secrets';
 import type { HeldReplies } from './box/held-replies';
 import type { HubTickets } from './box/watcher-box';
 import type { PlacementMap, SessionPlacements } from './placements';
@@ -96,6 +96,8 @@ export function sessionToolAnswerer(deps: {
   redactions: Redactions;
   /** Opens the agent's secrets with this machine's key; null where this process holds none. */
   openSecret: SecretOpener | null;
+  /** What each running session was delivered, held until the watcher's next recheck. */
+  secretLeases: SecretLeases;
 }): AskHandler {
   const services = new AgentServiceTokens({
     endpoint: deps.identity,
@@ -332,8 +334,11 @@ export function sessionToolAnswerer(deps: {
       return deliverAgentSecrets({
         endpoint: deps.identity,
         sessionId: caller.sessionId,
+        sessionRoot: caller.root,
         openSecret: deps.openSecret,
         redactions: deps.redactions,
+        leases: deps.secretLeases,
+        now: () => new Date(),
         fetch,
       });
     if (ask.type === 'tools') return (await tools(true)).tools();

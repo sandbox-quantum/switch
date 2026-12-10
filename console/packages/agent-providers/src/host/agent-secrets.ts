@@ -3,7 +3,13 @@ import { join } from 'node:path';
 import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { z } from 'zod';
 import { type SealedLogin, sealedLoginSchema } from '../sealed-login';
-import type { SecretScope } from '../sealed-secret';
+import {
+  offlineDeadline,
+  recordSecretCheck,
+  type SecretLease,
+  type SecretScope,
+  secretUsableUntil,
+} from '../sealed-secret';
 import type { Redactions } from './redaction';
 import type { ServiceEndpoint } from './service-access';
 import type { ServiceNotices } from './service-notices';
@@ -164,18 +170,139 @@ function namesOf(grants: RawGrant[]): string {
   return names.join(', ');
 }
 
+/** Why a leased secret may no longer be used at `at`, or null while it may. */
+function leaseEndedWhy(lease: SecretLease, scope: SecretScope, at: Date): string | null {
+  if (at < secretUsableUntil(lease, scope)) return null;
+  if (at >= offlineDeadline(lease.lastConfirmedAt))
+    return 'Switch could not be reached to confirm it for an hour';
+  if (scope.expiresAt !== null && Date.parse(scope.expiresAt) <= at.getTime())
+    return `it expired at ${scope.expiresAt}`;
+  return 'its time in this session is up';
+}
+
+/** A secret delivered into a running session, at the revision read for it. */
+export type LeasedSecret = {
+  grantId: string;
+  revision: number;
+  scope: SecretScope;
+  lease: SecretLease;
+};
+
+/**
+ * The secrets each running session of an agent was delivered, held by its
+ * watcher from the moment it answers a session's host until that host is
+ * gone, and checked against Switch's grants every `GRANTS_CHECK_MS`.
+ */
+export class SecretLeases {
+  private readonly sessions = new Map<string, LeasedSecret[]>();
+
+  get size(): number {
+    return this.sessions.size;
+  }
+
+  /** What `sessionId`'s host was delivered as it started, replacing what an earlier host of it held. */
+  hold(sessionId: string, secrets: LeasedSecret[]): void {
+    if (secrets.length === 0) this.sessions.delete(sessionId);
+    else this.sessions.set(sessionId, secrets);
+  }
+
+  /**
+   * Checks every held secret against the agent's grants as `read` returns
+   * them: a grant gone or at another revision was revoked or changed, and one
+   * still there is confirmed. A read that fails confirms nothing, so a
+   * session Switch cannot confirm for an hour is ended too, as is one past
+   * its secret's session limit or expiry. Sessions whose host is no longer
+   * `live` are forgotten first, and nothing is read when none holds a secret.
+   *
+   * Returns, per session to end, what to tell it; those are forgotten. A
+   * session delivered again while the grants were being read is judged on
+   * the next check, against grants read after its delivery.
+   */
+  async recheck(input: {
+    live: (sessionId: string) => boolean;
+    read: () => Promise<RawGrant[]>;
+    now: () => Date;
+  }): Promise<Map<string, string[]>> {
+    for (const sessionId of [...this.sessions.keys()])
+      if (!input.live(sessionId)) this.sessions.delete(sessionId);
+    const ended = new Map<string, string[]>();
+    if (this.sessions.size === 0) return ended;
+    const before = new Map(this.sessions);
+    let revisions: Map<string, number> | null = null;
+    try {
+      revisions = new Map((await input.read()).map((grant) => [grant.grant_id, grant.revision]));
+    } catch (error) {
+      console.warn(
+        `Could not recheck this agent's secret grants with Switch: ${error instanceof Error ? error.message : String(error)}. A session keeps its secrets for an hour after Switch last confirmed them.`
+      );
+    }
+    const at = input.now();
+    for (const [sessionId, held] of before) {
+      if (this.sessions.get(sessionId) !== held) continue;
+      const notices: string[] = [];
+      const kept = held.map((secret) => {
+        const revision = revisions?.get(secret.grantId);
+        let why: string | null;
+        if (revisions !== null && revision === undefined) why = 'its owner revoked it';
+        else if (revisions !== null && revision !== secret.revision) why = 'its owner changed it';
+        else {
+          const lease = recordSecretCheck(secret.lease, { confirmed: revisions !== null, at });
+          why = leaseEndedWhy(lease, secret.scope, at);
+          secret = { ...secret, lease };
+        }
+        if (why !== null) notices.push(secretEndedNotice(secret.scope.name, why));
+        return secret;
+      });
+      if (notices.length === 0) {
+        this.sessions.set(sessionId, kept);
+        continue;
+      }
+      this.sessions.delete(sessionId);
+      ended.set(sessionId, notices);
+    }
+    return ended;
+  }
+}
+
+function secretEndedNotice(name: string, why: string): string {
+  return `This session was stopped because it holds the secret ${name} and ${why}. Its next start gets the agent's secrets as they are then.`;
+}
+
+/** What is persisted of when each grant was first delivered into the session at `sessionRoot`. */
+async function readDeliveredAt(sessionRoot: string): Promise<Record<string, string>> {
+  try {
+    return deliveredRecordSchema.parse(
+      JSON.parse(await readFile(join(sessionRoot, DELIVERED_FILE), 'utf8'))
+    ).deliveredAt;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
 /**
  * The secrets for one session start. Every value is added to `redactions`
  * as it is opened, before the delivery is recorded or anything is answered.
+ * A secret whose time in this session is up, counted from its first delivery
+ * into it (`keepDeliveredAt`), is not delivered again. What is delivered is
+ * held in `leases` before the answer is returned, so no delivered secret goes
+ * unchecked.
  */
 export async function deliverAgentSecrets(input: {
   endpoint: ServiceEndpoint;
   sessionId: string;
+  sessionRoot: string;
   /** Null where this process holds no sealing key. */
   openSecret: SecretOpener | null;
   redactions: Redactions;
+  leases: SecretLeases;
+  now: () => Date;
   fetch: typeof fetch;
 }): Promise<AgentSecretsAnswer> {
+  // A new host of the session holds nothing its last host was delivered until this delivery says so.
+  input.leases.hold(input.sessionId, []);
+  // Before the read, so a lease is never thought confirmed later than Switch confirmed it.
+  const readAt = input.now();
   let grants: RawGrant[];
   try {
     grants = await readSecretGrants(input.endpoint, input.fetch);
@@ -193,17 +320,25 @@ export async function deliverAgentSecrets(input: {
         `This session started without its agent's secrets (${namesOf(grants)}): this machine runs it where secrets cannot be opened yet.`,
       ],
     };
+  const deliveredAt = await readDeliveredAt(input.sessionRoot);
   const notices: string[] = [];
-  const opened: (DeliveredSecret & { revision: number })[] = [];
+  const opened: (DeliveredSecret & { revision: number; lease: SecretLease })[] = [];
   for (const grant of grants) {
     let name = grant.grant_id;
     try {
       const scope = secretScopeSchema.parse(grant.scope);
       name = scope.name;
+      const first = deliveredAt[grant.grant_id];
+      const lease = {
+        deliveredAt: first === undefined ? readAt : new Date(first),
+        lastConfirmedAt: readAt,
+      };
+      const ended = leaseEndedWhy(lease, scope, readAt);
+      if (ended !== null) throw new Error(ended);
       const sealed = sealedLoginSchema.parse(grant.sealed);
       const value = input.openSecret({ scope, sealed });
       input.redactions.add(value);
-      opened.push({ grantId: grant.grant_id, revision: grant.revision, scope, value });
+      opened.push({ grantId: grant.grant_id, revision: grant.revision, scope, value, lease });
     } catch (error) {
       const reason =
         error instanceof z.ZodError
@@ -233,6 +368,15 @@ export async function deliverAgentSecrets(input: {
       ],
     };
   }
+  await keepDeliveredAt(
+    input.sessionRoot,
+    opened.map((secret) => secret.grantId),
+    readAt
+  );
+  input.leases.hold(
+    input.sessionId,
+    opened.map(({ grantId, revision, scope, lease }) => ({ grantId, revision, scope, lease }))
+  );
   return {
     secrets: opened.map(({ grantId, scope, value }) => ({ grantId, scope, value })),
     notices,
@@ -254,12 +398,7 @@ export async function keepDeliveredAt(
   now: Date
 ): Promise<Record<string, string>> {
   const path = join(sessionRoot, DELIVERED_FILE);
-  let deliveredAt: Record<string, string> = {};
-  try {
-    deliveredAt = deliveredRecordSchema.parse(JSON.parse(await readFile(path, 'utf8'))).deliveredAt;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
+  const deliveredAt = await readDeliveredAt(sessionRoot);
   for (const grantId of grantIds) deliveredAt[grantId] ??= now.toISOString();
   const temporary = `${path}.next`;
   await writeFile(temporary, JSON.stringify({ deliveredAt }), { mode: 0o600 });

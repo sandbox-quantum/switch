@@ -96,6 +96,8 @@ export const sessionRequestSchema = z.discriminatedUnion('type', [
    * outlasted this start's tries. Answered `{ owed }`, the lines tried.
    */
   z.object({ type: z.literal('restart-replies') }),
+  /** Show this in the session: its host is about to be stopped, and the session says why. */
+  z.object({ type: z.literal('notice'), message: z.string().min(1) }),
 ]);
 export type SessionRequest = z.infer<typeof sessionRequestSchema>;
 
