@@ -76,12 +76,12 @@ export async function createSkill(
   const res = await gatewayFetch(server, '/skills', {
     method: 'POST',
     authenticated: true,
-    body: JSON.stringify({
+    body: {
       slug: input.slug,
       ...(input.title !== undefined ? { title: input.title } : {}),
       ...(input.description !== undefined ? { description: input.description } : {}),
       content: input.content,
-    }),
+    },
   });
   return mapDetail((await res.json()) as SkillDetailJson);
 }
@@ -94,12 +94,12 @@ export async function updateSkill(
   const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}`, {
     method: 'PATCH',
     authenticated: true,
-    body: JSON.stringify({
+    body: {
       ...(changes.slug !== undefined ? { slug: changes.slug } : {}),
       ...(changes.title !== undefined ? { title: changes.title } : {}),
       ...(changes.description !== undefined ? { description: changes.description } : {}),
       ...(changes.content !== undefined ? { content: changes.content } : {}),
-    }),
+    },
   });
   return mapDetail((await res.json()) as SkillDetailJson);
 }
