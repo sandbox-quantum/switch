@@ -6365,6 +6365,166 @@ class ServiceTokenIssuance(TenantScoped, Base):
     )
 
 
+class AgentSecret(TenantScoped, Base):
+    """A person's own secret, by the variable name it is delivered as.
+
+    Holds no value: each grant carries the value sealed to one machine's key
+    (`AgentSecretGrant`). `expires_at` is sealed into every grant too, so a
+    change to it takes them all away.
+    """
+
+    __tablename__ = "agent_secrets"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id", "owner_user_id", "name", name="uq_agent_secrets_owner_name"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    owner_user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_agent_secrets_owner", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+agent_secret_grant_revision_sequence = Sequence(
+    "agent_secret_grant_revision",
+    metadata=Base.metadata,
+    data_type=Integer,
+    start=1,
+    minvalue=1,
+    maxvalue=2**31 - 1,
+    cycle=False,
+)
+
+
+class AgentSecretGrant(TenantScoped, Base):
+    """A secret given to one agent on one machine, sealed to that machine's key.
+
+    `scope` is kept exactly as the owner's client sent it: the machine
+    rebuilds the AAD from its strings, so a changed byte would not open.
+    `name` repeats the secret's, so one agent is never given two values for
+    one variable. `revision` comes from `agent_secret_grant_revision` and
+    moves on every change.
+    """
+
+    __tablename__ = "agent_secret_grants"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id", "agent_id", "secret_id", name="uq_agent_secret_grants_agent"
+        ),
+        UniqueConstraint(
+            "tenant_id", "agent_id", "name", name="uq_agent_secret_grants_agent_name"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "secret_id"],
+            ["agent_secrets.tenant_id", "agent_secrets.id"],
+            name="fk_agent_secret_grants_secret",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "agent_id"],
+            ["agents.tenant_id", "agents.id"],
+            name="fk_agent_secret_grants_agent",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "controller_id"],
+            ["agent_controllers.tenant_id", "agent_controllers.id"],
+            name="fk_agent_secret_grants_controller",
+            ondelete="CASCADE",
+        ),
+        Index("ix_agent_secret_grants_secret", "tenant_id", "secret_id"),
+        Index("ix_agent_secret_grants_controller", "tenant_id", "controller_id"),
+        CheckConstraint(
+            "delivery IN ('env', 'file', 'hidden')",
+            name="ck_agent_secret_grants_delivery",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    secret_id: Mapped[str] = mapped_column(Text, nullable=False)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    controller_id: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    delivery: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # `{alg, key_id, ephemeral_key, nonce, ciphertext}`; see
+    # `management/sealed_logins.py`.
+    sealed: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    revision: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default=agent_secret_grant_revision_sequence.next_value(),
+    )
+    granted_by: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_agent_secret_grants_granted_by", ondelete="CASCADE"
+        ),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class AgentSecretDelivery(TenantScoped, Base):
+    """A record that a machine delivered a secret into one agent session.
+
+    No foreign keys, so the record outlives the grant, the secret, the agent
+    and the person, as `ServiceTokenIssuance` does; pruned with those after
+    `service_token_retention_days`. Never holds a value.
+    """
+
+    __tablename__ = "agent_secret_deliveries"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        Index(
+            "ix_agent_secret_deliveries_owner",
+            "tenant_id",
+            "owner_user_id",
+            "delivered_at",
+        ),
+        Index("ix_agent_secret_deliveries_delivered_at", "tenant_id", "delivered_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    owner_user_id: Mapped[str] = mapped_column(Text, nullable=False)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    controller_id: Mapped[str] = mapped_column(Text, nullable=False)
+    secret_id: Mapped[str] = mapped_column(Text, nullable=False)
+    secret_name: Mapped[str] = mapped_column(Text, nullable=False)
+    grant_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    session_id: Mapped[str] = mapped_column(Text, nullable=False)
+    delivered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class TenantDataMove(TenantScoped, Base):
     """A one-time data move that has been carried out in this tenant.
 

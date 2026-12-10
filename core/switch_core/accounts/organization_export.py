@@ -161,6 +161,9 @@ EXPORTED: dict[str, Scope] = {
     "agent_controllers": "workspace",
     "machine_workspaces": "workspace",
     "sealed_provider_logins": "workspace",
+    "agent_secrets": "workspace",
+    "agent_secret_grants": "workspace",
+    "agent_secret_deliveries": "workspace",
     "provider_connections": "workspace",
     "approval_requests": "workspace",
     "session_activity_items": "workspace",
@@ -338,6 +341,12 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
             "device can open."
         ),
     },
+    "agent_secret_grants": {
+        "sealed": (
+            "A person's secret sealed to one device's key, which only that "
+            "device can open."
+        ),
+    },
     "agent_controllers": {
         "device_hash": (
             "A one-way hash recognising the device a controller enrolls from; "
@@ -433,6 +442,9 @@ NOT_SECRET: dict[str, dict[str, str]] = {
     },
     "sealed_provider_logins": {
         "sealed_by": "Who sealed the login: an account id.",
+    },
+    "agent_secret_deliveries": {
+        "secret_name": "The name a secret was delivered as, never its value.",
     },
     "service_connections": {
         "secret_revision": "A counter bumped each time the secret is replaced.",

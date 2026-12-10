@@ -535,7 +535,8 @@ class SwitchConfig(BaseSettings):
     # reported target is rolled out as `low`.
     hosted_box_update: HostedBoxUpdate | None = None
     # How long a record of each service token Core issued is kept: which agent,
-    # on whose connection, through which controller, with what reach.
+    # on whose connection, through which controller, with what reach. Records
+    # of agent secrets delivered into sessions are kept as long.
     service_token_retention_days: int = Field(default=30, ge=1)
     hosted_controller_config_path: str | None = None
     # Visibility. The keyed-id key: a file only Core's user can

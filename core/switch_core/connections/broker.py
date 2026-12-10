@@ -103,6 +103,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import stands_in
+from switch_core.db.stores.agent_secret_store import AgentSecretStore
 from switch_core.db.stores.service_connection_store import (
     ServiceConnectionBusy,
     ServiceConnectionStore,
@@ -4283,9 +4284,10 @@ class ServiceBroker:
         return len(revoked), pending
 
     async def prune(self, session: AsyncSession) -> int:
-        """Delete the bound tenant's issuance records past retention; commits."""
-        pruned = await self._store.prune(
-            session, datetime.now(UTC) - self._token_retention
-        )
+        """Delete the bound tenant's issuance and secret delivery records past
+        retention; commits."""
+        cutoff = datetime.now(UTC) - self._token_retention
+        pruned = await self._store.prune(session, cutoff)
+        await AgentSecretStore().prune_deliveries(session, cutoff)
         await session.commit()
         return pruned
