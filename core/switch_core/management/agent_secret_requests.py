@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.clients.actor import SystemActor
@@ -66,19 +67,27 @@ def _target(agent_id: str, name: str) -> str:
     return f"{agent_id}\n{name.lower()}"
 
 
-def _request(row: PendingAgentRequest) -> SecretRequest:
-    payload = row.payload
+def _request(
+    room_id: str, payload: dict[str, Any], expires_at: datetime
+) -> SecretRequest:
     return SecretRequest(
         request_id=payload["request_id"],
-        room_id=row.room_id,
+        room_id=room_id,
         agent_id=payload["agent_id"],
         owner_id=payload["owner_id"],
         name=payload["name"],
         purpose=payload["purpose"],
         delivery=payload["delivery"],
         requested_at=datetime.fromisoformat(payload["requested_at"]),
-        expires_at=row.expires_at,
+        expires_at=expires_at,
     )
+
+
+_RETURNED = (
+    PendingAgentRequest.room_id,
+    PendingAgentRequest.payload,
+    PendingAgentRequest.expires_at,
+)
 
 
 def _live() -> tuple[Any, ...]:
@@ -89,19 +98,26 @@ def _live() -> tuple[Any, ...]:
     )
 
 
-async def waiting_request(
-    session: AsyncSession, agent_id: str, name: str
+def _asked_of(owner_id: str) -> Any:
+    return PendingAgentRequest.payload["owner_id"].astext == owner_id
+
+
+async def _waiting(
+    session: AsyncSession, agent_id: str, name: str, owner_id: str
 ) -> SecretRequest | None:
-    """The agent's request for a secret named `name`, case aside, if one waits."""
-    row = await session.scalar(
-        select(PendingAgentRequest).where(
-            *_live(), PendingAgentRequest.target_key == _target(agent_id, name)
+    row = (
+        await session.execute(
+            select(*_RETURNED).where(
+                *_live(),
+                PendingAgentRequest.target_key == _target(agent_id, name),
+                _asked_of(owner_id),
+            )
         )
-    )
-    return None if row is None else _request(row)
+    ).first()
+    return None if row is None else _request(*row)
 
 
-async def add_request(
+async def ask_request(
     session: AsyncSession,
     *,
     room_id: str,
@@ -110,86 +126,129 @@ async def add_request(
     name: str,
     purpose: str,
     delivery: Wanted,
-) -> SecretRequest:
-    """Keep a new request, replacing a lapsed one for the same name. The
-    caller has checked none waits (`waiting_request`)."""
+) -> tuple[SecretRequest, bool]:
+    """The agent's request of `owner_id` for `name`, case aside, and whether
+    this call made it. One waiting in any room for the same owner is kept;
+    one that lapsed, or that the agent's previous owner was asked, is
+    replaced. A single `INSERT … ON CONFLICT` on the kind's unique index, so
+    two asks at once make one request."""
     target = _target(agent_id, name)
-    await session.execute(
-        delete(PendingAgentRequest).where(
-            PendingAgentRequest.tenant_id == require_tenant_id(),
-            PendingAgentRequest.kind == KIND,
-            PendingAgentRequest.target_key == target,
+    for _attempt in range(2):
+        now = datetime.now(UTC)
+        request_id = secrets.token_urlsafe(9)
+        insert = pg_insert(PendingAgentRequest).values(
+            tenant_id=require_tenant_id(),
+            room_id=room_id,
+            kind=KIND,
+            target_key=target,
+            payload={
+                "request_id": request_id,
+                "agent_id": agent_id,
+                "owner_id": owner_id,
+                "name": name,
+                "purpose": purpose,
+                "delivery": delivery,
+                "requested_at": now.isoformat(),
+            },
+            expires_at=now + timedelta(days=REQUEST_DAYS),
         )
+        row = (
+            await session.execute(
+                insert.on_conflict_do_update(
+                    index_elements=["tenant_id", "kind", "target_key"],
+                    index_where=text("kind = 'secret'"),
+                    set_={
+                        "room_id": insert.excluded.room_id,
+                        "payload": insert.excluded.payload,
+                        "expires_at": insert.excluded.expires_at,
+                        "created_at": func.now(),
+                        "lapsed_at": None,
+                    },
+                    where=(PendingAgentRequest.expires_at <= func.now())
+                    | ~_asked_of(owner_id),
+                ).returning(*_RETURNED)
+            )
+        ).first()
+        if row is not None:
+            return _request(*row), True
+        waiting = await _waiting(session, agent_id, name, owner_id)
+        if waiting is not None:
+            return waiting, False
+    raise RuntimeError(
+        f"The request for {name} was answered while it was being asked; ask again."
     )
-    now = datetime.now(UTC)
-    row = PendingAgentRequest(
-        room_id=room_id,
-        kind=KIND,
-        target_key=target,
-        payload={
-            "request_id": secrets.token_urlsafe(9),
-            "agent_id": agent_id,
-            "owner_id": owner_id,
-            "name": name,
-            "purpose": purpose,
-            "delivery": delivery,
-            "requested_at": now.isoformat(),
-        },
-        expires_at=now + timedelta(days=REQUEST_DAYS),
-    )
-    session.add(row)
-    await session.flush()
-    return _request(row)
 
 
 async def owner_requests(
     session: AsyncSession, owner_id: str
 ) -> list[tuple[SecretRequest, Agent]]:
-    """The requests waiting for `owner_id`, from agents they still own, oldest first."""
+    """The requests waiting for `owner_id`: asked of them, by agents they
+    still own. Oldest first."""
     rows = await session.execute(
-        select(PendingAgentRequest, Agent)
+        select(*_RETURNED, Agent)
         .join(
             Agent,
             (Agent.tenant_id == PendingAgentRequest.tenant_id)
             & (Agent.id == PendingAgentRequest.payload["agent_id"].astext),
         )
-        .where(*_live(), Agent.owner_id == owner_id)
+        .where(*_live(), _asked_of(owner_id), Agent.owner_id == owner_id)
         .order_by(PendingAgentRequest.created_at)
     )
-    return [(_request(row), agent) for row, agent in rows.tuples()]
+    return [
+        (_request(room_id, payload, expires_at), agent)
+        for room_id, payload, expires_at, agent in rows.tuples()
+    ]
 
 
 async def take_request(
     session: AsyncSession, request_id: str, owner_id: str
 ) -> SecretRequest | None:
-    """The waiting request `request_id` from one of `owner_id`'s agents,
-    removed; None when there is none."""
-    for request, _agent in await owner_requests(session, owner_id):
-        if request.request_id == request_id:
-            await _remove(session, request)
-            return request
-    return None
+    """The waiting request `request_id`, asked of `owner_id` by an agent they
+    still own, removed by this call; None when there is none, or another
+    call answered it first."""
+    row = (
+        await session.execute(
+            delete(PendingAgentRequest)
+            .where(
+                *_live(),
+                PendingAgentRequest.payload["request_id"].astext == request_id,
+                _asked_of(owner_id),
+                PendingAgentRequest.payload["agent_id"].astext.in_(
+                    select(Agent.id).where(
+                        Agent.tenant_id == require_tenant_id(),
+                        Agent.owner_id == owner_id,
+                    )
+                ),
+            )
+            .returning(*_RETURNED)
+        )
+    ).first()
+    return None if row is None else _request(*row)
 
 
 async def take_request_for(
-    session: AsyncSession, agent_id: str, name: str
+    session: AsyncSession, agent_id: str, name: str, owner_id: str
 ) -> SecretRequest | None:
-    """The agent's waiting request for `name`, removed, now that it has it."""
-    request = await waiting_request(session, agent_id, name)
-    if request is not None:
-        await _remove(session, request)
-    return request
-
-
-async def _remove(session: AsyncSession, request: SecretRequest) -> None:
-    await session.execute(
-        delete(PendingAgentRequest).where(
-            PendingAgentRequest.tenant_id == require_tenant_id(),
-            PendingAgentRequest.room_id == request.room_id,
-            PendingAgentRequest.kind == KIND,
-            PendingAgentRequest.target_key == _target(request.agent_id, request.name),
+    """The agent's request for `name`, removed now that `owner_id` gave it,
+    when this call removed it and it was a live one asked of them. A lapsed
+    one, or one the agent's previous owner was asked, is dropped unanswered."""
+    row = (
+        await session.execute(
+            delete(PendingAgentRequest)
+            .where(
+                PendingAgentRequest.tenant_id == require_tenant_id(),
+                PendingAgentRequest.kind == KIND,
+                PendingAgentRequest.target_key == _target(agent_id, name),
+            )
+            .returning(*_RETURNED)
         )
-    )
+    ).first()
+    if row is None:
+        return None
+    request = _request(*row)
+    if request.owner_id != owner_id or request.expires_at <= datetime.now(UTC):
+        return None
+    return request
 
 
 def requested_text(agent_label: str, owner_name: str) -> str:

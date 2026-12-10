@@ -173,7 +173,13 @@ async def decline_secret_request(
     """Decline a secret one of the caller's agents asked for, and tell it so."""
     request = await take_request(session, request_id, user.id)
     if request is None:
-        raise HTTPException(status_code=404, detail="Request not found.")
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "No such request is waiting for you: it was already answered, it "
+                "lapsed, or it is not yours to answer."
+            ),
+        )
     await record_audit_event(
         session,
         tenant_id=require_tenant_id(),
@@ -440,7 +446,7 @@ async def give_secret(
                 "of them: an agent's secrets need names that differ by more than case."
             ),
         ) from None
-    request = await take_request_for(session, agent.id, secret.name)
+    request = await take_request_for(session, agent.id, secret.name, user.id)
     await _audit(
         session,
         user,

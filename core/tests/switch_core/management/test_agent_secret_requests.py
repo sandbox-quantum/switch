@@ -8,6 +8,7 @@ naming the request id only. Core seals a value typed outside Console
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -24,7 +25,7 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
     PublicFormat,
 )
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import agent_secrets as secret_ops
@@ -49,6 +50,11 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway.agent_secrets import router as agent_secrets_router
+from switch_core.management.agent_secret_requests import (
+    ask_request,
+    take_request,
+    take_request_for,
+)
 from switch_core.management.agent_secret_sealing import grant_from_value
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import build_service_harness
@@ -418,3 +424,153 @@ async def _secret(session: AsyncSession, secret_id: str) -> AgentSecret:
     )
     assert secret is not None
     return secret
+
+
+async def _transfer(world: World, to: User) -> None:
+    async with world.harness.session_factory() as session:
+        await session.execute(
+            update(Agent).where(Agent.id == world.agent_id).values(owner_id=to.id)
+        )
+        await session.commit()
+
+
+async def _decline(world: World, user: User, request_id: str) -> httpx.Response:
+    return await world.client.post(
+        f"/gateway/agent-secrets/requests/{request_id}/decline",
+        cookies=cookies_for(user),
+    )
+
+
+class TestOwnerBinding:
+    async def test_a_transferred_agents_request_reaches_neither_owner(
+        self, world: World
+    ) -> None:
+        request_id = (await world.ask()).json()["result"]["request_id"]
+        bob = await add_member(world.harness.session_factory, "bob")
+        await _transfer(world, bob)
+
+        assert await world.requests(bob) == []
+        assert await world.requests(world.owner) == []
+        assert (await _decline(world, bob, request_id)).status_code == 404
+        assert (await _decline(world, world.owner, request_id)).status_code == 404
+        async with tenant_session(world.harness.session_factory, TENANT_ZERO_ID) as s:
+            assert await take_request_for(s, world.agent_id, NAME, bob.id) is None
+        assert len(world.notices) == 1
+
+    async def test_asking_again_after_a_transfer_asks_the_new_owner(
+        self, world: World
+    ) -> None:
+        first = (await world.ask()).json()["result"]["request_id"]
+        bob = await add_member(world.harness.session_factory, "bob")
+        await _transfer(world, bob)
+
+        again = (await world.ask()).json()["result"]["request_id"]
+
+        assert again != first
+        assert world.notices[-1].body.endswith(
+            "asked its owner for a secret. Only bob can answer, in Switch Console."
+        )
+        [listed] = await world.requests(bob)
+        assert listed["request_id"] == again
+        assert len(await _waiting(world.harness)) == 1
+
+
+class TestConcurrency:
+    async def test_two_asks_at_once_from_two_rooms_make_one_request(
+        self, world: World
+    ) -> None:
+        other_room = await add_room(
+            world.harness.session_factory, world.agent_id, name="other"
+        )
+        factory = world.harness.session_factory
+
+        async with tenant_session(factory, TENANT_ZERO_ID) as first:
+            made, created = await ask_request(
+                first,
+                room_id=world.room_id,
+                agent_id=world.agent_id,
+                owner_id=world.owner.id,
+                name=NAME,
+                purpose=PURPOSE,
+                delivery="visible",
+            )
+            assert created
+
+            async def second_ask() -> tuple[Any, bool]:
+                async with tenant_session(factory, TENANT_ZERO_ID) as second:
+                    result = await ask_request(
+                        second,
+                        room_id=other_room,
+                        agent_id=world.agent_id,
+                        owner_id=world.owner.id,
+                        name=NAME.lower(),
+                        purpose=PURPOSE,
+                        delivery="hidden",
+                    )
+                    await second.commit()
+                    return result
+
+            racing = asyncio.create_task(second_ask())
+            await asyncio.sleep(0.3)
+            assert not racing.done()
+            await first.commit()
+        found, found_created = await racing
+
+        assert not found_created
+        assert found.request_id == made.request_id
+        assert [row.room_id for row in await _waiting(world.harness)] == [world.room_id]
+
+    async def test_a_decline_and_a_grant_at_once_answer_once(
+        self, world: World
+    ) -> None:
+        request_id = (await world.ask()).json()["result"]["request_id"]
+        factory = world.harness.session_factory
+
+        async with tenant_session(factory, TENANT_ZERO_ID) as declining:
+            declined = await take_request(declining, request_id, world.owner.id)
+            assert declined is not None
+
+            async def grant_takes() -> Any:
+                async with tenant_session(factory, TENANT_ZERO_ID) as granting:
+                    return await take_request_for(
+                        granting, world.agent_id, NAME, world.owner.id
+                    )
+
+            racing = asyncio.create_task(grant_takes())
+            await asyncio.sleep(0.3)
+            assert not racing.done()
+            await declining.commit()
+        assert await racing is None
+
+    async def test_racing_answers_through_the_routes_tell_the_agent_once(
+        self, world: World
+    ) -> None:
+        request_id = (await world.ask()).json()["result"]["request_id"]
+        secret = await world.secret()
+
+        async def grant() -> dict[str, Any]:
+            async with tenant_session(
+                world.harness.session_factory, TENANT_ZERO_ID
+            ) as s:
+                return await grant_from_value(
+                    s,
+                    world.harness.protocol.client_lifecycle,
+                    owner=world.owner,
+                    agent=await _agent(s, world.agent_id),
+                    secret=await _secret(s, secret["id"]),
+                    delivery="env",
+                    hidden_settings=None,
+                    value=VALUE,
+                )
+
+        declined, granted = await asyncio.gather(
+            _decline(world, world.owner, request_id), grant()
+        )
+
+        answers = [n for n in world.notices if notice_addressed_to(n.content)]
+        assert len(answers) == 1
+        assert (declined.status_code == 200) != (
+            granted["answered_request"] is not None
+        )
+        if declined.status_code != 200:
+            assert "already answered" in declined.json()["detail"]

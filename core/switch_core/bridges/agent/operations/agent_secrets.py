@@ -17,10 +17,9 @@ from switch_core.db.models import User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_secret_store import AgentSecretStore
 from switch_core.management.agent_secret_requests import (
-    add_request,
+    ask_request,
     post_notice,
     requested_text,
-    waiting_request,
 )
 from switch_core.management.agent_secrets import MAX_NOTE_LENGTH, secret_name_problem
 from switch_core.room_read_only import require_postable
@@ -142,14 +141,11 @@ async def request_secret(name: str, purpose: str, delivery: str) -> dict[str, An
                         "name": secret.name,
                         "delivery": grant.delivery,
                     }
-        waiting = await waiting_request(session, agent.id, name)
-        if waiting is not None:
-            return {"status": "pending", "request_id": waiting.request_id}
         room = await protocol.room_store.get(session, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
         require_postable(room)
-        request = await add_request(
+        request, created = await ask_request(
             session,
             room_id=room_id,
             agent_id=agent.id,
@@ -158,6 +154,8 @@ async def request_secret(name: str, purpose: str, delivery: str) -> dict[str, An
             purpose=purpose,
             delivery=delivery,  # type: ignore[arg-type]
         )
+        if not created:
+            return {"status": "pending", "request_id": request.request_id}
         await record_audit_event(
             session,
             tenant_id=tenant_id,

@@ -4110,6 +4110,14 @@ class PendingAgentRequest(TenantScoped, Base):
         ),
         Index("ix_pending_agent_requests_tenant_id", "tenant_id"),
         Index("ix_pending_agent_requests_expires_at", "expires_at"),
+        Index(
+            "uq_pending_agent_requests_secret",
+            "tenant_id",
+            "kind",
+            "target_key",
+            unique=True,
+            postgresql_where=text("kind = 'secret'"),
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "room_id"],
             ["rooms.tenant_id", "rooms.id"],
