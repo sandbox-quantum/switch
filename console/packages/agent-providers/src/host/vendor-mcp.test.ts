@@ -3,11 +3,14 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { type HttpMcpServer, serveMcpOverHttp } from '@sandboxaq/switch-agent-runtime/hosted';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HttpMcpServerSpec } from '../adapter';
+import type { HiddenSecret } from './agent-secrets';
 import { Redactions } from './redaction';
 import { type ServiceGrant, serviceGrantSchema, type ServiceTokenAnswer } from './service-access';
 import { ServiceNotices } from './service-notices';
 import type { HostAsk } from './session-channel';
 import {
+  guardedFetch,
+  startSecretServers,
   startVendorServers,
   textResult,
   type VendorServers,
@@ -637,6 +640,97 @@ describe('a granted vendor’s MCP servers', () => {
   it('serves nothing for grants without MCP servers', async () => {
     const vendors = await started([grant('github', [])], [], fetch);
     expect(vendors.specs).toEqual({});
+  });
+});
+
+describe('a hidden secret’s MCP server', () => {
+  const SECRET_URL = 'https://mcp.example.com/mcp';
+  const hidden = (value: string): HiddenSecret => ({
+    grantId: 'grant-1',
+    scope: {
+      controllerId: 'controller-1',
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_MCP_KEY',
+      delivery: 'hidden',
+      expiresAt: null,
+      sessionMaxSeconds: 3600,
+      url: SECRET_URL,
+      headerName: 'Authorization',
+      headerTemplate: 'Bearer {EXAMPLE_MCP_KEY}',
+    },
+    value,
+  });
+
+  it('renders the header on the machine and sends it only to the sealed URL, scrubbed from the first request', async () => {
+    const { server, calls } = await vendor();
+    const redactions = new Redactions();
+    const sent: { url: string; authorization: string | null; redirect: unknown }[] = [];
+    const secrets = await startSecretServers({
+      secrets: [hidden(GOOD)],
+      redactions,
+      listTimeoutMs: 5_000,
+      callTimeoutMs: 5_000,
+      fetch: async (url, init) => {
+        expect(redactions.text(`the key is ${GOOD}`)).toBe('the key is [REDACTED]');
+        sent.push({
+          url: String(url),
+          authorization: new Headers(init?.headers).get('authorization'),
+          redirect: init?.redirect,
+        });
+        return fetch(server.url, init);
+      },
+      describe: (tools) => tools,
+    });
+    servers.push(secrets);
+    expect(Object.keys(secrets.specs)).toEqual(['secret-example_mcp_key']);
+    expect(JSON.stringify(secrets.specs)).not.toContain(GOOD);
+    const tool = await client(secrets.specs['secret-example_mcp_key']!);
+    await tool.callTool({ name: 'search_items', arguments: { query: 'bugs' } });
+    expect(calls).toEqual([{ name: 'search_items', args: { query: 'bugs' } }]);
+    expect(sent.length).toBeGreaterThan(0);
+    for (const request of sent)
+      expect(request).toEqual({
+        url: SECRET_URL,
+        authorization: `Bearer ${GOOD}`,
+        redirect: 'error',
+      });
+  });
+
+  it('does not send the secret again to a server that refused it', async () => {
+    const { server } = await vendor();
+    let sent = 0;
+    const secrets = await startSecretServers({
+      secrets: [hidden(STALE)],
+      redactions: new Redactions(),
+      listTimeoutMs: 5_000,
+      callTimeoutMs: 5_000,
+      fetch: async (_url, init) => {
+        sent += 1;
+        return fetch(server.url, init);
+      },
+      describe: (tools) => tools,
+    });
+    servers.push(secrets);
+    await expect(
+      (await client(secrets.specs['secret-example_mcp_key']!)).listTools()
+    ).rejects.toThrow(`The MCP server at ${SECRET_URL} refused the secret EXAMPLE_MCP_KEY.`);
+    expect(sent).toBe(1);
+  });
+
+  it('refuses a request to another origin before it is sent', async () => {
+    const stub = vi.fn<typeof fetch>();
+    const guarded = guardedFetch(stub, 'https://mcp.example.com', AbortSignal.timeout(1_000));
+    await expect(guarded('https://elsewhere.example.com/mcp', {})).rejects.toThrow(
+      'A request to https://elsewhere.example.com was refused: this server may only reach https://mcp.example.com.'
+    );
+    await expect(guarded(new URL('https://mcp.example.com:8443/mcp'), {})).rejects.toThrow(
+      'refused'
+    );
+    expect(stub).not.toHaveBeenCalled();
+    stub.mockResolvedValue(new Response('{}'));
+    await guarded('https://mcp.example.com/mcp', { redirect: 'follow' });
+    expect(stub.mock.calls[0]![1]).toMatchObject({ redirect: 'error' });
   });
 });
 

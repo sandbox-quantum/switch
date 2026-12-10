@@ -10,6 +10,7 @@ import {
   type ToolResult,
 } from '@sandboxaq/switch-agent-runtime/hosted';
 import type { HttpMcpServerSpec } from '../adapter';
+import type { HiddenSecret } from './agent-secrets';
 import type { DescribeTools } from './mcp-tool-descriptions';
 import type { Redactions } from './redaction';
 import { type ServiceGrant, serviceTokenAnswerSchema } from './service-access';
@@ -108,19 +109,15 @@ export async function startVendorServers(input: {
           grant.listed_tools,
           grant.vendor_read_only,
           grant.withheld_tools,
-          input
+          {
+            ...input,
+            credential: (rejected) => vendorCredential(grant.service, input, rejected),
+            origin: null,
+          }
         );
-        const bearer = randomBytes(32).toString('hex');
-        const served = await serveMcpOverHttp(bearer, {
-          listTools: async () => input.describe(await vendor.listTools()),
-          callTool: (name, args) => vendor.callTool(name, args),
-        });
+        const served = await serveOnLoopback(vendor, input.describe);
         closers.push(served.close);
-        specs[server.name] = {
-          transport: 'http',
-          url: served.url,
-          headers: { Authorization: `Bearer ${bearer}` },
-        };
+        specs[server.name] = served.spec;
       }
     }
   } catch (error) {
@@ -129,6 +126,105 @@ export async function startVendorServers(input: {
   }
   return { specs, close: async () => void (await Promise.all(closers.map((close) => close()))) };
 }
+
+/** The MCP server name a hidden secret's server is given in the coding tool. */
+export function secretServerName(secretName: string): string {
+  return `secret-${secretName.toLowerCase()}`;
+}
+
+/**
+ * The custom MCP servers the agent's hidden secrets are sent to, served to
+ * this session's CLI on loopback as vendor servers are. The secret never
+ * reaches the CLI: its header is rendered here on every request, and a
+ * request goes only to the origin of the server's URL as it was sealed, with
+ * redirects refused. Each value is added to `redactions` before anything
+ * is sent.
+ */
+export async function startSecretServers(input: {
+  secrets: HiddenSecret[];
+  redactions: Redactions;
+  listTimeoutMs: number;
+  callTimeoutMs: number;
+  fetch: typeof fetch;
+  describe: DescribeTools;
+}): Promise<VendorServers> {
+  const specs: Record<string, HttpMcpServerSpec> = {};
+  const closers: (() => Promise<void>)[] = [];
+  try {
+    for (const { scope, value } of input.secrets) {
+      input.redactions.add(value);
+      const name = secretServerName(scope.name);
+      const placeholder = `{${scope.name}}`;
+      const vendor = new VendorServer(
+        name,
+        { name, url: scope.url, headers: { [scope.headerName]: scope.headerTemplate } },
+        null,
+        false,
+        [],
+        {
+          ...input,
+          credential: async (rejected) => {
+            if (rejected !== null)
+              throw new Error(`The MCP server at ${scope.url} refused the secret ${scope.name}.`);
+            return {
+              token: value,
+              render: (template) => template.replaceAll(placeholder, value),
+            };
+          },
+          // `secretOrigin`, which this module cannot import: sealed-secret imports it.
+          origin: new URL(scope.url).origin,
+        }
+      );
+      const served = await serveOnLoopback(vendor, input.describe);
+      closers.push(served.close);
+      specs[name] = served.spec;
+    }
+  } catch (error) {
+    await Promise.all(closers.map((close) => close()));
+    throw error;
+  }
+  return { specs, close: async () => void (await Promise.all(closers.map((close) => close()))) };
+}
+
+/** `vendor` on loopback, behind a bearer minted for this run. */
+async function serveOnLoopback(
+  vendor: VendorServer,
+  describe: DescribeTools
+): Promise<{ spec: HttpMcpServerSpec; close: () => Promise<void> }> {
+  const bearer = randomBytes(32).toString('hex');
+  const served = await serveMcpOverHttp(bearer, {
+    listTools: async () => describe(await vendor.listTools()),
+    callTool: (name, args) => vendor.callTool(name, args),
+  });
+  return {
+    spec: { transport: 'http', url: served.url, headers: { Authorization: `Bearer ${bearer}` } },
+    close: served.close,
+  };
+}
+
+/** A service token asked of the agent host, its secrets added to `redactions`. */
+async function vendorCredential(
+  service: string,
+  deps: {
+    ask: (ask: HostAsk) => Promise<unknown>;
+    redactions: Redactions;
+    notices: ServiceNotices;
+  },
+  rejected: string | null
+): Promise<ServiceCredential> {
+  const answer = serviceTokenAnswerSchema.parse(
+    await deps.ask({ type: 'service-token', service, rejected })
+  );
+  if (answer.kind === 'refused') {
+    // The CLI shows the server with no tools and no reason; the session says why.
+    deps.notices.raise(serviceFallbackNotice(service, answer.message, false));
+    throw new Error(answer.message);
+  }
+  return redactServiceToken(deps.redactions, answer.token);
+}
+
+/** What a vendor call is made with: a token and the templates it fills in. */
+type Credential = Pick<ServiceCredential, 'token' | 'render'>;
 
 /** Withheld tool names a vendor was seen not to list, said once per host. */
 const missingWithheldSaid = new Set<string>();
@@ -144,9 +240,10 @@ class VendorServer {
     /** Never offered, whatever the vendor's label says. */
     private readonly withheld: readonly string[],
     private readonly deps: {
-      ask: (ask: HostAsk) => Promise<unknown>;
-      redactions: Redactions;
-      notices: ServiceNotices;
+      /** The credential to call with; `rejected` is one the vendor just refused. */
+      credential: (rejected: string | null) => Promise<Credential>;
+      /** The only origin a request may go to; null for any address the credential renders. */
+      origin: string | null;
       listTimeoutMs: number;
       callTimeoutMs: number;
       fetch: typeof fetch;
@@ -234,8 +331,8 @@ class VendorServer {
     const signal = AbortSignal.timeout(timeoutMs);
     let rejected: string | null = null;
     for (let attempt = 0; ; attempt += 1) {
-      const credential: ServiceCredential = await withinSignal(
-        this.credential(rejected),
+      const credential: Credential = await withinSignal(
+        this.deps.credential(rejected),
         signal,
         `The agent host did not hand out a ${this.service} token within ${timeoutMs / 1000} s.`
       );
@@ -254,20 +351,8 @@ class VendorServer {
     }
   }
 
-  private async credential(rejected: string | null): Promise<ServiceCredential> {
-    const answer = serviceTokenAnswerSchema.parse(
-      await this.deps.ask({ type: 'service-token', service: this.service, rejected })
-    );
-    if (answer.kind === 'refused') {
-      // The CLI shows the server with no tools and no reason; the session says why.
-      this.deps.notices.raise(serviceFallbackNotice(this.service, answer.message, false));
-      throw new Error(answer.message);
-    }
-    return redactServiceToken(this.deps.redactions, answer.token);
-  }
-
   private async connected<T>(
-    credential: ServiceCredential,
+    credential: Credential,
     signal: AbortSignal,
     exchange: (client: Client) => Promise<T>
   ): Promise<T> {
@@ -285,12 +370,7 @@ class VendorServer {
     );
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers },
-      fetch: (url, init) =>
-        this.deps.fetch(url, {
-          ...init,
-          redirect: 'error',
-          signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
-        }),
+      fetch: guardedFetch(this.deps.fetch, this.deps.origin, signal),
     });
     const client = new Client({ name: 'switch-session', version: '1.0.0' });
     try {
@@ -304,6 +384,27 @@ class VendorServer {
       await client.close().catch(() => {});
     }
   }
+}
+
+/**
+ * `fetchImpl` with redirects refused and `signal` added, refusing before it
+ * is sent any request to another origin than `origin`, where that is set.
+ */
+export function guardedFetch(
+  fetchImpl: typeof fetch,
+  origin: string | null,
+  signal: AbortSignal
+): typeof fetch {
+  return async (target, init) => {
+    const to = new URL(target instanceof Request ? target.url : target).origin;
+    if (origin !== null && to !== origin)
+      throw new Error(`A request to ${to} was refused: this server may only reach ${origin}.`);
+    return fetchImpl(target, {
+      ...init,
+      redirect: 'error',
+      signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+    });
+  };
 }
 
 /** `work`, or `message` as an error once `signal` aborts, whichever comes first. */
