@@ -19,6 +19,7 @@ import httpx
 from pydantic import Field, ValidationInfo, field_validator
 
 from switch_core.bridges.collaboration.adapter import (
+    UNSENT_HTTPX_ERRORS,
     ActivityMark,
     ActivityMarkRefused,
     AgentIdentity,
@@ -26,6 +27,7 @@ from switch_core.bridges.collaboration.adapter import (
     ChannelNotBindable,
     MessagePartlySent,
     PlatformAdapter,
+    PlatformRefused,
     PrivateNoticeRefused,
     RefusalKind,
     RequestCard,
@@ -89,6 +91,7 @@ from switch_core.bridges.collaboration.whatsapp.client import (
     WhatsAppGraphError,
 )
 from switch_core.bridges.collaboration.whatsapp.errors import (
+    LEGACY_CHAT,
     TOKEN_CODES,
     FailureKind,
     SendFailure,
@@ -146,10 +149,6 @@ _SEND_AGAIN_AFTER: Mapping[FailureKind, float] = {
     "wait": 30.0,
     "outage": 30.0,
 }
-#: Errors raised before the request reached Meta, so nothing was sent and it
-#: is safe to send again. A timeout waiting for the answer is not among them:
-#: the message may exist, and sending it again could show it twice.
-_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 #: How many split messages' later parts are kept for the bridge to map
 #: (`take_further_refs`), and how many sends no room message stands for are
 #: remembered (`_remember_unrelayed`). Bounded, since a ref nobody asks about
@@ -772,15 +771,19 @@ class WhatsAppAdapter(PlatformAdapter):
                 message_ref,
                 _describe_error(error),
             )
-        channel_id = status.get("recipient_user_id") or self._user_id_of(
+        # The chat when the status names it; else the bridge goes by its
+        # record of the post, since the phone number a status may name
+        # instead is known only to the process that heard the person.
+        named = status.get("recipient_user_id") or self._user_id_of(
             status.get("recipient_id")
         )
-        if message_ref in self._unrelayed_refs or not isinstance(channel_id, str):
+        channel_id = named if isinstance(named, str) else None
+        if message_ref in self._unrelayed_refs:
             logger.error(
                 "WhatsApp gave up on message %s to %s, which no room message "
                 "stands for: %s",
                 message_ref,
-                channel_id or status.get("recipient_id"),
+                channel_id or "a person it named by number",
                 reason,
             )
             return
@@ -1332,10 +1335,19 @@ class WhatsAppAdapter(PlatformAdapter):
     def _address(self, channel_id: str) -> dict[str, str]:
         """Who a message goes to: the person's phone number when it is known,
         else their business-scoped user id. The API takes the two in
-        different fields."""
-        number = (
-            channel_id if channel_id.isdigit() else self._phone_numbers.get(channel_id)
-        )
+        different fields.
+
+        A chat is named by the person's user id. One named by a phone number
+        was linked to its room by an earlier release, and is refused rather
+        than written to: its person now reaches Switch on a chat of their
+        own, which their next message makes."""
+        if channel_id.isdigit():
+            raise PlatformRefused(
+                f"WhatsApp chat {channel_id} is named by a phone number",
+                reason=LEGACY_CHAT,
+                channel_reachable=False,
+            )
+        number = self._phone_numbers.get(channel_id)
         if number:
             return {"recipient_type": "individual", "to": number}
         return {"recipient_type": "individual", "recipient": channel_id}
@@ -1376,7 +1388,7 @@ class WhatsAppAdapter(PlatformAdapter):
                 if failure.kind in ("chat", "post"):
                     raise WhatsAppRefused(error, failure) from error
                 busy = error
-            except _NEVER_SENT as error:
+            except UNSENT_HTTPX_ERRORS as error:
                 failure = SendFailure("outage", "WhatsApp couldn't be reached.")
                 busy = error
             if failure.kind == "defer" or waited + delay > _SEND_WAIT:
@@ -1420,7 +1432,9 @@ class WhatsAppAdapter(PlatformAdapter):
         A refusal of the chat (a closed window) or a throttle fails the send
         as a text reply's would, so the room is told or the file is sent
         later. Once the caption is out, the file can no longer be sent later
-        without sending the caption twice, so it is `MessagePartlySent`.
+        without sending the caption twice, so it is `MessagePartlySent`; and
+        so is a file sent after a caption that was itself cut short, which
+        counts the caption's parts and the file as the parts of one message.
         """
         kind, limit = _media_kind(mimetype)
         if len(data) > limit:
@@ -1448,16 +1462,21 @@ class WhatsAppAdapter(PlatformAdapter):
             sender_name, agent.body_label, self.translate_outbound(caption or "")
         )
         overflow_ref: str | None = None
+        # Of the caption sent on its own: how many of its parts went out, of
+        # how many.
+        caption_parts = (0, 0)
         if kind == "audio" or len(attributed) > MAX_CAPTION:
             try:
                 overflow_ref = await self._send_text(
                     channel_id, attributed, thread_root_id, relayed=True
                 )
+                sent = 1 + len(self._further_refs.get(overflow_ref, []))
+                caption_parts = (sent, sent)
             except MessagePartlySent as partial:
                 # The chat already says the caption is cut short; the file
                 # still goes, rather than being lost with the caption's tail.
-                logger.error("Caption for %s sent in part: %s", filename, partial)
                 overflow_ref = partial.first_ref
+                caption_parts = (partial.delivered, partial.total)
             attributed = ""
         try:
             media_id = await self._waiting_out(
@@ -1485,7 +1504,7 @@ class WhatsAppAdapter(PlatformAdapter):
                 refused,
             )
             if not refused.channel_reachable:
-                self._raise_if_caption_sent(overflow_ref, refused)
+                self._raise_if_caption_sent(overflow_ref, caption_parts, refused)
                 raise
             return await self._refuse_attachment(
                 channel_id,
@@ -1496,22 +1515,36 @@ class WhatsAppAdapter(PlatformAdapter):
                 refused.reason.rstrip("."),
             )
         except (WhatsAppStillBusy, httpx.TransportError) as failed:
-            self._raise_if_caption_sent(overflow_ref, failed)
+            self._raise_if_caption_sent(overflow_ref, caption_parts, failed)
             raise
         if overflow_ref is None:
             return ref
         self._keep_further_refs(
             overflow_ref, [*self._further_refs.get(overflow_ref, []), ref]
         )
+        delivered, total = caption_parts
+        if delivered < total:
+            raise MessagePartlySent(
+                platform="WhatsApp",
+                first_ref=overflow_ref,
+                delivered=delivered + 1,
+                total=total + 1,
+            )
         return overflow_ref
 
     @staticmethod
-    def _raise_if_caption_sent(overflow_ref: str | None, failure: Exception) -> None:
+    def _raise_if_caption_sent(
+        overflow_ref: str | None, caption_parts: tuple[int, int], failure: Exception
+    ) -> None:
         """Raise `MessagePartlySent` for a file that failed after its caption
         went out on its own, so the caption is not sent again with it."""
         if overflow_ref is not None:
+            delivered, total = caption_parts
             raise MessagePartlySent(
-                platform="WhatsApp", first_ref=overflow_ref, delivered=1, total=2
+                platform="WhatsApp",
+                first_ref=overflow_ref,
+                delivered=delivered,
+                total=total + 1,
             ) from failure
 
     async def _refuse_attachment(
@@ -1936,7 +1969,9 @@ class WhatsAppAdapter(PlatformAdapter):
         the text is kept as its further parts. If they then fail, the text is
         what reached WhatsApp (`MessagePartlySent`). More than ten buttons,
         or a card WhatsApp refuses before anything is sent, is
-        `CardRejectedError`, so the core sends `fallback_text`."""
+        `CardRejectedError`, so the core sends `fallback_text`; but a refusal
+        of the chat itself, such as a closed 24-hour window, is raised as it
+        is, since the text would be refused too."""
         buttons = card_buttons(spec)
         links = card_link_buttons(spec)
         if len(buttons) > MAX_ROWS:
@@ -1971,8 +2006,12 @@ class WhatsAppAdapter(PlatformAdapter):
         if len(text) <= MAX_BODY:
             try:
                 ref = await self._send(channel_id, controls(text), thread_root_id)
-            except (WhatsAppRefused, ValueError) as refused:
+            except WhatsAppRefused as refused:
+                if not refused.channel_reachable:
+                    raise
                 raise CardRejectedError(str(refused)) from refused
+            except ValueError as invalid:
+                raise CardRejectedError(str(invalid)) from invalid
         else:
             first = await self._send_text(
                 channel_id, text, thread_root_id, relayed=True

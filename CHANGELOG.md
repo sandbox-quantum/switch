@@ -60,6 +60,8 @@ version of their own to them without also giving them a release of their own.
   change an agent and account linking get tap buttons or a pick list. People
   are known by their WhatsApp user id, not their phone number, so a new number
   means linking again, and so does an account linked before this release. A
+  room linked to someone's WhatsApp chat before this release no longer reaches
+  them; writing to the number again brings them to their switch-buddy. A
   reply WhatsApp refuses, at once or after accepting it, is told in the room,
   and a throttle or outage delays a reply rather than dropping it.
 

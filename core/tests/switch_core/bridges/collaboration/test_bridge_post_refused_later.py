@@ -178,7 +178,7 @@ def _core(world: _World, told: list[dict[str, Any]]) -> CollaborationCore:
     return core
 
 
-def _refused(ref: str, channel_id: str = CHAT) -> InboundPostRefused:
+def _refused(ref: str, channel_id: str | None = CHAT) -> InboundPostRefused:
     return InboundPostRefused(channel_id=channel_id, message_ref=ref, reason=REASON)
 
 
@@ -227,6 +227,56 @@ async def test_a_report_made_again_is_not_told_again(world: _World) -> None:
     await _core(world, told)._handle_post_refused(_refused("wamid.9"))
     await _core(world, told)._handle_post_refused(_refused("wamid.9"))
 
+    assert len(told) == 1
+
+
+async def test_a_report_naming_no_channel_goes_by_the_posts_record(
+    world: _World,
+) -> None:
+    """WhatsApp can name the person by phone number alone, which only the
+    process that heard them can turn into their chat."""
+    told: list[dict[str, Any]] = []
+
+    await _core(world, told)._handle_post_refused(_refused("wamid.9", None))
+
+    (notice,) = told
+    assert notice["thread_root_id"] == "$short"
+
+
+async def test_a_notice_that_could_not_be_posted_is_posted_on_the_next_report(
+    world: _World,
+) -> None:
+    told: list[dict[str, Any]] = []
+    starting = _core(world, told)
+    starting._client_lifecycle = SimpleNamespace(  # type: ignore[assignment]
+        get_by_type=lambda client_type, tenant_id: []
+    )
+
+    await starting._handle_post_refused(_refused("wamid.9"))
+    assert told == []
+    assert await _receipts(world) == []
+
+    await _core(world, told)._handle_post_refused(_refused("wamid.9"))
+    (notice,) = told
+    assert notice["thread_root_id"] == "$short"
+    (receipt,) = await _receipts(world)
+    assert receipt.handled_at is not None
+
+
+async def test_a_failure_while_telling_gives_the_report_back(world: _World) -> None:
+    told: list[dict[str, Any]] = []
+    failing = _core(world, told)
+
+    async def agent_id_of(tenant_id: str, transport_user_id: str) -> str | None:
+        raise RuntimeError("the database went away")
+
+    failing._agent_id_of = agent_id_of  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError):
+        await failing._handle_post_refused(_refused("wamid.9"))
+    assert await _receipts(world) == []
+
+    await _core(world, told)._handle_post_refused(_refused("wamid.9"))
     assert len(told) == 1
 
 

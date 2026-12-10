@@ -18,6 +18,8 @@ from typing import (
     runtime_checkable,
 )
 
+import httpx
+
 from switch_core.agent_display_name import defuse_label_markup, with_ai_agent_label
 from switch_core.agent_icon import (
     generated_icon_url,
@@ -301,6 +303,13 @@ class RichContentFailed(Exception):
     def __init__(self, message: str, *, text: str) -> None:
         super().__init__(message)
         self.text = text
+
+
+#: `httpx` errors raised before a request left, so nothing reached the
+#: platform and it is safe to send again. Any other transport error, such as
+#: a timeout waiting for the answer, may have come after the platform took
+#: the post: sending it again could show it twice.
+UNSENT_HTTPX_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class MessagePartlySent(Exception):
@@ -2030,7 +2039,8 @@ class PlatformAdapter(ABC):
         `post_rich` does, and `RichContentThrottled` where the platform asked
         for a wait, so the caller sends it again. `MessagePartlySent` is let
         through: part of the reply is there, and sending it again would repeat
-        that part.
+        that part. So is a request that went and got no answer (an `httpx`
+        transport error not in `UNSENT_HTTPX_ERRORS`): the reply may be there.
         """
         responder = card.responder_external_id
         text = request_record(
@@ -2057,6 +2067,10 @@ class PlatformAdapter(ABC):
                 retry_after=throttled.retry_after, text=text
             ) from throttled
         except Exception as error:
+            if isinstance(error, httpx.TransportError) and not isinstance(
+                error, UNSENT_HTTPX_ERRORS
+            ):
+                raise
             raise RichContentFailed(
                 f"{self.platform_name} could not send the outcome of request "
                 f"{card.reference.handle} in channel {channel_id}: {error}",
@@ -3000,12 +3014,13 @@ class PlatformAdapter(ABC):
         self._on_post_refused = handler
 
     async def report_post_refused(
-        self, channel_id: str, message_ref: str, *, reason: str
+        self, channel_id: str | None, message_ref: str, *, reason: str
     ) -> None:
         """Tell the bridge the post `message_ref`, a ref a send returned or
         one of the further parts it took, never reached the platform's
         people. `reason` completes "it didn't reach <platform>: …", as
-        `PlatformRefused.reason` does.
+        `PlatformRefused.reason` does. `channel_id` is None when the platform
+        didn't say which chat; the bridge's record of the post does.
 
         It can take most of a minute to return: a report that comes before
         the send was recorded waits for the record. An adapter answering a

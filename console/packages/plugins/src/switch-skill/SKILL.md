@@ -385,7 +385,8 @@ name>'s message didn't reach Microsoft Teams, so people there can't see it:
 WhatsApp accepted and then refused, and a reply outside its 24-hour window
 (see "Formatting for bridged channels"). On Slack, Teams, Discord, Mattermost
 and Telegram, a card shown only as its text gets a similar notice. You get one
-per channel until a message gets through, so don't send the same thing again:
+per channel until a message gets through (for one WhatsApp accepted and then
+refused, until the person writes there again), so don't send the same thing again:
 tell the people who can fix it what is needed (adding the Switch app to the
 channel, say, or writing to the WhatsApp number again), or answer in Switch.
 Other platforms send no such notice, so silence there does not prove a

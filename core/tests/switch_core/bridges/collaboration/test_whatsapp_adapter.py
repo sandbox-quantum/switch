@@ -21,6 +21,7 @@ from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
     ChannelNotBindable,
     MessagePartlySent,
+    PlatformRefused,
     PrivateNoticeRefused,
     RequestCard,
     RichContentFailed,
@@ -62,6 +63,7 @@ from switch_core.bridges.collaboration.whatsapp.client import (
     graph_error,
 )
 from switch_core.bridges.collaboration.whatsapp.errors import (
+    LEGACY_CHAT,
     WINDOW_CLOSED,
     WhatsAppRefused,
     WhatsAppStillBusy,
@@ -1169,6 +1171,16 @@ class TestInboundMessages:
         assert sent["recipient"] == PERSON_ID
         assert "to" not in sent
 
+    async def test_a_chat_an_earlier_release_named_by_number_is_refused(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        with pytest.raises(PlatformRefused) as refused:
+            await adapter.send_message(PERSON, "helper", "hi")
+
+        assert refused.value.reason == LEGACY_CHAT
+        assert not refused.value.channel_reachable
+        assert graph.sends() == []
+
     async def test_a_message_without_a_scoped_id_is_not_relayed(
         self, adapter: WhatsAppAdapter, heard: Heard, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -1310,8 +1322,8 @@ class TestInboundMessages:
         assert refused == []
         assert "wamid.out1" in caplog.text and "no room message" in caplog.text
 
-    async def test_a_status_naming_no_user_id_is_logged(
-        self, adapter: WhatsAppAdapter, heard: Heard, caplog: pytest.LogCaptureFixture
+    async def test_a_status_naming_only_a_number_this_process_never_heard_is_told(
+        self, adapter: WhatsAppAdapter, heard: Heard
     ) -> None:
         refused: list[InboundPostRefused] = []
 
@@ -1322,11 +1334,12 @@ class TestInboundMessages:
         payload = failed_status("wamid.out2", 131026)
         status = payload["entry"][0]["changes"][0]["value"]["statuses"][0]
         del status["recipient_user_id"]
-        with caplog.at_level(logging.ERROR):
-            await deliver(adapter, payload)
+        await deliver(adapter, payload)
 
-        assert refused == []
-        assert "wamid.out2" in caplog.text and "couldn't deliver it" in caplog.text
+        (event,) = refused
+        assert event.channel_id is None
+        assert event.message_ref == "wamid.out2"
+        assert "couldn't deliver it" in event.reason
 
     async def test_a_status_naming_only_a_known_number_is_told_to_the_room(
         self, adapter: WhatsAppAdapter, heard: Heard
@@ -1538,7 +1551,7 @@ class TestOutboundMessages:
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
         ref = await adapter.send_message(
-            PERSON, "helper", adapter.translate_outbound("Done: **3** files")
+            PERSON_ID, "helper", adapter.translate_outbound("Done: **3** files")
         )
 
         assert ref == "wamid.out1"
@@ -1548,7 +1561,7 @@ class TestOutboundMessages:
         assert json.loads(request.content) == {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
-            "to": PERSON,
+            "recipient": PERSON_ID,
             "type": "text",
             "text": {
                 "body": f"{HELPER}: Done: *3* files",
@@ -1559,13 +1572,13 @@ class TestOutboundMessages:
     async def test_a_threaded_reply_quotes_the_message_it_answers(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
-        await adapter.send_message(PERSON, "helper", "yes", "wamid.in1")
+        await adapter.send_message(PERSON_ID, "helper", "yes", "wamid.in1")
         assert graph.sends()[0]["context"] == {"message_id": "wamid.in1"}
 
     async def test_a_thread_that_is_not_a_whatsapp_message_is_not_quoted(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
-        await adapter.send_message(PERSON, "helper", "yes", "turn:t-1")
+        await adapter.send_message(PERSON_ID, "helper", "yes", "turn:t-1")
         assert "context" not in graph.sends()[0]
 
     async def test_a_long_reply_is_split_and_the_first_part_is_its_ref(
@@ -1574,7 +1587,7 @@ class TestOutboundMessages:
         paragraph = "word " * 500
         body = "\n\n".join([paragraph.strip()] * 4)
 
-        ref = await adapter.send_message(PERSON, "helper", body, "wamid.in1")
+        ref = await adapter.send_message(PERSON_ID, "helper", body, "wamid.in1")
 
         sent = graph.sends()
         assert ref == "wamid.out1"
@@ -1600,7 +1613,7 @@ class TestOutboundMessages:
         body = "\n\n".join([("word " * 500).strip()] * 4)
 
         with pytest.raises(MessagePartlySent) as caught:
-            await adapter.send_message(PERSON, "helper", body)
+            await adapter.send_message(PERSON_ID, "helper", body)
 
         assert caught.value.first_ref == "wamid.out1"
         assert caught.value.delivered == 1
@@ -1616,7 +1629,7 @@ class TestOutboundMessages:
         )
 
         with pytest.raises(WhatsAppRefused) as caught:
-            await adapter.send_message(PERSON, "helper", "late reply")
+            await adapter.send_message(PERSON_ID, "helper", "late reply")
 
         assert caught.value.reason == WINDOW_CLOSED
         assert caught.value.channel_reachable is False
@@ -1632,7 +1645,7 @@ class TestOutboundMessages:
             lambda r: graph_refusal(400, 131009, "Parameter value is not valid"),
         )
         with pytest.raises(WhatsAppRefused) as caught:
-            await adapter.send_message(PERSON, "helper", "hi")
+            await adapter.send_message(PERSON_ID, "helper", "hi")
         assert caught.value.channel_reachable is True
         assert caught.value.reason == (
             "WhatsApp refused it: Parameter value is not valid (code 131009): "
@@ -1643,9 +1656,9 @@ class TestOutboundMessages:
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
         with pytest.raises(NotImplementedError):
-            await adapter.update_message(PERSON, "wamid.out1", "changed")
+            await adapter.update_message(PERSON_ID, "wamid.out1", "changed")
         with pytest.raises(NotImplementedError):
-            await adapter.delete_message(PERSON, "wamid.out1")
+            await adapter.delete_message(PERSON_ID, "wamid.out1")
         assert graph.requests == []
 
     async def test_a_settled_card_gets_one_reply_quoting_it(
@@ -1749,7 +1762,7 @@ class TestOutboundFiles:
         self._upload_answers(graph)
 
         ref = await adapter.send_attachment(
-            PERSON, "helper", "chart.png", "image/png", b"\x89PNG", "the **chart**"
+            PERSON_ID, "helper", "chart.png", "image/png", b"\x89PNG", "the **chart**"
         )
 
         upload, send = graph.requests
@@ -1770,7 +1783,7 @@ class TestOutboundFiles:
     ) -> None:
         self._upload_answers(graph)
         await adapter.send_attachment(
-            PERSON, "helper", "notes.txt", "text/plain", b"hello", None
+            PERSON_ID, "helper", "notes.txt", "text/plain", b"hello", None
         )
         assert graph.sends()[0]["document"] == {
             "id": "uploaded-1",
@@ -1783,7 +1796,7 @@ class TestOutboundFiles:
     ) -> None:
         self._upload_answers(graph)
         ref = await adapter.send_attachment(
-            PERSON, "helper", "memo.mp3", "audio/mpeg", b"ID3", "listen"
+            PERSON_ID, "helper", "memo.mp3", "audio/mpeg", b"ID3", "listen"
         )
         caption, audio = graph.sends()
         assert caption["text"]["body"] == f"{HELPER}: listen"
@@ -1794,7 +1807,7 @@ class TestOutboundFiles:
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
         ref = await adapter.send_attachment(
-            PERSON,
+            PERSON_ID,
             "helper",
             "demo.mp4",
             "video/mp4",
@@ -1818,7 +1831,7 @@ class TestOutboundFiles:
             lambda r: graph_refusal(400, 131053, "Media upload error"),
         )
         await adapter.send_attachment(
-            PERSON, "helper", "clip.mp4", "video/mp4", b"\x00", None
+            PERSON_ID, "helper", "clip.mp4", "video/mp4", b"\x00", None
         )
         (notice,) = graph.sends()
         assert "clip.mp4" in notice["text"]["body"]
@@ -2120,6 +2133,50 @@ class TestFailuresAreNeverSilent:
         assert ref == "wamid.out1"
         assert adapter.take_further_refs("wamid.out1") == ["wamid.out2"]
 
+    async def test_a_file_failing_after_a_long_caption_counts_its_parts(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/media",
+            lambda r: httpx.Response(200, json={"id": "up-1"}),
+        )
+        graph.on("POST", MESSAGES, answers(OK, OK, OK, OK, refusing(400, 131047)))
+
+        with pytest.raises(MessagePartlySent) as caught:
+            await adapter.send_attachment(
+                PERSON_ID, "helper", "notes.txt", "text/plain", b"hi", LONG_REPLY
+            )
+
+        captions = len(graph.sends()) - 1
+        assert captions > 1
+        assert (caught.value.delivered, caught.value.total) == (
+            captions,
+            captions + 1,
+        )
+
+    async def test_a_file_after_a_caption_cut_short_still_goes_and_says_so(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/media",
+            lambda r: httpx.Response(200, json={"id": "up-1"}),
+        )
+        graph.on("POST", MESSAGES, answers(OK, refusing(400, 131026), OK))
+
+        with pytest.raises(MessagePartlySent) as caught:
+            await adapter.send_attachment(
+                PERSON_ID, "helper", "notes.txt", "text/plain", b"hi", LONG_REPLY
+            )
+
+        cut = caught.value
+        sends = graph.sends()
+        assert sends[-1]["type"] == "document"
+        assert f"Only 1 of {cut.total - 1} parts" in sends[-2]["text"]["body"]
+        assert (cut.first_ref, cut.delivered) == ("wamid.ok1", 2)
+        assert adapter.take_further_refs("wamid.ok1")[-1] == "wamid.ok3"
+
     async def test_a_refused_card_fails_and_a_throttled_one_waits(
         self, adapter: WhatsAppAdapter, graph: FakeGraph, waits: list[float]
     ) -> None:
@@ -2160,7 +2217,7 @@ class TestWorkingState:
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
         await adapter.mark_activity(
-            PERSON, "wamid.in1", agent_name="helper", mark="working", on=True
+            PERSON_ID, "wamid.in1", agent_name="helper", mark="working", on=True
         )
         (reaction,) = graph.sends()
         assert reaction["type"] == "reaction"
@@ -2171,7 +2228,7 @@ class TestWorkingState:
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
         await adapter.mark_activity(
-            PERSON, "wamid.in1", agent_name="helper", mark="working", on=False
+            PERSON_ID, "wamid.in1", agent_name="helper", mark="working", on=False
         )
         (reaction,) = graph.sends()
         assert reaction["reaction"] == {"message_id": "wamid.in1", "emoji": ""}
@@ -2187,7 +2244,7 @@ class TestWorkingState:
         )
         with pytest.raises(ActivityMarkRefused):
             await adapter.mark_activity(
-                PERSON, "wamid.in1", agent_name="helper", mark="working", on=True
+                PERSON_ID, "wamid.in1", agent_name="helper", mark="working", on=True
             )
 
     async def test_a_reaction_whatsapp_refuses_is_refused_for_good(
@@ -2200,7 +2257,7 @@ class TestWorkingState:
         )
         with pytest.raises(ActivityMarkRefused):
             await adapter.mark_activity(
-                PERSON, "wamid.in1", agent_name="helper", mark="working", on=True
+                PERSON_ID, "wamid.in1", agent_name="helper", mark="working", on=True
             )
 
     async def test_a_throttled_reaction_is_left_to_retry(
@@ -2213,7 +2270,7 @@ class TestWorkingState:
         )
         with pytest.raises(WhatsAppGraphError):
             await adapter.mark_activity(
-                PERSON, "wamid.in1", agent_name="helper", mark="working", on=True
+                PERSON_ID, "wamid.in1", agent_name="helper", mark="working", on=True
             )
 
     async def test_a_turn_reference_is_never_reacted_to(
@@ -2221,7 +2278,7 @@ class TestWorkingState:
     ) -> None:
         with pytest.raises(ActivityMarkRefused):
             await adapter.mark_activity(
-                PERSON, "turn:t-1", agent_name="helper", mark="working", on=True
+                PERSON_ID, "turn:t-1", agent_name="helper", mark="working", on=True
             )
         assert graph.requests == []
 
@@ -2232,10 +2289,10 @@ class TestWorkingState:
             type="turn.upsert", turn_id="t-1", status="running", command_id=None
         )
         with pytest.raises(ValueError, match="draws no message"):
-            await adapter.post_rich(PERSON, "helper", TurnActivity([], turn))
+            await adapter.post_rich(PERSON_ID, "helper", TurnActivity([], turn))
         with pytest.raises(NotImplementedError):
             await adapter.update_rich(
-                PERSON, "helper", "wamid.out1", TurnActivity([], turn), None
+                PERSON_ID, "helper", "wamid.out1", TurnActivity([], turn), None
             )
 
         assert graph.requests == []
@@ -2247,7 +2304,7 @@ class TestWorkingState:
             type="turn.upsert", turn_id="t-2", status="error", command_id=None
         )
         ref = await adapter.post_rich(
-            PERSON,
+            PERSON_ID,
             "helper",
             TurnActivity(
                 [], turn, status_only=True, error_summary="Agent went offline"
@@ -2265,7 +2322,7 @@ class TestWorkingState:
             type="turn.upsert", turn_id="t-3", status="running", command_id=None
         )
         await adapter.post_rich(
-            PERSON,
+            PERSON_ID,
             "helper",
             TurnActivity(
                 [],
@@ -2291,7 +2348,9 @@ class TestChannels:
     async def test_nobody_else_can_be_added_and_they_are_named(
         self, adapter: WhatsAppAdapter
     ) -> None:
-        assert await adapter.add_users_to_channel(PERSON, ["bob"], ["u-2"]) == ["u-2"]
+        assert await adapter.add_users_to_channel(PERSON_ID, ["bob"], ["u-2"]) == [
+            "u-2"
+        ]
 
 
 # ── The lobby ─────────────────────────────────────────────────────────────────

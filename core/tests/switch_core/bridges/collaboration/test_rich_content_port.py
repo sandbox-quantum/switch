@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, ClassVar
 
+import httpx
 import pytest
 
 from switch_core.bridges.collaboration.adapter import (
@@ -330,11 +331,13 @@ async def test_a_requests_outcome_outside_a_thread_replies_to_the_card() -> None
     assert adapter.sent[0][3] == "C1:card"
 
 
-@pytest.mark.parametrize("fails", ["returns None", "raises"])
+@pytest.mark.parametrize("fails", ["returns None", "raises", "never connects"])
 async def test_a_requests_outcome_that_does_not_land_raises(fails: str) -> None:
     def _send(_content: str) -> str | None:
         if fails == "raises":
             raise RuntimeError("bot_connector_error: 500")
+        if fails == "never connects":
+            raise httpx.ConnectError("connection refused")
         return None
 
     adapter = _BareAdapter(send=_send)
@@ -346,6 +349,23 @@ async def test_a_requests_outcome_that_does_not_land_raises(fails: str) -> None:
 
     assert "A1" in str(excinfo.value)
     assert excinfo.value.text.endswith("request `A1`")
+
+
+async def test_a_requests_outcome_that_may_have_landed_is_not_called_a_failure() -> (
+    None
+):
+    """A failure is sent again, and a reply whose answer never came may be
+    there already."""
+
+    def _no_answer(_content: str) -> str | None:
+        raise httpx.ReadTimeout("no answer")
+
+    adapter = _BareAdapter(send=_no_answer)
+
+    with pytest.raises(httpx.ReadTimeout):
+        await adapter.post_request_outcome(
+            "C1", "agent", _answered_card(), "C1:card", None
+        )
 
 
 async def test_a_requests_outcome_the_platform_holds_back_says_how_long() -> None:

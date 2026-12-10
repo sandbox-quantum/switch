@@ -31,6 +31,10 @@ from switch_core.bridges.collaboration.session.renderers import (
     position_action,
 )
 from switch_core.bridges.collaboration.whatsapp.adapter import WhatsAppAdapter
+from switch_core.bridges.collaboration.whatsapp.errors import (
+    WINDOW_CLOSED,
+    WhatsAppRefused,
+)
 from switch_core.bridges.collaboration.whatsapp.interactive import (
     MAX_BODY,
     MAX_BUTTON_TITLE,
@@ -517,6 +521,24 @@ class TestAgentCards:
                 None,
                 room_wide_mention=False,
             )
+
+    async def test_a_card_to_a_chat_whatsapp_closed_is_refused_as_text_would_be(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on("POST", MESSAGES, refusing(400, 131047))
+
+        with pytest.raises(WhatsAppRefused) as refused:
+            await adapter.send_ui_message(
+                PERSON_ID,
+                "helper",
+                spec("Promote"),
+                "fallback",
+                None,
+                room_wide_mention=False,
+            )
+
+        assert refused.value.reason == WINDOW_CLOSED
+        assert len(graph.sends()) == 1
 
     async def test_a_long_card_keeps_its_text_as_parts_of_the_buttons_message(
         self, adapter: WhatsAppAdapter, graph: FakeGraph

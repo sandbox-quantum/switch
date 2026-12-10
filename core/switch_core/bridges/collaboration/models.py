@@ -434,9 +434,11 @@ class InboundPostRefused(BaseModel):
     `message_ref` is the ref the send returned, or one of the further parts a
     split message took (`PlatformAdapter.take_further_refs`). `reason` says
     why in words for the room, completing "it didn't reach <platform>: …" as
-    `PlatformRefused.reason` does."""
+    `PlatformRefused.reason` does. `channel_id` is None when the platform
+    named the post but not its chat: the bridge's record of the post says
+    which."""
 
-    channel_id: str
+    channel_id: str | None
     message_ref: str
     reason: str
 

@@ -66,6 +66,12 @@ WINDOW_CLOSED = (
     "Switch doesn't send WhatsApp's template messages, the only kind allowed "
     "outside that window."
 )
+LEGACY_CHAT = (
+    "this room was linked to the person's WhatsApp chat by an earlier release "
+    "of Switch, which went by phone number. Switch now knows people by their "
+    "WhatsApp user id, so this room no longer reaches them; writing to the "
+    "number again brings them to their switch-buddy."
+)
 _PERMISSION_MISSING = (
     "the connection's access token doesn't have permission to send from this "
     "number. A workspace admin needs to paste in a token with the "
