@@ -46,7 +46,7 @@
     "@switch-console/shared": "workspace:*",
     "jsonc-parser": "3.3.1",
     "smol-toml": "^1.9.1",
-    "ws": "^8.21.3",
+    "ws": "^8.23.0",
     "yaml": "2.9.0",
     "zod": "^4.6.7"
   },
