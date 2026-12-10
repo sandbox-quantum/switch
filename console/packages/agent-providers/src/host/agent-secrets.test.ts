@@ -458,6 +458,12 @@ describe('rechecking the secrets running sessions hold', () => {
     const leases = await delivered([grant('grant-env', ENV), grant('grant-file', FILE)]);
     const ended = await recheck(leases, [...now(), grant('grant-file', FILE)], at(1)).ended;
     expect([...ended]).toEqual([['session-1', [expect.stringMatching(why)]]]);
+    // Until its host is gone it is named again, to be stopped again, with nothing read or told.
+    const again = recheck(leases, new Error('not read'), at(2));
+    expect([...(await again.ended)]).toEqual([['session-1', []]]);
+    expect(again.read).not.toHaveBeenCalled();
+    const gone = await leases.recheck({ live: () => false, read: again.read, now: () => at(3) });
+    expect(gone).toEqual(new Map());
     expect(leases.size).toBe(0);
   });
 

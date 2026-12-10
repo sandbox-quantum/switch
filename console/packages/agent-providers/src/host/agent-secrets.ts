@@ -234,13 +234,16 @@ export type LeasedSecret = {
  */
 export class SecretLeases {
   private readonly sessions = new Map<string, LeasedSecret[]>();
+  /** Sessions found holding a secret they may no longer use, until their host is gone. */
+  private readonly ending = new Set<string>();
 
   get size(): number {
-    return this.sessions.size;
+    return this.sessions.size + this.ending.size;
   }
 
   /** What `sessionId`'s host was delivered as it started, replacing what an earlier host of it held. */
   hold(sessionId: string, secrets: LeasedSecret[]): void {
+    this.ending.delete(sessionId);
     if (secrets.length === 0) this.sessions.delete(sessionId);
     else this.sessions.set(sessionId, secrets);
   }
@@ -253,9 +256,12 @@ export class SecretLeases {
    * its secret's session limit or expiry. Sessions whose host is no longer
    * `live` are forgotten first, and nothing is read when none holds a secret.
    *
-   * Returns, per session to end, what to tell it; those are forgotten. A
-   * session delivered again while the grants were being read is judged on
-   * the next check, against grants read after its delivery.
+   * Returns, per session to end, what to tell it. One found earlier whose
+   * host is still live is returned again, with nothing more to tell it, so
+   * a stop that failed is tried again; it is forgotten once its host is gone
+   * or a new host of it is delivered to. A session delivered again while the
+   * grants were being read is judged on the next check, against grants read
+   * after its delivery.
    */
   async recheck(input: {
     live: (sessionId: string) => boolean;
@@ -264,7 +270,9 @@ export class SecretLeases {
   }): Promise<Map<string, string[]>> {
     for (const sessionId of [...this.sessions.keys()])
       if (!input.live(sessionId)) this.sessions.delete(sessionId);
-    const ended = new Map<string, string[]>();
+    for (const sessionId of [...this.ending])
+      if (!input.live(sessionId)) this.ending.delete(sessionId);
+    const ended = new Map<string, string[]>([...this.ending].map((sessionId) => [sessionId, []]));
     if (this.sessions.size === 0) return ended;
     const before = new Map(this.sessions);
     let revisions: Map<string, number> | null = null;
@@ -297,6 +305,7 @@ export class SecretLeases {
         continue;
       }
       this.sessions.delete(sessionId);
+      this.ending.add(sessionId);
       ended.set(sessionId, notices);
     }
     return ended;

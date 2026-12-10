@@ -3085,6 +3085,10 @@ export async function runAgentHost(
      */
     const stopForSecrets = async (sessionId: string, notices: string[]) => {
       const sessionRoot = sharedSessionRoot(sessionId);
+      if (notices.length === 0)
+        console.warn(
+          `Stopping session ${sessionId} again: it still holds a secret it may no longer use.`
+        );
       for (const message of notices) {
         console.warn(`Session ${sessionId}: ${message}`);
         await links
