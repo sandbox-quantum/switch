@@ -39,6 +39,7 @@ const BOX: OwnedMachine = {
   state: 'online',
   providers: [],
   acceptsLogins: true,
+  browserSignIn: false,
   cloud: true,
   workspacesDir: null,
   os: null,
@@ -85,6 +86,7 @@ async function render(machine: OwnedMachine): Promise<HTMLElement> {
           machine={machine}
           provider="codex"
           onClose={() => {}}
+          ready={async () => {}}
         />
       </QueryClientProvider>
     )

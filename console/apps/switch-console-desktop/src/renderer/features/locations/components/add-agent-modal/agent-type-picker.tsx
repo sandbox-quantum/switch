@@ -97,7 +97,7 @@ export function AgentTypePicker({
         ) : (
           <>
             No agent type is set up for Switch on this computer. Install an agent CLI in Settings
-            &rarr; Agent providers before onboarding it.
+            &rarr; AI providers before onboarding it.
           </>
         )}
       </span>
@@ -174,7 +174,7 @@ export function AgentTypePicker({
         ))}
       </div>
       {/* The list is a report on one machine, so the way to change it is on
-          that machine's own page — Agent providers for this computer, the
+          that machine's own page — AI providers for this computer, the
           host's page for a host. */}
       <p className="text-xs text-foreground-muted">
         Installation and sign-in are checked {sshHost ? `on ${sshHost}` : 'on this computer'}.{' '}

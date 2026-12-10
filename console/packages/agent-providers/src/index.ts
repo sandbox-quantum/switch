@@ -101,6 +101,12 @@ export { execProvider, findOnPath, spawnProvider, stopProvider } from './provide
 export { replaceFile } from './host/replace-file';
 export { IS_PROCESS_ALIVE, isProcessAlive, type PidOrigin } from './process-alive';
 export {
+  systemdEnvironment,
+  systemdExecArgument,
+  systemdExecCommand,
+  systemdText,
+} from './systemd-unit';
+export {
   isStopMessage,
   onStopRequest,
   requestChildStop,
@@ -140,6 +146,7 @@ export {
   writeDevicePolicy,
 } from './host/device-policy';
 export { hostStartSources, type HostStartSource } from './host/session-start';
+export { machineCap, type MachineCap } from './host/session-room';
 export {
   type AgentEventStream,
   type AgentStreamDeps,
@@ -155,6 +162,7 @@ export {
   hubClientMessageSchema,
   type HubServerMessage,
   openHubStream,
+  REFUSED_CLOSE_TIMEOUT_MS,
 } from './host/hub-stream';
 export { clearTakenOver, readTakenOver, type TakenOver } from './host/taken-over';
 export { parseUntrustedJson, readUntrusted } from './host/untrusted-file';
@@ -173,7 +181,12 @@ export {
 } from './host/watch-flags';
 export { superviseSharedHost } from './host/supervisor';
 export { controllerConnectionId } from './host/connection-id';
-export { AGENT_ENV_VARS, EXECUTION_INHERIT_ENV, PROVIDER_ENV_VARS } from './host/agent-env';
+export {
+  AGENT_ENV_VARS,
+  ENVIRONMENT_CREDENTIAL,
+  EXECUTION_INHERIT_ENV,
+  PROVIDER_ENV_VARS,
+} from './host/agent-env';
 export { SHARED_GROUP_ENV } from './host/host-permissions';
 export {
   type HostedCredential,
@@ -240,6 +253,15 @@ export {
   MAX_SESSIONS_PER_REQUEST,
 } from './host/cli-conversations';
 export { verifyClaudeSignIn } from './claude/sign-in';
+export {
+  AI_PROVIDERS_LINK,
+  AI_PROVIDERS_PAGE,
+  notSignedInForRoom,
+  notSignedInOnCloud,
+  providerName,
+  SIGN_IN_ON_CLOUD,
+  withoutTerminalCodes,
+} from './sign-in-guidance';
 export type { ProviderReadiness, SignInCheckInput } from './readiness';
 export {
   acpProviderRuntime,

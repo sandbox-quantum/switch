@@ -130,19 +130,21 @@ class TestTheRemovalEventsExist:
 
 
 class TestRegistrationPathProducesEveryValue:
-    """All four values are produced by real code paths, which is the point of
-    having four. `gateway` rather than `console` because the desktop app and
-    the browser dashboard authenticate identically against the same endpoint —
-    a value that looked precise and was a guess is worse than a coarser one
-    that is true."""
+    """Every value is produced by a real code path. `gateway` rather than
+    `console` because the desktop app and the browser dashboard authenticate
+    identically against the same endpoint — a value that looked precise and
+    was a guess is worse than a coarser one that is true. `managed` is agent
+    management making an agent to run on a device."""
 
     def test_the_declared_set_is_what_the_code_produces(self) -> None:
         spec = CATALOGUE["agent_registered"]["registration_path"]
         assert spec.values == frozenset(  # type: ignore[attr-defined]
-            {"bootstrap", "personal_key", "gateway", "other"}
+            {"bootstrap", "personal_key", "gateway", "managed", "other"}
         )
 
-    @pytest.mark.parametrize("path", ["bootstrap", "personal_key", "gateway", "other"])
+    @pytest.mark.parametrize(
+        "path", ["bootstrap", "personal_key", "gateway", "managed", "other"]
+    )
     def test_each_value_is_accepted(self, path: str) -> None:
         validate(
             "agent_registered",
@@ -151,7 +153,9 @@ class TestRegistrationPathProducesEveryValue:
                 "known_agent_type": "claude-code",
                 "registration_path": path,
                 "has_parent": False,
+                "placement": "none",
                 "created_by_buddy": False,
+                "from_template": False,
             },
         )
 
@@ -165,7 +169,9 @@ class TestRegistrationPathProducesEveryValue:
                     "known_agent_type": "none",
                     "registration_path": "console",
                     "has_parent": False,
+                    "placement": "none",
                     "created_by_buddy": False,
+                    "from_template": False,
                 },
             )
 
@@ -187,7 +193,9 @@ class TestAutoSessionIsAnAgentType:
                 "known_agent_type": "claude-code",
                 "registration_path": "gateway",
                 "has_parent": False,
+                "placement": "none",
                 "created_by_buddy": False,
+                "from_template": False,
             },
         )
 

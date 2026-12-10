@@ -115,6 +115,40 @@ export async function deleteLoginCopies(
 }
 
 /**
+ * Deletes the copies of a login the agent's sessions made for themselves:
+ * each Codex session copies \`auth.json\` into a home of its own
+ * (\`<session>/provider-home/<home>/auth.json\`), which outlives the login it
+ * came from. Only the agent's own sessions (\`sessionFoldersOf\`), only that
+ * file, and only through real folders: an agent's link is never followed.
+ */
+export async function deleteSessionLoginCopies(
+  deps: AgentRemovalDeps,
+  agentId: string
+): Promise<RemovalResult> {
+  const result: RemovalResult = { deleted: [], failed: [] };
+  if (!isSafeId(agentId)) return result;
+  const base = deps.sessionsBase ?? sessionsFolder();
+  for (const name of await sessionFoldersOf(deps, agentId)) {
+    const homes = join(base, name, 'provider-home');
+    if (!(await realFolder(homes))) continue;
+    let entries: string[];
+    try {
+      entries = await readdir(homes);
+    } catch {
+      continue;
+    }
+    for (const home of entries)
+      if (await realFolder(join(homes, home)))
+        await remove(
+          join(homes, home, 'auth.json'),
+          `sessions/${name}/provider-home/${home}/auth.json`,
+          result
+        );
+  }
+  return result;
+}
+
+/**
  * The agent's session folders in the shared sessions folder: those whose
  * `config.json` names this agent and this controller's credentials file for
  * it, so a session of Switch Console's own agents, or of another controller

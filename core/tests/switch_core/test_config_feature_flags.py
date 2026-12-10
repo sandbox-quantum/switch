@@ -7,15 +7,18 @@ from pydantic import ValidationError
 
 from switch_core.config import SwitchConfig
 from switch_core.feature_flags import (
-    AGENT_CHATS,
-    AGENT_MANAGEMENT,
     ALWAYS_ON_FEATURE_FLAGS,
+    BUDDY_SLACK_HANDOFF,
+    DECISION_ROUTING,
     ECOSYSTEM_SHOW_OWNERS,
+    FOLLOW_THE_CONVERSATION,
+    FOLLOWING_FEATURE_FLAGS,
     GATEWAY_CHATS,
     GATEWAY_ONBOARDING,
-    GROUP_CHATS,
     HOSTED_AGENTS,
     KNOWN_FEATURE_FLAGS,
+    ORGANIZATION_CONNECTOR_APPS,
+    SERVICE_CONNECTIONS,
     SWITCH_BUDDY,
 )
 
@@ -55,15 +58,25 @@ def test_always_on_flags_listed_by_an_old_config_still_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(
-        "FEATURE_FLAGS_ENABLED", f"{AGENT_CHATS},{AGENT_MANAGEMENT},{GROUP_CHATS}"
+        "FEATURE_FLAGS_ENABLED", ",".join(sorted(ALWAYS_ON_FEATURE_FLAGS))
     )
     flags = SwitchConfig(**_BASE_KWARGS).feature_flags  # type: ignore[arg-type]
-    assert flags[AGENT_CHATS] is True
-    assert flags[AGENT_MANAGEMENT] is True
-    assert flags[GROUP_CHATS] is True
+    assert all(flags[key] for key in ALWAYS_ON_FEATURE_FLAGS)
     monkeypatch.setenv("FEATURE_FLAGS_ENABLED", "")
     flags = SwitchConfig(**_BASE_KWARGS).feature_flags  # type: ignore[arg-type]
-    assert flags[AGENT_CHATS] and flags[AGENT_MANAGEMENT] and flags[GROUP_CHATS]
+    assert all(flags[key] for key in ALWAYS_ON_FEATURE_FLAGS)
+
+
+def test_retired_flags_are_always_on() -> None:
+    assert {
+        SERVICE_CONNECTIONS,
+        FOLLOW_THE_CONVERSATION,
+        DECISION_ROUTING,
+        SWITCH_BUDDY,
+        BUDDY_SLACK_HANDOFF,
+        ORGANIZATION_CONNECTOR_APPS,
+        GATEWAY_CHATS,
+    } <= ALWAYS_ON_FEATURE_FLAGS
 
 
 def test_an_unknown_flag_is_a_startup_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -72,19 +85,23 @@ def test_an_unknown_flag_is_a_startup_error(monkeypatch: pytest.MonkeyPatch) -> 
         SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
 
 
-def test_getting_started_needs_chats_buddy_and_cloud_machines(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("enabled", "on"),
+    [
+        ("", False),
+        (GATEWAY_ONBOARDING, False),
+        (HOSTED_AGENTS, True),
+        (f"{GATEWAY_ONBOARDING},{HOSTED_AGENTS}", True),
+    ],
+)
+def test_getting_started_follows_cloud_machines(
+    monkeypatch: pytest.MonkeyPatch, enabled: str, on: bool
 ) -> None:
-    monkeypatch.setenv("FEATURE_FLAGS_ENABLED", f"{GATEWAY_ONBOARDING},{GATEWAY_CHATS}")
-    with pytest.raises(
-        ValidationError, match=rf"{GATEWAY_ONBOARDING}.*{HOSTED_AGENTS}.*{SWITCH_BUDDY}"
-    ):
-        SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
-    monkeypatch.setenv(
-        "FEATURE_FLAGS_ENABLED",
-        f"{GATEWAY_ONBOARDING},{GATEWAY_CHATS},{SWITCH_BUDDY},{HOSTED_AGENTS}",
-    )
-    assert SwitchConfig(**_BASE_KWARGS).feature_flags[GATEWAY_ONBOARDING]  # type: ignore[arg-type]
+    assert FOLLOWING_FEATURE_FLAGS == {GATEWAY_ONBOARDING: HOSTED_AGENTS}
+    monkeypatch.setenv("FEATURE_FLAGS_ENABLED", enabled)
+    flags = SwitchConfig(**_BASE_KWARGS).feature_flags  # type: ignore[arg-type]
+    assert flags[GATEWAY_ONBOARDING] is on
+    assert flags[HOSTED_AGENTS] is on
 
 
 @pytest.mark.parametrize(

@@ -1,9 +1,15 @@
 import { Chip, Stack, Tooltip, Typography } from "@mui/material";
+import {
+  type MachineRest,
+  agentRestState,
+  machineRestSentence,
+} from "@switch-console/chat-ui/model/cloud-machine-state";
 import { type ReactNode, useMemo } from "react";
 import DataTable, { type FilterOption, type SelectFilter, type TableColumn } from "../../components/DataTable";
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
 import type { WorkspaceManagedAgent } from "../../data/management";
 import { EM_DASH } from "../../theme/format";
+import { type RestOf, agentDeviceRest } from "./cloudRests";
 
 /** A managed agent as the table shows it; `workspace_name` is for a table
  *  across several workspaces. */
@@ -29,8 +35,12 @@ const PROCESS_COLOR: Record<string, "success" | "warning" | "error" | "default">
 };
 
 /** What its device last reported of the agent, or why there is nothing to
- *  report. Null for one placed nowhere. */
-export function actualState(row: WorkspaceManagedAgent): { label: string; color: "success" | "warning" | "error" | "default"; detail: string } | null {
+ *  report. Null for one placed nowhere. `rest` is why its device rests
+ *  (`deviceRest`): a sleeping Switch Cloud device is said so, not offline. */
+export function actualState(
+  row: WorkspaceManagedAgent,
+  rest: MachineRest | null,
+): { label: string; color: "success" | "warning" | "error" | "default"; detail: string } | null {
   if (row.controller_id === null) return null;
   if (row.controller_state === "revoked")
     return {
@@ -38,6 +48,14 @@ export function actualState(row: WorkspaceManagedAgent): { label: string; color:
       color: "default",
       detail: "Its device was removed, so nothing runs this agent. Put it on another device to run it again.",
     };
+  if (row.controller_state !== "online" && rest !== null) {
+    const state = agentRestState(rest, "device");
+    return {
+      label: state.label.toLowerCase(),
+      color: state.tone === "warning" ? "warning" : "default",
+      detail: machineRestSentence("Its device", rest),
+    };
+  }
   if (row.controller_state === "offline")
     return {
       label: "device offline",
@@ -79,10 +97,12 @@ const PAGE_SIZE = 25;
  * Managed agents, each with its owner when `showOwner`, and its workspace
  * when `showWorkspace`. "Wanted" is what its owner asked for, "Actual" what
  * its device last reported, drawn differently so a row where they disagree
- * stands out.
+ * stands out. `restOf` says why a device rests (`deviceRest`), where that is
+ * known.
  */
 export default function ManagedAgentsTable({
   rows,
+  restOf,
   showOwner,
   showWorkspace = false,
   providerLabel,
@@ -90,6 +110,7 @@ export default function ManagedAgentsTable({
   emptyState,
 }: {
   rows: ManagedAgentTableRow[];
+  restOf: RestOf;
   showOwner: boolean;
   showWorkspace?: boolean;
   providerLabel: (provider: string) => string;
@@ -170,9 +191,9 @@ export default function ManagedAgentsTable({
         field: "process",
         headerName: "Actual",
         width: 200,
-        valueGetter: (_value, row) => actualState(row)?.label ?? "",
+        valueGetter: (_value, row) => actualState(row, agentDeviceRest(row, restOf))?.label ?? "",
         renderCell: ({ row }) => {
-          const actual = actualState(row);
+          const actual = actualState(row, agentDeviceRest(row, restOf));
           if (actual === null) return EM_DASH;
           return (
             <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", height: "100%", overflow: "hidden" }}>
@@ -203,7 +224,7 @@ export default function ManagedAgentsTable({
         ),
       },
     ];
-  }, [rows, showOwner, showWorkspace, providerLabel, actionsFor]);
+  }, [rows, restOf, showOwner, showWorkspace, providerLabel, actionsFor]);
 
   const selectFilters = useMemo<SelectFilter[]>(
     () => [

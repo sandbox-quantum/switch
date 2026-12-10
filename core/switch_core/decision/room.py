@@ -27,11 +27,7 @@ from switch_core.decision.routing import (
     RoutingMode,
     resolve_routing,
 )
-from switch_core.decision.settings import (
-    FLAG_OFF_REASON,
-    Availability,
-    DecisionAvailability,
-)
+from switch_core.decision.settings import Availability, DecisionAvailability
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -119,11 +115,7 @@ async def room_routing_state(
     )
     fallback_id = auto_route_fallback_in(room.metadata_)
     fallback = await session.get(Agent, fallback_id) if fallback_id else None
-    checked = (
-        await availability.check(session, room.tenant_id)
-        if availability.enabled
-        else Availability(available=False, reason=FLAG_OFF_REASON)
-    )
+    checked = await availability.check(session, room.tenant_id)
     if checked.available:
         switch = await ServerSettingsStore().auto_route(session)
         if switch.disabled:

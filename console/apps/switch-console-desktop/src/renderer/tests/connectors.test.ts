@@ -1,4 +1,5 @@
 import { toDiscoverText } from '@switch-console/chat-ui/components/connectors-catalog';
+import { reachSummary } from '@switch-console/chat-ui/components/github-repositories';
 import { describe, expect, it } from 'vitest';
 import {
   type ConnectFlowState,
@@ -42,21 +43,14 @@ import {
   workspaceOffNotice,
 } from '@renderer/features/connectors/connectors-catalog';
 import {
-  repositoriesActionLabel,
-  repositoriesSummary,
-} from '@renderer/features/connectors/github-access';
-import {
   emptyGitHubGrant,
   githubAccessOptions,
-  githubChoiceSummary,
   githubGrantResources,
-  withEveryRepository,
   withInstallation,
-  withRepository,
-  withoutRepository,
 } from '@renderer/features/connectors/github-grant';
 import {
   OPEN_AGENT_NOTE,
+  addAgentIntro,
   addableAgents,
   agentsSummary,
   agentsUnlistedText,
@@ -85,6 +79,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     name: 'Example',
     category: 'Project management',
     description: 'Example work items.',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
@@ -95,6 +91,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -252,6 +250,27 @@ describe('what each person is told about a connector that cannot be used', () =>
     connectable: false,
     unavailable_reason: "GitHub can't be used on this server.",
     unavailable_code: 'needs_https',
+  });
+
+  it("says a key that never expires is disabled by policy, in the server's words", () => {
+    const marketo = entry({
+      slug: 'marketo',
+      name: 'Marketo',
+      auth_type: 'api_key',
+      connectable: false,
+      unavailable_reason:
+        "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+      unavailable_code: 'key_never_expires',
+    });
+    for (const viewer of [OPERATOR, ADMIN, MEMBER])
+      expect(connectorCardState(marketo, viewer)).toEqual({
+        kind: 'unavailable',
+        label: 'Disabled by policy',
+        detail:
+          "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+        tone: 'muted',
+        fix: null,
+      });
   });
 
   it('tells the operator to set the public address, and everyone else whom to ask', () => {
@@ -673,20 +692,44 @@ describe('the profile', () => {
 
   it('names the sign-in type and how long access lasts', () => {
     expect(signInLabel(entry())).toBe('Sign in at Example');
+    // Signing in happens at the vendor, which can be named apart from the service.
+    expect(signInLabel(entry({ name: 'Jira', publisher: 'Atlassian' }))).toBe(
+      'Sign in at Atlassian'
+    );
     expect(signInLabel(entry({ auth_type: 'api_key' }))).toBe('Key');
-    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('GitHub App');
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'server' }))).toBe(
+      "Sign in at Google, through Switch's app"
+    );
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'organization' }))).toBe(
+      "Sign in at Google, through your organization's app"
+    );
+    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('Sign in with GitHub');
+    expect(
+      signInLabel(
+        entry({
+          slug: 'github',
+          pass_through: false,
+          app_source: 'organization',
+          github_app_slug: 'acme-switch',
+        })
+      )
+    ).toBe("Sign in with GitHub, through your organization's app (acme-switch)");
+    expect(signInLabel(entry({ slug: 'github', pass_through: false, app_source: 'server' }))).toBe(
+      "Sign in with GitHub, through Switch's app"
+    );
     const pat: ServicePasteMethod = {
       method: 'token',
       label: 'Personal access token',
       fields: [{ name: 'pat', label: 'Token', secret: true, help: null, choices: null }],
       help_url: null,
       create_url: null,
+      tip: null,
       expires: 'vendor',
       access_note: 'Reaches what your token allows.',
     };
     const github = entry({ slug: 'github', name: 'GitHub', pass_through: false, paste: [pat] });
     expect(signInLabel(github)).toBe('Switch GitHub App, or a personal access token');
-    expect(signInLabel({ ...github, status: 'connected' })).toBe('GitHub App');
+    expect(signInLabel({ ...github, status: 'connected' })).toBe('Sign in with GitHub');
     expect(signInLabel({ ...github, sign_in_unavailable_reason: 'Not set up.' })).toBe(
       'A personal access token (the Switch GitHub App isn’t set up here)'
     );
@@ -705,6 +748,17 @@ describe('the profile', () => {
     expect(tokenLifetimeLabel(entry({ token_lifetime: null }))).toBe('Not stated');
     expect(tokenLifetimeLabel(entry({ auth_type: 'api_key' }))).toBe(
       "The key itself, which doesn't expire"
+    );
+  });
+
+  it('says agents added to keys handed to their machines share an integration identity', () => {
+    expect(addAgentIntro(entry({ name: 'Linear' }))).toBe(
+      'An agent you add acts as you at Linear, with what your connection allows.'
+    );
+    expect(
+      addAgentIntro(entry({ name: 'Marketo', auth_type: 'api_key', token_lifetime: 3600 }))
+    ).toBe(
+      'Agents share an integration identity in Marketo. Individual requests are not attributed to your personal account.'
     );
   });
 
@@ -756,6 +810,7 @@ describe('the profile', () => {
       ],
       help_url: null,
       create_url: null,
+      tip: null,
       expires: 'vendor',
       access_note: 'Reaches what your token allows.',
     };
@@ -816,6 +871,7 @@ describe('the profile', () => {
           fields: [{ name: 'pat', label: 'Token', secret: true, help: null, choices: null }],
           help_url: null,
           create_url: null,
+          tip: null,
           expires: 'vendor',
           access_note: 'Reaches what your token allows.',
         },
@@ -865,15 +921,29 @@ describe('the profile', () => {
 
 describe('the agents on a connector page', () => {
   const agents = [
-    { agent_id: 'm2', name: 'M2', granted: false, addressing_open: true },
-    { agent_id: 'm1', name: 'M1', granted: false, addressing_open: false },
-    { agent_id: 'm3', name: 'M3', granted: true, addressing_open: true },
+    { agent_id: 'm2', name: 'M2', granted: false, grant: null, addressing_open: true },
+    { agent_id: 'm1', name: 'M1', granted: false, grant: null, addressing_open: false },
+    { agent_id: 'm3', name: 'M3', granted: true, grant: null, addressing_open: true },
   ];
 
   it('can be added from the page for a service a grant switches on, and for GitHub', () => {
     expect(offersAddAgent(entry({ pass_through: true }))).toBe(true);
     expect(offersAddAgent(entry({ pass_through: false }))).toBe(false);
     expect(offersAddAgent(entry({ slug: 'github', pass_through: false }))).toBe(true);
+  });
+
+  it('says an agent added to a service with levels starts at Read', () => {
+    expect(addAgentIntro(entry({ pass_through: true }))).toContain(
+      'with what your connection allows'
+    );
+    expect(addAgentIntro(entry({ pass_through: true, grant_levels: true }))).toContain(
+      'with Read: only the tools that look things up'
+    );
+    const labelled = addAgentIntro(
+      entry({ pass_through: true, grant_levels: true, levels_from_vendor: true })
+    );
+    expect(labelled).toContain('with Read: only the tools Example marks as read-only');
+    expect(labelled).toContain('based on Example-provided tool classifications');
   });
 
   it('starts a GitHub choice at the first account with nothing chosen, read only', () => {
@@ -902,16 +972,11 @@ describe('the agents on a connector page', () => {
     expect(empty).toEqual({ installationId: 7, repositoryIds: [], access: 'read' });
     // Nothing to send until a repository is chosen.
     expect(githubGrantResources(empty)).toBeNull();
-    expect(githubChoiceSummary(github, empty)).toBeNull();
 
-    const one = withRepository(empty, 2);
-    expect(withRepository(one, 2)).toBe(one);
-    expect(githubGrantResources(one)).toEqual({ installation_id: 7, repository_ids: [2] });
-    const all = withEveryRepository(github, one);
-    expect(all.repositoryIds).toEqual([2, 1]);
-    expect(withoutRepository(all, 2).repositoryIds).toEqual([1]);
+    const both = { ...empty, repositoryIds: [2, 1] };
+    expect(githubGrantResources(both)).toEqual({ installation_id: 7, repository_ids: [2, 1] });
     // Another account starts over: its repositories are different ones.
-    expect(withInstallation(all, 8)).toEqual({
+    expect(withInstallation(both, 8)).toEqual({
       installationId: 8,
       repositoryIds: [],
       access: 'read',
@@ -934,62 +999,23 @@ describe('the agents on a connector page', () => {
     ]);
   });
 
-  it('says a GitHub choice in a sentence, naming the account only among several', () => {
-    const one = {
-      status: 'connected' as const,
-      login: 'ada',
-      install_url: 'https://example.test',
-      installations: [
+  it('says what Switch can reach on one account, then across several', () => {
+    expect(reachSummary([])).toBe('No repositories yet');
+    expect(reachSummary([{ account: 'ada', repositories: [{ id: 1, name: 'ada/one' }] }])).toBe(
+      '1 repository on ada'
+    );
+    expect(
+      reachSummary([
+        { account: 'ada', repositories: [{ id: 1, name: 'ada/one' }] },
         {
-          id: 7,
-          account: 'ada',
-          repositories: [
-            { id: 1, name: 'ada/one' },
-            { id: 2, name: 'ada/two' },
-          ],
-        },
-      ],
-    };
-    const two = {
-      ...one,
-      installations: [...one.installations, { id: 8, account: 'org', repositories: [] }],
-    };
-    expect(
-      githubChoiceSummary(one, { installationId: 7, repositoryIds: [1], access: 'read' })
-    ).toBe('read access to 1 repository');
-    expect(
-      githubChoiceSummary(one, { installationId: 7, repositoryIds: [1, 2], access: 'write' })
-    ).toBe('read and push access to 2 repositories');
-    expect(
-      githubChoiceSummary(two, { installationId: 7, repositoryIds: [1], access: 'read' })
-    ).toBe('read access to 1 repository under ada');
-  });
-
-  it('counts repositories across accounts and offers choosing, then changing, them', () => {
-    const none = {
-      status: 'connected' as const,
-      login: 'ada',
-      install_url: 'https://example.test',
-      installations: [{ id: 7, account: 'ada', repositories: [] }],
-    };
-    expect(repositoriesSummary(none)).toBe('0 repositories');
-    expect(repositoriesActionLabel(none)).toBe('Choose repositories');
-    const some = {
-      ...none,
-      installations: [
-        { id: 7, account: 'ada', repositories: [{ id: 1, name: 'ada/one' }] },
-        {
-          id: 8,
           account: 'org',
           repositories: [
             { id: 2, name: 'org/two' },
             { id: 3, name: 'org/three' },
           ],
         },
-      ],
-    };
-    expect(repositoriesSummary(some)).toBe('3 repositories across 2 accounts');
-    expect(repositoriesActionLabel(some)).toBe('Change repositories');
+      ])
+    ).toBe('3 repositories across 2 accounts');
   });
 
   it('counts the agents using it beside the heading', () => {
@@ -1006,7 +1032,13 @@ describe('the agents on a connector page', () => {
   });
 
   it('counts a grant made for another account as not in use, and offers it again', () => {
-    const changed = { agent_id: 'm4', name: 'M4', granted: true, account_changed: true };
+    const changed = {
+      agent_id: 'm4',
+      name: 'M4',
+      granted: true,
+      grant: null,
+      account_changed: true,
+    };
     const listed = [...agents, { ...changed, addressing_open: false }];
     expect(listed.filter(usesService).map((agent) => agent.agent_id)).toEqual(['m3']);
     expect(addableAgents(listed, 'M4').map((agent) => agent.agent_id)).toEqual(['m4']);
@@ -1187,6 +1219,7 @@ describe('the paste step', () => {
     ],
     help_url: null,
     create_url: null,
+    tip: null,
     expires: 'vendor',
     access_note: 'Reaches what your token allows.',
   };
@@ -1205,6 +1238,7 @@ describe('the paste step', () => {
     ],
     help_url: null,
     create_url: null,
+    tip: null,
     expires: 'never',
     access_note: 'Reaches what your keys allow.',
   };
@@ -1340,6 +1374,21 @@ describe('what a sign-in asks the person to pick first', () => {
     const picked = initialSignInChoices(datadog);
     expect(picked).toEqual({ site: 'datadoghq.eu' });
     expect(signInChoicesReady(datadog.sign_in_choices, picked)).toEqual({ site: 'datadoghq.eu' });
+  });
+
+  it('takes the one account an app pins without asking', () => {
+    const account = {
+      name: 'account',
+      label: 'Account',
+      secret: false,
+      help: null,
+      choices: ['acme-xy123'],
+      pinned: true,
+    };
+    expect(signInChoicesReady([account], {})).toEqual({ account: 'acme-xy123' });
+    expect(signInChoicesReady([account, site], {})).toBeNull();
+    // A list that happens to hold one value is still the person's to pick.
+    expect(signInChoicesReady([{ ...account, pinned: false }], {})).toBeNull();
   });
 
   it('forgets a site the service no longer offers', () => {

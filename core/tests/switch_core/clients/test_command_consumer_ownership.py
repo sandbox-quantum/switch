@@ -99,7 +99,7 @@ async def _process(
     factory = ClientFactory(
         client_store=ClientStore(),
         session_factory=session_factory,
-        config=MagicMock(),
+        config=MagicMock(extra_rooms_at_once=4),
         room_store=RoomStore(),
         message_store=MessageStore(),
         usage_store=UsageStore(),
@@ -140,10 +140,8 @@ async def _process(
         agent_requests=AgentRequests(),
         connections=AgentConnectionRegistry(),
         frontend_base_url=None,
-        follow_the_conversation_enabled=False,
         feature_flags={},
         decision_availability=DecisionAvailability(
-            enabled=False,
             server=ServerDefault(
                 endpoint_url=None, api_key=None, endpoint_allowed=True
             ),

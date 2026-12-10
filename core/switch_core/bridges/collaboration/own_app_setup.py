@@ -32,7 +32,8 @@ SLACK_APP_NAME = "Agent Switch"
 
 #: The events Switch reads: messages, with their edits and deletions, in every
 #: kind of conversation the bot is in, a channel being deleted or archived, and
-#: `agent_session_stopped`: someone pressed Slack's own Stop on an agent's
+#: reactions, which are only counted (`message_reaction`) and never relayed,
+#: and `agent_session_stopped`: someone pressed Slack's own Stop on an agent's
 #: session. Without that one Slack shows a loading indicator nobody can press.
 SLACK_BOT_EVENTS = (
     "message.channels",
@@ -43,6 +44,9 @@ SLACK_BOT_EVENTS = (
     "channel_archive",
     "group_deleted",
     "group_archive",
+    "reaction_added",
+    "reaction_removed",
+    "app_home_opened",
     "agent_session_stopped",
 )
 

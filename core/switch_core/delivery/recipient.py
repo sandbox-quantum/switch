@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -35,9 +34,10 @@ from switch_core.authz import ORGANIZATION_ADMIN_TENANT_ROLE, TENANT_ADMIN_ROLES
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.commands import (
     AGENT_GREETING_KEY,
-    AGENT_GREETINGS,
     COMMANDS_BY_NAME,
     _addressed_by_name_or_role,
+    _dashboard_url,
+    agent_greeting,
     dispatch_command,
 )
 from switch_core.bridges.agent.protocol.message_events import (
@@ -81,22 +81,31 @@ from switch_core.db.models import (
     CloudMachine,
     MachineWorkspace,
     TenantMember,
+    User,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import organization_admin_of
+from switch_core.db.stores.external_user_store import claimed_handle
 from switch_core.db.stores.hosted_machine_store import admin_stopped, owner_stopped
 from switch_core.delivery.addressing import (
     ADDRESSING_DENIED_MESSAGE,
+    ADDRESSING_OWNER_ONLY_MESSAGE,
     ADDRESSING_UNCLAIMED_MESSAGE,
     AddressingDecision,
     AddressingResolver,
     IncomingMessage,
+    ask_owner_to_let_in,
 )
-from switch_core.delivery.conversation import ConversationRoute
+from switch_core.delivery.conversation import (
+    ConversationRoute,
+    UntaggedReach,
+    untagged_reach,
+)
 from switch_core.events import (
     CommandEvent,
 )
 from switch_core.gateway.cloud_controllers import (
+    agent_addressed,
     wake_controller_machine,
     wake_lifted_machine,
 )
@@ -134,7 +143,9 @@ if TYPE_CHECKING:
     from switch_core.db.stores.reference_store import ReferenceStore
     from switch_core.db.stores.room_role_store import RoomRoleStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.decision.routing import ResolvedRouting
     from switch_core.delivery.conversation import ConversationDecision
+    from switch_core.telemetry import TelemetryService
     from switch_core.telemetry.messages import MessageTelemetry
 
 logger = logging.getLogger(__name__)
@@ -220,6 +231,9 @@ class RecipientServices:
     connections: AgentConnectionRegistry
     frontend_base_url: str | None
     message_telemetry: MessageTelemetry
+    # What a room command reports about itself (`session_control`); None
+    # where nothing is wired.
+    telemetry: TelemetryService | None
     # The process's announcer, through which the router announces the rows it
     # writes once they have committed (`announcer.py`). Without one, the
     # triggers announce them from inside the transaction, as they did.
@@ -245,21 +259,20 @@ class ClientNames(Protocol):
     ) -> Client | None: ...
 
 
+_OFFLINE_MESSAGE = (
+    "I'm offline right now, so I can't answer yet. I'll reply once I'm back "
+    "online. If I stay offline, my owner needs to check on me."
+)
+
 _UNAVAILABLE_MESSAGES = {
-    "always_on": (
-        "I'm currently offline — my connector isn't reporting in. "
-        "I'll respond once it reconnects."
-    ),
+    "always_on": _OFFLINE_MESSAGE,
     "session_addressable": (
-        "I'm not in an active session right now. "
-        "I'll see this when I next connect to the room."
+        "I'm not connected to this room right now. I'll see this the next time "
+        "I connect to it."
     ),
     # auto_session with no watcher reporting in: same honest "offline" story as
     # always_on — nothing is going to spin a session up right now.
-    "auto_session": (
-        "I'm currently offline — my connector isn't reporting in. "
-        "I'll respond once it reconnects."
-    ),
+    "auto_session": _OFFLINE_MESSAGE,
 }
 
 
@@ -271,8 +284,8 @@ _STARTING_SESSION_MESSAGE = "Starting a session to handle this — one moment."
 # Fallback, for an agent with no known-agent spec, when it has a session bound
 # to this room that is not reporting as live.
 _CONNECTED_NOT_LIVE_MESSAGE = (
-    "I have a session connected to this room, but it isn't reporting as live, "
-    "so I'm not receiving messages — my owner may need to restart it."
+    "I'm set up in this room but not responding right now, so I'm not getting "
+    "messages. My owner may need to restart me."
 )
 
 
@@ -327,15 +340,14 @@ def _passive_message(owner_handle: str | None, asker_handle: str) -> str:
     """The reply for a session_passive agent addressed in a room.
 
     Such an agent never receives room messages in real time, so it is not
-    told it has no session; the owner has to trigger it to read the room, and
-    is mentioned so they are notified.
+    told it has no session; the owner has to ask it to read the room, and is
+    mentioned so they are notified.
     """
     actor = _owner_actor(owner_handle, asker_handle)
-    verb = "have" if actor == "you" else "has"
+    verb = "ask" if actor == "you" else "asks"
     return (
-        f"I read room messages asynchronously, not in real time — {actor} {verb} "
-        "to trigger me to pull the latest messages, either from a session I "
-        "already have open or by starting a new one."
+        "I don't follow this room as messages arrive, so I won't see this "
+        f"until {actor} {verb} me to catch up on it."
     )
 
 
@@ -368,21 +380,21 @@ def _start_from_console_message(
     )
     if connected_not_live:
         return (
-            "I have a session connected to this room, but it isn't reporting as "
-            "live, so I'm not receiving messages. "
-            f"{sentence_actor} can restart it by {console}. {sign_in}"
+            "I'm set up in this room but not responding right now, so I'm not "
+            "getting messages. "
+            f"{sentence_actor} can restart me by {console}. {sign_in}"
         )
     if other_room_names:
         return (
-            "I don't have a session in this room right now, but I'm working in "
+            "I'm not running in this room right now, but I'm working in "
             f"{_join_room_names(other_room_names)}, so you can ask me there. "
-            f"Or {actor} can start one connected to **{room_name}** by {console}. "
+            f"Or {actor} can start me in **{room_name}** by {console}. "
             f"{sign_in}"
         )
     return (
-        "I don't have a session connected to this room. "
-        f"{sentence_actor} can start one connected to **{room_name}** by "
-        f"{console}. {sign_in}"
+        "I'm not running in this room right now. "
+        f"{sentence_actor} can start me in **{room_name}** by {console}. "
+        f"{sign_in}"
     )
 
 
@@ -497,12 +509,14 @@ class CloudMachineState:
         )
 
 
-def _cloud_machine_waking_message(machine: str) -> str:
+def _cloud_machine_waking_message(machine: str, *, box: bool) -> str:
     """A managed agent whose Switch Cloud machine was asleep, and is starting
-    for this message: Switch keeps the message until the machine is back."""
+    for this message: Switch keeps the message until the machine is back. A
+    box wakes in seconds; a cloud machine of the first kind takes minutes."""
+    soon = "within a few seconds" if box else "usually within a few minutes"
     return (
         f"My device, **{machine}**, was asleep and is starting now. I'll pick "
-        "this up as soon as it's back, usually within a few minutes."
+        f"this up as soon as it's back, {soon}."
     )
 
 
@@ -518,7 +532,7 @@ def _waking_notice_once(
     if notice in notices:
         return None
     notices.add(notice)
-    return _cloud_machine_waking_message(controller_name)
+    return _cloud_machine_waking_message(controller_name, box=machine.box)
 
 
 #: An operator's pause and an admin's turn-off: the agreed room
@@ -573,10 +587,19 @@ def _cloud_machine_admin_stopped_message(machine: str) -> str:
     )
 
 
-def _machine_removed_message(machine: str, owner_handle: str | None) -> str:
+def _machine_removed_message(
+    machine: str, owner_handle: str | None, settings_url: str | None
+) -> str:
+    """`settings_url` is the agent's settings in the dashboard, where its
+    device is changed; None where no dashboard address is configured."""
+    move = (
+        f"[move me to another device]({settings_url})"
+        if settings_url
+        else "move me to another device"
+    )
     removed = (
         f"my device, **{machine}**, has been removed from Switch, so nothing "
-        "runs me. My owner has to move me to another device to bring me back."
+        f"runs me. My owner has to {move} to bring me back."
     )
     if owner_handle:
         return f"@{owner_handle} — {removed}"
@@ -605,9 +628,8 @@ class _GateOutcome(NamedTuple):
 def _elsewhere_message(room_names: list[str], holds_role_here: bool) -> str:
     where = ", ".join(f"**{name}**" for name in room_names)
     return (
-        f"I hold a role in this room, but the session that assumed it is "
-        f"active in {where} right now — I'll pick this up when it "
-        f"reconnects here."
+        f"I hold a role in this room, but I'm working in {where} right now. "
+        "I'll pick this up when I'm back here."
     )
 
 
@@ -639,6 +661,7 @@ class AgentRecipient:
         member: RoomMember,
         tenant_id: str,
         meta: RoomMeta,
+        routing: ResolvedRouting,
         transport_room_id: str,
         actor: AgentActor,
         addressing: AddressingResolver,
@@ -654,6 +677,8 @@ class AgentRecipient:
         self.session_factory = services.session_factory
         self._member = member
         self._meta = meta
+        # The room's routing mode as resolved for this row (`router.routing_of`).
+        self._routing = routing
         self._room = RoomRef(room_id=transport_room_id)
         self._event_buffer = services.event_buffer
         self._agent_store = services.agent_store
@@ -666,6 +691,7 @@ class AgentRecipient:
         self._external_user_store = services.external_user_store
         self._connections = services.connections
         self._message_telemetry = services.message_telemetry
+        self.telemetry = services.telemetry
         self._frontend_base_url = (
             services.frontend_base_url.rstrip("/")
             if services.frontend_base_url
@@ -955,6 +981,7 @@ class AgentRecipient:
         self._report_addressed(
             meta, event, agent_live=agent_live, has_attachment=has_attachment
         )
+        await _note_addressed(self, event)
 
     async def _wake_for_follow_up(self) -> None:
         """Start the cloud machine of an agent run by a controller that is
@@ -1022,6 +1049,7 @@ class AgentRecipient:
             self._report_addressed(
                 meta, event, agent_live=agent_live, has_attachment=False
             )
+            await _note_addressed(self, event)
 
         if refusal is None and unavailable is None:
             return
@@ -1235,6 +1263,7 @@ class AgentRecipient:
             self._report_addressed(
                 meta, anchor, agent_live=agent_live, has_attachment=True
             )
+            await _note_addressed(self, anchor)
 
     # ── Arrivals ──────────────────────────────────────────────────────────────
 
@@ -1317,11 +1346,27 @@ class AgentRecipient:
         )
         return fallback
 
-    async def greet(self) -> None:
+    async def untagged_reach(self, session: AsyncSession) -> UntaggedReach:
+        """How a message that tags nobody reaches the agent in this shared
+        room now (`delivery/conversation.py`). A direct room is not asked: its
+        greeting says nothing about tagging (`greet`)."""
+        if self._meta.channel_type == "direct":
+            return UntaggedReach.EVERY_MESSAGE
+        return await untagged_reach(
+            session,
+            self._room_store,
+            room_id=self._meta.room_id,
+            routing=self._routing,
+            agent_id=self.agent.id,
+        )
+
+    async def greet(self, reach: UntaggedReach) -> None:
         """Say hello in a room the agent has just arrived in: in the words the
         room was given for it when there are some (a Switch Console chat's
         opening message), else its usual line, except in a Switch Console
-        chat, which says nothing more.
+        chat, which says nothing more. `reach` is how a message that tags
+        nobody reaches it here, read as it arrived, so a shared room's line
+        says whether people need to tag it.
 
         The per-agent greeting can be switched off per bridge: on Mattermost,
         for one, whose native "X joined the channel" notice makes it
@@ -1346,7 +1391,7 @@ class AgentRecipient:
         elif meta.channel_type == "direct":
             greeting = f"Hi! I'm {name} — how can I help?"
         else:
-            greeting = random.choice(AGENT_GREETINGS).format(name=name)
+            greeting = agent_greeting(name, reach)
             extra_content[AGENT_GREETING_KEY] = True
         await self.actor.send_message(
             self._room.room_id,
@@ -1537,16 +1582,18 @@ class AgentRecipient:
         *,
         format: Literal["text", "markdown"] = "markdown",
         thread_root_id: str | None = None,
+        extra_content: dict[str, object] | None = None,
     ) -> None:
         """Post a command result as this agent (an agent-owned command like
-        `!reset` answers in the agent's own voice, not as a system message)."""
+        `!reset` answers in the agent's own voice, not as a system message),
+        with `extra_content` beside its marker."""
         await self.actor.send_message(
             room_id,
             body,
             format=format,
             thread_root_id=thread_root_id,
             metered=False,
-            extra_content={SAID_FOR_AGENT_FLAG: True},
+            extra_content={**(extra_content or {}), SAID_FOR_AGENT_FLAG: True},
         )
 
     async def _resolve_room_meta(self, transport_room_id: str) -> RoomMeta | None:
@@ -1677,6 +1724,15 @@ class AgentRecipient:
             )
         return await self._unavailable_reply(session, meta, agent, asker_handle)
 
+    def _agent_settings_url(self) -> str | None:
+        """This agent's settings in the dashboard, or None with no dashboard address."""
+        if self._frontend_base_url is None:
+            return None
+        page = _dashboard_url(
+            self._frontend_base_url, self.tenant_id, f"/agents/{self.agent.id}"
+        )
+        return f"{page}&section=settings"
+
     async def _controller_unavailable_reply(
         self, session: AsyncSession, agent: Agent, meta: RoomMeta, asker_handle: str
     ) -> str | None:
@@ -1711,7 +1767,9 @@ class AgentRecipient:
                 or machine.state == "error"
                 or machine.owner_stopped
             ):
-                return _machine_removed_message(binding.controller_name, owner)
+                return _machine_removed_message(
+                    binding.controller_name, owner, self._agent_settings_url()
+                )
             return _waking_notice_once(
                 self._cloud_waking_notices, meta, machine, binding.controller_name
             )
@@ -1784,7 +1842,11 @@ class AgentRecipient:
                 tenant_session(self.session_factory, self.tenant_id) as session,
             ):
                 machine = await wake_controller_machine(
-                    session, controller_id, datetime.now(UTC), "message"
+                    session,
+                    controller_id,
+                    datetime.now(UTC),
+                    "message",
+                    self.agent.id,
                 )
                 state = None if machine is None else CloudMachineState.of(machine)
                 await session.commit()
@@ -1807,7 +1869,7 @@ class AgentRecipient:
                 tenant_session(self.session_factory, self.tenant_id) as session,
             ):
                 machine = await wake_lifted_machine(
-                    session, controller_id, datetime.now(UTC)
+                    session, controller_id, datetime.now(UTC), self.agent.id
                 )
                 state = None if machine is None else CloudMachineState.of(machine)
                 await session.commit()
@@ -1839,11 +1901,7 @@ class AgentRecipient:
         if agent.owner_id is None or bridge_id is None:
             return None
         claimed = await self._external_user_store.get_by_user(session, agent.owner_id)
-        # Claiming is not exclusive and one person may hold several accounts on
-        # a bridge. Sorted so a second account cannot change who gets mentioned
-        # between one message and the next.
-        here = sorted(u.external_username for u in claimed if u.bridge_id == bridge_id)
-        return here[0] if here else None
+        return claimed_handle(claimed, bridge_id)
 
     async def _unavailable_reply(
         self,
@@ -2073,7 +2131,26 @@ class AgentRecipient:
             refusal = decision.refusal
         if self._triggered_by_auto_reply(event):
             return _GateOutcome(addressed=False, refusal=None)
+        if refusal in (ADDRESSING_DENIED_MESSAGE, ADDRESSING_OWNER_ONLY_MESSAGE):
+            owner = await self._owner_to_ask(session, agent, meta.bridge_id)
+            if owner is not None:
+                refusal = ask_owner_to_let_in(
+                    refusal, owner, self._sender_handle(event)
+                )
         return _GateOutcome(addressed=False, refusal=refusal)
+
+    async def _owner_to_ask(
+        self, session: AsyncSession, agent: Agent, bridge_id: str | None
+    ) -> str | None:
+        """The handle that names the agent's owner in this room: their account
+        on the room's messaging app (`owner_handle_in`), or their Switch name
+        in a room no messaging app carries. None where they have neither."""
+        if bridge_id is not None:
+            return await self.owner_handle_in(session, agent, bridge_id)
+        if agent.owner_id is None:
+            return None
+        owner = await session.get(User, agent.owner_id)
+        return None if owner is None else owner.name
 
     async def _hosted_block(self, session: AsyncSession, agent: Agent) -> str | None:
         """The pause or turn-off code blocking this agent, for an agent run on a Switch cloud
@@ -2136,11 +2213,11 @@ class AgentRecipient:
             self._message_telemetry.agent_addressed(
                 tenant_id=self.tenant_id,
                 room_id=meta.room_id,
+                agent_client_id=self.agent.client_id,
                 sender_transport_user_id=event.sender,
                 from_platform=PLATFORM_MARKER in event.content,
                 from_app=event.content.get(SENDER_IS_APP_MARKER) is True,
                 agent_metadata=self.agent.metadata_,
-                agent_client_id=self.agent.client_id,
                 agent_live=agent_live,
                 has_attachment=has_attachment,
             )
@@ -2398,3 +2475,13 @@ def command_event(row: InboundCustomEvent) -> CommandEvent:
     command.room_seq = row.seq
     command.source_event_id = row.event_id
     return command
+
+
+async def _note_addressed(recipient: AgentRecipient, event: InboundMessage) -> None:
+    """Tell hosted agents the agent was asked something, for the first reply
+    of a box start (`cloud_controllers.agent_addressed`). Not an auto-reply,
+    as `_report_addressed` counts."""
+    if not recipient._triggered_by_auto_reply(event):
+        await agent_addressed(
+            recipient.tenant_id, recipient.agent.id, datetime.now(UTC)
+        )

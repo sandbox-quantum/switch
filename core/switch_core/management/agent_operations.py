@@ -12,6 +12,7 @@ another person's machine is never matched, so it reads as not existing.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from pydantic import ValidationError
@@ -24,9 +25,11 @@ from switch_core.bridges.agent.protocol.agent_management import (
     ManagedAgentChanges,
     NewManagedAgent,
 )
+from switch_core.db.audit import request_actor
 from switch_core.db.models import Agent, AgentController
 from switch_core.db.models import AgentDefinition as AgentDefinitionRow
 from switch_core.db.session_scope import tenant_session
+from switch_core.gateway.dependencies import current_telemetry
 from switch_core.management import reason_codes
 from switch_core.management.advanced_config import provider_fields
 from switch_core.management.errors import ManagementError
@@ -42,6 +45,10 @@ from switch_core.management.schemas import (
 )
 from switch_core.management.service import ManagementService
 from switch_core.process_lease import ProcessLeases
+from switch_core.telemetry import emit_safely
+from switch_core.telemetry.origins import is_buddy
+
+logger = logging.getLogger(__name__)
 
 NOTHING_CREATED = "Nothing was created"
 NOTHING_CHANGED = "Nothing was changed"
@@ -300,6 +307,15 @@ class ManagementAgentOperations:
     async def check_new_agent(
         self, tenant_id: str, owner_id: str, spec: NewManagedAgent
     ) -> CheckedPlacement:
+        try:
+            return await self._check_new_agent(tenant_id, owner_id, spec)
+        except AgentManagementRefused as refused:
+            await report_create_refused(self._session_factory, tenant_id, refused, spec)
+            raise
+
+    async def _check_new_agent(
+        self, tenant_id: str, owner_id: str, spec: NewManagedAgent
+    ) -> CheckedPlacement:
         async with tenant_session(self._session_factory, tenant_id) as session:
             controller = await self._resolve_machine(
                 session, tenant_id, owner_id, spec.machine, NOTHING_CREATED
@@ -325,6 +341,19 @@ class ManagementAgentOperations:
         spec: NewManagedAgent,
         protocol: AgentCore,
     ) -> dict[str, Any]:
+        try:
+            return await self._create_agent(tenant_id, owner_id, spec, protocol)
+        except AgentManagementRefused as refused:
+            await report_create_refused(self._session_factory, tenant_id, refused, spec)
+            raise
+
+    async def _create_agent(
+        self,
+        tenant_id: str,
+        owner_id: str,
+        spec: NewManagedAgent,
+        protocol: AgentCore,
+    ) -> dict[str, Any]:
         async with tenant_session(self._session_factory, tenant_id) as session:
             controller = await self._resolve_machine(
                 session, tenant_id, owner_id, spec.machine, NOTHING_CREATED
@@ -332,7 +361,12 @@ class ManagementAgentOperations:
             request = self._create_request(spec, controller)
             try:
                 view = await self._service.create_managed_agent(
-                    session, tenant_id, owner_id, request, protocol
+                    session,
+                    tenant_id,
+                    owner_id,
+                    request,
+                    protocol,
+                    from_template=spec.from_template,
                 )
             except ManagementError as exc:
                 raise self._refusal(exc, controller, spec.provider) from exc
@@ -569,3 +603,69 @@ class ManagementAgentOperations:
         if entry is None:
             raise RuntimeError(f"managed agent {agent_id} vanished while updating it")
         return entry
+
+
+#: The refusals `agent_create_refused` names; any other code reports `other`.
+CREATE_REFUSAL_REASONS: frozenset[str] = frozenset(
+    {
+        reason_codes.CONTROLLER_OFFLINE,
+        reason_codes.CONTROLLER_REVOKED,
+        reason_codes.PROVIDER_NOT_INSTALLED,
+        reason_codes.PROVIDER_VERSION_UNSUPPORTED,
+        reason_codes.PROVIDER_LOGIN_MISSING,
+        reason_codes.PROVIDER_LOGIN_EXPIRED,
+        reason_codes.CAPACITY_EXCEEDED,
+        reason_codes.MACHINE_STARTING,
+        reason_codes.NOT_FOUND,
+        reason_codes.VALIDATION_ERROR,
+        reason_codes.DEFINITION_INVALID,
+        reason_codes.FORBIDDEN,
+        reason_codes.WORKSPACE_ARCHIVED,
+        reason_codes.ACCOUNT_SUSPENDED,
+    }
+)
+
+
+def emit_create_refused(code: str, *, from_template: bool, by_buddy: bool) -> None:
+    """Emit `agent_create_refused` with a closed reason code. Never raises."""
+    telemetry = current_telemetry()
+    if telemetry is None or not telemetry.enabled:
+        return
+    emit_safely(
+        telemetry,
+        "agent_create_refused",
+        {
+            "reason": code if code in CREATE_REFUSAL_REASONS else "other",
+            "from_template": from_template,
+            "by_buddy": by_buddy,
+        },
+    )
+
+
+async def report_create_refused(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant_id: str,
+    refused: AgentManagementRefused,
+    spec: NewManagedAgent,
+) -> None:
+    """`agent_create_refused` for a managed agent management would not
+    create: the reason code, and whether a template or a switch-buddy asked.
+    Never raises: the refusal is what the caller is owed."""
+    telemetry = current_telemetry()
+    if telemetry is None or not telemetry.enabled:
+        return
+    by_buddy = False
+    _, acting_agent_id = request_actor()
+    if acting_agent_id is not None:
+        try:
+            async with tenant_session(session_factory, tenant_id) as session:
+                by_buddy = await is_buddy(session, acting_agent_id)
+        except Exception:
+            logger.warning(
+                "Could not read whether agent %s is a switch-buddy",
+                acting_agent_id,
+                exc_info=True,
+            )
+    emit_create_refused(
+        refused.code, from_template=spec.from_template, by_buddy=by_buddy
+    )

@@ -5,7 +5,9 @@ catches the rest, every five minutes: an agent deleted (its grants go by
 cascade), an owner removed from the workspace, a vendor that could not be
 reached the first time. Without it such a token would stay usable until it
 expired, up to an hour. Issuance records are kept for
-`service_token_retention_days`, then pruned, hourly.
+`service_token_retention_days`, then pruned, hourly. Hourly too, a GitHub
+grant with repositories missing is checked again, so one put back on GitHub
+comes back though no agent asked.
 
 Tenants are worked through one at a time, each bound before it is touched,
 like every other background task that spans them.
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -30,6 +33,10 @@ logger = logging.getLogger(__name__)
 # that holds no token is one read, so the cost is the number of workspaces.
 REVOCATION_EVERY_SECONDS = 300.0
 PRUNE_EVERY_SECONDS = 3600.0
+# Hourly, grants with repositories missing are checked again with GitHub when
+# no agent or page has for this long, a bounded number per workspace a pass.
+SWEEP_AFTER = timedelta(hours=6)
+SWEEP_LIMIT = 50
 
 
 async def maintain_once(
@@ -49,6 +56,9 @@ async def maintain_once(
                     )
                 if prune:
                     await broker.prune(session)
+                    await broker.sweep_short_grants(
+                        session, older_than=SWEEP_AFTER, limit=SWEEP_LIMIT
+                    )
         except Exception:
             # One tenant's failure must not stop the others' tokens being revoked.
             logger.exception("Service token upkeep failed for tenant %s", tenant_id)

@@ -70,6 +70,7 @@ async def _on_cloud_machine(
             desired_state="running",
             revision=1,
             backend="box",
+            tenant_id=TENANT_ZERO_ID,
             active_at=started_at or now,
             created_at=now,
             updated_at=now,

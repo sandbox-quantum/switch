@@ -65,7 +65,15 @@ export const STABLE_MANAGED_SERVER_FLAGS: readonly string[] = [
 export const CANARY_MANAGED_SERVER_FLAGS: readonly string[] = [...STABLE_MANAGED_SERVER_FLAGS];
 
 /** Flags this repo's switch-core has always on, so a stack run from a checkout is not sent them. */
-const ALWAYS_ON_IN_CHECKOUT: readonly string[] = ['agent_management', 'agent_chats', 'group_chats'];
+const ALWAYS_ON_IN_CHECKOUT: readonly string[] = [
+  'agent_management',
+  'agent_chats',
+  'group_chats',
+  'switch_buddy',
+  'follow_the_conversation',
+  'service_connections',
+  'buddy_slack_handoff',
+];
 
 /**
  * The feature flags a server Console runs is started with: the canary list

@@ -6,8 +6,6 @@ import * as hooks from "../../data/hooks";
 import RoomDetailPage from "./RoomDetailPage";
 
 const navigate = vi.fn();
-// Whether the server has the dashboard's Chats, where the room list then is.
-const flags = vi.hoisted(() => ({ gateway_chats: true }));
 vi.mock("react-router", () => ({
   useNavigate: () => navigate,
   useParams: () => ({ roomId: "r1" }),
@@ -16,7 +14,6 @@ vi.mock("react-router", () => ({
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
     canAdminTenant: false,
-    capabilities: { administersOrganization: false, isOperator: false, features: flags },
     session: { user: { id: "u-me" }, tenant: null, tenants: [] },
   }),
 }));
@@ -187,7 +184,7 @@ describe("RoomDetailPage permissions", () => {
     expect(accessSelect().getAttribute("aria-disabled")).toBe("true");
     const describedBy = accessSelect().getAttribute("aria-describedby");
     expect(document.getElementById(describedBy!)?.textContent).toContain(
-      "Only its owner and admins can change it;",
+      "Only its owner can change it;",
     );
     expect(screen.queryByRole("button", { name: "Delete room" })).toBeNull();
     screen.getByRole("button", { name: "Add agent" });
@@ -313,7 +310,7 @@ describe("RoomDetailPage permissions", () => {
   it("offers a reader nothing to change", () => {
     viewAs({ can_write: false, can_manage: false, can_unlink: false });
 
-    screen.getByText("Only ada, a room admin or a workspace admin can change these settings.");
+    screen.getByText("Only ada or a room admin can change these settings.");
     screen.getByText(/^View only\. You can see this room but not change it or add to it\. To take part, join its Slack channel/);
     expect(accessSelect().getAttribute("aria-disabled")).toBe("true");
     expect(nameField().disabled).toBe(true);
@@ -342,7 +339,7 @@ describe("RoomDetailPage permissions", () => {
 
     screen.getByText("No owner");
     screen.getByText(
-      "This room has no owner, so only its room admins and workspace admins can change these settings.",
+      "This room has no owner, so only its room admins can change these settings.",
     );
   });
 
@@ -439,7 +436,7 @@ describe("RoomDetailPage permissions", () => {
 
     expect(nameField().disabled).toBe(false);
     expect(accessSelect().getAttribute("aria-disabled")).toBe("true");
-    screen.getByText("Only the room's owner or a workspace admin can change who can see it.");
+    screen.getByText("Only the room's owner can change who can see it.");
     screen.getByRole("button", { name: "Archive room" });
     expect(screen.queryByRole("button", { name: "Delete room" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Transfer ownership" })).toBeNull();
@@ -564,7 +561,7 @@ describe("RoomDetailPage archive, delete and roles", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete room" }));
 
     await waitFor(() => expect(api.deleteRoom).toHaveBeenCalledWith("r1", true));
-    expect(navigate).toHaveBeenCalledWith("/chats?tab=rooms", undefined);
+    expect(navigate).toHaveBeenCalledWith("/rooms", undefined);
   });
 
   it("says what is left to clean up when the channel could not be retired", async () => {
@@ -579,40 +576,13 @@ describe("RoomDetailPage archive, delete and roles", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete room" }));
 
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith("/chats?tab=rooms", {
+      expect(navigate).toHaveBeenCalledWith("/rooms", {
         state: {
           notice:
             "The room was deleted, but its Slack channel could not be archived (missing scope). Archive it in Slack by hand.",
         },
       }),
     );
-  });
-
-  it("goes back to the Rooms page, with the notice, where the server has no Chats", async () => {
-    flags.gateway_chats = false;
-    try {
-      vi.mocked(api.deleteRoom).mockResolvedValue({
-        ok: true,
-        channel: { outcome: "failed", reason: "missing scope" },
-      });
-      viewAs({ can_write: true, can_manage: true, can_unlink: false, channel_on_delete: "archived" });
-      fireEvent.click(screen.getByRole("button", { name: "Back to rooms" }));
-      expect(navigate).toHaveBeenLastCalledWith("/rooms");
-      fireEvent.click(screen.getByRole("button", { name: "Delete room" }));
-      const dialog = await screen.findByRole("dialog", { name: "Delete planning?" });
-      fireEvent.click(within(dialog).getByRole("checkbox", { name: "Also archive the Slack channel" }));
-      fireEvent.click(within(dialog).getByRole("button", { name: "Delete room" }));
-      await waitFor(() =>
-        expect(navigate).toHaveBeenCalledWith("/rooms", {
-          state: {
-            notice:
-              "The room was deleted, but its Slack channel could not be archived (missing scope). Archive it in Slack by hand.",
-          },
-        }),
-      );
-    } finally {
-      flags.gateway_chats = true;
-    }
   });
 
   it("offers no choice where the platform keeps the channel, and says so", async () => {

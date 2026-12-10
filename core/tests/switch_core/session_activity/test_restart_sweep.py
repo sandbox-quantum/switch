@@ -27,13 +27,13 @@ from switch_core.db.models import (
     TenantMember,
     User,
 )
+from switch_core.db.stores.hosted_machine_store import workspace_on
 from switch_core.session_activity.maintenance import sweep_once
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.hosted_machine_helpers import (
     place_managed_agent,
     seed_machine,
-    workspace_on,
 )
 
 TURN_STARTED = datetime(2026, 10, 26, 11, 43, 39, tzinfo=UTC)
@@ -260,7 +260,7 @@ async def test_the_box_coming_back_late_cannot_reopen_the_turn(
 ) -> None:
     agent_id, _ = await _box_with_a_running_turn(session_factory)
     await sweep_once(session_factory, Posts(), now=BOX_KILLED + timedelta(minutes=10))
-    service = AgentSessionActivityService(session_factory)
+    service = AgentSessionActivityService(session_factory, None)
     with tenant_scope(TENANT_ZERO_ID):
         moved = await service.report_item(
             agent_id,

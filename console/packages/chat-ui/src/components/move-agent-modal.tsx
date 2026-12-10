@@ -1,5 +1,6 @@
 import { Info } from 'lucide-react';
 import { useState } from 'react';
+import { MACHINE_REST_BADGE, type MachineRest } from '../model/cloud-machine-state';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
 import {
@@ -18,6 +19,8 @@ export type MoveAgentMachine = {
   kindLabel?: string;
   icon?: React.ReactNode;
   state: string;
+  /** Why a Switch Cloud machine that is not connected rests (`deviceRest`); null otherwise. */
+  rest: MachineRest | null;
   thisComputer: boolean;
   selectable: boolean;
   selectabilityTone: 'ok' | 'warning' | 'problem' | 'idle';
@@ -136,7 +139,14 @@ function TargetRow({
               label={machine.kind === 'ec2' ? 'Cloud' : 'Desktop'}
             />
           )}
-          <TonePill tone={online ? 'ok' : 'problem'} label={online ? 'Online' : 'Offline'} />
+          {!online && machine.rest ? (
+            <TonePill
+              tone={MACHINE_REST_BADGE[machine.rest].tone}
+              label={MACHINE_REST_BADGE[machine.rest].label}
+            />
+          ) : (
+            <TonePill tone={online ? 'ok' : 'problem'} label={online ? 'Online' : 'Offline'} />
+          )}
           {machine.namesake && (
             <span className="shrink-0 text-xs text-foreground-muted">{machine.namesake}</span>
           )}

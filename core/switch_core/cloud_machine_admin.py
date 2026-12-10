@@ -42,6 +42,10 @@ def machine_report(machine: CloudMachine) -> dict:
     return {
         "machine_id": machine.id,
         "owner_id": machine.owner_id,
+        # A box serves one workspace, so a person can have one in each; a v1
+        # machine has none of its own (null) and serves every workspace it's in.
+        "backend": machine.backend,
+        "tenant_id": machine.tenant_id,
         "state": machine.state,
         "desired_state": machine.desired_state,
         "stop_reason": machine.stop_reason,
@@ -56,10 +60,14 @@ def machine_report(machine: CloudMachine) -> dict:
 
 
 async def find_machines(
-    factory: async_sessionmaker[AsyncSession], owner_email: str
+    factory: async_sessionmaker[AsyncSession],
+    owner_email: str,
+    tenant_id: str | None = None,
 ) -> list[dict]:
     """The machines, not deleted, of the account with `owner_email`, matched
-    without regard to case."""
+    without regard to case: a box in each workspace they use, or their v1
+    machine. With `tenant_id`, only the machine serving that workspace: its
+    box, or the v1 machine, which serves every workspace it's in."""
     with no_tenant():
         async with factory() as session:
             owner = await session.scalar(
@@ -67,12 +75,16 @@ async def find_machines(
             )
             if owner is None:
                 raise CloudMachineAdminError(f"No account has the email {owner_email}.")
-            machines = await session.scalars(
-                select(CloudMachine)
-                .where(
-                    CloudMachine.owner_id == owner.id, CloudMachine.state != "deleted"
+            query = select(CloudMachine).where(
+                CloudMachine.owner_id == owner.id, CloudMachine.state != "deleted"
+            )
+            if tenant_id is not None:
+                query = query.where(
+                    (CloudMachine.backend == "vm")
+                    | (CloudMachine.tenant_id == tenant_id)
                 )
-                .order_by(CloudMachine.created_at)
+            machines = await session.scalars(
+                query.order_by(CloudMachine.created_at, CloudMachine.id)
             )
             return [machine_report(machine) for machine in machines]
 
@@ -169,6 +181,10 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     find = commands.add_parser("find", help="list a person's cloud machines")
     find.add_argument("--owner-email", required=True)
+    find.add_argument(
+        "--workspace-id",
+        help="only the machine serving this workspace (a person has a box in each)",
+    )
     status = commands.add_parser("status", help="show one cloud machine")
     status.add_argument("machine_id")
     stop = commands.add_parser(
@@ -189,7 +205,9 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
         factory = create_session_factory(engine)
         try:
             if arguments.command == "find":
-                result: object = await find_machines(factory, arguments.owner_email)
+                result: object = await find_machines(
+                    factory, arguments.owner_email, arguments.workspace_id
+                )
             elif arguments.command == "status":
                 result = await machine_status(factory, arguments.machine_id)
             elif arguments.command == "stop":

@@ -36,8 +36,11 @@ class _HumanActor:
         self._transport = process.transport(client)
         self._name = client.display_name
 
-    def admit_message(self, authored: str | None) -> None:
-        self._transport.admit_message(authored)
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        self._transport.admit_message(authored, room_id)
 
     async def send_message(self, room_id: str, content: str, **kw: object) -> str:
         result = await self._transport.send_message(
@@ -99,6 +102,10 @@ class _Adapter:
     def unlinkable_account_reason(self, _external_user_id: str) -> str | None:
         return None
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        # A platform that threads answers to a channel message, as Slack does.
+        return root_ref
+
     async def admin_message(
         self, channel_id: str, body: str, root_or_ref: str | None, *, message_type: str
     ) -> None:
@@ -139,6 +146,9 @@ def _bridge(
         _trust_client=NullTrustClient(),
         _session_factory=session_factory,
         _room_tenant=AsyncMock(return_value=TENANT_ZERO_ID),
+    )
+    bridge._within_media_limits = lambda msg, human_actor: (
+        CollaborationCore._within_media_limits(bridge, msg, human_actor)
     )
     bridge._post_sender_notice = lambda msg, body, message_type: (
         CollaborationCore._post_sender_notice(bridge, msg, body, message_type)

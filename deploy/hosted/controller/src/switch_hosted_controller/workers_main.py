@@ -383,8 +383,8 @@ class Workers:
         self.boxes: dict[str, str] = {}
         self._waiting: dict[str, float] = {}
         self._scaled = 0
-        # The fast passes: what Core last listed for each machine, what each box was last reported as,
-        # and when the next check is due (backing off after a failed one).
+        # What Core last listed for each machine (the fast passes), what Core took for each box last (every pass:
+        # an unchanged box isn't reported again), and when the next check is due (backing off after a failed one).
         self._seen: dict[str, tuple[Any, Any]] = {}
         self._observed: dict[str, str] = {}
         self._map_read = False  # whether this round's box map read succeeded (box_missing needs it)
@@ -489,6 +489,7 @@ class Workers:
             steps_signal=self._steps_signal,
             nudge=self._nudge,
             held=held,
+            last_observed=self._observed,
         )
         if self._map_read and hasattr(self.kube, "write_egress_held"):
             try:
@@ -498,7 +499,6 @@ class Workers:
                 logger.warning("egress-held not written (%s).", _why(exc))
         self._scaled = sum(1 for step in steps if step.action)
         self._scaled += scale_pool_boxes(self.core, self.kube)
-        self._observed.update({step.machine_id: step.reported for step in steps})
 
     def _look_at_the_rest(self) -> None:
         assert self.watch is not None

@@ -23,6 +23,9 @@ vi.mock('@renderer/lib/ipc', () => ({
   },
 }));
 vi.mock('@renderer/lib/telemetry/report', () => ({ report }));
+vi.mock('@renderer/features/onboarding/onboarding-store', () => ({
+  onboardingStore: { rehearsal: false },
+}));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'ws-1' },
 }));
@@ -76,7 +79,7 @@ describe("switch-buddy's template, as Console uses it", () => {
   });
 
   it("reports every provider Console runs by its own name in the buddy's telemetry", () => {
-    for (const runtime of PROVIDER_RUNTIMES) reportBuddyStep('start', runtime.id);
+    for (const runtime of PROVIDER_RUNTIMES) reportBuddyStep('start', runtime.id, null);
 
     expect(report.mock.calls.map(([, payload]) => payload.provider)).toEqual(
       PROVIDER_RUNTIMES.map((runtime) => runtime.id)

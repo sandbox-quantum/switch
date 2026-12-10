@@ -61,7 +61,10 @@ class _FakeHumanActor:
         self.sent: list[tuple[str, str]] = []
         self.wait_joined_calls: list[tuple[str, float]] = []
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         return None
 
     async def wait_ready(self) -> None:

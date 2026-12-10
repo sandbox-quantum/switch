@@ -24,18 +24,18 @@ import type { AgentStreamDeps } from '../agent-host';
 import type { Handoff } from '../handoff';
 import { ensureSharedProcess, type Supervision } from '../launch';
 import { replaceFile } from '../replace-file';
+import {
+  RESET_WHILE_WAITING_MESSAGE,
+  RoomWaitList,
+  STOPPED_WAITING_MESSAGE,
+  WAITING_FOR_ROOM_MESSAGE,
+} from '../room-wait';
 import { type SessionRequest, SessionLinks } from '../session-channel';
 import type * as sessionServices from '../session-services';
 import { sharedConfigSchema, type SharedHostConfig } from '../shared-config';
 import { clearTakenOver, recordTakenOver } from '../taken-over';
 import { SESSION_STARTING_MESSAGE, WatcherControl } from '../watcher-tools';
 import { BoxValve } from './box-valve';
-import {
-  RESET_WHILE_WAITING_MESSAGE,
-  RoomWaitList,
-  STOPPED_WAITING_MESSAGE,
-  WAITING_FOR_ROOM_MESSAGE,
-} from './room-wait';
 import { keptLine, SESSION_CLOSED_MESSAGE, START_LET_GO_MESSAGE } from './start-failure';
 
 /** Every host in this file runs in box mode, with the wait list a test gives or the shared one. */
@@ -3216,7 +3216,7 @@ function switchOperations(answers: { owner: string | null; refuseTargeted?: bool
   return calls;
 }
 
-const SIGN_IN = 'Sign in on the execution machine with claude auth login.';
+const SIGN_IN = 'Run claude auth login on this device to sign in.';
 const quiet = { info: () => {}, warn: () => {} };
 
 it('keeps a message whose session cannot start, tells the room once in plain words, and answers it once it can', async () => {
@@ -3257,7 +3257,7 @@ it('keeps a message whose session cannot start, tells the room once in plain wor
     expect(calls[1]).toEqual({
       name: 'post_message',
       session: sessionId,
-      body: { body: keptLine('no_login', 'ada'), thread_id: 'thread-root' },
+      body: { body: keptLine('no_login', 'ada', 'codex'), thread_id: 'thread-root' },
     });
     // The raw failure stays in the log, never in the room.
     expect(JSON.stringify(calls)).not.toContain('claude auth login');
@@ -3327,7 +3327,7 @@ it('still tells the room a message is kept when its placements are not taken', a
     await streams[0]!.onEvent!(addressed(1, 'room'));
     await eventually(() => calls.some((call) => call.name === 'post_message'));
     expect(calls.find((call) => call.name === 'post_message')?.body).toMatchObject({
-      body: keptLine('no_login', 'ada'),
+      body: keptLine('no_login', 'ada', 'codex'),
     });
     expect(
       warn.mock.calls.some(([line]) =>
@@ -3367,9 +3367,9 @@ it("names no one when Switch doesn't say who the owner is, and survives a refuse
     await streams[0]!.onEvent!(addressed(1, 'room'));
     await eventually(() => calls.some((call) => call.name === 'post_message'));
     expect(calls.find((call) => call.name === 'post_message')!.body).toEqual({
-      body: keptLine('setup', null),
+      body: keptLine('setup', null, 'codex'),
     });
-    expect(keptLine('setup', null)).toContain('My owner can see why');
+    expect(keptLine('setup', null, 'codex')).toContain('My owner can see why');
 
     // A post Switch refuses is logged, not fatal.
     vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
@@ -3432,7 +3432,7 @@ it('tells the room once a session keeps not taking a message, instead of startin
     const told = calls.filter((call) => call.name === 'post_message');
     expect(told).toHaveLength(1);
     // Nothing the owner can fix: the plain kept line, the cause in the log.
-    expect((told[0]!.body as { body: string }).body).toBe(keptLine('unknown', 'ada'));
+    expect((told[0]!.body as { body: string }).body).toBe(keptLine('unknown', 'ada', 'codex'));
     expect(
       error.mock.calls.some((call) =>
         String(call[0]).includes(`after being started ${MAX_HOST_RESTARTS} times`)
@@ -4153,7 +4153,7 @@ describe('wait for room', () => {
       try {
         await host.stream.onEvent!(addressed(1, 'room'));
         await eventually(() => posts(calls).length === 1);
-        expect(posts(calls)).toEqual([keptLine('unknown', 'ada')]);
+        expect(posts(calls)).toEqual([keptLine('unknown', 'ada', 'codex')]);
         // Whatever stopped it clears: the next retry starts it and it is answered.
         hosts.fail = null;
         await eventually(() => hosts.requests.length === 1);
@@ -4162,7 +4162,7 @@ describe('wait for room', () => {
       } finally {
         await host.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('unknown', 'ada')]);
+      expect(posts(calls)).toEqual([keptLine('unknown', 'ada', 'codex')]);
       expect(hosts.requests).toHaveLength(1);
     });
 
@@ -4181,7 +4181,7 @@ describe('wait for room', () => {
       try {
         await host.stream.onEvent!(addressed(1, 'room'));
         await eventually(() => posts(calls).length === 1);
-        expect(posts(calls)).toEqual([keptLine('no_login', 'ada')]);
+        expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex')]);
         await new Promise((resolve) => setTimeout(resolve, 400));
         // No host started again on a fast clock while only a person can fix it.
         expect(vi.mocked(ensureSharedProcess)).toHaveBeenCalledTimes(1);
@@ -4195,7 +4195,7 @@ describe('wait for room', () => {
       } finally {
         await host.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('no_login', 'ada')]);
+      expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex')]);
       expect(JSON.stringify(calls)).not.toContain('address me again');
       expect(hosts.requests).toHaveLength(1);
     });
@@ -4216,7 +4216,7 @@ describe('wait for room', () => {
       try {
         await host.stream.onEvent!(addressed(1, 'room'));
         await eventually(() => posts(calls).length === 2);
-        expect(posts(calls)).toEqual([keptLine('no_login', 'ada'), START_LET_GO_MESSAGE]);
+        expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex'), START_LET_GO_MESSAGE]);
         await eventually(() => settled(root));
         expect(await journalText(root)).toContain('no start in time (timed out)');
         // The login lands afterwards, and the session is started from Console:
@@ -4238,7 +4238,7 @@ describe('wait for room', () => {
       } finally {
         await host.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('no_login', 'ada'), START_LET_GO_MESSAGE]);
+      expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex'), START_LET_GO_MESSAGE]);
     });
 
     it('lets a kept message go with the session-closed line when Console deletes its session', async () => {
@@ -4257,7 +4257,10 @@ describe('wait for room', () => {
         const sessionId = placementsOf(published).room!;
         await host.control.forget(sessionId);
         await eventually(() => posts(calls).length === 2);
-        expect(posts(calls)).toEqual([keptLine('no_login', 'ada'), SESSION_CLOSED_MESSAGE]);
+        expect(posts(calls)).toEqual([
+          keptLine('no_login', 'ada', 'codex'),
+          SESSION_CLOSED_MESSAGE,
+        ]);
         expect(waits.size).toBe(0);
         expect(await settled(root)).toBe(true);
         expect(await journalText(root)).toContain('session deleted');
@@ -4315,7 +4318,7 @@ describe('wait for room', () => {
       } finally {
         await second.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('no_login', 'ada')]);
+      expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex')]);
       expect(hosts.requests).toHaveLength(1);
     });
 
@@ -4343,7 +4346,7 @@ describe('wait for room', () => {
       } finally {
         await second.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('no_login', 'ada')]);
+      expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex')]);
       expect((await AgentHostAssignments.open(root, true)).pending()).toHaveLength(1);
     });
   });

@@ -8,19 +8,27 @@ the agent-management tools do, and reaches only the owner's own agents.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
+from switch_core.bridges.agent.agent_change_requests import hold_service_grant
 from switch_core.bridges.agent.operations.agent_management import (
     permitted_to_manage,
     refuse_managing_self,
 )
-from switch_core.bridges.agent.operations.context import get_protocol
+from switch_core.bridges.agent.operations.context import (
+    get_agent_id,
+    get_protocol,
+    require_connected_room,
+)
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.connections.broker import ServiceBroker, ServiceError
 from switch_core.db.models import Agent
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.gateway.known_agents import known_agent_for
+
+logger = logging.getLogger(__name__)
 
 _CONNECTIONS = ServiceConnectionStore()
 
@@ -50,8 +58,15 @@ async def set_agent_service(
 
     The agent then uses your owner's own connection to the service (their
     GitHub, their Atlassian…), within what this grant allows. Replaces any
-    grant the agent already has on that service. Propose it to your owner and
-    wait for a yes before calling: it hands their access to another agent.
+    grant the agent already has on that service. It hands their access to
+    another agent, so this call grants nothing itself: the request is posted
+    in the room you are connected to (connect to one first) and waits for
+    your owner to press Approve on Switch's notice or send `!agent-change
+    <agent_name> confirm` there within ten minutes; otherwise it expires, and
+    your owner can reopen it for another ten minutes with the notice's Ask
+    again button or `!agent-change <agent_name> again`. Only the owner can
+    confirm it, never you or another agent. Tell them what it grants and how
+    to approve it.
 
     Requires the "can manage agents" capability. Only your owner's own agents,
     never yourself, and only services your owner has connected
@@ -64,16 +79,19 @@ async def set_agent_service(
     Args:
         agent_name: The agent to give access to, by its name.
         service: The service's slug, as `get_my_context` lists it ("github").
-        access: "read" or "write"; omit for read. Leave it out for a service
-            that is on or off and reaches what your owner's connection does.
+        access: "read" or "write"; omit for read. Only a level that
+            `get_my_context` lists in the service's `access_levels`: where
+            that is empty the grant is on or off, reaches what your owner's
+            connection does (`on_or_off_gives`), and takes no `access`.
         resources: What the service needs to know about the grant's reach
             (e.g. `{"repositories": ["owner/name"]}` from
             `list_service_resources`); omit for account-wide connectors.
 
     Returns:
-        {agent, service, access, summary, warning}: `summary` says in a
-        sentence what the agent can now do; `warning` is set when access the
-        previous grant gave could not all be revoked yet.
+        {status: "awaiting_confirmation", agent_name, owner, fields,
+        needs_confirmation_for, confirm_with, expires_in_seconds, message}.
+        The grant is checked first, so a service your owner has not
+        connected, say, is refused here and nothing is posted.
     """
     if access not in {None, "read", "write"}:
         raise ValueError('access must be "read" or "write".')
@@ -89,7 +107,7 @@ async def set_agent_service(
                 "nothing would start its service tools. It cannot be given services."
             )
         try:
-            grant, warning = await broker.set_grant(
+            await broker.check_grant(
                 session,
                 agent=agent,
                 actor_id=permitted.owner.id,
@@ -101,15 +119,42 @@ async def set_agent_service(
             )
         except ServiceError as error:
             raise ValueError(error.message) from error
-        return {
-            "agent": agent.name,
-            "service": grant.service,
-            "access": grant.access,
-            "summary": await broker.summary(
-                session, agent.display_name or agent.name, grant
-            ),
-            "warning": warning,
-        }
+    agent_id = agent.id
+
+    async def apply() -> None:
+        async with tenant_session(
+            protocol.session_factory, permitted.tenant_id
+        ) as session:
+            row = await session.get(Agent, agent_id)
+            if row is None:
+                raise ValueError(f"Agent not found: {agent_id}")
+            try:
+                _, warning = await broker.set_grant(
+                    session,
+                    agent=row,
+                    actor_id=permitted.owner.id,
+                    service=service,
+                    access=access,  # type: ignore[arg-type]
+                    tool_mode=None,
+                    tools=None,
+                    resources=resources or {},
+                )
+            except ServiceError as error:
+                raise ValueError(error.message) from error
+        if warning:
+            logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
+
+    return await hold_service_grant(
+        protocol,
+        room_id=await require_connected_room(),
+        caller_id=get_agent_id(),
+        owner=permitted.owner,
+        agent=agent,
+        service=service,
+        access=access,
+        resources=resources or {},
+        apply=apply,
+    )
 
 
 _DEFAULT_RESOURCE_LIMIT = 100
@@ -221,9 +266,10 @@ async def list_service_resources(
 async def remove_agent_service(agent_name: str, service: str) -> dict[str, Any]:
     """Take away one of your owner's agents' access to a service.
 
-    What was issued under the grant is revoked. Propose it and wait for a yes,
-    as for `set_agent_service`. Requires the "can manage agents" capability,
-    and reaches only your owner's own agents, never yourself.
+    What was issued under the grant is revoked at once: taking access away
+    needs no confirmation. Propose it and wait for a yes. Requires the "can
+    manage agents" capability, and reaches only your owner's own agents,
+    never yourself.
 
     Args:
         agent_name: The agent, by its name.

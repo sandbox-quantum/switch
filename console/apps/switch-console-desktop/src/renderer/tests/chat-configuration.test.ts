@@ -17,7 +17,10 @@ import {
 import { RoomConfigurationPanel } from '@renderer/features/switch-rooms/room-configuration-panel';
 import { RoomSidePanel } from '@renderer/features/switch-rooms/room-side-panel';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
-import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import {
+  workspaceCreationKey,
+  workspacesStore,
+} from '@renderer/features/workspaces/workspaces-store';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 const chat = vi.hoisted(() => ({ current: null as ChatSummary | null }));
@@ -177,6 +180,19 @@ describe('group chat people', () => {
   });
 });
 
+/** The hint, with the server's answer to whether it keeps organizations in the shared account. */
+function renderInviteHint(inDirectory: boolean): string {
+  const client = new QueryClient();
+  client.setQueryData(workspaceCreationKey('s', null), { organizationsInDirectory: inDirectory });
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(InviteHint, { serverId: 's', workspaceId: 'w' })
+    )
+  );
+}
+
 describe('workspace invitations from a chat', () => {
   afterEach(() =>
     runInAction(() => {
@@ -236,9 +252,7 @@ describe('workspace invitations from a chat', () => {
           },
         });
       });
-      const html = renderToStaticMarkup(
-        createElement(InviteHint, { serverId: 's', workspaceId: 'w' })
-      );
+      const html = renderInviteHint(false);
       expect(html.includes('Invite them to the workspace')).toBe(allowed);
       expect(html.includes('<button')).toBe(allowed);
       if (local) {
@@ -246,6 +260,51 @@ describe('workspace invitations from a chat', () => {
         expect(html).not.toContain('Ask a workspace admin');
       } else if (!allowed) {
         expect(html).toContain('Ask a workspace admin to invite them.');
+      }
+    }
+  );
+
+  it.each([
+    ['admin', 'member', false],
+    ['member', 'org_admin', true],
+  ] as const)(
+    'where organizations live in the shared account, invites for an Org Admin only (workspace role %s, organization role %s)',
+    (role, organizationRole, allowed) => {
+      runInAction(() => {
+        workspacesStore.workspaces = [
+          {
+            id: 'w',
+            serverId: 's',
+            name: 'Workspace',
+            tenantId: 't',
+            slug: 'workspace',
+            role,
+            organizationId: 'o',
+            organizationName: 'Acme',
+            organizationRole,
+            createdAt: '',
+            updatedAt: '',
+          },
+        ];
+        switchServersStore.servers = [
+          {
+            id: 's',
+            name: 'Server',
+            url: 'https://switch.example.com',
+            dashboardUrl: null,
+            managed: false,
+            managementKind: null,
+            sshHost: null,
+            createdAt: '',
+            updatedAt: '',
+          },
+        ];
+      });
+      const html = renderInviteHint(true);
+      expect(html.includes('Invite them to the workspace')).toBe(allowed);
+      if (!allowed) {
+        expect(html).toContain('Ask an admin of your organization to invite them.');
+        expect(html).not.toContain('Ask a workspace admin');
       }
     }
   );

@@ -156,6 +156,8 @@ class TestIssuing:
         [grant] = grants.json()["grants"]
         assert isinstance(token.json()["grant_revision"], int)
         assert token.json()["grant_revision"] == grant["revision"]
+        # It reaches every repository the grant chose.
+        assert token.json()["missing_repositories"] == []
 
 
 class TestRefusals:

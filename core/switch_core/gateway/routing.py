@@ -6,9 +6,6 @@ and the dashboard, the same settings as `!routing`.
   `PUT /rooms/{id}/routing` for the room's owner, its room admins and
   workspace admins (`room_policy`'s "configure"), as `PUT /rooms/{id}/auto-route`.
 - `GET/PUT /decision-settings/default-routing` for workspace admins.
-
-Mounted with the `follow_the_conversation` flag (`gateway/app.py`), without
-which no routing mode acts.
 """
 
 from __future__ import annotations
@@ -18,7 +15,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.authz import Principal
 from switch_core.config import SwitchConfig
 from switch_core.db.models import Agent, User, require_tenant_id
 from switch_core.db.stores.room_store import RoomStore
@@ -33,6 +29,7 @@ from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability
 from switch_core.gateway.auth import (
     authorize_room,
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_tenant_admin,
@@ -101,7 +98,7 @@ async def get_room_routing(
     """The room's routing mode, where it comes from, and what it would be
     without the room's own choice."""
     room = await authorize_room(
-        session, room_store, room_id, Principal(user.id, is_admin), "read"
+        session, room_store, room_id, caller_principal(user, is_admin), "read"
     )
     return routing_detail(await room_routing_state(session, decisions, room))
 
@@ -122,7 +119,7 @@ async def put_room_routing(
     `agent_required`, `agent_not_for_mode` or `agent_not_in_room` for the
     One agent."""
     room = await authorize_room(
-        session, room_store, room_id, Principal(user.id, is_admin), "configure"
+        session, room_store, room_id, caller_principal(user, is_admin), "configure"
     )
     if req.mode == "one_agent" and req.agent is None:
         raise _refused(

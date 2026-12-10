@@ -1,6 +1,6 @@
 [project]
 name = "switch-core"
-version = "0.32.2"
+version = "0.33.3"
 description = "Switch — AI agent orchestration and governance platform"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -89,6 +89,7 @@ dev = [
     "pytest-xdist>=3.6",
     "pytest-split>=0.10",
     "pytest-timeout>=2.3",
+    "jsonschema>=4.23",
 ]
 
 [tool.ruff]

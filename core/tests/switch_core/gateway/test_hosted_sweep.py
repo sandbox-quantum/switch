@@ -24,6 +24,7 @@ from switch_core.db.stores.hosted_machine_store import CloudMachineStore
 from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.gateway import hosted_sweep
+from switch_core.gateway.hosted_controller import ERRORED_UNCLAIMED_AFTER
 from switch_core.ownership import Ownership
 from switch_core.signals import SignalBus
 from switch_core.visibility.box_provision import (
@@ -76,8 +77,9 @@ def _no_settings() -> None:
     return None
 
 
-def test_without_a_box_cluster_boot_registers_nothing() -> None:
-    """No loop, no kind and so no lease: a v1 server is as before."""
+def test_without_cloud_machines_boot_registers_nothing() -> None:
+    """No loop, no kind and so no lease on a server with neither a hosted
+    controller config nor a box cluster."""
     ownership = _Ownership()
     started = hosted_sweep.start_hosted_sweep(
         False,
@@ -155,18 +157,17 @@ async def test_a_failed_pass_logs_a_fixed_line_and_the_loop_goes_on(
     assert line.exc_info is None
 
 
-async def test_a_pass_does_nothing_without_a_box_cluster_or_hosted_config(
+async def test_a_pass_does_nothing_with_no_hosted_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from switch_core import box_cluster
 
     def never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("no session without a box cluster or hosted config")
+        raise AssertionError("no session with no hosted config")
 
-    monkeypatch.setattr(box_cluster, "_process_on", False)
-    assert not await hosted_sweep.sweep_once(never, object(), lambda: object())  # type: ignore[arg-type, return-value]
-    monkeypatch.setattr(box_cluster, "_process_on", True)
-    assert not await hosted_sweep.sweep_once(never, object(), _no_settings)  # type: ignore[arg-type]
+    for on in (False, True):
+        monkeypatch.setattr(box_cluster, "_process_on", on)
+        assert not await hosted_sweep.sweep_once(never, object(), _no_settings)  # type: ignore[arg-type]
 
 
 async def test_a_pass_runs_the_wiring_s_extra_sweep_after_the_machines_in_its_own_session(
@@ -177,30 +178,58 @@ async def test_a_pass_runs_the_wiring_s_extra_sweep_after_the_machines_in_its_ow
     app = provisioner_app
     seen: list[tuple[object, datetime]] = []
 
-    async def also(session: Any, now: datetime) -> None:
-        seen.append((session, now))
+    async def also(factory: Any, now: datetime) -> None:
+        seen.append((factory, now))
 
     assert await hosted_sweep.sweep_once(
         app.factory, app.config, lambda: app.settings, also=also
     )
     assert len(seen) == 1
+    assert seen[0][0] is app.factory
     assert seen[0][1].tzinfo is not None
 
 
+async def test_a_failed_step_is_logged_and_the_next_still_runs(
+    provisioner_app,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The login checks failing must not hold back the box image update
+    after them: each step is logged by name, with a fixed line."""
+    app = provisioner_app
+    ran: list[str] = []
+
+    async def also(_factory: Any, _now: datetime) -> None:
+        raise RuntimeError("tenant t-secret refused")
+
+    async def after(_now: datetime) -> None:
+        ran.append("after")
+
+    caplog.set_level(logging.ERROR, logger="switch_core.gateway.hosted_sweep")
+    assert await hosted_sweep.sweep_once(
+        app.factory, app.config, lambda: app.settings, also=also, after=after
+    )
+    assert ran == ["after"]
+    (line,) = [r for r in caplog.records if r.name.endswith("hosted_sweep")]
+    assert line.getMessage() == "Hosted sweep step 'login checks' failed (RuntimeError)"
+    assert "secret" not in line.getMessage()
+
+
 async def test_without_a_box_cluster_the_extra_sweep_doesn_t_run(
+    provisioner_app,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The machines' pass runs with a hosted config alone; the wiring's extra
+    sweep, which is about boxes, only with a box cluster."""
     from switch_core import box_cluster
+
+    app = provisioner_app
 
     async def also(*_a: Any) -> None:
         raise AssertionError("no extra sweep without a box cluster")
 
     monkeypatch.setattr(box_cluster, "_process_on", False)
-    assert not await hosted_sweep.sweep_once(
-        object(),  # type: ignore[arg-type]
-        object(),  # type: ignore[arg-type]
-        lambda: object(),  # type: ignore[arg-type, return-value]
-        also=also,
+    assert await hosted_sweep.sweep_once(
+        app.factory, app.config, lambda: app.settings, also=also
     )
 
 
@@ -495,18 +524,21 @@ async def test_a_box_not_made_is_released_then_deleted_if_nobody_retries(
     provisioner_app,  # noqa: F811
 ) -> None:
     """Core's half of cleaning up a box the provisioner may have built late:
-    with no Retry, the machine is retained once the idle window passes, then
-    marked deleted, which is what tells the box operator to remove the box."""
+    with no Retry, the machine is retained once `ERRORED_UNCLAIMED_AFTER`
+    passes, then marked deleted, which is what tells the box operator to
+    remove the box."""
     app = provisioner_app
     await _expired_request(app)
     assert await _pass(app)
     assert (await _machine(app)).error_code == "box_not_made"
 
-    app.config.hosted_idle_stop_minutes = 1
+    app.config.hosted_idle_stop_minutes = 120
     async with app.factory() as session:
         machine = await session.get(CloudMachine, app.machine_id)
         assert machine is not None
-        machine.updated_at = datetime.now(UTC) - timedelta(minutes=2)
+        machine.updated_at = (
+            datetime.now(UTC) - ERRORED_UNCLAIMED_AFTER - timedelta(minutes=1)
+        )
         await session.commit()
     assert await _pass(app)
     assert (await _machine(app)).desired_state == "retained"
@@ -549,7 +581,9 @@ async def test_with_v2_turned_off_a_pass_marks_nothing_and_on_again_it_does(
     seen: dict[str, float] = {}
     await _expired_request(app)
     monkeypatch.setattr(box_cluster, "_process_on", False)
-    assert not await _pass(app)
+    # The machines' lifecycle sweep still runs, as on a v1 server; the box
+    # request is left alone.
+    assert await _pass(app)
     assert (await _machine(app)).state == "provisioning"
     assert _total(machine_metrics, seen) == {}
 

@@ -34,7 +34,6 @@ from switch_core.connections.adapters.oauth import (
 from switch_core.connections.loader import (
     Connection,
     ConnectionDefinition,
-    RedirectMode,
 )
 from switch_core.connections.oauth_clients import (
     RegisteredClient,
@@ -49,11 +48,14 @@ class ServiceSetupError(RuntimeError):
 
 
 class OAuthClientSettings(BaseModel):
-    """An OAuth client the operator registered at the vendor."""
+    """An OAuth client the operator registered at the vendor, and the
+    choices it pins (`OAuthClient.pinned_names`: the account it was made in),
+    for an entry that has them."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     client_id: str = Field(min_length=1)
     client_secret: str = Field(min_length=1, repr=False)
+    choices: dict[str, str] = Field(default_factory=dict)
 
 
 def client_settings_variable(prefix: str) -> str:
@@ -80,28 +82,27 @@ def load_client_settings(
     except (json.JSONDecodeError, ValidationError):
         raise ServiceSetupError(
             f"{variable} must name a JSON file holding a non-empty client_id and "
-            "client_secret, and nothing else."
+            "client_secret, the choices its entry pins if it has any, and "
+            "nothing else."
         ) from None
 
 
 @dataclass(frozen=True)
 class ClientRegistration:
-    """What a client Core registers for itself needs: where it is kept, the
-    host the vendor's consent screen names and calls back, and the way back
-    the server names for each service (`SERVICE_SIGN_IN_REDIRECT`)."""
+    """What a client Core registers for itself needs: where it is kept
+    and the host the vendor's consent screen names and calls back."""
 
     session_factory: async_sessionmaker[AsyncSession]
     keyring: Keyring
     public_url: str | None
     server_name: str
-    redirects: Mapping[str, RedirectMode]
 
 
 def every_scope(definition: ConnectionDefinition) -> list[str]:
     """Every scope the entry's levels name, in order, each once."""
     access = definition.access
     assert access is not None
-    levels = [access.read, *([access.write] if access.write is not None else [])]
+    levels = [level for level in (access.read, access.write) if level is not None]
     return list(
         dict.fromkeys(scope for level in levels for scope in level.scopes or [])
     )
@@ -141,7 +142,6 @@ def build_adapter(
             uris = redirect_uris(
                 slug,
                 oauth.redirect,
-                registration.redirects.get(slug),
                 registration.public_url,
                 oauth.loopback_ports,
             )

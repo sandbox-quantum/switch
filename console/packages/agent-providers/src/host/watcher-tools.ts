@@ -375,6 +375,19 @@ export async function announceSessionStart(input: {
   cwd: string;
   threadId: string | null;
 }): Promise<void> {
+  await announceLine({ ...input, body: SESSION_STARTING_MESSAGE });
+}
+
+/** Posts `body` to the room as the session, in the thread the message was in. */
+export async function announceLine(input: {
+  identity: SwitchIdentity;
+  connectionId: string;
+  session: { sessionId: string; hostId: string; epoch: string };
+  root: string;
+  cwd: string;
+  threadId: string | null;
+  body: string;
+}): Promise<void> {
   const ctx: CallerContext = {
     identity: input.identity,
     connectionId: input.connectionId,
@@ -390,7 +403,7 @@ export async function announceSessionStart(input: {
       `Switch refused ${operation}: this agent's connection (${input.connectionId}) had lapsed.`,
   };
   const posted = await callOperation(ctx, 'post_message', {
-    body: SESSION_STARTING_MESSAGE,
+    body: input.body,
     ...(input.threadId ? { thread_id: input.threadId } : {}),
   });
   if (posted.isError) throw new Error(resultText(posted));
@@ -525,6 +538,12 @@ export const watcherHealthSchema = z.object({
   waitingForRoom: z
     .object({ count: z.number().int().nonnegative(), oldestSince: z.string().nullable() })
     .optional(),
+  /**
+   * When a turn last failed because the provider refused its sign-in, as an
+   * ISO timestamp: the agent controller checks that provider's login again.
+   * Absent until one does, and from a watcher too old to report it.
+   */
+  signInRefusedAt: z.string().optional(),
 });
 export type WatcherHealth = z.infer<typeof watcherHealthSchema>;
 
@@ -641,6 +660,7 @@ export class WatcherControl {
     busy?: string[];
     sessions?: Record<string, SessionState>;
     waitingForRoom?: { count: number; oldestSince: string | null };
+    signInRefusedAt?: string;
   }): void {
     const state = change.state ?? this.current.state;
     const same = state === this.current.state;
@@ -664,6 +684,9 @@ export class WatcherControl {
         : this.current.waitingForRoom
           ? { waitingForRoom: this.current.waitingForRoom }
           : {}),
+      ...((change.signInRefusedAt ?? this.current.signInRefusedAt)
+        ? { signInRefusedAt: change.signInRefusedAt ?? this.current.signInRefusedAt }
+        : {}),
     };
     if (
       same &&
@@ -672,7 +695,8 @@ export class WatcherControl {
       sameList(next.busy, this.current.busy) &&
       sameSessions(next.sessions, this.current.sessions) &&
       next.waitingForRoom?.count === this.current.waitingForRoom?.count &&
-      next.waitingForRoom?.oldestSince === this.current.waitingForRoom?.oldestSince
+      next.waitingForRoom?.oldestSince === this.current.waitingForRoom?.oldestSince &&
+      next.signInRefusedAt === this.current.signInRefusedAt
     )
       return;
     this.current = next;

@@ -1,4 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import {
   Alert,
   Box,
@@ -225,7 +225,7 @@ export default function EcosystemGraphPage() {
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
         <IconButton onClick={() => navigate("/overview")} size="small" aria-label="Back to Home">
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           Ecosystem

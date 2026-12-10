@@ -10,14 +10,17 @@ import { linkedWorkspace } from "../data/workspaceLink";
 import { ROUTES } from "./routeTable";
 
 /** Whether `path` is a page or a settings area, not a redirect or nothing at
- * all: a link Switch Console opens must land where it says. A redirect that
- * holds only on some servers is a page on the others, so it opens where its
- * target does. */
+ * all: a link Switch Console opens must land where it says. */
 function opens(path: string): boolean {
   const route = ROUTES.find((each) => each.path === `/${path}`);
+  return route !== undefined && route.kind !== "redirect";
+}
+
+/** Whether `path` leads to a page, itself or through the redirect at it. */
+function leadsToPage(path: string): boolean {
+  const route = ROUTES.find((each) => each.path === `/${path}`);
   if (route === undefined) return false;
-  if (route.kind !== "redirect") return true;
-  return route.only !== undefined && opens(route.to.slice(1).split("?")[0]);
+  return route.kind === "redirect" ? opens(route.to.slice(1).split("?")[0]) : true;
 }
 
 /** Whether `path` is answered at all, if only by a redirect. */
@@ -43,8 +46,8 @@ describe("the pages Switch Console opens", () => {
   });
 
   it("opens a room's page and an agent's page", () => {
-    expect(opens(roomPagePath(":roomId"))).toBe(true);
-    expect(opens(agentPagePath(":agentId"))).toBe(true);
+    expect(leadsToPage(roomPagePath(":roomId"))).toBe(true);
+    expect(leadsToPage(agentPagePath(":agentId"))).toBe(true);
   });
 
   it("names the workspace the way the dashboard reads it", () => {

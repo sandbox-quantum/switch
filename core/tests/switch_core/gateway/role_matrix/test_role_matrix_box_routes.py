@@ -91,6 +91,8 @@ OPERATOR_TOKEN = "o" * 40
 REAPER_TOKEN = "r" * 40
 # The box cluster's egress reporter (`hosted_egress.network_session`).
 NETWORK_REPORT_TOKEN = "e" * 40
+# Its threat-list hits (`hosted_network.threat_factory`).
+EGRESS_THREAT_TOKEN = "t" * 40
 G = "/gateway"
 MACHINE_ROUTES: dict[str, tuple[str, str, object, dict[str, str], str]] = {
     "GET /gateway/hosted-controller/actions": (
@@ -163,6 +165,13 @@ MACHINE_ROUTES: dict[str, tuple[str, str, object, dict[str, str], str]] = {
         {},
         NETWORK_REPORT_TOKEN,
     ),
+    "POST /gateway/hosted-network/threat": (
+        "POST",
+        f"{G}/hosted-network/threat",
+        {"box": "box-k1-0000000000000000", "host": "bad.example.net", "list": "x"},
+        {},
+        EGRESS_THREAT_TOKEN,
+    ),
     "GET /gateway/hosted-controller/pool": (
         "GET",
         f"{G}/hosted-controller/pool",
@@ -171,7 +180,14 @@ MACHINE_ROUTES: dict[str, tuple[str, str, object, dict[str, str], str]] = {
         CONTROLLER_TOKEN,
     ),
 }
-TOKENS = (CONTROLLER_TOKEN, PROVISIONER_TOKEN, OPERATOR_TOKEN, REAPER_TOKEN)
+TOKENS = (
+    CONTROLLER_TOKEN,
+    PROVISIONER_TOKEN,
+    OPERATOR_TOKEN,
+    REAPER_TOKEN,
+    NETWORK_REPORT_TOKEN,
+    EGRESS_THREAT_TOKEN,
+)
 REFUSED = {401, 403}
 
 
@@ -207,6 +223,7 @@ async def _box_gateway(
         operator_token=OPERATOR_TOKEN,
         reaper_token=REAPER_TOKEN,
         network_report_token=NETWORK_REPORT_TOKEN,
+        egress_threat_token=EGRESS_THREAT_TOKEN,
         agent_api_endpoint="https://switch.example.com/api/agent",
     )
     people = await seed_people(session_factory)

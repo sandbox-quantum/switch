@@ -71,7 +71,10 @@ class _FakeClient:
         self.agent = SimpleNamespace(name="helper")
         self.limits: SendLimits | None = None
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         if self.limits is not None:
             self.limits.admit("helper-client", authored, actor="agent")
 
@@ -105,7 +108,7 @@ def _build(
     svc.require_room_poster = _require  # type: ignore[assignment]
     svc.require_room_member = _require  # type: ignore[assignment]
     svc.client_lifecycle = SimpleNamespace(  # type: ignore[assignment]
-        get_by_agent_id=lambda agent_id: client
+        get_tenant_agent=lambda agent_id, tenant_id: client
     )
     svc.trust_client = _ContentTrustClient()  # type: ignore[assignment]
     svc._post_trust_alert_notice = _alert_notice  # type: ignore[method-assign]

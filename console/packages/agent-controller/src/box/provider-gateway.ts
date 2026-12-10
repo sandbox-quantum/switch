@@ -41,8 +41,14 @@ export function baseUrlWithToken(endpoint: string, token: string): string {
   return `${endpoint}/t/${token}`;
 }
 
-/** The provider APIs the gateway fronts. */
-export type GatewayProvider = 'anthropic' | 'openai' | 'vertex';
+/**
+ * The provider APIs the gateway fronts. `chatgpt` is Codex's ChatGPT backend;
+ * `opencode-go` is OpenCode's subscription (OpenCode Go) on opencode.ai.
+ */
+export type GatewayProvider = 'anthropic' | 'openai' | 'vertex' | 'chatgpt' | 'opencode-go';
+
+/** The headers a route adds upstream: the credential, and any headers bound to it. Never logged. */
+export type GatewayCredential = { header: string; value: string; extra?: Record<string, string> };
 
 /**
  * How one agent's calls reach its provider: where to, and the credential to
@@ -58,7 +64,13 @@ export type GatewayRoute = {
    */
   upstream: string;
   /** The header to send and its value: never logged. */
-  credential: () => Promise<{ header: string; value: string }>;
+  credential: () => Promise<GatewayCredential>;
+  /**
+   * For a credential that can be renewed: the provider refused `value` (401).
+   * The call is sent once more with the credential asked again, so its body
+   * is held in memory for that.
+   */
+  rejected?: (value: string) => Promise<void>;
   /** Vertex only: the one project and region this login may call. */
   vertex?: { project: string; region: string };
 };
@@ -97,8 +109,25 @@ export type GatewayDeps = {
   now?: () => number;
 };
 
+/**
+ * One route a provider's CLI may call. `to` is the upstream path, when it
+ * isn't the path called. `keyIn` is where the route sends the login's key,
+ * when the provider takes it in a header of the route's own (the route's
+ * credential is then the bare key): `authorization` as a bearer token.
+ */
+type AllowedRoute = {
+  method: string;
+  path: RegExp;
+  name: string;
+  to?: (match: RegExpExecArray) => string;
+  keyIn?: 'authorization' | 'x-api-key' | 'x-goog-api-key';
+};
+
+/** OpenCode Go's API on opencode.ai, under which each model's SDK has its own path. */
+const OPENCODE_GO = '/inference/go';
+
 /** The routes each provider's CLI needs, and nothing else. */
-const ROUTES: Record<GatewayProvider, { method: string; path: RegExp; name: string }[]> = {
+const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
   anthropic: [
     { method: 'POST', path: /^\/v1\/messages$/, name: 'messages' },
     { method: 'POST', path: /^\/v1\/messages\/count_tokens$/, name: 'count_tokens' },
@@ -115,12 +144,58 @@ const ROUTES: Record<GatewayProvider, { method: string; path: RegExp; name: stri
       name: 'vertex_predict',
     },
   ],
+  chatgpt: [
+    { method: 'POST', path: /^\/backend-api\/codex\/responses$/, name: 'responses' },
+    { method: 'POST', path: /^\/backend-api\/codex\/responses\/compact$/, name: 'compact' },
+  ],
+  // OpenCode sends every model's calls to the one base URL it is given, each
+  // with its SDK's own suffix and key header; OpenCode Go serves each SDK
+  // under a path of its own.
+  'opencode-go': [
+    {
+      method: 'POST',
+      path: /^\/chat\/completions$/,
+      name: 'chat_completions',
+      to: () => `${OPENCODE_GO}/openai/v1/chat/completions`,
+      keyIn: 'authorization',
+    },
+    {
+      method: 'POST',
+      path: /^\/responses$/,
+      name: 'responses',
+      to: () => `${OPENCODE_GO}/openai/v1/responses`,
+      keyIn: 'authorization',
+    },
+    {
+      method: 'POST',
+      path: /^\/messages$/,
+      name: 'messages',
+      to: () => `${OPENCODE_GO}/anthropic/v1/messages`,
+      keyIn: 'x-api-key',
+    },
+    {
+      method: 'POST',
+      path: /^\/models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/,
+      name: 'generate_content',
+      to: (match) => `${OPENCODE_GO}/google/v1beta/models/${match[1]}:${match[2]}`,
+      keyIn: 'x-goog-api-key',
+    },
+    {
+      method: 'GET',
+      path: /^\/models$/,
+      name: 'models',
+      to: () => `${OPENCODE_GO}/v1/models`,
+      keyIn: 'authorization',
+    },
+  ],
 };
 
 /** The one host each provider's calls may go to. Vertex's depends on the login's region. */
 const PROVIDER_HOSTS: Record<Exclude<GatewayProvider, 'vertex'>, string> = {
   anthropic: 'api.anthropic.com',
   openai: 'api.openai.com',
+  chatgpt: 'chatgpt.com',
+  'opencode-go': 'opencode.ai',
 };
 
 /** A Vertex region with its own host, e.g. `us-east5`, `europe-west1`, `northamerica-northeast1`. */
@@ -165,15 +240,36 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   anthropic: new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
   openai: new Set([...COMMON_REQUEST, 'openai-beta', 'originator', 'session_id']),
   vertex: new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
+  // What Codex sends its backend about the session and the request's shape;
+  // the account (`chatgpt-account-id`) is the login's, added upstream.
+  chatgpt: new Set([
+    ...COMMON_REQUEST,
+    'openai-beta',
+    'originator',
+    'session_id',
+    'session-id',
+    'thread-id',
+    'version',
+    'x-client-request-id',
+    'x-openai-internal-codex-responses-lite',
+  ]),
+  // The Anthropic SDK's version and features, for OpenCode Go's Anthropic-shaped models.
+  'opencode-go': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta']),
 };
 /** The SDKs' own descriptive headers (language, version, retry count): allowed for every provider. */
 const SDK_HEADER = /^x-stainless-[a-z0-9-]{1,40}$/;
+/** Codex's own request headers (its window, turn and beta features): its backend only. */
+const CODEX_HEADER = /^x-codex-[a-z0-9-]{1,40}$/;
+/** OpenCode's own request headers (its session, project, request and client): OpenCode Go only. */
+const OPENCODE_HEADER = /^x-opencode-[a-z0-9-]{1,40}$/;
 
 /** The query parameters passed on, for each provider, with their allowed values. All else is dropped. */
 const QUERY: Record<GatewayProvider, Record<string, readonly string[]>> = {
   anthropic: { beta: ['true'] },
   openai: {},
   vertex: { alt: ['sse', 'json'] },
+  chatgpt: {},
+  'opencode-go': { alt: ['sse', 'json'] },
 };
 
 /** Response headers never passed back. */
@@ -397,7 +493,7 @@ export class ProviderGateway {
   private authenticate(req: IncomingMessage, fromPath: string | null): string {
     const bearer = req.headers.authorization ?? '';
     const fromBearer = bearer.startsWith('Bearer ') ? bearer.slice(7).trim() : '';
-    const apiKey = header(req.headers, 'x-api-key') ?? '';
+    const apiKey = header(req.headers, 'x-api-key') ?? header(req.headers, 'x-goog-api-key') ?? '';
     const token = fromPath ?? (fromBearer.startsWith(GATEWAY_TOKEN_PREFIX) ? fromBearer : apiKey);
     const agentId = token.startsWith(GATEWAY_TOKEN_PREFIX)
       ? this.byToken.get(hashToken(token))
@@ -414,7 +510,12 @@ export class ProviderGateway {
     throw new Refusal(401, 'unknown_token');
   }
 
-  private route(state: AgentState, method: string, path: string): string {
+  /** The route called, and the upstream path it goes to. */
+  private route(
+    state: AgentState,
+    method: string,
+    path: string
+  ): { allowed: AllowedRoute; upstreamPath: string } {
     for (const allowed of ROUTES[state.route.provider]) {
       if (allowed.method !== method) continue;
       const match = allowed.path.exec(path);
@@ -424,7 +525,7 @@ export class ProviderGateway {
         if (!bound || match[1] !== bound.project || match[2] !== bound.region)
           throw new Refusal(403, 'vertex_project');
       }
-      return allowed.name;
+      return { allowed, upstreamPath: allowed.to ? allowed.to(match) : path };
     }
     throw new Refusal(403, 'route');
   }
@@ -463,30 +564,50 @@ export class ProviderGateway {
       agentId = this.authenticate(req, inPath ? inPath[1]! : null);
       const state = this.agents.get(agentId)!;
       provider = state.route.provider;
-      routeName = this.route(state, method, path);
+      const { allowed, upstreamPath } = this.route(state, method, path);
+      routeName = allowed.name;
       const length = header(req.headers, 'content-length');
       if (length !== null && Number(length) > this.limits.maxBodyBytes)
         throw new Refusal(413, 'body_too_large');
       this.admit(state);
       admitted = state;
       const route = state.route;
-      let credential: { header: string; value: string };
-      try {
-        credential = await route.credential();
-      } catch {
-        // A fixed reason, never the error: a failed exchange could quote a credential.
-        this.deps.log.warn('The provider gateway could not get an agent’s credential', {
-          agentId,
-          provider,
-          reason: 'credential_unavailable',
-        });
-        throw new Refusal(502, 'credential');
-      }
-      const status = await this.forward(req, res, {
-        url: new URL(`${route.upstream}${path}${keptQuery(route.provider, url.searchParams)}`),
+      const credentialFor = async (ask: () => Promise<unknown>) => {
+        try {
+          await ask();
+          return await route.credential();
+        } catch {
+          // A fixed reason, never the error: a failed exchange could quote a credential.
+          this.deps.log.warn('The provider gateway could not get an agent’s credential', {
+            agentId,
+            provider,
+            reason: 'credential_unavailable',
+          });
+          throw new Refusal(502, 'credential');
+        }
+      };
+      const target = (credential: GatewayCredential) => ({
+        url: new URL(
+          `${route.upstream}${upstreamPath}${keptQuery(route.provider, url.searchParams)}`
+        ),
         method,
-        headers: requestHeaders(route.provider, req.headers, credential),
+        headers: requestHeaders(route.provider, req.headers, keyAsRouteSends(allowed, credential)),
       });
+      const credential = await credentialFor(async () => {});
+      let status: number;
+      if (!route.rejected) {
+        status = await this.forward(req, res, target(credential));
+      } else {
+        // A renewable credential: the body is held, so a refused call can be sent again.
+        const body = await readBody(req, this.limits.maxBodyBytes);
+        let response = await this.send1(res, target(credential), body);
+        if (response.statusCode === 401) {
+          response.resume();
+          const renewed = await credentialFor(() => route.rejected!(credential.value));
+          response = await this.send1(res, target(renewed), body);
+        }
+        status = await this.relay(res, response);
+      }
       this.deps.log.debug('Provider call', {
         agentId,
         provider,
@@ -538,6 +659,39 @@ export class ProviderGateway {
       if (sent instanceof BodyTooLarge) throw new Refusal(413, 'body_too_large');
       throw new Refusal(502, 'upstream_failed');
     }
+    return this.relay(res, response);
+  }
+
+  /** Sends a held body upstream once; resolves with the provider's answer, not yet passed back. */
+  private async send1(
+    res: ServerResponse,
+    target: { url: URL; method: string; headers: OutgoingHttpHeaders },
+    body: Buffer
+  ): Promise<IncomingMessage> {
+    let upstream: Awaited<ReturnType<UpstreamSend>>;
+    try {
+      upstream = await this.send(target.url, {
+        method: target.method,
+        headers: { ...target.headers, 'content-length': body.length },
+        timeoutMs: this.limits.idleTimeoutMs,
+      });
+    } catch {
+      throw new Refusal(502, 'upstream_unreachable');
+    }
+    const abandon = () => upstream.request.destroy(new Error('the agent went away'));
+    res.once('close', abandon);
+    upstream.request.end(body);
+    try {
+      return await upstream.response;
+    } catch {
+      throw new Refusal(502, 'upstream_failed');
+    } finally {
+      res.off('close', abandon);
+    }
+  }
+
+  /** Streams the provider's answer back; resolves with the status sent. */
+  private async relay(res: ServerResponse, response: IncomingMessage): Promise<number> {
     res.writeHead(response.statusCode ?? 502, responseHeaders(response.headers));
     try {
       await pipeline(response, res);
@@ -575,6 +729,18 @@ export class ProviderGateway {
 
 class BodyTooLarge extends Error {}
 
+/** The whole request body, refused (413) past `max` bytes. */
+async function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let seen = 0;
+  for await (const chunk of req) {
+    seen += (chunk as Buffer).length;
+    if (seen > max) throw new Refusal(413, 'body_too_large');
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
 function limitBytes(max: number): Transform {
   let seen = 0;
   return new Transform({
@@ -589,16 +755,36 @@ function limitBytes(max: number): Transform {
 function requestHeaders(
   provider: GatewayProvider,
   incoming: IncomingHttpHeaders,
-  credential: { header: string; value: string }
+  credential: GatewayCredential
 ): OutgoingHttpHeaders {
   const allowed = REQUEST_HEADERS[provider];
   const headers: OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(incoming)) {
-    if (value === undefined || !(allowed.has(name) || SDK_HEADER.test(name))) continue;
+    if (value === undefined) continue;
+    if (
+      !(
+        allowed.has(name) ||
+        SDK_HEADER.test(name) ||
+        (provider === 'chatgpt' && CODEX_HEADER.test(name)) ||
+        (provider === 'opencode-go' && OPENCODE_HEADER.test(name))
+      )
+    )
+      continue;
     headers[name] = value;
   }
+  for (const [name, value] of Object.entries(credential.extra ?? {}))
+    headers[name.toLowerCase()] = value;
   headers[credential.header.toLowerCase()] = credential.value;
   return headers;
+}
+
+/** The credential as `allowed` sends it: its key in the route's own header, where it has one. */
+function keyAsRouteSends(allowed: AllowedRoute, credential: GatewayCredential): GatewayCredential {
+  if (!allowed.keyIn) return credential;
+  return {
+    header: allowed.keyIn,
+    value: allowed.keyIn === 'authorization' ? `Bearer ${credential.value}` : credential.value,
+  };
 }
 
 /** The query string passed on: only the provider's own parameters, with allowed values. */

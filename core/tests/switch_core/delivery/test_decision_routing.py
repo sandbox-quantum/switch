@@ -48,7 +48,7 @@ from switch_core.db.stores.server_settings_store import AutoRouteSwitch
 from switch_core.db.tenant_lookup import tenants_with_pending_decisions
 from switch_core.decision.client import DynamicDecisionClient
 from switch_core.decision.gate import DecisionGate
-from switch_core.decision.routing import RoomRouting, RoutingMode
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery import router as router_module
 from switch_core.delivery.decision import DECISION_NOTICE, THREAD_CONTEXT
@@ -134,7 +134,6 @@ class DecisionService:
         return DynamicDecisionClient(
             session_factory=session_factory,
             availability=DecisionAvailability(
-                enabled=True,
                 server=ServerDefault(
                     endpoint_url="http://decision.test/decide",
                     api_key=None,
@@ -467,25 +466,6 @@ class TestWhichMessagesAreAsked:
         assert await room.reached(told) == set()
         assert await room.reached(in_thread) == {"helper"}
         assert service.requests == []
-
-    async def test_with_the_flag_off_nothing_is_asked_and_threads_follow_up(
-        self, world: World
-    ) -> None:
-        room = await Journey(world, ON).start()
-        async with world.session_factory() as session:
-            await RoomStore().set_routing(
-                session, world.room_id, RoomRouting(RoutingMode.AUTO_ROUTE, None)
-            )
-            await session.commit()
-        answer = await room.post("helper", "It starts the stack", at=0)
-
-        told = await room.say("bob", "can someone check why the deploy failed?", at=10)
-        in_thread = await room.say("alice", "why?", at=20, thread=answer)
-        reply = await room.command("alice", "auto-route", "", at=30)
-
-        assert await room.reached(told) == set()
-        assert await room.reached(in_thread) == {"helper"}
-        assert "isn't switched on" in reply
 
 
 class TestWhatTheServiceIsSent:
@@ -1387,9 +1367,7 @@ class TestTheTriageAgent:
     ) -> None:
         reply = await room.command("bob", "auto-route", "fallback @reviewer", at=5)
 
-        assert reply.startswith(
-            "Only the room's owner, a room admin or a workspace admin"
-        )
+        assert reply.startswith("Only the room's owner or a room admin")
         async with world.session_factory() as session:
             assert await RoomStore().auto_route_fallback(session, world.room_id) is None
 

@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Protocol
 
 from sqlalchemy import func, select, text, update
@@ -30,7 +30,7 @@ def _same_name(a: str, b: str) -> bool:
     return a.strip().casefold() == b.strip().casefold()
 
 
-def group_path(group: _GroupNode, by_id: dict[str, _GroupNode]) -> str:
+def group_path(group: _GroupNode, by_id: Mapping[str, _GroupNode]) -> str:
     """The group's root-first path, e.g. "Fraud/Incidents"."""
     names: list[str] = []
     cursor: _GroupNode | None = group

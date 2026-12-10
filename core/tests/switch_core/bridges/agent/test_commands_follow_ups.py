@@ -18,6 +18,7 @@ from switch_core.bridges.agent.commands import (
     _cmd_routing,
     _cmd_unassign_agent,
 )
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.db.models import Agent, ApiKey, Client, Room, User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
@@ -67,18 +68,22 @@ def _host(
     room_id: str,
     *,
     default_routing: RoutingMode = RoutingMode.FOLLOW_UPS,
-    decisions_enabled: bool = True,
     server_url: str | None = "http://decision.test/decide",
 ) -> tuple[SimpleNamespace, list[str]]:
+    """A command host for `room_id`, and the replies it posts. `host.types`
+    is each reply's message type."""
     posted: list[str] = []
+    types: list[object] = []
 
     async def _resolve_room_meta(_transport_room_id: str) -> SimpleNamespace:
         return SimpleNamespace(room_id=room_id, name="room")
 
-    async def _reply_command(_room_id: str, body: str, **_kw: object) -> None:
+    async def _reply_command(_room_id: str, body: str, **kw: object) -> None:
         posted.append(body)
+        types.append(kw.get("message_type", AdminMessageType.COMMAND_RESULT))
 
     host = SimpleNamespace(
+        types=types,
         session_factory=session_factory,
         _resolve_room_meta=_resolve_room_meta,
         reply_command=_reply_command,
@@ -89,9 +94,7 @@ def _host(
         _external_user_store=ExternalUserStore(),
         client_store=ClientStore(),
         _connections=SimpleNamespace(live_connection_ids=lambda: set()),
-        _follow_the_conversation_enabled=True,
         _decision_availability=DecisionAvailability(
-            enabled=decisions_enabled,
             server=ServerDefault(
                 endpoint_url=server_url,
                 api_key=None,
@@ -259,17 +262,6 @@ class TestRoutingCommand:
         async with session_factory() as session:
             assert await RoomStore().routing_choice(session, room_id) is None
 
-    async def test_auto_is_refused_without_decision_routing(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        room_id = await _room(session_factory)
-        host, posted = _host(session_factory, room_id, decisions_enabled=False)
-
-        await _routing(host, "auto", "@someone:test")
-
-        assert "Auto-route isn't switched on here" in posted[-1]
-        assert posted[-1].endswith("Nothing was changed.")
-
     @pytest.mark.parametrize(
         "args", ["maybe", "follow-ups now", "default please", "one-agent"]
     )
@@ -282,18 +274,6 @@ class TestRoutingCommand:
         await _routing(host, args, "@someone:test")
 
         assert posted[-1].startswith(("Usage: `!routing`", "Name the agent"))
-        assert await _metadata(session_factory, room_id) == {"created_by_kind": "user"}
-
-    async def test_nothing_while_following_the_conversation_is_off(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        room_id = await _room(session_factory)
-        host, posted = _host(session_factory, room_id)
-        host._follow_the_conversation_enabled = False
-
-        await _routing(host, "mentions", "@someone:test")
-
-        assert "isn't switched on in Switch" in posted[-1]
         assert await _metadata(session_factory, room_id) == {"created_by_kind": "user"}
 
 
@@ -521,3 +501,194 @@ class TestAssignAgentAlias:
         assert posted[-1].startswith("You can't send every message to")
         async with session_factory() as session:
             assert await RoomStore().routing_choice(session, room_id) is None
+
+
+_CHANGE = AdminMessageType.ROOM_CHANGE
+_RESULT = AdminMessageType.COMMAND_RESULT
+
+
+class TestRoutingMarksTheRoomChange:
+    """A platform that answered the command privately (Teams' `/` menu) tells
+    the room who made a change, so the result says whether it made one."""
+
+    async def test_a_mode_set_is_a_room_change(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, _ = _host(session_factory, room_id)
+
+        await _routing(host, "mentions", "@someone:test")
+
+        assert host.types == [_CHANGE]
+
+    async def test_the_mode_the_room_has_already_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, posted = _host(session_factory, room_id)
+
+        await _routing(host, "mentions", "@someone:test")
+        await _routing(host, "MENTIONS", "@someone:test")
+
+        assert posted[-1].startswith(
+            "Routing here is **Mentions only** (this room's own choice)."
+        )
+        assert host.types == [_CHANGE, _RESULT]
+
+    async def test_choosing_the_mode_the_room_follows_by_default_is_a_room_change(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """The room keeps it when the default changes."""
+        room_id = await _room(session_factory)
+        host, posted = _host(session_factory, room_id)
+
+        await _routing(host, "follow-ups", "@someone:test")
+
+        assert posted[-1].startswith(
+            "Routing here is now **Follow-ups** (this room's own choice)."
+        )
+        assert host.types == [_CHANGE]
+
+    async def test_back_to_the_default_is_a_room_change_once(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, posted = _host(session_factory, room_id)
+
+        await _routing(host, "mentions", "@someone:test")
+        await _routing(host, "default", "@someone:test")
+        await _routing(host, "default", "@someone:test")
+
+        assert posted[-1].startswith(
+            "Routing here is **Follow-ups** (the server default)."
+        )
+        assert host.types == [_CHANGE, _CHANGE, _RESULT]
+
+    async def test_the_one_agent_named_again_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        ids = await _agents(session_factory, room_id)
+        manager = next(n for n in ids if n.startswith("manager"))
+        host, _ = _host(session_factory, room_id)
+
+        await _routing(host, f"one-agent @{manager}", "@someone:test")
+        await _assign(host, f"@{manager}", "@someone:test")
+
+        assert host.types == [_CHANGE, _RESULT]
+
+    @pytest.mark.parametrize(
+        "args", ["", "maybe", "one-agent", "one-agent @nobody-here"]
+    )
+    async def test_showing_it_or_changing_nothing_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession], args: str
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, _ = _host(session_factory, room_id)
+
+        await _routing(host, args, "@someone:test")
+
+        assert host.types == [_RESULT]
+        assert await _metadata(session_factory, room_id) == {"created_by_kind": "user"}
+
+    async def test_auto_route_refused_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, posted = _host(session_factory, room_id, server_url=None)
+
+        await _routing(host, "auto", "@someone:test")
+
+        assert posted[-1].endswith("Nothing was changed.")
+        assert host.types == [_RESULT]
+
+    async def test_an_agent_that_takes_no_instructions_from_you_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        ids = await _agents(session_factory, room_id)
+        private = next(n for n in ids if n.startswith("private"))
+        host, posted = _host(session_factory, room_id)
+
+        await _routing(host, f"one-agent @{private}", "@someone-unknown:test")
+
+        assert posted[-1].startswith("You can't send every message to")
+        assert host.types == [_RESULT]
+
+    async def test_a_sender_the_room_policy_refuses_is_an_ordinary_command_result(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def refused(*_args: object, **_kwargs: object) -> RoomDecision:
+            return RoomDecision(False, "Only the room's owner can do that.")
+
+        monkeypatch.setattr(commands, "_room_decision", refused)
+        room_id = await _room(session_factory)
+        host, posted = _host(session_factory, room_id)
+
+        await _routing(host, "mentions", "@someone:test")
+
+        assert posted[-1].endswith("Nothing was changed.")
+        assert host.types == [_RESULT]
+        assert await _metadata(session_factory, room_id) == {"created_by_kind": "user"}
+
+
+class TestRoutingAliasesMarkTheRoomChange:
+    async def test_follow_ups_on_and_off_are_room_changes(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, _ = _host(session_factory, room_id)
+
+        await _run(host, "off")
+        await _run(host, "on")
+
+        assert host.types == [_CHANGE, _CHANGE]
+
+    @pytest.mark.parametrize("args", ["", "maybe"])
+    async def test_follow_ups_shown_or_usage_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession], args: str
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, _ = _host(session_factory, room_id)
+
+        await _run(host, args)
+
+        assert host.types == [_RESULT]
+
+    async def test_assigning_and_unassigning_are_room_changes(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        ids = await _agents(session_factory, room_id)
+        manager = next(n for n in ids if n.startswith("manager"))
+        host, _ = _host(session_factory, room_id)
+
+        await _assign(host, f"@{manager}", "@someone:test")
+        await _unassign(host, "@someone:test")
+
+        assert host.types == [_CHANGE, _CHANGE]
+
+    async def test_assign_shown_or_refused_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        await _agents(session_factory, room_id)
+        host, _ = _host(session_factory, room_id)
+
+        await _assign(host, "", "@someone:test")
+        await _assign(host, "@nobody-here", "@someone:test")
+
+        assert host.types == [_RESULT, _RESULT]
+
+    async def test_unassigning_with_nobody_assigned_is_an_ordinary_command_result(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, posted = _host(session_factory, room_id)
+
+        await _unassign(host, "@someone:test")
+
+        assert posted[-1].startswith("No agent is assigned in this room.")
+        assert host.types == [_RESULT]

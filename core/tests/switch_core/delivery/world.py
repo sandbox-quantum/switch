@@ -49,7 +49,7 @@ ONE_TO_ONE = ConversationRoute.ONE_TO_ONE
 
 def _settings() -> ConversationSettings:
     return ConversationSettings(
-        enabled=True, window_seconds=300, default_routing=RoutingMode.FOLLOW_UPS
+        window_seconds=300, default_routing=RoutingMode.FOLLOW_UPS
     )
 
 

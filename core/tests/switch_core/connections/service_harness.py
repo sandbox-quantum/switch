@@ -88,21 +88,20 @@ def build_service_harness(
     harness.app.state.service_broker = broker
     harness.gateway_app.state.service_broker = broker
     harness.gateway_app.state.service_flows = ServiceFlows(
-        None, {}, SignInFlows(session_factory, TEST_KEYRING)
+        None, {}, SignInFlows(session_factory, TEST_KEYRING), "auto", frozenset()
     )
     return harness, broker
 
 
 async def services_on_by_default(
-    session_factory: async_sessionmaker[AsyncSession],
+    session_factory: async_sessionmaker[AsyncSession], on: bool
 ) -> None:
-    """Make the workspace one that had members before services started off,
-    where a service no admin has switched is on."""
+    """Set whether a service no admin has switched is on in the workspace."""
     async with session_factory() as session:
         await session.execute(
             update(Tenant)
             .where(Tenant.id == TENANT_ZERO_ID)
-            .values(services_on_by_default=True)
+            .values(services_on_by_default=on)
         )
         await session.commit()
 
@@ -202,6 +201,7 @@ async def grant_directly(
             tool_mode="deny",
             tools=[],
             resources=RESOURCES,
+            chosen_resources={},
             account_id="1001",
             created_by=owner_id,
         )

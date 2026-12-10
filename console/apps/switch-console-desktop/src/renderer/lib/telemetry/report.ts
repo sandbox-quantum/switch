@@ -18,9 +18,15 @@ import type { RendererTelemetryEvents } from '@shared/core/telemetry/renderer-ev
  */
 export function report<K extends keyof RendererTelemetryEvents>(
   name: K,
-  properties: RendererTelemetryEvents[K]
+  properties: RendererTelemetryEvents[K],
+  /**
+   * The server the moment is about, when it is about one: the main process
+   * reads which kind of server it is and the person that server reports, and
+   * sends neither the id nor anything else about it.
+   */
+  serverId: string | null = null
 ): void {
   void import('@renderer/lib/ipc')
-    .then(({ rpc }) => rpc.telemetry.track({ name, properties }))
+    .then(({ rpc }) => rpc.telemetry.track({ name, properties, serverId }))
     .catch(() => {});
 }

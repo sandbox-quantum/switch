@@ -680,6 +680,9 @@ describe('OpencodeAdapter mappings', () => {
   it('fills gaps in positional question answers', () => {
     expect(toQuestionAnswers({ '0': 'a', '2': ['b', 'c'] })).toEqual([['a'], [], ['b', 'c']]);
     expect(toQuestionAnswers({})).toEqual([]);
+    expect(toQuestionAnswers({ '2147483647': 'exploit' })).toEqual([]);
+    expect(toQuestionAnswers({ '50000000': 'test' })).toEqual([]);
+    expect(toQuestionAnswers({ '-1': 'invalid', foo: 'bar' })).toEqual([]);
   });
 
   it('classifies tools and permissions', () => {

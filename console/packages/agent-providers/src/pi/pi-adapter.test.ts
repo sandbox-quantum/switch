@@ -427,6 +427,7 @@ describe('a turn', () => {
   it('sends images inline and names other attachments by path', async () => {
     const { adapter, pi } = await start();
     const image = join(work, 'shot.png');
+    const pdf = join(work, 'notes.pdf');
     await writeFile(image, Buffer.from([137, 80, 78, 71]));
     await adapter.sendTurn({
       sessionId: 's',
@@ -434,16 +435,93 @@ describe('a turn', () => {
       text: 'Look',
       attachments: [
         { path: image, mimeType: 'image/png' },
-        { path: '/files/notes.pdf', mimeType: 'application/pdf' },
+        { path: pdf, mimeType: 'application/pdf' },
       ],
     });
     await vi.waitFor(() => expect(pi.commands('prompt')).toHaveLength(1));
     expect(pi.commands('prompt')).toMatchObject([
       {
-        message: 'Look\n\nAttached files:\n- /files/notes.pdf',
+        message: `Look\n\nAttached files:\n- ${pdf}`,
         images: [{ type: 'image', data: 'iVBORw==', mimeType: 'image/png' }],
       },
     ]);
+  });
+
+  it('refuses attachments with paths outside the workspace or path traversal', async () => {
+    const { adapter } = await start();
+    for (const attachment of [
+      { path: '/etc/passwd', mimeType: 'image/png' },
+      { path: '../../../../../etc/shadow', mimeType: 'text/plain' },
+      { path: join(work, '..', 'outside.txt'), mimeType: 'text/plain' },
+      { path: 'invalid\0path.txt', mimeType: 'text/plain' },
+    ]) {
+      await expect(
+        adapter.sendTurn({
+          sessionId: 's',
+          turnId: 't1',
+          text: 'Look',
+          attachments: [attachment],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+    }
+  });
+
+  it('refuses attachments whose symlink target resolves outside the workspace or to nothing', async () => {
+    const { adapter } = await start();
+    const outside = join(home, 'secret.png');
+    await writeFile(outside, 'secret');
+    const symlinkOutside = join(work, 'symlink.png');
+    const symlinkDangling = join(work, 'dangling.txt');
+    await symlink(outside, symlinkOutside);
+    await symlink(join(work, '..', 'not-there.txt'), symlinkDangling);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't1',
+        text: 'Look',
+        attachments: [{ path: symlinkOutside, mimeType: 'image/png' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't1',
+        text: 'Look',
+        attachments: [{ path: symlinkDangling, mimeType: 'text/plain' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+  });
+
+  it('accepts a file the host staged outside the workspace, and nothing else there', async () => {
+    const staged = join(home, 'session', 'attachments');
+    await mkdir(join(staged, 'abc'), { recursive: true });
+    await writeFile(join(staged, 'abc', 'plot.txt'), 'staged');
+    await writeFile(join(home, 'session', 'config.json'), '{}');
+
+    const { adapter, pi } = await start({ attachmentRoot: staged });
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't1',
+      text: 'Look',
+      attachments: [{ path: join(staged, 'abc', 'plot.txt'), mimeType: 'text/plain' }],
+    });
+    await vi.waitFor(() => expect(pi.commands('prompt')).toHaveLength(1));
+    expect(pi.commands('prompt')).toMatchObject([
+      {
+        message: `Look\n\nAttached files:\n- ${join(await realpath(staged), 'abc', 'plot.txt')}`,
+      },
+    ]);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't2',
+        text: 'Look',
+        attachments: [{ path: join(home, 'session', 'config.json'), mimeType: 'text/plain' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
   });
 
   it('holds a message sent mid-turn until the turn settles', async () => {

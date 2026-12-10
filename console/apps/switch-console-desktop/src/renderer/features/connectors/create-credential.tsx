@@ -15,7 +15,7 @@ export function CreateCredential({
   busy,
 }: {
   name: string;
-  method: Pick<ServicePasteMethod, 'method' | 'create_url' | 'help_url'>;
+  method: Pick<ServicePasteMethod, 'method' | 'create_url' | 'help_url' | 'tip'>;
   busy: boolean;
 }) {
   const createUrl = method.create_url;
@@ -28,8 +28,7 @@ export function CreateCredential({
           1. Create a {what} in {name}
         </h3>
         <p className="text-xs text-foreground-muted">
-          {name}’s form opens filled in with what agents need. Choose what it can reach, then
-          generate it and copy it.
+          {name}’s form opens filled in. Pick what it can reach, then copy the {what}.
         </p>
         <ul className="flex flex-wrap gap-1.5" aria-label="What the form asks for">
           {prefilledAccess(createUrl).map((access) => (
@@ -38,6 +37,7 @@ export function CreateCredential({
             </li>
           ))}
         </ul>
+        {method.tip && <p className="text-xs text-foreground-muted">{method.tip}</p>}
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="outline"

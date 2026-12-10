@@ -23,9 +23,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from switch_core.bridges.agent.refusals import RefusalGuard
+from switch_core.db.stores import hosted_pool_store
 from switch_core.observability.hosted import (
     MAX_COUNT,
+    MAX_IMAGES,
     HostedSampler,
+    HostedSnapshot,
     MachineRow,
     ReconcilerWatch,
     box_summary,
@@ -33,6 +36,7 @@ from switch_core.observability.hosted import (
     record_credential_refusal,
     record_evictions,
     record_machine_event,
+    rollout_readings,
     route_kind,
     snapshot_of,
     snapshot_readings,
@@ -986,3 +990,127 @@ class TestControllerErrorCounts:
         assert _points(registry)["switch.hosted.controller_restarts"] == [
             ({"backend": "vm"}, 1.0)
         ]
+
+
+DIGEST_A = "sha256:" + "a" * 64
+DIGEST_B = "sha256:" + "b" * 64
+
+
+def _box_on(machine_id: str, image: str | None) -> MachineRow:
+    row = _row(machine_id, backend="box")
+    heartbeat = dict(row.heartbeat or {})
+    if image is not None:
+        heartbeat["box"] = {"image": image}
+    return MachineRow(
+        id=row.id,
+        state=row.state,
+        desired_state=row.desired_state,
+        heartbeat=heartbeat,
+        heartbeat_at=row.heartbeat_at,
+        backend="box",
+    )
+
+
+def test_boxes_are_counted_by_their_images_short_digest() -> None:
+    """An update shows as boxes moving from one digest to the next; a box
+    that hasn't reported its image is `unknown`, and a v1 machine isn't
+    counted."""
+    rows = [
+        _box_on("b1", DIGEST_A),
+        _box_on("b2", DIGEST_A),
+        _box_on("b3", DIGEST_B),
+        _box_on("b4", None),
+        _box_on("b5", "registry.example.com/box:latest"),
+        _row("v1"),
+    ]
+    snap = snapshot_of(rows, NOW)
+    assert snap.boxes_by_image == {"a" * 12: 2, "b" * 12: 1, "unknown": 2}
+    readings = {
+        reading.attributes["image"]: reading.value
+        for reading in snapshot_readings(snap)
+        if reading.spec.name == "switch.hosted.boxes_by_image"
+    }
+    assert readings == {"a" * 12: 2.0, "b" * 12: 1.0, "unknown": 2.0}
+
+
+def test_the_image_gauge_folds_past_its_series_cap() -> None:
+    rows = [
+        _box_on(f"b{n}", "sha256:" + f"{n:02x}" + "0" * 62)
+        for n in range(MAX_IMAGES + 5)
+    ]
+    snap = snapshot_of(rows, NOW)
+    assert len(snap.boxes_by_image) == MAX_IMAGES + 1
+    assert snap.boxes_by_image["other"] == 5
+
+
+class TestOperatorRollout:
+    """The box operator's image update summary, read back from its report."""
+
+    ROLLOUT = {
+        "image": "b" * 12,
+        "stage": "canary",
+        "boxes": {"canary": {"moved": 1, "waiting_to_wake": 1, "ready": 0}},
+        "blocked": ["paused", "waiting_on_canaries"],
+    }
+
+    def test_no_summary_means_no_rollout_gauges(self) -> None:
+        names = {r.spec.name for r in snapshot_readings(HostedSnapshot())}
+        assert not any(name.startswith("switch.hosted.rollout_") for name in names)
+
+    def test_a_stored_value_that_is_off_never_reaches_a_tag(self) -> None:
+        readings = list(
+            rollout_readings(
+                {
+                    "image": "registry.example/box",
+                    "stage": CANARY,
+                    "boxes": {CANARY: {"moved": 3}},
+                    "blocked": [CANARY],
+                }
+            )
+        )
+        assert CANARY not in repr([r.attributes for r in readings])
+        assert not any(r.spec.name == "switch.hosted.rollout_target" for r in readings)
+        assert all(r.value == 0.0 for r in readings)
+
+    async def test_the_sampler_reads_the_operators_summary(
+        self, session_factory, postgres_schema: str
+    ) -> None:
+        async with session_factory() as session:
+            await hosted_pool_store.record_operator(
+                session,
+                template_revision=None,
+                capabilities=[],
+                now=NOW,
+                rollout=self.ROLLOUT,
+            )
+            await session.commit()
+        sampler = HostedSampler(lambda: _unpooled(postgres_schema))
+        try:
+            await sampler.sample_once()
+            readings = [
+                r
+                for r in sampler.readings()
+                if r.spec.name.startswith("switch.hosted.rollout_")
+            ]
+        finally:
+            await sampler.aclose()
+        on = {
+            (r.spec.name, tuple(sorted(r.attributes.items())))
+            for r in readings
+            if r.value
+        }
+        assert on == {
+            ("switch.hosted.rollout_target", (("image", "b" * 12),)),
+            ("switch.hosted.rollout_stage", (("stage", "canary"),)),
+            ("switch.hosted.rollout_boxes", (("stage", "canary"), ("state", "moved"))),
+            (
+                "switch.hosted.rollout_boxes",
+                (("stage", "canary"), ("state", "waiting_to_wake")),
+            ),
+            ("switch.hosted.rollout_blocked", (("reason", "paused"),)),
+            ("switch.hosted.rollout_blocked", (("reason", "waiting_on_canaries"),)),
+        }
+        blocked = [
+            r for r in readings if r.spec.name == "switch.hosted.rollout_blocked"
+        ]
+        assert len(blocked) == 4

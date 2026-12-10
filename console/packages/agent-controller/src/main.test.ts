@@ -42,6 +42,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // Here too, not only in each test: a test whose `main` throws never reaches its own.
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   delete process.env[SDK_SESSIONS_DIR_ENV];
   rmSync(dir, { recursive: true, force: true });
@@ -121,6 +123,60 @@ describe('main', () => {
         'agent-3': { directories: [resolve('/srv/repos')] },
       },
     });
+  });
+
+  it.each([
+    [400, 'enrollment_code_invalid', false, EXIT_CONFIGURATION],
+    [410, 'enrollment_code_expired', false, EXIT_CONFIGURATION],
+    [503, 'internal', true, EXIT_FAILURE],
+  ])(
+    'a refused enrolment (%i %s) exits so a retrying caller knows whether to try again',
+    async (status, errorCode, retryable, exit) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          async () =>
+            new Response(
+              JSON.stringify({ error: { code: errorCode, message: 'refused', retryable } }),
+              { status, headers: { 'Content-Type': 'application/json' } }
+            )
+        )
+      );
+      const code = await main([
+        'enroll',
+        '--server',
+        'https://switch.example.com',
+        '--code',
+        'swce_test',
+        '--data-dir',
+        dir,
+        '--secret-store',
+        'file',
+      ]);
+      expect(code).toBe(exit);
+      expect(lastLine()).toBe(`switch-agent-controller: ${errorCode}: refused`);
+    }
+  );
+
+  it('a network failure while enrolling exits 1, to be tried again', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed');
+      })
+    );
+    const code = await main([
+      'enroll',
+      '--server',
+      'https://switch.example.com',
+      '--code',
+      'swce_test',
+      '--data-dir',
+      dir,
+      '--secret-store',
+      'file',
+    ]);
+    expect(code).toBe(EXIT_FAILURE);
   });
 
   it('enrolls with the name and description it is given', async () => {

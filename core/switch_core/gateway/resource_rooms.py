@@ -2,7 +2,7 @@
 looking at it.
 
 A room the viewer may not read is never named to them. Whoever may manage the
-resource (its owner, or a tenant admin) is still told how many such rooms it
+resource (its owner, or the operator) is still told how many such rooms it
 is in, so they can see how widely it is used and what deleting it touches.
 """
 
@@ -35,8 +35,7 @@ class _CountAttached(Protocol):
         ids: list[str],
         /,
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
     ) -> Awaitable[dict[str, AttachedRooms]]: ...
 
 
@@ -56,12 +55,7 @@ async def room_counts(
     reader: Principal,
     count: _CountAttached,
 ) -> dict[str, RoomCounts]:
-    attached = await count(
-        session,
-        [r.id for r in resources],
-        reader_id=reader.id,
-        reader_is_admin=reader.is_admin,
-    )
+    attached = await count(session, [r.id for r in resources], reader=reader)
     counts: dict[str, RoomCounts] = {}
     for r in resources:
         rooms = attached[r.id]
@@ -86,7 +80,7 @@ async def resource_rooms(
     room_ids = [rid for rid, _ in rooms]
     taking_part: set[str] = set()
     administered: set[str] = set()
-    if not reader.is_admin and reader.id is not None:
+    if not reader.is_operator and reader.id is not None:
         taking_part = await room_store.involved_room_ids(session, reader.id, room_ids)
         administered = await room_store.admin_room_ids(
             session, reader.id, list(taking_part)

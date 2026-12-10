@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -68,6 +69,10 @@ from tests.telemetry_records import RecordingSink, recording_telemetry
 
 _MESSAGE_STORE = MessageStore()
 
+# What one person may have staged and not sent in the chats under test.
+STAGED_UPLOAD_MAX_FILES = 6
+STAGED_UPLOAD_MAX_BYTES = 4096
+
 # How long `two_processes` waits for each process's signal bus to connect.
 _CONNECT_SECONDS = 10.0
 
@@ -78,11 +83,8 @@ class _FakeLifecycle:
     def __init__(self) -> None:
         self.agents: dict[str, SimpleNamespace] = {}
 
-    def get_by_agent_id(self, agent_id: str) -> SimpleNamespace | None:
-        return self.agents.get(agent_id)
-
     def get_tenant_agent(self, agent_id: str, tenant_id: str) -> SimpleNamespace | None:
-        return self.get_by_agent_id(agent_id)
+        return self.agents.get(agent_id)
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
         return []
@@ -331,11 +333,14 @@ def _chat_service(
         user_store=UserStore(),
         message_store=_MESSAGE_STORE,
         router=message_router,
+        collab_lifecycle=None,  # type: ignore[arg-type]
         media_store=MediaStore(),
         usage_store=UsageStore(),
         id_server_name="switch.test",
         media_max_bytes=1024,
-        buddy_slack_handoff_enabled=True,
+        staged_upload_max_files=STAGED_UPLOAD_MAX_FILES,
+        staged_upload_max_bytes=STAGED_UPLOAD_MAX_BYTES,
+        staged_upload_ttl=timedelta(days=1),
         connections=connections,
         trust_client=NullTrustClient(),
         message_observer=message_observer,

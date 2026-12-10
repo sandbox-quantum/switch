@@ -84,6 +84,9 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(unit).toContain(
       'LoadCredential=relay:/home/builder/.local/state/switch/agent-controller/units/%i/relay.json'
     );
+    expect(unit).toContain(
+      'LoadCredential=environment.json:/home/builder/.local/state/switch/agent-controller/units/%i/environment.json'
+    );
     expect(unit).toContain('TemporaryFileSystem=/var/lib/switch-agents/1001:ro');
     // Every agent sees its own directory at the same path, whichever user it runs as.
     expect(unit).toContain(
@@ -99,6 +102,9 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(unit).toContain(
       `ExecStartPre=+/bin/sh -c 'dir=/var/lib/switch-agents/1001/agent; [ -d "$$dir" ] || dir=/var/lib/switch-agents/1001/%i; exec /usr/bin/find "$$dir" -xdev -mindepth 1 -group switch-agents-1001 ! -user sa1001-%i ! -user 1001 -exec /usr/bin/chown --no-dereference sa1001-%i {} +'`
     );
+    // A unit with a root ExecStartPre=+ must never load an EnvironmentFile
+    // the controller's unprivileged user can write.
+    expect(unit.some((line) => line.startsWith('EnvironmentFile='))).toBe(false);
   });
 
   it('limits what one agent may take of the machine, and which system calls it may make', () => {
@@ -151,15 +157,25 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(exec).toContain('"--env-file" "/etc/switch/agents.env"');
   });
 
-  it('escapes newlines and specifiers in controllerSystemUnit', () => {
-    const unit = controllerSystemUnit(config, {
-      cli: '/usr/lib/node_modules/cli.mjs',
-      envFile: '/etc/switch/agents.env\nExecStartPre=/bin/evil',
-      path: '/usr/bin\nExecStartPre=/bin/evil%u\r\n',
-    });
-    expect(unit).not.toMatch(/\nExecStartPre=/);
-    expect(unit).toContain('agents.env\\nExecStartPre=/bin/evil');
-    expect(unit).toContain('PATH=/usr/bin\\nExecStartPre=/bin/evil%%u\\r\\n');
+  it('escapes systemd specifiers and variables in the controller unit and refuses a newline', () => {
+    const unit = lines(
+      controllerSystemUnit(config, {
+        cli: '/opt/100%i/$X/cli.mjs',
+        envFile: null,
+        path: '/opt/50%u/bin:/usr/bin',
+      })
+    );
+    expect(unit.find((line) => line.startsWith('ExecStart='))).toContain(
+      '"/opt/100%%i/$$X/cli.mjs"'
+    );
+    expect(unit).toContain('Environment="PATH=/opt/50%%u/bin:/usr/bin"');
+    expect(() =>
+      controllerSystemUnit(config, {
+        cli: '/usr/lib/cli.mjs',
+        envFile: '/etc/agents.env\nExecStartPre=/bin/sh',
+        path: '/usr/bin',
+      })
+    ).toThrow(/control characters/);
   });
 
   it('keeps the controller from the cloud instance metadata and new privileges, as its agents are', () => {

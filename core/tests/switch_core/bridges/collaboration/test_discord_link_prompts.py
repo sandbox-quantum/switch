@@ -153,12 +153,10 @@ def _adapter(guild_id: int = GUILD_ID) -> tuple[DiscordAdapter, _Client]:
 
 def _prompt() -> DirectPrompt:
     return compose_prompt(
-        requester_name="Jane Doe",
-        requester_email="jane@example.com",
         platform="Discord",
         choices=[17, 42, 88],
         token=PROMPT_TOKEN,
-        escape=lambda text: text,
+        way_back="Back to Switch: https://switch.example/settings/messaging-apps",
     )
 
 
@@ -188,7 +186,12 @@ async def test_a_prompt_goes_to_the_accounts_own_dm_with_the_bot() -> None:
     assert len(client.dm.sent) == 1
     sent = client.dm.sent[0]
     assert sent["content"] == adapter.translate_outbound(_prompt().text)
-    assert "**Jane Doe**" in sent["content"]
+    assert "**Not me**" in sent["content"]
+    assert sent["content"].endswith(
+        "Back to Switch: https://switch.example/settings/messaging-apps"
+    )
+    # The way back shows no preview.
+    assert sent["suppress_embeds"] is True
     # The ref is the one a press on it carries back: DM, then message.
     assert ref == f"{DM_CHANNEL_ID}:{PROMPT_MESSAGE_ID}"
     assert adapter.direct_prompt_link(ref) == (

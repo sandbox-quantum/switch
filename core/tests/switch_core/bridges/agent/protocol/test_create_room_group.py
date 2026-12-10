@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import Room
 from switch_core.db.stores.room_group_store import RoomGroupStore
@@ -13,7 +14,9 @@ from switch_core.db.stores.room_store import RoomStore
 
 
 async def _acting_as_admin(session: AsyncSession, agent_id: str) -> Any:
-    return SimpleNamespace(id=agent_id, owner_id="owner"), "owner", True
+    return SimpleNamespace(id=agent_id, owner_id="owner"), Principal(
+        "owner", is_admin=True, is_operator=False
+    )
 
 
 def _bare_service() -> AgentCore:
@@ -139,7 +142,9 @@ class TestFilingNeedsAnAdminOwner:
         svc.session_factory = session_factory  # type: ignore[assignment]
 
         async def acting_as_member(session: AsyncSession, agent_id: str) -> Any:
-            return SimpleNamespace(id=agent_id, owner_id="owner"), "owner", False
+            return SimpleNamespace(id=agent_id, owner_id="owner"), Principal(
+                "owner", is_admin=False, is_operator=False
+            )
 
         svc._resolve_acting_identity = acting_as_member  # type: ignore[method-assign]
         async with session_factory() as session:
@@ -168,7 +173,9 @@ class TestFilingNeedsAnAdminOwner:
         svc.session_factory = session_factory  # type: ignore[assignment]
 
         async def acting_as_member(session: AsyncSession, agent_id: str) -> Any:
-            return SimpleNamespace(id=agent_id, owner_id="owner"), "owner", False
+            return SimpleNamespace(id=agent_id, owner_id="owner"), Principal(
+                "owner", is_admin=False, is_operator=False
+            )
 
         svc._resolve_acting_identity = acting_as_member  # type: ignore[method-assign]
 

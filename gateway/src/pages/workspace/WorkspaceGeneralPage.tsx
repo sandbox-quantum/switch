@@ -57,8 +57,12 @@ function WorkspaceNameField({ tenant }: { tenant: TenantMembership }) {
       <EditableField
         label="Workspace name"
         value={tenant.name}
-        canEdit={capabilities.administersWorkspace}
-        readOnlyHelper="An org admin or a workspace admin can change this."
+        canEdit={capabilities.administersWorkspace && !capabilities.membersFromDirectory}
+        readOnlyHelper={
+          capabilities.membersFromDirectory
+            ? "This workspace follows the organization's directory, so its name can't be changed here."
+            : "An org admin or a workspace admin can change this."
+        }
         editLabel="Rename workspace"
         maxLength={WORKSPACE_NAME_MAX}
         width={420}

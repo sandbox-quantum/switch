@@ -5,6 +5,8 @@
 - `create EMAIL --name NAME [--operator]` adds an account in no workspace,
   as an invitation or a domain join then places it. Its password is read
   from `--password-file` or standard input, never from the command line.
+  Refused under `ORGANIZATION_DIRECTORY=workos`, where every account is a
+  WorkOS user and joins an organization by its invitation.
 - `delete EMAIL [--execute [--yes]]` deletes an account through the account
   deletion the dashboard uses (`accounts/deletion.py`), with its refusals.
   It first shows what is connected to the account, as that deletion finds it.
@@ -13,11 +15,19 @@
   dashboard or Switch Console. Without `--execute` it only says what would
   happen; with it, the operator types the account's e-mail to confirm, unless
   `--yes` is given. Either way it looks again just before deleting, and
-  deletes nothing if the account has changed since it was shown.
-- `sign-out EMAIL` ends every session the account holds.
+  deletes nothing if the account has changed since it was shown. The
+  account's WorkOS AuthKit sign-ins are ended first, and one that cannot be
+  stops the deletion, so no device signs straight back in to a new account.
+- `sign-out EMAIL` ends every session the account holds, and every WorkOS
+  AuthKit sign-in Switch made for it.
 - `unlock EMAIL` lifts the lock failed password sign-ins put on the account's
   email at once, rather than waiting it out (`gateway/login_limits.py`). A
   lock on the address someone signs in from stays until it runs out.
+- `verify-email EMAIL` records that the account owns its address, on the
+  operator's word, for an account that can't confirm it itself: a server
+  with no mail relay, say. Until it is confirmed, an account can't accept an
+  invitation sent to its address or join a workspace by its domain
+  (`gateway/email_verification.py`).
 - `grant-operator EMAIL` and `revoke-operator EMAIL` make an account a
   platform operator, or a regular account again. The account at
   GATEWAY_ADMIN_EMAIL stays an operator, and the server keeps at least one.
@@ -81,6 +91,7 @@ from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore, email_taken
 from switch_core.gateway.auth import hash_password_off_loop, list_held_memberships
+from switch_core.gateway.identity_sessions import IdentitySessions, authkit_for
 from switch_core.gateway.login_limits import clear_login_failures
 from switch_core.gateway.schemas import Email, Password
 from switch_core.main import (
@@ -218,11 +229,27 @@ def _one_line_ending_off(text: str) -> str:
 # ── sign-out ──────────────────────────────────────────────────────────────────
 
 
+@asynccontextmanager
+async def identity_sessions(
+    config: SwitchConfig, session_factory: async_sessionmaker[AsyncSession]
+) -> AsyncIterator[IdentitySessions]:
+    """The accounts' WorkOS AuthKit sessions (`gateway/identity_sessions.py`),
+    ended at WorkOS where the server signs people in through AuthKit."""
+    async with guarded_async_client(config.outbound_policy, timeout=20) as http:
+        yield IdentitySessions(
+            session_factory, authkit_for(config, http), config.keyring
+        )
+
+
 async def sign_out(
-    session_factory: async_sessionmaker[AsyncSession], email: str
+    session_factory: async_sessionmaker[AsyncSession],
+    identity_sessions: IdentitySessions,
+    email: str,
 ) -> User:
     """End every session the account holds, as "Sign out of all devices"
-    does: the session version moves on, so every cookie it had is refused."""
+    does: the session version moves on, so every cookie it had is refused,
+    and every WorkOS AuthKit sign-in Switch made for it is revoked there. One
+    WorkOS would not revoke is refused after the rest, to be run again."""
     user_store = UserStore()
     with no_tenant():
         async with session_factory() as session:
@@ -239,7 +266,13 @@ async def sign_out(
                 details=_by_command(),
             )
             await session.commit()
-            return user
+    failed = await identity_sessions.end_all(user.id, keep=None)
+    if failed:
+        raise CommandRefused(
+            f"Ended every Switch session of {email}, but {failed} of its "
+            "sign-ins at WorkOS could not be ended. Run it again to end them."
+        )
+    return user
 
 
 # ── unlock ────────────────────────────────────────────────────────────────────
@@ -259,6 +292,34 @@ async def unlock(session_factory: async_sessionmaker[AsyncSession], email: str) 
                 session,
                 actor_user_id=None,
                 action=ServerAuditAction.USER_SIGN_IN_LOCK_CLEARED,
+                target_type="user",
+                target_id=user.id,
+                details=_by_command(),
+            )
+            await session.commit()
+            return user
+
+
+# ── verify-email ──────────────────────────────────────────────────────────────
+
+
+async def verify_email(
+    session_factory: async_sessionmaker[AsyncSession], email: str
+) -> User:
+    """Record, on the operator's word, that the account owns its address."""
+    user_store = UserStore()
+    with no_tenant():
+        async with session_factory() as session:
+            user = await user_store.get_by_email(session, email)
+            if user is None:
+                raise CommandRefused(f"No account has the email {email}.")
+            if user.email_verified_at is not None:
+                raise CommandRefused(f"{user.email} is already confirmed.")
+            await user_store.record_email_verified(session, user, user.email)
+            await record_server_audit_event(
+                session,
+                actor_user_id=None,
+                action=ServerAuditAction.USER_EMAIL_VERIFIED,
                 target_type="user",
                 target_id=user.id,
                 details=_by_command(),
@@ -382,7 +443,12 @@ class _NoChats:
     `_NoAgentBridge` is, while the account has an open chat."""
 
     async def set_rooms_archived(
-        self, tenant_id: str, room_ids: Collection[str], archived: bool
+        self,
+        tenant_id: str,
+        room_ids: Collection[str],
+        archived: bool,
+        *,
+        acting_user_id: str | None,
     ) -> list[str]:
         raise RuntimeError(
             f"the account opened chats ({', '.join(room_ids)}) since the deletion "
@@ -599,6 +665,7 @@ async def _record_refusal(
 async def delete_account(
     deletion: AccountDeletion,
     session_factory: async_sessionmaker[AsyncSession],
+    identity_sessions: IdentitySessions,
     shown: DeletionPlan,
 ) -> None:
     """Delete the account `shown` describes, recorded in the server's audit
@@ -627,6 +694,20 @@ async def delete_account(
     user_id = plan.user.id
     reason = plan.blocked
     if reason is not None:
+        await _record_refusal(session_factory, user_id, reason)
+        raise CommandRefused(reason)
+    # Ended once the plan's refusals are checked, and before anything is
+    # deleted, so a sign-in WorkOS will not end (its listing included) stops
+    # the deletion rather than leaving a device to sign straight back in to a
+    # new account. The last-admin check `deletion.delete` makes again under
+    # its lock can still refuse after this in a race, with the sign-ins
+    # already ended: accepted, for the same reason.
+    failed = await identity_sessions.end_all(user_id, keep=None)
+    if failed:
+        reason = (
+            f"{failed} of the account's sign-ins could not be ended at WorkOS, "
+            "so it was not deleted. Run it again."
+        )
         await _record_refusal(session_factory, user_id, reason)
         raise CommandRefused(reason)
     with no_tenant():
@@ -695,6 +776,7 @@ async def delete_account(
 async def run_delete(
     deletion: AccountDeletion,
     session_factory: async_sessionmaker[AsyncSession],
+    identity_sessions: IdentitySessions,
     email: str,
     *,
     execute: bool,
@@ -721,7 +803,7 @@ async def run_delete(
         return 0
     if not yes:
         confirm(plan.user.email)
-    await delete_account(deletion, session_factory, plan)
+    await delete_account(deletion, session_factory, identity_sessions, plan)
     print(f"\nDeleted the account {plan.user.email}.")
     return 0
 
@@ -744,7 +826,6 @@ async def deletion_services(
             keyring=config.keyring,
             public_url=config.gateway_public_url,
             server_name=config.id_server_name,
-            redirects=config.service_sign_in_redirect,
         )
         connector_apps = build_connector_apps(
             config,
@@ -753,13 +834,9 @@ async def deletion_services(
             registration=registration,
         )
         await connector_apps.load()
-        organization_apps = (
-            OrganizationApps(
-                apps=connector_apps,
-                store=OrganizationAppCredentialStore(config.keyring),
-            )
-            if config.organization_connector_apps_enabled
-            else None
+        organization_apps = OrganizationApps(
+            apps=connector_apps,
+            store=OrganizationAppCredentialStore(config.keyring),
         )
         broker = build_service_broker(
             config,
@@ -913,6 +990,18 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     unlock_command.add_argument("email")
+    verify_email_command = commands.add_parser(
+        "verify-email",
+        help="record that an account owns its e-mail address",
+        description=(
+            "Record, on your word, that the account owns its e-mail address, "
+            "for someone who can't confirm it themselves (this server sends "
+            "no e-mail, say). Until it is confirmed, an account can't accept "
+            "an invitation sent to its address or join a workspace open to its "
+            "domain. Check that the address is theirs first."
+        ),
+    )
+    verify_email_command.add_argument("email")
     grant = commands.add_parser(
         "grant-operator",
         help="make an account a platform operator",
@@ -951,6 +1040,11 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                     await list_accounts(session_factory, operators=arguments.operators)
                 )
             elif command == "create":
+                if config.organization_directory == "workos":
+                    raise CommandRefused(
+                        "Accounts here are WorkOS users: invite this person "
+                        "through the organization."
+                    )
                 password = read_password(arguments.password_file)
                 user = await create_account(
                     session_factory,
@@ -962,11 +1056,15 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                 role = "platform operator" if arguments.operator else "account"
                 print(f"Created {role} {user.email} ({user.id}), in no workspace.")
             elif command == "sign-out":
-                user = await sign_out(session_factory, arguments.email)
+                async with identity_sessions(config, session_factory) as followed:
+                    user = await sign_out(session_factory, followed, arguments.email)
                 print(f"Ended every session of {user.email} ({user.id}).")
             elif command == "unlock":
                 user = await unlock(session_factory, arguments.email)
                 print(f"{user.email} ({user.id}) can try a password sign-in again.")
+            elif command == "verify-email":
+                user = await verify_email(session_factory, arguments.email)
+                print(f"{user.email} ({user.id}) has a confirmed e-mail address.")
             elif command == "grant-operator":
                 user = await grant_operator(session_factory, arguments.email)
                 print(f"{user.email} ({user.id}) is now a platform operator.")
@@ -989,9 +1087,10 @@ async def _delete(config: SwitchConfig, email: str, *, execute: bool, yes: bool)
         async with (
             database(config, restricted=True) as session_factory,
             deletion_services(config, session_factory) as deletion,
+            identity_sessions(config, session_factory) as followed,
         ):
             return await run_delete(
-                deletion, session_factory, email, execute=execute, yes=yes
+                deletion, session_factory, followed, email, execute=execute, yes=yes
             )
     except RuntimeRoleError as error:
         # The broker finds a workspace's sign-ins through the tenant policies

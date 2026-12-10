@@ -8,6 +8,8 @@ covered through the operations and the command, against Postgres, in
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -20,12 +22,23 @@ from switch_core.addressing import (
     owner_only_policy,
 )
 from switch_core.bridges.agent.agent_change_requests import (
+    _change_pairs,
+    _serialize_managed_changes,
     addressing_widens,
+    again_card,
     bypass_fields,
+    capture_before,
     changed_fields,
     confirm_with,
+    ended_text,
+    expired_text,
     fields_to_confirm,
+    made_result,
     new_agent_fields_to_confirm,
+    notice_card,
+    settled_extra,
+    typed_text,
+    waiting_text,
 )
 from switch_core.bridges.agent.protocol.agent_management import (
     CheckedPlacement,
@@ -33,11 +46,13 @@ from switch_core.bridges.agent.protocol.agent_management import (
     NewManagedAgent,
 )
 from switch_core.clients import agent_admin
+from switch_core.clients.admin_messages import AGENT_CHANGE_SETTLED_KEY
 from switch_core.clients.agent_admin import (
     AgentRequests,
     ChangeAlreadyWaiting,
     ChangeRequest,
 )
+from switch_core.ui_spec import card_buttons, parse_ui_spec
 
 CURRENT: dict[str, Any] = {
     "provider": "claude",
@@ -357,13 +372,47 @@ def _request(name: str = "builder", by: str = "triage") -> ChangeRequest:
     return ChangeRequest(
         requested_by_id=f"{by}-id",
         requested_by=by,
+        requested_by_label=by,
         owner_id="ada",
+        owner_name="Ada",
         agent_name=name,
         agent_id=f"{name}-id",
+        asks_to=f"change **{name}**",
         fields=("auto_approve",),
         summary=("bypass mode on",),
+        before={},
         apply=apply,
     )
+
+
+def _agent_change(
+    changes: ManagedAgentChanges, addressing: str | None
+) -> ChangeRequest:
+    """A request to change builder as `hold_change` makes it, held while
+    builder looks like `CURRENT` and only its owner may address it."""
+    return replace(
+        _request(),
+        fields=(),
+        summary=tuple(line for _f, line in _change_pairs(changes, addressing)),
+        before=capture_before(
+            changes, CURRENT, addressing, owner_only_policy([]).model_dump()
+        ),
+        action={
+            "kind": "agent_change",
+            "tenant_id": "t-1",
+            "agent_id": "builder-id",
+            "changes": _serialize_managed_changes(changes),
+            "addressing": addressing,
+        },
+    )
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
+    """The wall clock the in-memory requests read, for a test to move on."""
+    now = [datetime(2026, 12, 4, 10, 28, tzinfo=UTC)]
+    monkeypatch.setattr(agent_admin, "_wall_now", lambda: now[0])
+    return now
 
 
 class TestHeldChanges:
@@ -388,16 +437,249 @@ class TestHeldChanges:
             requests.hold_change("room-1", _request(by="mallory"))
         assert requests.waiting_change("room-1", "builder") is first
 
-    def test_it_lapses(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        requests = AgentRequests()
-        now = [1000.0]
-        monkeypatch.setattr(agent_admin.time, "monotonic", lambda: now[0])
-        requests.hold_change("room-1", _request())
+    def test_it_waits_ten_minutes(self, clock: list[datetime]) -> None:
+        held = AgentRequests().hold_change("room-1", _request())
 
-        now[0] += agent_admin.CONFIRM_SECONDS
+        assert held.expires_at == clock[0] + timedelta(minutes=10)
+        assert held.replaced is None
+
+    async def test_it_lapses_is_claimed_once_and_a_new_ask_replaces_it(
+        self, clock: list[datetime]
+    ) -> None:
+        requests = AgentRequests()
+        first = replace(_request(), nonce="n-1")
+        requests.hold_change("room-1", first)
+
+        clock[0] += timedelta(seconds=agent_admin.CHANGE_CONFIRM_SECONDS)
 
         assert requests.take_change("room-1", "builder") is None
-        requests.hold_change("room-1", _request(by="someone-else"))
+        assert await requests.lapsed_change_async("room-1", "builder") is None
+        assert await requests.claim_lapsed_async() == [("room-1", first)]
+        assert await requests.claim_lapsed_async() == []
+        assert await requests.lapsed_change_async("room-1", "builder") is first
+        second = replace(_request(by="someone-else"), nonce="n-2")
+        assert requests.hold_change("room-1", second).replaced is first
+        assert requests.waiting_change("room-1", "builder") is second
+
+    async def test_an_unannounced_lapse_is_claimed_again(
+        self, clock: list[datetime]
+    ) -> None:
+        requests = AgentRequests()
+        held = replace(_request(), nonce="n-1")
+        requests.hold_change("room-1", held)
+        clock[0] += timedelta(minutes=11)
+        await requests.claim_lapsed_async()
+
+        await requests.unclaim_lapsed_async("room-1", "builder", "n-0")
+        assert await requests.claim_lapsed_async() == []
+        await requests.unclaim_lapsed_async("room-1", "Builder", "n-1")
+
+        assert await requests.claim_lapsed_async() == [("room-1", held)]
+
+    async def test_only_a_lapsed_request_is_reopened_and_only_by_its_nonce(
+        self, clock: list[datetime]
+    ) -> None:
+        requests = AgentRequests()
+        held = replace(_request(), nonce="n-1")
+        requests.hold_change("room-1", held)
+        assert await requests.reopen_change_async("room-1", "builder", "n-1") is None
+        clock[0] += timedelta(minutes=11)
+        await requests.claim_lapsed_async()
+
+        assert await requests.reopen_change_async("room-1", "builder", "n-0") is None
+        reopened = await requests.reopen_change_async("room-1", "builder", "n-1")
+
+        assert reopened is not None
+        assert reopened.request is held
+        assert reopened.expires_at == clock[0] + timedelta(minutes=10)
+        assert requests.waiting_change("room-1", "builder") is held
+        assert await requests.lapsed_change_async("room-1", "builder") is None
+        assert await requests.reopen_change_async("room-1", "builder", "n-1") is None
+
+    async def test_a_request_is_deleted_by_its_nonce_only(self) -> None:
+        requests = AgentRequests()
+        requests.hold_change("room-1", replace(_request(), nonce="n-1"))
+
+        await requests.delete_change_async("room-1", "builder", "n-0")
+        assert requests.waiting_change("room-1", "builder") is not None
+        await requests.delete_change_async("room-1", "builder", "n-1")
+
+        assert requests.waiting_change("room-1", "builder") is None
 
     def test_the_command_names_the_agent(self) -> None:
         assert confirm_with("builder") == "!agent-change builder confirm"
+
+    def test_change_request_payload_round_trip(self) -> None:
+        req = ChangeRequest(
+            requested_by_id="agent-buddy",
+            requested_by="switch-buddy",
+            requested_by_label="Switch Buddy (switch-buddy)",
+            owner_id="user-1",
+            owner_name="Alex",
+            agent_name="stay-on-track",
+            agent_id="agent-2",
+            asks_to="give **stay-on-track** access to a service",
+            fields=("service",),
+            summary=("use Alex's `github` connection, access `read`",),
+            before={},
+            action={
+                "kind": "service_grant",
+                "tenant_id": "t-1",
+                "agent_id": "agent-2",
+                "service": "github",
+                "access": "read",
+                "resources": {"repositories": ["org/a", "org/b"]},
+            },
+        )
+        restored = ChangeRequest.from_payload(req.to_payload())
+        assert restored == req
+
+    def test_what_it_replaces_round_trips(self) -> None:
+        req = replace(
+            _agent_change(
+                _changes(auto_approve=True, machine="desktop"), "owner_and_owner_agents"
+            ),
+            apply=None,
+        )
+        assert req.before == {
+            "auto_approve": False,
+            "machine": {"id": "m-1", "name": "laptop"},
+            "addressing": owner_only_policy([]).model_dump(),
+        }
+        assert ChangeRequest.from_payload(req.to_payload()) == req
+
+    def test_nonce_and_notice_round_trip(self) -> None:
+        req = replace(_request(), apply=None, nonce="n-1", notice_event_id="$e")
+        assert ChangeRequest.from_payload(req.to_payload()) == req
+
+    def test_the_notice_is_noted_on_its_own_request_only(self) -> None:
+        requests = AgentRequests()
+        requests.hold_change("room-1", replace(_request(), nonce="n-1"))
+
+        requests.note_notice("room-1", "builder", "n-0", "$stale")
+        waiting = requests.waiting_change("room-1", "builder")
+        assert waiting is not None and waiting.notice_event_id is None
+
+        requests.note_notice("room-1", "Builder", "n-1", "$notice")
+        waiting = requests.waiting_change("room-1", "builder")
+        assert waiting is not None and waiting.notice_event_id == "$notice"
+
+    def test_the_notice_card_is_a_valid_card_of_two_buttons(self) -> None:
+        buttons = card_buttons(parse_ui_spec(notice_card("n-1")))
+        assert [(b.id, b.label, b.style, b.value) for b in buttons] == [
+            ("confirm", "Approve", "primary", "n-1"),
+            ("drop", "Drop", "danger", "n-1"),
+        ]
+
+    def test_the_again_card_is_a_valid_card_of_one_button(self) -> None:
+        buttons = card_buttons(parse_ui_spec(again_card("n-1")))
+        assert [(b.id, b.label, b.style, b.value) for b in buttons] == [
+            ("again", "Ask again", "primary", "n-1"),
+        ]
+
+
+class TestTheNoticeText:
+    def test_waiting_shows_what_each_change_replaces_but_never_instructions(
+        self,
+    ) -> None:
+        req = _agent_change(
+            _changes(
+                auto_approve=True,
+                auto_mode=False,
+                directory="/srv/builds",
+                machine="desktop",
+                provider="codex",
+                model="gpt",
+                instructions="do it all",
+            ),
+            "anyone",
+        )
+
+        assert waiting_text(req) == (
+            "🛠️ **triage** wants to change **builder**\n\n"
+            "- bypass mode on: every tool runs without asking anyone (was: off)\n"
+            "- auto mode off (was: on)\n"
+            "- working folder `/srv/builds` (was: `/work/agents/builder`)\n"
+            "- move to machine `desktop` (was: `laptop`)\n"
+            "- provider `codex` (was: `claude`)\n"
+            "- model `gpt`\n"
+            "- instructions `do it all`\n"
+            "- who may address it: anyone (was: only its owner)\n"
+            "\nOnly Ada can approve"
+        )
+
+    def test_typed_says_what_to_send_and_for_how_long(self) -> None:
+        req = _agent_change(_changes(), "owner_and_owner_agents")
+
+        assert typed_text(req) == (
+            "🛠️ **triage** wants to change **builder**\n\n"
+            "- who may address it: its owner and the owner's agents "
+            "(was: only its owner)\n"
+            "\nAda can reply `!agent-change builder confirm` or `… drop` "
+            "within 10 minutes."
+        )
+
+    def test_a_folder_back_in_the_machines_own_workspace_says_so(self) -> None:
+        req = replace(
+            _agent_change(_changes(directory="/srv"), None),
+            before={"directory": None},
+        )
+        assert "(was: its machine's own workspace for it)" in waiting_text(req)
+
+    def test_ended_shows_the_change_and_the_result_but_not_what_it_replaced(
+        self,
+    ) -> None:
+        req = _agent_change(_changes(auto_approve=True), None)
+
+        assert ended_text(req, made_result(req, "Ada")) == (
+            "🛠️ **triage** wants to change **builder**\n\n"
+            "- bypass mode on: every tool runs without asking anyone\n"
+            "\n✅ **Approved by Ada** · builder was changed"
+        )
+
+    def test_the_result_names_what_was_made(self) -> None:
+        created = replace(_request(), agent_id=None, action={"kind": "new_agent"})
+        granted = replace(_request(), action={"kind": "service_grant"})
+
+        assert made_result(created, "Ada").endswith("· builder was created")
+        assert made_result(granted, "Ada").endswith("· builder was given access")
+
+    def test_expired_is_past_tense_and_offers_to_ask_again(self) -> None:
+        assert expired_text(_request()) == (
+            "🛠️ **triage** wanted to change **builder**\n\n"
+            "- bypass mode on\n"
+            "\n⌛ **Expired** · nothing changed\n\n"
+            "Ask again reopens this request for 10 minutes. Only Ada can press it."
+        )
+
+    def test_a_settled_update_names_its_notice_and_state(self) -> None:
+        req = replace(_request(), nonce="n-1", notice_event_id="$notice")
+        expires = datetime(2026, 12, 4, 10, 38, tzinfo=UTC)
+
+        assert settled_extra(
+            req, state="waiting", text="t", brief="b", expires_at=expires
+        ) == {
+            AGENT_CHANGE_SETTLED_KEY: {
+                "notice_event_id": "$notice",
+                "agent": "builder",
+                "nonce": "n-1",
+                "state": "waiting",
+                "text": "t",
+                "brief": "b",
+                "expires_at": int(expires.timestamp()),
+            }
+        }
+        assert (
+            settled_extra(
+                _request(), state="expired", text="t", brief="b", expires_at=None
+            )
+            is None
+        )
+
+    def test_format_resources_avoids_raw_python_dict_repr(self) -> None:
+        from switch_core.bridges.agent.agent_change_requests import _format_resources
+
+        formatted = _format_resources({"repositories": ["org/repo-a", "org/repo-b"]})
+        assert formatted == "repositories: org/repo-a, org/repo-b"
+        assert "{" not in formatted
+        assert "[" not in formatted

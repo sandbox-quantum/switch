@@ -8,6 +8,8 @@ describe('isAllowedExternalUrl', () => {
     'slack://channel?team=T1&id=C1',
     'mattermost://chat.example.com/team/channels/room',
     'discord://discord.com/channels/1/2',
+    'msteams:/l/channel/19%3Aabc%40thread.tacv2/channel?groupId=G1&tenantId=T1',
+    'tg://resolve?domain=switch_team',
   ])('lets Console open %s', (url) => {
     expect(isAllowedExternalUrl(url)).toBe(true);
   });

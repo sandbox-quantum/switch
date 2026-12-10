@@ -246,6 +246,7 @@ async def test_a_request_for_the_old_event_stream_is_counted(registry) -> None:
             agent_id=AGENT_ID,
             agent=Agent(id=AGENT_ID, name="agent"),
             protocol=None,  # type: ignore[arg-type]
+            timeout=10,
             accept="text/event-stream",
         )
 

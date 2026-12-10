@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+from fastapi import Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.resource.service import ResourceService
@@ -19,7 +20,6 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.document_store import DocumentStore
-from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.package_store import PackageStore
 from switch_core.db.stores.reference_store import ReferenceStore
 from switch_core.db.stores.reference_type_store import ReferenceTypeStore
@@ -87,7 +87,6 @@ async def _add_room(
 
 
 _NO_DECISIONS = DecisionAvailability(
-    enabled=False,
     server=ServerDefault(endpoint_url=None, api_key=None, endpoint_allowed=True),
     store=DecisionSettingsStore(),
     default_routing=RoutingMode.FOLLOW_UPS,
@@ -143,10 +142,10 @@ class TestDetailMatchesList:
             _ROOM_STORE,
             RoomGroupStore(),
             CollaborationBridgeStore(),
-            ExternalUserStore(),
             _USER_STORE,
             viewer,
             is_admin,
+            Response(),
         )
         summary = next(r for r in listed if r.id == room.id)
         return detail.model_dump(

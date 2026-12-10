@@ -22,6 +22,7 @@ function controller(patch: Partial<ManagementController> & { id: string }): Mana
     sealingKey: null,
     platform: null,
     version: null,
+    browserSignIn: false,
     connection: null,
     release: null,
     report: null,
@@ -115,7 +116,11 @@ describe('ownedMachines', () => {
           os: null,
         }),
         controller({ id: 'box', state: 'unknown' }),
-        controller({ id: 'cloud-vm', sealingKey: { key: 'a2V5', keyId: 'id' } }),
+        controller({
+          id: 'cloud-vm',
+          sealingKey: { key: 'a2V5', keyId: 'id' },
+          browserSignIn: true,
+        }),
         controller({ id: 'gone', state: 'revoked' }),
       ],
       { thisComputer: 'laptop', sshHosts: [{ controllerId: 'box', sshHost: 'devbox' }] }
@@ -134,6 +139,7 @@ describe('ownedMachines', () => {
         lastSeenAt: null,
         local: { kind: 'this-computer' },
         acceptsLogins: false,
+        browserSignIn: false,
         cloud: false,
       },
       {
@@ -147,6 +153,7 @@ describe('ownedMachines', () => {
         lastSeenAt: null,
         local: { kind: 'ssh-host', sshHost: 'devbox' },
         acceptsLogins: false,
+        browserSignIn: false,
         cloud: false,
       },
       {
@@ -160,6 +167,7 @@ describe('ownedMachines', () => {
         lastSeenAt: null,
         local: null,
         acceptsLogins: true,
+        browserSignIn: true,
         cloud: false,
       },
     ]);
@@ -200,6 +208,7 @@ describe('thisComputerReport', () => {
       state: 'online',
       providers: [claude],
       acceptsLogins: false,
+      browserSignIn: false,
       cloud: false,
       workspacesDir: null,
       os: null,

@@ -269,6 +269,10 @@ class _FakeLifecycle:
         self.fail_next: Exception | None = None
         self.removed: list[str] = []
 
+    def supports_channel_creation(self, bridge_type: str) -> bool:
+        # Telegram's adapter: a bot cannot create a group.
+        return False
+
     async def register(self, **kwargs: object) -> CollaborationBridge:
         if self.fail_next is not None:
             failure, self.fail_next = self.fail_next, None

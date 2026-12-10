@@ -33,6 +33,13 @@ export function managedCodexSandbox(runtimeMode: RuntimeMode): CodexSandboxMode 
  * then the agent's, then `defaultSandbox` (null leaves Codex's own default).
  * The host's comes first so that a machine its owner set to `read-only` stays
  * read-only whatever the agent's permission settings (CHOO-4118).
+ *
+ * `sandboxNetwork` lets commands in the `workspace-write` sandbox use the
+ * network. A cloud box sets it: Codex otherwise gives each command a network
+ * namespace of its own, which a box's container runtime refuses, so every
+ * sandboxed command fails before it starts (`bwrap: loopback: Failed
+ * RTM_NEWADDR`) and only runs once approved to leave the sandbox. The box's
+ * own egress rules are what limit an agent's network there.
  */
 export async function prepareCodexSessionHome(input: {
   root: string;
@@ -40,6 +47,7 @@ export async function prepareCodexSessionHome(input: {
   sourceHome: string;
   config: string;
   defaultSandbox: CodexSandboxMode | null;
+  sandboxNetwork: boolean;
 }): Promise<{ home: string; keyringLogin: boolean }> {
   const key = createHash('sha256').update(input.sessionId).digest('hex');
   const home = join(input.root, key);
@@ -53,6 +61,10 @@ export async function prepareCodexSessionHome(input: {
   if ('sandbox_mode' in hostConfig) config.sandbox_mode = hostConfig.sandbox_mode;
   else if (!('sandbox_mode' in config) && input.defaultSandbox)
     config.sandbox_mode = input.defaultSandbox;
+  if (input.sandboxNetwork) {
+    const workspaceWrite = config.sandbox_workspace_write as Record<string, unknown> | undefined;
+    config.sandbox_workspace_write = { ...workspaceWrite, network_access: true };
+  }
   // The session host registers its own `switch` server; an entry of that name
   // in the user's config would be merged into it rather than replaced.
   const servers = config.mcp_servers as Record<string, unknown> | undefined;

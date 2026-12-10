@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+import { sanitizeMermaidSvg } from './mermaid-diagram-preview';
 import { ZoomableContentDialog } from './zoomable-content-dialog';
 
 interface MermaidDiagramDialogProps {
@@ -13,6 +15,8 @@ export function MermaidDiagramDialog({
   renderKey,
   onOpenChange,
 }: MermaidDiagramDialogProps) {
+  const sanitizedSvg = useMemo(() => sanitizeMermaidSvg(svg), [svg]);
+
   return (
     <ZoomableContentDialog
       open={open}
@@ -24,7 +28,7 @@ export function MermaidDiagramDialog({
       {() => (
         <div
           className="text-foreground [&_svg]:block [&_svg]:h-auto [&_svg]:max-w-none"
-          dangerouslySetInnerHTML={{ __html: svg }}
+          dangerouslySetInnerHTML={{ __html: sanitizedSvg }}
         />
       )}
     </ZoomableContentDialog>

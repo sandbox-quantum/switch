@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunner, LaunchOptions } from '../runtime';
 import { buildWatcherTemplate } from '../template';
 import { Launcher, type LauncherDeps, type PushOutcome, type SpawnRecorder } from './launcher';
-import { encodeLine, type LauncherReport } from './launcher-protocol';
+import {
+  encodeLine,
+  LAUNCH_SKILL_BYTES,
+  LAUNCH_SKILLS_MAX,
+  type LauncherReport,
+} from './launcher-protocol';
 import type { ProcessEntry } from './owner-marker';
 
 const X = '0fa651dd-faa3-4dda-80b8-f784b1750c95';
@@ -57,7 +62,8 @@ function launcher(over: Partial<LauncherDeps> = {}): Launcher {
       return runner;
     },
     credentialsPath: (agentId) => join(dir, 'agents', agentId, 'credentials.json'),
-    proc: { procRoot: proc, self: 1 },
+    // This launcher is pid 2, under tini (pid 1), as on a box.
+    proc: { procRoot: proc, self: 2 },
     list: async (markers, agentIds) => {
       const ownerOf = markers.matcher(agentIds);
       return table.map(({ marker, cmd: _cmd, ...entry }) => ({
@@ -80,6 +86,8 @@ function launcher(over: Partial<LauncherDeps> = {}): Launcher {
     },
     probe: async (provider) => ({ status: 'authenticated', message: provider, models: [] }),
     warm: async (agentId, roomId) => void warmed.push([agentId, roomId]),
+    keepLogin: async () => {},
+    forgetLogin: async () => {},
     workspacesRoot: join(dir, 'workspaces'),
     dataRoot: join(dir, 'agents'),
     onClosed: () => void closed++,
@@ -244,6 +252,66 @@ describe('Launcher', () => {
     expect(sent).toContainEqual({ kind: 'reply', id: 3, ok: false, code: 'bad_directory' });
   });
 
+  it('writes a launch’s skills into the agent’s own folder, where the agent reads them, and prunes dropped ones', async () => {
+    const l = launcher();
+    const folder = join(dir, 'workspaces', 'buddy');
+    const skills = [
+      { name: 'switch-buddy', content: '# Router\n' },
+      { name: 'switch-buddy-onboarding', content: '# Onboarding\n' },
+    ];
+    l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: folder, skills })));
+    await answered(1);
+    expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: true });
+    expect(
+      readFileSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'), 'utf8')
+    ).toBe('# Onboarding\n');
+    expect(readFileSync(join(folder, '.switch', '.gitignore'), 'utf8')).toBe('*\n');
+    l.feed(
+      Buffer.from(
+        encodeLine({ ...launchOrder(X, MX, 2), directory: folder, skills: skills.slice(0, 1) })
+      )
+    );
+    await answered(2);
+    expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding'))).toBe(false);
+    expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy', 'SKILL.md'))).toBe(true);
+  });
+
+  it('refuses a launch whose skills are past Core’s limits, before anything starts', async () => {
+    const l = launcher();
+    const folder = join(dir, 'workspaces', 'big');
+    const tooMany = Array.from({ length: LAUNCH_SKILLS_MAX + 1 }, (_, n) => ({
+      name: `s${n}`,
+      content: 'x',
+    }));
+    const tooBig = [{ name: 'big', content: 'x'.repeat(LAUNCH_SKILL_BYTES + 1) }];
+    const badName = [{ name: '../escape', content: 'x' }];
+    for (const [id, skills] of [
+      [1, tooMany],
+      [2, tooBig],
+      [3, badName],
+    ] as const)
+      l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, id), directory: folder, skills })));
+    await eventually(() =>
+      expect(logged.filter(([what]) => what === 'refused_order')).toHaveLength(3)
+    );
+    expect(launched).toEqual([]);
+    expect(existsSync(join(folder, '.switch'))).toBe(false);
+  });
+
+  it('reads a launch at its largest: every skill at Core’s limit', async () => {
+    const l = launcher();
+    const folder = join(dir, 'workspaces', 'full');
+    const skills = Array.from({ length: LAUNCH_SKILLS_MAX }, (_, n) => ({
+      name: `s${n}`,
+      content: 'x'.repeat(LAUNCH_SKILL_BYTES),
+    }));
+    l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: folder, skills })));
+    await answered(1);
+    expect(
+      existsSync(join(folder, '.switch', 'skills', `s${LAUNCH_SKILLS_MAX - 1}`, 'SKILL.md'))
+    ).toBe(true);
+  });
+
   it('warms a room through the host, only for an agent it launched', async () => {
     const l = launcher();
     l.feed(Buffer.from(encodeLine({ kind: 'warm', id: 1, agentId: X, roomId: '!r:x' })));
@@ -274,10 +342,10 @@ describe('Launcher', () => {
     const l = launcher();
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1)) + encodeLine(launchOrder(Y, MY, 2))));
     await answered(1, 2);
-    process(10, 1, 100, MX, `node bundle.mjs ${root(X)} --watch`, 1000); // X's host
+    process(10, 2, 100, MX, `node bundle.mjs ${root(X)} --watch`, 1000); // X's host
     process(11, 10, 110, MX, 'claude', 2000); // X's tool
     process(12, 10, 120, MY, 'sneaky', 4000); // under X, carrying Y's marker
-    process(20, 1, 105, MY, `node bundle.mjs ${root(Y)} --watch`, 500); // Y's host
+    process(20, 2, 105, MY, `node bundle.mjs ${root(Y)} --watch`, 500); // Y's host
     process(30, 1, 130, MY, 'stray', 8000); // first seen outside every tree
     sent = [];
     await l.measure();
@@ -299,9 +367,9 @@ describe('Launcher', () => {
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1)) + encodeLine(launchOrder(Y, MY, 2))));
     await replied(1);
     await replied(2);
-    process(10, 1, 100, MX, `node bundle.mjs ${root(X)}`, 1);
+    process(10, 2, 100, MX, `node bundle.mjs ${root(X)}`, 1);
     process(12, 10, 120, MY, 'sneaky', 1);
-    process(20, 1, 105, MY, `node bundle.mjs ${root(Y)}`, 1);
+    process(20, 2, 105, MY, `node bundle.mjs ${root(Y)}`, 1);
     sent = [];
     signals = [];
     l.feed(Buffer.from(encodeLine({ kind: 'sweep', id: 8, agentId: X })));
@@ -339,7 +407,7 @@ describe('Launcher: spawn and file safety', () => {
     process(5, 1, 50, MX, `node bundle.mjs ${root(X)} --watch`, 1);
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1))));
     await answered(1);
-    process(10, 1, 100, MX, `node bundle.mjs ${root(X)} --watch`, 1); // the spawned host
+    process(10, 2, 100, MX, `node bundle.mjs ${root(X)} --watch`, 1); // the spawned host
     process(11, 10, 110, MX, 'tool', 1);
     sent = [];
     await l.measure();
@@ -380,10 +448,25 @@ describe('Launcher: spawn and file safety', () => {
     ]);
   });
 
+  it('never ends what it runs itself, such as a sign-in check and the CLI that check starts', async () => {
+    const l = launcher();
+    process(1, 0, 1, null, 'tini', 1);
+    process(2, 1, 2, null, 'node switch-agent-controller launcher', 50); // the launcher itself, under tini
+    process(60, 2, 600, null, 'node shared-host.mjs --probe cursor', 200); // the launcher's own child
+    process(61, 60, 610, null, 'agent about', 100); // the CLI the check runs
+    process(40, 1, 400, null, 'stray', 300); // an orphan, reparented to tini
+    sent = [];
+    await l.measure();
+    await l.measure();
+    expect(signals).toEqual([[40, 'SIGKILL']]);
+    // Counted to the box all the same (never tini or the launcher itself).
+    expect(sent.at(-1)).toMatchObject({ strangers: { processes: 3, ended: 1 } });
+  });
+
   it('ends a host that does not confirm its push key in time, and reports it for the controller to relaunch', async () => {
     pushOutcome = 'not_taken';
     const l = launcher({ confirmMs: 30 });
-    process(10, 1, 100, MX, 'host', 1); // the host the launch spawns, as pid 10
+    process(10, 2, 100, MX, 'host', 1); // the host the launch spawns, as pid 10
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1))));
     await answered(1);
     await eventually(() => expect(pushedTo[0]).toEqual({ pid: 10, key: Buffer.alloc(32, 1) }));
@@ -510,6 +593,42 @@ describe('Launcher: other requests', () => {
         readiness: { status: 'authenticated', message: 'claude', models: [] },
       },
     ]);
+  });
+});
+
+describe('a login kept in the agents’ home', () => {
+  it('hands a Cursor login’s files to the agents’ home and answers ok', async () => {
+    const kept: [string, Record<string, string>][] = [];
+    const l = launcher({ keepLogin: async (provider, files) => void kept.push([provider, files]) });
+    const files = { '.config/cursor/auth.json': '{"accessToken":"a"}' };
+    l.feed(Buffer.from(encodeLine({ kind: 'keep-login', id: 2, provider: 'cursor', files })));
+    await answered(2);
+    expect(kept).toEqual([['cursor', files]]);
+    expect(sent).toEqual([{ kind: 'reply', id: 2, ok: true }]);
+  });
+
+  it('answers failed when the files could not be written', async () => {
+    const l = launcher({
+      keepLogin: async () => {
+        throw new Error('Not a cursor login file: ../x');
+      },
+    });
+    l.feed(
+      Buffer.from(
+        encodeLine({ kind: 'keep-login', id: 3, provider: 'cursor', files: { '../x': 'y' } })
+      )
+    );
+    await answered(3);
+    expect(sent).toEqual([{ kind: 'reply', id: 3, ok: false, code: 'failed' }]);
+  });
+
+  it('signs Cursor out by removing its files from the agents’ home, and answers ok', async () => {
+    const forgot: string[] = [];
+    const l = launcher({ forgetLogin: async (provider) => void forgot.push(provider) });
+    l.feed(Buffer.from(encodeLine({ kind: 'forget-login', id: 4, provider: 'cursor' })));
+    await answered(4);
+    expect(forgot).toEqual(['cursor']);
+    expect(sent).toEqual([{ kind: 'reply', id: 4, ok: true }]);
   });
 });
 

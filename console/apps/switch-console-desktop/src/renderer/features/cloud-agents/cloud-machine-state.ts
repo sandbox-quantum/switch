@@ -73,6 +73,69 @@ export function isBoxGettingReady(machine: CloudMachine, now: number): boolean {
   );
 }
 
+/**
+ * Past this since a box's start began, the card says it is taking longer than
+ * usual and offers Try again, which starts it over: Core's `STALLED_START`,
+ * before which it refuses that retry.
+ */
+export const GETTING_READY_SLOW_MS = 2 * 60 * 1000;
+
+/**
+ * The same point for a first start on a box made from scratch rather than
+ * taken from the warm pool (`start.from_pool` false), which routinely takes
+ * several minutes: calling it slow at two would offer a Try again the server
+ * refuses while the box is still being made.
+ */
+export const FRESH_BOX_SLOW_MS = 8 * 60 * 1000;
+
+/**
+ * When this Console first saw each box start (by machine and revision), for a
+ * server that keeps no clock for it. One per run, so leaving the card and
+ * coming back does not start the wait again.
+ */
+export class FirstSeenStarts {
+  private readonly seen = new Map<string, number>();
+
+  began(machine: CloudMachine, now: number): number {
+    const key = `${machine.machine_id}@${machine.revision}`;
+    const seen = this.seen.get(key);
+    if (seen !== undefined) return seen;
+    this.seen.set(key, now);
+    return now;
+  }
+}
+
+export const firstSeenStarts = new FirstSeenStarts();
+
+/**
+ * What the card says under a box getting ready: still within the usual time,
+ * waiting for room in Switch Cloud (nothing to retry), or slow. A slow start
+ * can be started over (`retry`) only where the server says the box is starting
+ * (`start`), which is where it takes that retry; elsewhere the card just says so.
+ */
+export type GettingReadyNotice =
+  | { kind: 'starting' }
+  | { kind: 'waiting_for_room' }
+  | { kind: 'slow'; retry: boolean };
+
+/** The notice for a box getting ready, or null when it is not getting ready. */
+export function gettingReadyNotice(
+  machine: CloudMachine,
+  now: number,
+  firstSeen: FirstSeenStarts
+): GettingReadyNotice | null {
+  if (!isBoxGettingReady(machine, now)) return null;
+  if (machine.start?.waiting_for_room) return { kind: 'waiting_for_room' };
+  const since = machine.start?.since ? Date.parse(machine.start.since) : Number.NaN;
+  const began = Number.isNaN(since) ? firstSeen.began(machine, now) : since;
+  const slowAfter =
+    machine.start?.kind === 'first' && machine.start.from_pool === false
+      ? FRESH_BOX_SLOW_MS
+      : GETTING_READY_SLOW_MS;
+  if (now - began < slowAfter) return { kind: 'starting' };
+  return { kind: 'slow', retry: Boolean(machine.start) };
+}
+
 /** A server administrator holds the machine stopped; only they can release it. */
 function isAdminStopped(machine: CloudMachine): boolean {
   return machine.stopped_by_admin;

@@ -1,5 +1,4 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import PersonAddOutlined from "@mui/icons-material/PersonAddOutlined";
+import { Check, UserPlus } from "lucide-react";
 import {
   Alert,
   Box,
@@ -29,14 +28,15 @@ type CountsState =
 /** The workspace switcher the top bar's breadcrumb opens: the workspaces this
  * person may enter, by organization, with how many users and agents each
  * has, read when it opens. An organization with one workspace here is one
- * row named for it (`soleRowName`). An admin of the current workspace may
- * invite people to it from here. */
+ * row named for it (`soleRowName`). Whoever may invite people from the
+ * current workspace (`useInvitePeople`) may do it from here. */
 export default function WorkspaceMenu({
   anchor,
   onClose,
   organizations,
   organizationsError,
   onSwitch,
+  inviteTarget,
   onInvite,
 }: {
   anchor: HTMLElement | null;
@@ -44,9 +44,12 @@ export default function WorkspaceMenu({
   organizations: OrganizationName[];
   organizationsError: string | null;
   onSwitch: (tenantId: string) => void;
+  /** Where an invitation from here takes people, or null where this person
+   * may not invite. */
+  inviteTarget: string | null;
   onInvite: () => void;
 }) {
-  const { session, capabilities } = useAuth();
+  const { session } = useAuth();
   const open = anchor !== null;
   const [counts, setCounts] = useState<CountsState>({ status: "loading" });
 
@@ -134,16 +137,16 @@ export default function WorkspaceMenu({
                   {rowCaption(workspace, shown, countsOf(workspace.id))}
                 </Typography>
               </Box>
-              {isCurrent && <CheckOutlined sx={{ fontSize: 16 }} />}
+              {isCurrent && <Check size={16} />}
             </MenuItem>
           );
         }),
       ])}
-      {capabilities.administersWorkspace && current !== null && [
+      {inviteTarget !== null && [
         <Divider key="divider" sx={{ my: 0.5 }} />,
         <MenuItem key="invite" onClick={onInvite} sx={{ gap: 1, borderRadius: 1 }}>
-          <PersonAddOutlined sx={{ fontSize: 16 }} />
-          Invite people to {current.name}
+          <UserPlus size={16} />
+          Invite people to {inviteTarget}
         </MenuItem>,
       ]}
     </Menu>

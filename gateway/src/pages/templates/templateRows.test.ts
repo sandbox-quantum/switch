@@ -5,7 +5,6 @@ import {
   TEMPLATE_NAME_MAX,
   consoleBuddyLink,
   consoleRunLink,
-  consoleTemplatesLink,
   copyName,
   createsLine,
   ownerLabel,
@@ -17,6 +16,7 @@ const template = (over: Partial<TemplateSummary> = {}): TemplateSummary => ({
   id: "t-1",
   owner_id: "u-2",
   owner_name: "Bob",
+  owner_in_workspace: true,
   official: false,
   name: "Standup",
   description: "A daily standup room",
@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe("templateMenu", () => {
-  it("offers its owner or an admin everything", () => {
+  it("offers its owner everything", () => {
     expect(reasons(template({ can_edit: true, can_manage: true }))).toEqual({
       edit: null,
       duplicate: null,
@@ -56,22 +56,32 @@ describe("templateMenu", () => {
 
   it("greys Edit and Delete on someone else's template, naming them", () => {
     expect(reasons(template())).toEqual({
-      edit: "“Standup” belongs to Bob. Only they or a workspace admin can change it.",
+      edit: "“Standup” belongs to Bob. Only they can change it.",
       duplicate: null,
-      delete: "“Standup” belongs to Bob. Only they or a workspace admin can delete it.",
+      delete: "“Standup” belongs to Bob. Only they can delete it.",
     });
   });
 
   it("leaves Edit open on a template anyone may edit, while Delete stays its owner's", () => {
     const menu = reasons(template({ write_visibility: "public", can_edit: true }));
     expect(menu.edit).toBeNull();
-    expect(menu.delete).toBe("“Standup” belongs to Bob. Only they or a workspace admin can delete it.");
+    expect(menu.delete).toBe("“Standup” belongs to Bob. Only they can delete it.");
   });
 
-  it("says a template whose owner has left is an admin's to change", () => {
-    expect(reasons(template({ owner_name: null })).edit).toBe(
-      "“Standup” belongs to a former member. Only a workspace admin can change it.",
-    );
+  it("leaves a removed member's template to the platform operator, naming them", () => {
+    expect(reasons(template({ owner_name: "Carol", owner_in_workspace: false }))).toEqual({
+      edit: "“Standup” belongs to Carol, a former member. Only the platform operator can change it.",
+      duplicate: null,
+      delete: "“Standup” belongs to Carol, a former member. Only the platform operator can delete it.",
+    });
+  });
+
+  it("leaves a template whose owner has left to the platform operator", () => {
+    expect(reasons(template({ owner_name: null }))).toEqual({
+      edit: "“Standup” belongs to a former member. Only the platform operator can change it.",
+      duplicate: null,
+      delete: "“Standup” belongs to a former member. Only the platform operator can delete it.",
+    });
   });
 
   it("offers Duplicate on an official template, greys Edit, and has no Delete", () => {
@@ -117,6 +127,10 @@ describe("what a card says", () => {
 
   it("calls an owner who has left a former member", () => {
     expect(ownerLabel(template({ owner_name: null }))).toBe("Former member");
+    expect(ownerLabel(template({ owner_name: "Carol", owner_in_workspace: false }))).toBe(
+      "Carol (former member)",
+    );
+    expect(ownerLabel(template({ owner_name: "Carol" }))).toBe("Carol");
   });
 });
 
@@ -128,12 +142,9 @@ describe("Switch Console links", () => {
     );
   });
 
-  it("opens a chat with the person's own agent, or the Templates page", () => {
+  it("opens a chat with the person's own agent", () => {
     expect(consoleBuddyLink("ten-1", "https://switch.example.com")).toBe(
       "switchdash://open/buddy?server=https%3A%2F%2Fswitch.example.com&workspace=ten-1",
-    );
-    expect(consoleTemplatesLink("ten-1", "https://switch.example.com")).toBe(
-      "switchdash://open/templates?server=https%3A%2F%2Fswitch.example.com&workspace=ten-1",
     );
   });
 });

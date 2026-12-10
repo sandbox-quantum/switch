@@ -92,6 +92,11 @@ class AuditAction(StrEnum):
     SERVICE_CONNECTION_REVOKED = "service.connection_revoked"
     SERVICE_GRANT_SET = "service_grant.set"
     SERVICE_GRANT_REMOVED = "service_grant.removed"
+    # A grant placed again on what its service reaches now: moved to another
+    # installation of a GitHub App, or repositories missing or back.
+    SERVICE_GRANT_PLACED = "service_grant.placed"
+    # Its owner dropped repositories a grant no longer reached.
+    SERVICE_GRANT_REPOSITORIES_DROPPED = "service_grant.repositories_dropped"
     AGENT_DELETION_REQUESTED = "agent.deletion_requested"
     # An agent changed another of its owner's agents, or created one, with
     # nobody confirming (`bridges/agent/agent_change_requests.py`).
@@ -219,8 +224,21 @@ class OrganizationAuditAction(StrEnum):
     DIRECTORY_CONFLICT = "organization.directory_conflict"
     # An operator made the organization follow one in the directory.
     LINKED_TO_DIRECTORY = "organization.linked_to_directory"
-    # Someone finished signing in to the organization's directory to act as
-    # one of its admins (`gateway/workos_sign_in_routes.py`).
+    # One of its admins invited someone to it through the directory, which
+    # sends the invitation, or resent or revoked one
+    # (`gateway/organizations.py`).
+    DIRECTORY_INVITATION_SENT = "organization.directory_invitation_sent"
+    DIRECTORY_INVITATION_RESENT = "organization.directory_invitation_resent"
+    DIRECTORY_INVITATION_REVOKED = "organization.directory_invitation_revoked"
+    # One of its admins made or revoked an organization invite link, or
+    # someone joined with one, which added them to the directory
+    # (`gateway/organization_invite_links.py`).
+    INVITE_LINK_CREATED = "organization.invite_link_created"
+    INVITE_LINK_REVOKED = "organization.invite_link_revoked"
+    MEMBER_JOINED_BY_LINK = "organization.member_joined_by_link"
+    # Someone finished a second sign-in to the organization's directory to
+    # act as one of its admins. No longer recorded: kept so the events
+    # recorded before can still be read.
     DIRECTORY_SIGN_IN = "organization.directory_sign_in"
 
 
@@ -263,6 +281,9 @@ class ServerAuditAction(StrEnum):
     # The operator lifted the lock failed password sign-ins put on an account's
     # email address, so its owner could try again at once.
     USER_SIGN_IN_LOCK_CLEARED = "user.sign_in_lock_cleared"
+    # The operator recorded that an account owns its e-mail address
+    # (`switch-accounts verify-email`).
+    USER_EMAIL_VERIFIED = "user.email_verified"
     WORKSPACE_DELETED = WORKSPACE_DELETED_ACTION
     # A run of the operator's purge of an organization at its owner's request
     # (`accounts/organization_purge.py`) began deleting, naming the accounts
@@ -275,6 +296,10 @@ class ServerAuditAction(StrEnum):
     # key), and what it had Switch Trust delete (`accounts/purge_elsewhere.py`).
     ORGANIZATION_PURGE_WORKOS = "organization.purge_workos"
     ORGANIZATION_PURGE_TRUST = "organization.purge_trust"
+    # The operator exported everything Switch holds for an organization at
+    # its owner's request (`accounts/organization_export.py`): the archive's
+    # digest and what it held. Changes nothing else.
+    ORGANIZATION_EXPORTED = "organization.exported"
     # WorkOS refused where the directory mirror had got to in its events, and
     # the mirror started again from now, with a full check of every linked
     # organization.
@@ -288,6 +313,12 @@ class ServerAuditAction(StrEnum):
     HOSTED_USER_PAUSED = "hosted.user_paused"
     HOSTED_USER_RESUMED = "hosted.user_resumed"
     HOSTED_BOX_RESTARTED = "hosted.box_restarted"
+    # A hosted agents v2 box asked its egress proxy for a host on a threat list
+    # (a policy `halt` host category): the box, the host, the list, and what
+    # Core did about it (`gateway/hosted_network.py`): its owner suspended by
+    # the operator and the box stopped, or why not. One per hit the box
+    # cluster reports; the security line it writes pages.
+    HOSTED_BOX_EGRESS_THREAT = "hosted.box_egress_threat"
     HOSTED_MACHINE_DRAINED = "hosted.machine_drained"
     HOSTED_ADMIN_CHANGE = "hosted.admin_change"
     # Core asks the provisioner for a new user's box; claims and the
@@ -318,6 +349,11 @@ class ServerAuditAction(StrEnum):
     # A deleted account's v1 machine, disk and snapshot, left outside Core for
     # the operator to destroy.
     HOSTED_MIGRATION_LEFTOVERS = "hosted.migration_leftovers"
+    # A box still awake on an older image past a critical update's notice
+    # time: its owner was told (once per box and image), and then stopped at
+    # the deadline (`visibility/box_updates.py`). Machine, image and times only.
+    HOSTED_BOX_UPDATE_NOTIFIED = "hosted.box_update_notified"
+    HOSTED_BOX_UPDATE_STOPPED = "hosted.box_update_stopped"
     # The operator destroyed those leftovers, and read each back as gone.
     HOSTED_MIGRATION_LEFTOVERS_DESTROYED = "hosted.migration_leftovers_destroyed"
     # The warm pool: a pool box given to its person (the claim), and one the

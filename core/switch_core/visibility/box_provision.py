@@ -33,13 +33,14 @@ import hashlib
 import hmac
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, Select, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
@@ -218,6 +219,43 @@ async def _recorded_namespace(
     return found if isinstance(found, str) else None
 
 
+async def person_name_holder(
+    session: AsyncSession, key: KeyedIdKey, owner_id: str
+) -> str | None:
+    """The one machine the person-keyed namespace (`agents-user-<person>`)
+    belongs to, now that a person can have a box in each workspace: the
+    machine whose provisions were handed that name, if any was; otherwise the
+    person's oldest box (the one a box from before recorded names could be).
+    None when the person has no box. Every other box of theirs is box-keyed,
+    so two boxes of one person never share a name."""
+    person = namespace_for(key.keyed_id(KeyedIdKind.USER, owner_id))
+    request_id = await session.scalar(
+        select(ServerAuditEvent.details["linked_to"].astext)
+        .where(
+            ServerAuditEvent.action == ACTION,
+            ServerAuditEvent.details["step"].astext == "claimed",
+            ServerAuditEvent.details["namespace"].astext == person,
+        )
+        .order_by(ServerAuditEvent.occurred_at.desc(), ServerAuditEvent.id.desc())
+        .limit(1)
+    )
+    if isinstance(request_id, str):
+        machine_id = await session.scalar(
+            select(ServerAuditEvent.details["machine_id"].astext).where(
+                ServerAuditEvent.action == ACTION, ServerAuditEvent.id == request_id
+            )
+        )
+        if isinstance(machine_id, str):
+            return machine_id
+    oldest: str | None = await session.scalar(
+        select(CloudMachine.id)
+        .where(CloudMachine.owner_id == owner_id, CloudMachine.backend == "box")
+        .order_by(CloudMachine.created_at, CloudMachine.id)
+        .limit(1)
+    )
+    return oldest
+
+
 async def current_box_namespace(
     session: AsyncSession, key: KeyedIdKey, machine: CloudMachine
 ) -> str:
@@ -231,6 +269,13 @@ async def current_box_namespace(
     if recorded is not None:
         return recorded
     if machine.box_generation > 0:
+        return box_namespace_for(box)
+    if await person_name_holder(session, key, machine.owner_id) not in (
+        None,
+        machine.id,
+    ):
+        # Another of the person's boxes holds the person-keyed name: this one
+        # (a box in another workspace) can only ever be box-keyed.
         return box_namespace_for(box)
     return namespace_for(key.keyed_id(KeyedIdKind.USER, machine.owner_id))
 
@@ -290,6 +335,19 @@ async def _namespace_to_issue(
     if machine is not None and machine.box_generation > 0:
         # A retried move's box: named by its own keyed id, which only an
         # operator that makes box-keyed names can carry out.
+        if "box_keyed_names" in capabilities:
+            return box_namespace_for(str(request.target_id))
+        return None
+    key = process_keyed_id_key()
+    if (
+        machine is not None
+        and key is not None
+        and await person_name_holder(session, key, machine.owner_id)
+        not in (None, machine_id)
+    ):
+        # Not the person's first box (a box in another workspace): never the
+        # person-keyed name, which their first box holds. Only an operator
+        # that makes box-keyed names can make it.
         if "box_keyed_names" in capabilities:
             return box_namespace_for(str(request.target_id))
         return None
@@ -792,24 +850,39 @@ async def request_box_if_needed(
     return request_id
 
 
+def _open_provisions(now: datetime) -> Select[tuple[str | None]]:
+    """The machine id of each open provision: asked for within `TTL`, with
+    no result linked to it yet."""
+    answer = aliased(ServerAuditEvent)
+    return select(ServerAuditEvent.details["machine_id"].astext).where(
+        ServerAuditEvent.action == ACTION,
+        ServerAuditEvent.details["phase"].astext == "requested",
+        ServerAuditEvent.occurred_at > now - TTL,
+        ~exists().where(
+            answer.action == ACTION,
+            answer.details["linked_to"].astext == ServerAuditEvent.id,
+            answer.details["phase"].astext == "result",
+        ),
+    )
+
+
 async def open_provision_machines(
     session: AsyncSession, now: datetime
 ) -> frozenset[str]:
     """Machine ids with an open provision, for the sweep to hold their clocks."""
-    rows = await session.execute(
-        select(ServerAuditEvent).where(
-            ServerAuditEvent.action == ACTION,
-            ServerAuditEvent.details["phase"].astext == "requested",
-            ServerAuditEvent.occurred_at > now - TTL,
-        )
+    machine_ids = await session.scalars(_open_provisions(now))
+    return frozenset(machine_id for machine_id in machine_ids if machine_id)
+
+
+async def provision_open(session: AsyncSession, machine_id: str, now: datetime) -> bool:
+    """Whether this machine has an open provision (`open_provision_machines`),
+    reading only its own."""
+    found = await session.scalar(
+        _open_provisions(now)
+        .where(ServerAuditEvent.details["machine_id"].astext == machine_id)
+        .limit(1)
     )
-    open_ids: set[str] = set()
-    for request in rows.scalars().all():
-        if _result_of(await _linked(session, request.id)) is None:
-            machine_id = (request.details or {}).get("machine_id")
-            if isinstance(machine_id, str):
-                open_ids.add(machine_id)
-    return frozenset(open_ids)
+    return found is not None
 
 
 # The order the operator is handed actions in, oldest first within each kind: a
@@ -821,6 +894,12 @@ CLAIM_ORDER = {"bind": 0, "provision": 1, "pool": 2}
 
 def _claim_order(request: ServerAuditEvent) -> tuple[int, datetime, str]:
     return (CLAIM_ORDER.get(kind_of(request), 1), request.occurred_at, request.id)
+
+
+async def _lock_requests(session: AsyncSession, request_ids: Iterable[str]) -> None:
+    """Lock order: claims lock, then requests by ascending id, then machines."""
+    for request_id in sorted(set(request_ids)):
+        await _advisory_lock(session, f"box-provision:{request_id}")
 
 
 async def claim_provision(
@@ -854,13 +933,15 @@ async def claim_provision(
         )
         .order_by(ServerAuditEvent.occurred_at, ServerAuditEvent.id)
     )
-    for request in sorted(rows.scalars().all(), key=_claim_order):
+    # Only what this operator can carry out.
+    candidates = [
+        request
+        for request in sorted(rows.scalars().all(), key=_claim_order)
+        if kind_of(request) not in NEEDS or NEEDS[kind_of(request)] in capabilities
+    ]
+    await _lock_requests(session, (request.id for request in candidates))
+    for request in candidates:
         kind = kind_of(request)
-        if kind in NEEDS and NEEDS[kind] not in capabilities:
-            continue  # this operator can't carry it out
-        # The action's own lock, as a result takes it, so a claim and a result
-        # can't cross: the order is always claims, then action.
-        await _advisory_lock(session, f"box-provision:{request.id}")
         linked = await _linked(session, request.id)
         if _result_of(linked) is not None:
             continue
@@ -1441,9 +1522,10 @@ async def expire_binds(
         )
         .order_by(ServerAuditEvent.id)
     )
+    requests = rows.scalars().all()
+    await _lock_requests(session, (request.id for request in requests))
     failed = 0
-    for request in rows.scalars().all():
-        await _advisory_lock(session, f"box-provision:{request.id}")
+    for request in requests:
         linked = await _linked(session, request.id)
         if _result_of(linked) is not None:
             continue
@@ -1668,14 +1750,12 @@ async def expire_provisions(session: AsyncSession, now: datetime) -> int:
             ServerAuditEvent.occurred_at <= now - TTL,
             ServerAuditEvent.occurred_at > now - TTL - timedelta(days=1),
         )
-        # One order for every caller: Core's loop and the controller's poll
-        # can both run this at once, and each takes the requests' advisory
-        # locks, then their machines', in this order, so they can't deadlock.
         .order_by(ServerAuditEvent.id)
     )
+    requests = rows.scalars().all()
+    await _lock_requests(session, (request.id for request in requests))
     expired = 0
-    for request in rows.scalars().all():
-        await _advisory_lock(session, f"box-provision:{request.id}")
+    for request in requests:
         if _result_of(await _linked(session, request.id)) is not None:
             continue
         machine_id = (request.details or {}).get("machine_id")

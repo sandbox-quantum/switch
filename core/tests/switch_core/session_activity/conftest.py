@@ -140,7 +140,7 @@ async def people(session_factory) -> People:
 
 @pytest.fixture
 async def service(session_factory, people) -> AgentSessionActivityService:
-    return AgentSessionActivityService(session_factory)
+    return AgentSessionActivityService(session_factory, None)
 
 
 class Recorder:

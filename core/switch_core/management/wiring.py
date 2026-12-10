@@ -26,10 +26,12 @@ from functools import partial
 from fastapi import Depends, FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.agent_replies import set_reply_observer
 from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.operations.agent_management import (
     enable_agent_management,
+    management_port,
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.controller_presence import ControllerPresence
@@ -44,7 +46,11 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
-from switch_core.gateway.cloud_controllers import set_cloud_enrollment
+from switch_core.gateway.cloud_controllers import (
+    PendingFirstReplies,
+    set_cloud_enrollment,
+    set_pending_replies,
+)
 from switch_core.management.agent_operations import ManagementAgentOperations
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.bindings import load_bindings
@@ -64,7 +70,9 @@ from switch_core.management.service import ManagementService, ManagementSettings
 from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.hosted import load_hosted_settings, tenant_allowed
+from switch_core.quotas import UNLIMITED, CreationQuotas
 from switch_core.signals import SignalBus
+from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import UserChangePublisher
 
 logger = logging.getLogger(__name__)
@@ -106,6 +114,7 @@ class Management:
             self.authenticator.workspace_allowed,
             self.authenticator.workspace_restricted,
         )
+        protocol.management_port = management_port
 
     async def agent_removed(self, tenant_id: str, agent_id: str) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:
@@ -150,6 +159,7 @@ def build_management(
     controller_release: ControllerRelease | None,
     session_factory: async_sessionmaker[AsyncSession],
     wait_limit_seconds: int = 600,
+    quotas: CreationQuotas = UNLIMITED,
     presence: ControllerPresence,
     auth_cache: ControllerAuthCache,
     clock: Callable[[], datetime],
@@ -158,6 +168,7 @@ def build_management(
     user_changes: UserChangePublisher,
     workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
     workspace_restricted: bool = False,
+    telemetry: TelemetryService | None,
 ) -> Management:
     process_id = lease.process_id
     if signal_bus.process_id != process_id:
@@ -201,6 +212,7 @@ def build_management(
             feature_flags=feature_flags,
             controller_release=controller_release,
             wait_limit_seconds=wait_limit_seconds,
+            quotas=quotas,
         ),
         signals=signals,
         user_changes=user_changes,
@@ -212,9 +224,15 @@ def build_management(
         processes=processes,
         presence=presence,
         clock=clock,
+        telemetry=telemetry,
+        session_factory=session_factory,
     )
     # Switch Cloud machines that run the controller enroll with codes it mints.
     set_cloud_enrollment(service)
+    # A box start's first reply is timed from an agent's next message.
+    pending_replies = PendingFirstReplies(session_factory)
+    set_pending_replies(pending_replies)
+    set_reply_observer(pending_replies.observe)
     authenticator = ManagementAuthenticator(
         session_factory=session_factory,
         controllers=controllers,
@@ -288,6 +306,7 @@ def create_management(
     user_changes: UserChangePublisher,
     *,
     box_cluster: bool,
+    telemetry: TelemetryService | None,
 ) -> Management:
     if config.controller_token_secret is None:
         raise RuntimeError(
@@ -305,6 +324,7 @@ def create_management(
         controller_release=config.controller_release,
         session_factory=session_factory,
         wait_limit_seconds=config.hosted_wait_limit_minutes * 60,
+        quotas=CreationQuotas.from_config(config),
         presence=presence,
         # The agent API-key cache's bound: the longest a controller revoked
         # by any path that does not go through `ControllerPresence` could go
@@ -320,4 +340,5 @@ def create_management(
         user_changes=user_changes,
         workspace_allowed=partial(tenant_allowed, tenant_ids),
         workspace_restricted=tenant_ids is not None,
+        telemetry=telemetry,
     )

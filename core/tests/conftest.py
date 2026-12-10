@@ -32,6 +32,7 @@ from testcontainers.postgres import PostgresContainer
 # create_all provisions the full schema (rooms, room_groups, FKs, …).
 import switch_core.db.models  # noqa: F401
 from switch_core import messaging_platforms
+from switch_core.bridges.agent import refusals
 from switch_core.bridges.agent.operations.agent_management import (
     disable_agent_management,
 )
@@ -107,6 +108,15 @@ def _agent_management_off_afterwards() -> Iterator[None]:
     yield
     disable_agent_management()
     set_cloud_enrollment(None)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_refusal_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process's controller-credential lockout (`refusals.refusal_guard`)
+    counts refusals per address, and every test client is 127.0.0.1: without
+    a fresh one, refusals from earlier tests in the worker lock out a later
+    test's requests with a 429."""
+    monkeypatch.setattr(refusals, "_DEFAULT", None)
 
 
 @pytest.fixture(autouse=True)

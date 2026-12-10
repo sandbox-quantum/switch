@@ -77,7 +77,10 @@ def _adapter(
     http = vendor.client()
     client = StaticClient(
         OAuthClientCredentials(
-            STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+            STATIC_CLIENT_ID,
+            STATIC_CLIENT_SECRET,
+            authentication=None,
+            pinned_choices={},
         )
     )
     return OAuthAdapter(_definition(text), client, http), http
@@ -286,7 +289,9 @@ class TestIntrospection:
         adapter = OAuthAdapter(
             _definition(INTROSPECTED),
             StaticClient(
-                OAuthClientCredentials("public-client", None, authentication=None)
+                OAuthClientCredentials(
+                    "public-client", None, authentication=None, pinned_choices={}
+                )
             ),
             http,
         )
@@ -337,7 +342,10 @@ class TestIntrospection:
         http = httpx.AsyncClient(transport=httpx.MockTransport(record))
         client = StaticClient(
             OAuthClientCredentials(
-                STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                STATIC_CLIENT_ID,
+                STATIC_CLIENT_SECRET,
+                authentication=None,
+                pinned_choices={},
             )
         )
         adapter = OAuthAdapter(_definition(INTROSPECTED), client, http)
@@ -440,6 +448,156 @@ class TestIntrospection:
         assert vendor.introspections == []
 
 
+class TestRevocationDomain:
+    """From #1747: a vendor that revokes only on each customer's own host."""
+
+    INSTANCE = "https://acme.my.example.test"
+    ENTRY = STATIC.replace(
+        "    registration: static\n",
+        "    registration: static\n"
+        f"    revocation_url: {ISSUER}/revoke\n"
+        "    revocation_domain: example.test\n",
+    )
+    SHARED = STATIC.replace(
+        "    registration: static\n",
+        f"    registration: static\n    revocation_url: {ISSUER}/revoke\n",
+    )
+
+    async def test_revokes_on_the_customers_host(self, vendor) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        assert secret.values["instance_url"] == self.INSTANCE
+        assert await adapter.revoke_connection(secret, "oauth") is True
+        assert [r["token"] for r in vendor.revoked] == [secret.values["refresh_token"]]
+
+    async def test_keeps_the_host_through_a_refresh_that_names_none(
+        self, vendor
+    ) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        vendor.instance_url = None
+        renewed = await adapter.refresh(secret)
+        assert renewed.values["instance_url"] == self.INSTANCE
+
+    @pytest.mark.parametrize(
+        ("instance", "says"),
+        [
+            ("https://attacker.test", "outside example.test"),
+            ("https://example.test.attacker.test", "outside example.test"),
+            ("http://acme.my.example.test", "https"),
+            ("https://attacker.test\\.example.test", "outside example.test"),
+            ("https://attacker.test%2F.example.test", "outside example.test"),
+        ],
+        ids=[
+            "another domain",
+            "the domain as a prefix",
+            "plain http",
+            "a backslash in the host",
+            "an escaped slash in the host",
+        ],
+    )
+    async def test_refuses_any_other_host_at_sign_in(
+        self, vendor, instance: str, says: str
+    ) -> None:
+        vendor.instance_url = instance
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        with pytest.raises(ServiceAdapterError, match=says):
+            await _sign_in(adapter, vendor)
+
+    async def test_refuses_a_refresh_that_names_another_host(self, vendor) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        vendor.instance_url = "https://attacker.test"
+        with pytest.raises(ServiceAdapterError, match="outside example.test"):
+            await adapter.refresh(secret)
+
+    async def test_sends_nothing_to_a_stored_host_outside_the_domain(
+        self, vendor
+    ) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        tampered = ConnectionSecret(
+            {**secret.values, "instance_url": "https://attacker.test"}
+        )
+        with pytest.raises(ServiceAdapterError, match="outside example.test"):
+            await adapter.revoke_connection(tampered, "oauth")
+        assert vendor.revoked == []
+
+    async def test_a_redirect_from_the_shared_host_is_not_a_revocation(
+        self, vendor
+    ) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.SHARED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(ServiceAdapterError, match="302"):
+            await adapter.revoke_connection(secret, "oauth")
+        assert vendor.revoked == []
+
+
+LISTED = STATIC.replace(
+    "    account_id: account.id\n    label: account.email\n",
+    "    account_id: 0.id\n    label: 0.name\n",
+)
+
+
+class TestAnAccountInAList:
+    async def test_reads_the_one_account_the_list_holds(self, vendor) -> None:
+        vendor.identity_answer = [{"id": "org-1", "name": "Ada's org"}]
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        identity = await adapter.identify(secret.access_token or "", {})
+        assert (identity.account_id, identity.label) == ("org-1", "Ada's org")
+
+    @pytest.mark.parametrize("count", [0, 2])
+    async def test_a_list_without_exactly_one_account_is_refused(
+        self, vendor, count
+    ) -> None:
+        vendor.identity_answer = [
+            {"id": f"org-{n}", "name": f"Org {n}"} for n in range(count)
+        ]
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(
+            ServiceAdapterError, match=f"answered with {count} accounts"
+        ):
+            await adapter.identify(secret.access_token or "", {})
+
+    async def test_an_object_where_a_list_is_named_names_no_account(
+        self, vendor
+    ) -> None:
+        vendor.identity_answer = {"id": "org-1", "name": "Ada's org"}
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(ServiceAdapterError, match="did not name the account"):
+            await adapter.identify(secret.access_token or "", {})
+
+    async def test_a_list_inside_the_answer_is_indexed_too(self, vendor) -> None:
+        vendor.identity_answer = {"data": {"orgs": [{"id": 42, "name": "Ada"}]}}
+        adapter, _ = _adapter(
+            vendor,
+            STATIC.replace(
+                "    account_id: account.id\n    label: account.email\n",
+                "    account_id: data.orgs.0.id\n    label: data.orgs.0.name\n",
+            ),
+        )
+        secret = await _sign_in(adapter, vendor)
+        identity = await adapter.identify(secret.access_token or "", {})
+        assert (identity.account_id, identity.label) == ("42", "Ada")
+
+    async def test_an_answer_that_is_neither_object_nor_list_is_refused(
+        self, vendor
+    ) -> None:
+        vendor.identity_answer = "org-1"
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(ServiceAdapterError, match="not a JSON object or list"):
+            await adapter.identify(secret.access_token or "", {})
+
+
 class TestRefresh:
     async def test_a_rotating_refresh_spends_the_old_token(self, vendor) -> None:
         adapter, _ = _adapter(vendor)
@@ -494,7 +652,9 @@ class TestRefresh:
             "client_secret_basic"
         ]
         client = StaticClient(
-            OAuthClientCredentials(STATIC_CLIENT_ID, unusual, authentication=None)
+            OAuthClientCredentials(
+                STATIC_CLIENT_ID, unusual, authentication=None, pinned_choices={}
+            )
         )
         adapter = OAuthAdapter(_definition(), client, vendor.client())
         secret = await _sign_in(adapter, vendor)
@@ -610,7 +770,10 @@ class TestChoices:
         sites = FakeSites("example.test", "eu.example.test")
         client = StaticClient(
             OAuthClientCredentials(
-                STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                STATIC_CLIENT_ID,
+                STATIC_CLIENT_SECRET,
+                authentication=None,
+                pinned_choices={},
             )
         )
         definition = _definition(
@@ -722,7 +885,7 @@ class TestDisconnect:
         secret = await _sign_in(adapter, vendor)
         with pytest.raises(
             ConnectionNotRevocable,
-            match="so it still works. Remove Switch under Connected apps in Example.",
+            match="^Remove Switch under Connected apps in Example.$",
         ):
             await adapter.revoke_connection(secret, "oauth")
         assert vendor.revoked == []
@@ -946,6 +1109,26 @@ class TestAdvertisedResource:
         endpoints = await _advertising_adapter(vendor, _UNSET).endpoints({})
         assert endpoints.resource == MCP_URL
 
+    async def test_names_no_resource_where_the_entry_omits_it(self, vendor) -> None:
+        adapter = OAuthAdapter(
+            _definition(
+                STATIC.replace(
+                    "    redirect: [loopback, core]\n",
+                    "    redirect: [loopback, core]\n    omit_resource: true\n",
+                )
+            ),
+            _adapter(vendor)[0]._client,
+            _advertising(vendor, "https://mcp.example.test"),
+        )
+        assert (await adapter.endpoints({})).resource is None
+        secret = await _sign_in(adapter, vendor)
+        await adapter.refresh(secret)
+        assert "resource" not in vendor.authorizations[-1]
+        assert [request.get("resource") for request in vendor.token_requests] == [
+            None,
+            None,
+        ]
+
 
 class TestThroughTheBroker:
     async def test_agents_renewing_at_once_refresh_a_rotating_sign_in_once(
@@ -1001,6 +1184,7 @@ class TestThroughTheBroker:
                     tool_mode="deny",
                     tools=[],
                     resources={},
+                    chosen_resources={},
                     account_id="acct-1",
                     created_by=owner.id,
                 )
@@ -1076,7 +1260,7 @@ class TestThroughTheBroker:
             warning = await broker.disconnect(session, owner.id, "example")
 
         assert warning is not None
-        assert "cannot revoke it, so it still works" in warning
+        assert warning == "Remove Switch under Connected apps in Example."
         assert "could not revoke" not in warning
         assert not [r for r in caplog.records if r.levelname == "ERROR"]
         assert vendor.revoked == []
@@ -1113,28 +1297,32 @@ class TestTheShippedGitLabEntry:
             definition,
             StaticClient(
                 OAuthClientCredentials(
-                    STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                    STATIC_CLIENT_ID,
+                    STATIC_CLIENT_SECRET,
+                    authentication=None,
+                    pinned_choices={},
                 )
             ),
             httpx.AsyncClient(transport=httpx.MockTransport(gitlab)),
         )
-        for level in (definition.access.read, definition.access.write):
-            url = await adapter.authorization_url(
-                redirect_uri=REDIRECT,
-                state="s",
-                code_challenge=s256("verifier"),
-                scopes=level.scopes,
-                choices={},
-            )
-            query = parse_qs(urlsplit(url).query)
-            assert url.startswith("https://gitlab.com/oauth/authorize?")
-            assert query["scope"] == [" ".join(level.scopes)]
-            assert "resource" not in query
+        scopes = definition.access.write.scopes
+        assert scopes is not None
+        url = await adapter.authorization_url(
+            redirect_uri=REDIRECT,
+            state="s",
+            code_challenge=s256("verifier"),
+            scopes=scopes,
+            choices={},
+        )
+        query = parse_qs(urlsplit(url).query)
+        assert url.startswith("https://gitlab.com/oauth/authorize?")
+        assert query["scope"] == [" ".join(scopes)]
+        assert "resource" not in query
         signed_in = await adapter.exchange_code(
             code="example-code",
             verifier="verifier",
             redirect_uri=REDIRECT,
-            scopes=definition.access.read.scopes,
+            scopes=scopes,
             choices={},
         )
         await adapter.refresh(signed_in.secret)

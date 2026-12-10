@@ -21,6 +21,7 @@ function machine(overrides: Partial<OwnedMachine>): OwnedMachine {
     state: 'online',
     providers: [{ provider: 'claude', ready: true, problem: null, detail: null, loginHelps: true }],
     acceptsLogins: true,
+    browserSignIn: false,
     cloud: false,
     workspacesDir: '/home/me/.switch/agents',
     os: 'linux',

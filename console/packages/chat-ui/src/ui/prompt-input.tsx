@@ -143,6 +143,14 @@ export function PromptInputButton({
   );
 }
 
+/** Outer bar styling shared by the chat composer and preset prompt boxes. */
+export const PROMPT_INPUT_BAR_CLASS =
+  'rounded-[20px] border border-(--composer-border) bg-background shadow-(--composer-shadow)';
+
+/** Squircle send/stop button styling shared by the chat composer and preset prompt boxes. */
+export const PROMPT_INPUT_SUBMIT_SHAPE =
+  'rounded-xl border-none bg-(--composer-send-bg) text-(--composer-send-fg) hover:bg-(--composer-send-bg-hover) hover:text-(--composer-send-fg) active:bg-(--composer-send-bg-active) disabled:opacity-50';
+
 export type PromptInputStatus = 'idle' | 'sending' | 'running';
 
 /**
@@ -164,8 +172,7 @@ export function PromptInputSubmit({
   disabled?: boolean;
   className?: string;
 }) {
-  const shape =
-    'rounded-xl border-none bg-(--composer-send-bg) text-(--composer-send-fg) hover:bg-(--composer-send-bg-hover) hover:text-(--composer-send-fg) active:bg-(--composer-send-bg-active) disabled:opacity-50';
+  const shape = PROMPT_INPUT_SUBMIT_SHAPE;
   if (status === 'running') {
     const reason = stopDisabledReason ?? null;
     return (

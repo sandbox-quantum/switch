@@ -137,6 +137,70 @@ describe("createBuddy", () => {
     expect(calls.map((call) => call.path)).toEqual(["/management/agents"]);
   });
 
+  it("answers the buddy made meanwhile elsewhere when the server refuses a second one", async () => {
+    const calls = answerFetch({
+      "GET /management/agents": [
+        [200, []],
+        [
+          200,
+          [
+            {
+              agent_id: "a7",
+              name: "switch-buddy-ada-lovelace",
+              template: { id: "official:switch-buddy", key: "buddy" },
+            },
+          ],
+        ],
+      ],
+      "GET /templates/official%3Aswitch-buddy": [200, template],
+      "POST /rooms/from-template-document": [
+        409,
+        {
+          code: "agents_not_created",
+          detail: "exists",
+          problems: [{ code: "buddy_exists", message: "A switch-buddy already exists for this person." }],
+        },
+      ],
+    });
+    expect(await createBuddy({ controllerId: "c1", provider: "claude", person })).toEqual({
+      agentId: "a7",
+      name: "switch-buddy-ada-lovelace",
+    });
+    expect(calls.filter((call) => call.path === "/rooms/from-template-document")).toHaveLength(1);
+  });
+
+  it("answers the buddy another run was still making when the server says it is being created", async () => {
+    const calls = answerFetch({
+      "GET /management/agents": [
+        [200, []],
+        [
+          200,
+          [
+            {
+              agent_id: "a7",
+              name: "switch-buddy-ada-lovelace",
+              template: { id: "official:switch-buddy", key: "buddy" },
+            },
+          ],
+        ],
+      ],
+      "GET /templates/official%3Aswitch-buddy": [200, template],
+      "POST /rooms/from-template-document": [
+        409,
+        {
+          code: "agents_not_created",
+          detail: "busy",
+          problems: [{ code: "buddy_being_created", message: "A switch-buddy is being created for this person right now." }],
+        },
+      ],
+    });
+    expect(await createBuddy({ controllerId: "c1", provider: "claude", person })).toEqual({
+      agentId: "a7",
+      name: "switch-buddy-ada-lovelace",
+    });
+    expect(calls.filter((call) => call.path === "/rooms/from-template-document")).toHaveLength(1);
+  });
+
   it("says why the server refused the template", async () => {
     answerFetch({
       "GET /management/agents": [200, []],
@@ -232,27 +296,56 @@ describe("startOver while the server is slow", () => {
 describe("welcomeChat", () => {
   it("reuses the buddy's Welcome chat", async () => {
     client.listChats.mockResolvedValue([
-      { roomId: "r1", name: "Welcome", channelType: "direct", agents: [{ id: "a1" }] },
+      {
+        roomId: "r1",
+        name: "Welcome",
+        channelType: "direct",
+        bridgeType: null,
+        agents: [{ id: "a1" }],
+      },
     ]);
     expect(
-      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", firstName: "Ada" }),
-    ).toBe("r1");
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada" }),
+    ).toEqual({ roomId: "r1", created: false });
     expect(client.createChat).not.toHaveBeenCalled();
   });
 
-  it("makes one opening with the buddy's welcome when there is none", async () => {
-    client.listChats.mockResolvedValue([]);
-    client.createChat.mockResolvedValue({ roomId: "r2" });
+  it("opens the newest existing direct chat when Welcome! was deleted", async () => {
+    client.listChats.mockResolvedValue([
+      {
+        roomId: "r-tips",
+        name: "Pro-tips!",
+        channelType: "direct",
+        bridgeType: null,
+        agents: [{ id: "a1" }],
+      },
+    ]);
     expect(
-      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", firstName: "Ada" }),
-    ).toBe("r2");
-    const made = client.createChat.mock.calls[0]![0] as {
-      agentIds: string[];
-      name: string;
-      greeting: string;
-    };
-    expect(made.agentIds).toEqual(["a1"]);
-    expect(made.name).toBe("Welcome");
-    expect(made.greeting).toContain("Ada");
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada" }),
+    ).toEqual({ roomId: "r-tips", created: false });
+    expect(client.createChat).not.toHaveBeenCalled();
+  });
+
+  it("seeds the four preset chats and then makes Welcome! when there is none", async () => {
+    client.listChats.mockResolvedValue([]);
+    client.createChat.mockImplementation((params: { name: string }) =>
+      Promise.resolve({ roomId: `r-${params.name}` }),
+    );
+    expect(
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada" }),
+    ).toEqual({ roomId: "r-Welcome!", created: true });
+    const calls = client.createChat.mock.calls.map(
+      ([arg]) => arg as { agentIds: string[]; name: string; greeting: string },
+    );
+    expect(calls.map((call) => call.name)).toEqual([
+      "Pro-tips!",
+      "Set up rooms",
+      "Onboarding agents",
+      "How to use Switch Buddy",
+      "Welcome!",
+    ]);
+    const welcome = calls.at(-1)!;
+    expect(welcome.agentIds).toEqual(["a1"]);
+    expect(welcome.greeting).toContain("Welcome to the Gateway!");
   });
 });

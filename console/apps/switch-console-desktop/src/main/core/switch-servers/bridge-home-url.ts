@@ -1,4 +1,4 @@
-import { browserUrlForChannelLink } from '@shared/core/switch-rooms/channel-links';
+import { browserUrlForChannelLink } from '@switch-console/chat-ui/model/channel-links';
 import type { RemoteBridge } from '@shared/core/switch-servers/switch-servers';
 
 /**

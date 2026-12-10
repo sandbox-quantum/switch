@@ -51,6 +51,16 @@ export class ProxyError extends Error {
   override name = 'ProxyError';
 }
 
+/** The proxy answered the tunnel with a status other than 200. */
+class ProxyRefused extends ProxyError {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
 const TOKEN_TIMEOUT_MS = 30_000;
 const TOKEN_BODY_MAX = 1024 * 1024;
 
@@ -146,8 +156,9 @@ function tunnel(proxy: URL, host: string, port: string, timeoutMs: number): Prom
       }
       socket.destroy();
       reject(
-        new ProxyError(
-          `the proxy at ${shown(proxy)} refused the tunnel to ${target} (${response.statusCode ?? 'no status'})`
+        new ProxyRefused(
+          `the proxy at ${shown(proxy)} refused the tunnel to ${target} (${response.statusCode ?? 'no status'})`,
+          response.statusCode ?? 0
         )
       );
     });
@@ -163,6 +174,29 @@ function tunnel(proxy: URL, host: string, port: string, timeoutMs: number): Prom
     );
     request.end();
   });
+}
+
+/**
+ * What the proxy answers a tunnel to `url` (https, port 443 unless given): 200
+ * when it opens one, closed again at once, else the status it refused with;
+ * null when the URL goes direct. Throws a `ProxyError` when the proxy can't be
+ * reached or doesn't answer in time.
+ */
+export async function tunnelAnswer(
+  url: URL,
+  timeoutMs: number,
+  deps: Pick<ProxyTransportDeps, 'env' | 'gatewayProxy'> = {}
+): Promise<number | null> {
+  const env = (deps.env ?? (() => process.env))();
+  const proxy = proxyFor(url, env, (deps.gatewayProxy ?? heldGatewayProxy)());
+  if (!proxy) return null;
+  try {
+    (await tunnel(proxy, url.hostname, url.port || '443', timeoutMs)).destroy();
+    return 200;
+  } catch (error) {
+    if (error instanceof ProxyRefused) return error.status;
+    throw error;
+  }
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1']);

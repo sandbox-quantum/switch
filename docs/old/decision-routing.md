@@ -438,7 +438,8 @@ or follows a default. None carries a room, agent, workspace or message.
 never takes switch-core out of service. A workspace's own endpoint is not
 probed; its failures show in `switch.decision.failures{backend:endpoint}`.
 
-**Dashboards and monitors** for all of this are in `deploy/observability/`.
+**Dashboards and monitors** for all of this are maintained with the
+deployment's infrastructure, outside this repository.
 
 **Product telemetry**, when it is on, counts decisions and failures without
 any room, agent or message identifier: `decision_made` and `decision_failed`

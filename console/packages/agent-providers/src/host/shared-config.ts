@@ -199,6 +199,7 @@ export async function prepareSharedConfig(
         defaultSandbox: execution.defaultCodexSandbox
           ? managedCodexSandbox(input.runtimeMode)
           : null,
+        sandboxNetwork: box !== undefined,
       });
       if (prepared.keyringLogin)
         codexKeyringLogin = {
@@ -253,6 +254,10 @@ export async function prepareSharedConfig(
     input.mcpServers[name] = spec;
   }
   input.mcpServers.switch = runtime;
+  // A login shell (Codex runs every command as `bash -lc`) starts from the
+  // PATH its profile sets, which on Debian drops the GitHub wrapper and the
+  // image's own folders; a cloud image's profile puts this one back.
+  if (input.env.PATH) input.env = { ...input.env, SWITCH_SESSION_PATH: input.env.PATH };
   if (box) {
     input.env = box.withOwnerMarker(input.env, process.env);
     input.mcpServers = box.withoutPlantedMarkers(input.mcpServers);
@@ -263,6 +268,7 @@ export async function prepareSharedConfig(
   // configuration, so a resume follows the grants as they are then.
   const started: ProviderSessionStartInput = {
     ...input,
+    attachmentRoot: join(root, 'attachments'),
     connectorMcpServers: Object.keys(vendors),
     ...(codexKeyringLogin ? { codexKeyringLogin } : {}),
   };
@@ -341,18 +347,20 @@ function inheritable(
   inheritEnv: string[]
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  const inherited =
-    process.platform === 'win32'
-      ? new Set(inheritEnv.map((key) => key.toUpperCase()))
-      : new Set(inheritEnv);
-  for (const [key, value] of Object.entries(source))
+  const isWindows = process.platform === 'win32';
+  const inherited = isWindows
+    ? new Set(inheritEnv.map((key) => key.toUpperCase()))
+    : new Set(inheritEnv);
+  for (const [key, value] of Object.entries(source)) {
+    const matchKey = isWindows ? key.toUpperCase() : key;
     if (
       value !== undefined &&
-      inherited.has(process.platform === 'win32' ? key.toUpperCase() : key) &&
-      !key.startsWith('SWITCH_') &&
-      !key.startsWith('ELECTRON_')
+      inherited.has(matchKey) &&
+      !matchKey.startsWith('SWITCH_') &&
+      !matchKey.startsWith('ELECTRON_')
     )
       env[key] = value;
+  }
   return env;
 }
 

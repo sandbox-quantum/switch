@@ -1,6 +1,6 @@
 import { type GoogleCredentials, parseVertexLogin } from '@switch-console/agent-providers';
 import type { GivenLogin } from '../sealed-logins';
-import { upstreamFor } from './provider-gateway';
+import { type UpstreamSend, upstreamFor } from './provider-gateway';
 import { proxiedUpstreamSend } from './proxy-transport';
 import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
 
@@ -17,16 +17,21 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  *
  * Codex's status check only says a key is there, never whether OpenAI takes
  * it. So the box lists OpenAI's models with it (`GET /v1/models`, which costs
- * nothing), through its own proxy as the provider gateway's calls go.
+ * nothing), through its own proxy as the provider gateway's calls go. An
+ * OpenCode Go key is asked for its usage the same way (`GET
+ * /inference/go/v1/usage` on opencode.ai), which also says whether its
+ * account has the OpenCode Go subscription.
  *
  * - `ok`: Google gave a token, or the login isn't a Vertex one.
  * - `rejected`: Google refused the key, or it can't be used to ask at all.
+ * - `unsubscribed`: the key is good, but its account lacks the subscription
+ *   the login needs (OpenCode Go answers 403).
  * - `unreachable`: no answer from Google (or a passing error on its side), so
  *   nothing is known about the key: never reported as ok.
  *
  * Only the verdict comes back: nothing Google said, and nothing of the key.
  */
-export type LoginVerdict = 'ok' | 'rejected' | 'unreachable';
+export type LoginVerdict = 'ok' | 'rejected' | 'unsubscribed' | 'unreachable';
 
 export type LoginCheck = (login: GivenLogin) => Promise<LoginVerdict>;
 
@@ -51,11 +56,14 @@ export function verdictFor(error: unknown): LoginVerdict {
 export function givenLoginCheck(
   tokens: (credentials: GoogleCredentials) => Pick<VertexTokens, 'token'> = (credentials) =>
     new VertexTokens(credentials),
-  openAiModels: OpenAiModels = proxiedOpenAiModels()
+  openAiModels: KeyStatus = proxiedOpenAiModels(),
+  openCodeGoUsage: KeyStatus = proxiedOpenCodeGoUsage()
 ): LoginCheck {
   return async (login) => {
     if (login.provider === 'codex' && login.kind === 'api-key')
-      return openAiVerdict(login.credential, openAiModels);
+      return keyVerdict(login.credential, openAiModels, 'rejected');
+    if (login.provider === 'opencode' && login.kind === 'api-key')
+      return keyVerdict(login.credential, openCodeGoUsage, 'unsubscribed');
     if (login.provider !== 'claude' || login.kind !== 'vertex') return 'ok';
     let source: Pick<VertexTokens, 'token'>;
     try {
@@ -73,21 +81,34 @@ export function givenLoginCheck(
 }
 
 /**
- * Lists OpenAI's models with `key`; resolves with the HTTP status OpenAI
- * answered, and throws when no answer came. Replaced in tests.
+ * Asks the provider something with `key` (OpenAI's models, OpenCode Go's
+ * usage); resolves with the HTTP status it answered, and throws when no
+ * answer came. Replaced in tests.
  */
-export type OpenAiModels = (key: string) => Promise<number>;
+export type KeyStatus = (key: string) => Promise<number>;
 
-const OPENAI_CHECK_TIMEOUT_MS = 15_000;
+const KEY_CHECK_TIMEOUT_MS = 15_000;
 
-/** `OpenAiModels` through the box's proxy, reading only the status: OpenAI's error text can echo the key. */
+/** `KeyStatus` for OpenAI's models. */
 export function proxiedOpenAiModels(
   send = proxiedUpstreamSend(),
-  timeoutMs = OPENAI_CHECK_TIMEOUT_MS
-): OpenAiModels {
+  timeoutMs = KEY_CHECK_TIMEOUT_MS
+): KeyStatus {
+  return proxiedKeyStatus(`${upstreamFor('openai')}/v1/models`, send, timeoutMs);
+}
+
+/** `KeyStatus` for OpenCode Go's usage. */
+export function proxiedOpenCodeGoUsage(
+  send = proxiedUpstreamSend(),
+  timeoutMs = KEY_CHECK_TIMEOUT_MS
+): KeyStatus {
+  return proxiedKeyStatus(`${upstreamFor('opencode-go')}/inference/go/v1/usage`, send, timeoutMs);
+}
+
+/** A `GET` of `url` with the key as the bearer, through the box's proxy, reading only the status: error text can echo the key. */
+function proxiedKeyStatus(url: string, send: UpstreamSend, timeoutMs: number): KeyStatus {
   return async (key) => {
-    const url = new URL(`${upstreamFor('openai')}/v1/models`);
-    const { request, response } = await send(url, {
+    const { request, response } = await send(new URL(url), {
       method: 'GET',
       headers: { authorization: `Bearer ${key}`, accept: 'application/json' },
       timeoutMs,
@@ -99,15 +120,21 @@ export function proxiedOpenAiModels(
   };
 }
 
-async function openAiVerdict(key: string, models: OpenAiModels): Promise<LoginVerdict> {
+/** The verdict on a key from the status the provider answered; `forbidden` is what a 403 means. */
+async function keyVerdict(
+  key: string,
+  ask: KeyStatus,
+  forbidden: 'rejected' | 'unsubscribed'
+): Promise<LoginVerdict> {
   let status: number;
   try {
-    status = await models(key);
+    status = await ask(key);
   } catch {
     // Never the error: it could carry what was sent.
     return 'unreachable';
   }
   if (status >= 200 && status < 300) return 'ok';
-  if (status === 401 || status === 403) return 'rejected';
+  if (status === 401) return 'rejected';
+  if (status === 403) return forbidden;
   return 'unreachable';
 }

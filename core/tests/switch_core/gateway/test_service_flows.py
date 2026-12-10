@@ -15,6 +15,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from html import escape
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -46,6 +47,7 @@ from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
+from switch_core.gateway.service_connections import web_allow_list
 from switch_core.gateway.service_flows import router as service_flows_router
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import (
@@ -93,6 +95,14 @@ class World:
         self.broker = broker
 
 
+ALLOW_LIST = (
+    "    allow_list:\n"
+    "      admin: An Example admin\n"
+    '      steps: "In Example, open Settings and add Switch\'s address."\n'
+    "      docs: https://docs.example.test/allow\n"
+)
+
+
 def _world(
     session_factory: async_sessionmaker[AsyncSession],
     root: Path,
@@ -105,6 +115,7 @@ def _world(
     organization_apps: object = None,
     markers: str = "",
     named: RedirectMode | None = None,
+    manual: Literal["auto", "always"] = "auto",
 ) -> World:
     shutil.copytree(CATALOG_ROOT, root)
     # The vendor matches a loopback redirect's port, as Atlassian does.
@@ -127,7 +138,7 @@ def _world(
         http=vendor.client(),
         client_name="Switch (switch.example.com)",
         redirect_uris=redirect_uris(
-            "example", oauth.redirect, named, PUBLIC, oauth.loopback_ports
+            "example", oauth.redirect, PUBLIC, oauth.loopback_ports
         ),
         scopes=["read:items", "write:items"],
     )
@@ -155,6 +166,8 @@ def _world(
         public_url,
         {} if named is None else {"example": named},
         SignInFlows(session_factory, TEST_KEYRING),
+        manual,
+        frozenset(),
     )
     harness.gateway_app.state.service_flows = flows
     harness.gateway_app.include_router(service_connections_router)
@@ -1178,14 +1191,15 @@ class TestCoreCallback:
 
 class TestTheWayBackTheServerNames:
     """An entry that lists both ways back signs in through Switch Console
-    unless the server names Core's callback (`SERVICE_SIGN_IN_REDIRECT`), and
-    registers that callback only then."""
+    unless the server names Core's callback (`SERVICE_SIGN_IN_REDIRECT`). Its
+    client lists Core's callback either way, for sign-ins started on the
+    web."""
 
     LOOPBACK = [
         f"http://127.0.0.1:{port}{LOOPBACK_CALLBACK_PATH}" for port in (43123, 43124)
     ]
 
-    async def test_unnamed_it_returns_to_console_and_registers_only_console(
+    async def test_unnamed_it_returns_to_console_and_registers_both(
         self, session_factory, tmp_path
     ) -> None:
         world = _world(session_factory, tmp_path / "catalog", public_url=PUBLIC)
@@ -1203,7 +1217,10 @@ class TestTheWayBackTheServerNames:
             )
             assert (await console.complete(code)).status_code == 200
         [registration] = world.vendor.registrations
-        assert registration["redirect_uris"] == self.LOOPBACK
+        assert registration["redirect_uris"] == [
+            *self.LOOPBACK,
+            f"{PUBLIC}/gateway/service-connections/example/flows/callback",
+        ]
 
     async def test_named_core_returns_through_the_callback_registered_for_it(
         self, session_factory, tmp_path
@@ -1267,12 +1284,16 @@ class Browser:
         return {**cookies_for(self.user), **self.flow_cookies}
 
     async def start(
-        self, service: str = "example", origin: str = PUBLIC
+        self,
+        service: str = "example",
+        origin: str = PUBLIC,
+        choices: dict[str, str] | None = None,
     ) -> httpx.Response:
         return await self.client.post(
             f"/gateway/service-connections/{service}/flows/web",
             cookies=cookies_for(self.user),
             headers={"Origin": origin},
+            json=None if choices is None else {"choices": choices},
         )
 
     async def leave(self, authorize_url: str) -> httpx.Response:
@@ -1301,6 +1322,184 @@ async def _web_status(browser: Browser, state: str) -> dict:
     )
     assert status.status_code == 200, status.text
     return status.json()
+
+
+MANUAL = OAUTH_ENTRY.replace(
+    "    redirect: [loopback, core]\n",
+    "    redirect: [loopback, core]\n    manual_sign_in: true\n",
+)
+
+
+class TestPaste:
+    """A manual-step sign-in started in the gateway: the vendor sends the
+    browser to the loopback address, where nothing listens, and the person
+    pastes that address back for Core to finish."""
+
+    async def _start(self, client, user) -> httpx.Response:
+        return await client.post(f"{FLOWS}/paste", cookies=cookies_for(user))
+
+    async def test_connects_from_a_pasted_address(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(
+            session_factory, tmp_path / "catalog", entry=MANUAL, public_url=PUBLIC
+        )
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            started = await self._start(client, ada)
+            assert started.status_code == 200, started.text
+            state = started.json()["id"]
+            landed = world.vendor.authorize(started.json()["url"])
+            # The last listed port: Switch Console listens on the first free one.
+            assert landed.startswith("http://127.0.0.1:43124/")
+            # Copied without its scheme and with a stray line break.
+            pasted = landed.removeprefix("http://").replace("&", "\n&", 1)
+            finished = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={"address": pasted},
+            )
+            assert finished.status_code == 200, finished.text
+            # Pasted again, after it connected: nothing more to do.
+            again = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={"address": landed},
+            )
+            assert again.status_code == 200, again.text
+            assert again.json()["already"] is True
+            assert again.json()["account"] == "ada@example.test"
+        connection = await _connection(session_factory, ada.id)
+        assert connection is not None
+        assert (connection.external_identity, connection.status) == (
+            "ada@example.test",
+            "active",
+        )
+
+    async def test_refuses_an_address_from_another_sign_in(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(
+            session_factory, tmp_path / "catalog", entry=MANUAL, public_url=PUBLIC
+        )
+        ada = await add_member(session_factory, "ada")
+        grace = await add_member(session_factory, "grace")
+        async with world.harness.client() as client:
+            mine = await self._start(client, ada)
+            theirs = await self._start(client, grace)
+            landed = world.vendor.authorize(theirs.json()["url"])
+            # Ada pastes the address from Grace's sign-in into her own.
+            refused = await client.post(
+                f"{FLOWS}/{mine.json()['id']}/paste",
+                cookies=cookies_for(ada),
+                json={"address": landed},
+            )
+            assert refused.status_code == 400
+            assert "didn't start here" in refused.json()["detail"]
+            # Nor can Ada finish Grace's sign-in.
+            other = await client.post(
+                f"{FLOWS}/{theirs.json()['id']}/paste",
+                cookies=cookies_for(ada),
+                json={"address": landed},
+            )
+            assert other.status_code in (404, 410)
+        assert await _connection(session_factory, ada.id) is None
+        assert await _connection(session_factory, grace.id) is None
+
+    async def test_says_what_is_wrong_with_the_address(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(
+            session_factory, tmp_path / "catalog", entry=MANUAL, public_url=PUBLIC
+        )
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            started = await self._start(client, ada)
+            state = started.json()["id"]
+            wrong = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={"address": "https://vendor.example.test/consent"},
+            )
+            assert wrong.status_code == 400
+            assert "starting 127.0.0.1" in wrong.json()["detail"]
+            declined = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={
+                    "address": "http://127.0.0.1:43123/callback?error=access_denied"
+                    f"&state={state}"
+                },
+            )
+            # Declining ends the sign-in: the dashboard offers to start again.
+            assert declined.status_code == 410
+            assert declined.json()["detail"] == "Example sign-in was cancelled."
+            again = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={
+                    "address": f"http://127.0.0.1:43123/callback?code=x&state={state}"
+                },
+            )
+            assert again.status_code == 410
+            assert again.json()["detail"].startswith("This sign-in has ended.")
+
+    async def test_says_why_the_vendor_refused_when_it_sends_no_state(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(
+            session_factory, tmp_path / "catalog", entry=MANUAL, public_url=PUBLIC
+        )
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            started = await self._start(client, ada)
+            refused = await client.post(
+                f"{FLOWS}/{started.json()['id']}/paste",
+                cookies=cookies_for(ada),
+                json={
+                    "address": "localhost:43123/callback?error=invalid_scope"
+                    "&error_description=Scope+not+allowed"
+                },
+            )
+        assert refused.status_code == 410
+        assert refused.json()["detail"] == (
+            "Example refused the sign-in: Scope not allowed."
+        )
+
+    async def test_is_offered_where_the_server_says_so(
+        self, session_factory, tmp_path
+    ) -> None:
+        """A server at a loopback address offers only the direct sign-in,
+        unless it always offers the manual step; one with no public address
+        offers it, as its only web sign-in."""
+        cases = [
+            ("http://localhost:5173", "auto", 409),
+            ("http://localhost:5173", "always", 200),
+            (None, "auto", 200),
+            (PUBLIC, "auto", 200),
+        ]
+        for index, (public_url, manual, status) in enumerate(cases):
+            world = _world(
+                session_factory,
+                tmp_path / f"catalog-{index}",
+                entry=MANUAL,
+                public_url=public_url,
+                manual=manual,
+            )
+            ada = await add_member(session_factory, f"ada-{index}")
+            async with world.harness.client() as client:
+                started = await self._start(client, ada)
+            assert started.status_code == status, (public_url, manual, started.text)
+
+    async def test_only_an_entry_that_offers_it_starts_one(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(session_factory, tmp_path / "catalog", public_url=PUBLIC)
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            refused = await self._start(client, ada)
+        assert refused.status_code == 409
+        assert await _flow_ids(session_factory) == set()
 
 
 class TestWeb:
@@ -1540,16 +1739,42 @@ class TestWeb:
             )
         assert listed.status_code == 200, listed.text
         by_slug = {c["slug"]: c for c in listed.json()["connections"]}
-        for slug in ("atlassian", "datadog", "asana", "github", "google-workspace"):
+        for slug in ("atlassian", "datadog", "monday", "github", "google-workspace"):
             assert by_slug[slug]["web_sign_in"] is False, slug
 
-    async def test_both_ways_back_connect_on_the_web_only_where_the_server_names_core(
+    async def test_the_list_names_what_the_vendors_admin_must_allow(
         self, session_factory, tmp_path
     ) -> None:
-        """Unnamed, an entry listing both ways back signs in through Switch
-        Console, whose client is the only one registered: the dashboard says
-        to connect there."""
-        for named, web in ((None, False), ("core", True)):
+        """An entry whose vendor's admin must allow Core's callback says who
+        allows it, where, and this server's callback to add; a server with no
+        public URL has no callback to allow."""
+        allowing = OAUTH_ENTRY.replace(
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback, core]\n" + ALLOW_LIST,
+        )
+        for public_url in (PUBLIC, None):
+            root = tmp_path / f"catalog-{public_url is None}"
+            world = _world(session_factory, root, entry=allowing, public_url=public_url)
+            definition = load_catalog(root)["example"].definition
+            said = web_allow_list(definition, world.flows)
+            if public_url is None:
+                assert said is None
+            else:
+                assert said == {
+                    "admin": "An Example admin",
+                    "steps": "In Example, open Settings and add Switch's address.",
+                    "docs": "https://docs.example.test/allow",
+                    "callback_url": (
+                        f"{PUBLIC}/gateway/service-connections/example/flows/callback"
+                    ),
+                }
+
+    async def test_both_ways_back_connect_on_the_web_whichever_way_the_server_names(
+        self, session_factory, tmp_path
+    ) -> None:
+        """An entry listing both ways back connects on the web through Core's
+        callback, whichever way Console's sign-ins come back."""
+        for named, web in ((None, True), ("loopback", True), ("core", True)):
             world = _world(
                 session_factory,
                 tmp_path / f"catalog-{named}",
@@ -1872,8 +2097,7 @@ class TestWorkspaceSwitch:
         assert refused.json() == {
             **WORKSPACE_REFUSAL,
             "detail": WORKSPACE_REFUSAL["detail"]
-            + " Switch has stopped using the Example sign-in but cannot revoke it, "
-            "so it still works. Remove Switch under Connected apps in Example.",
+            + " Remove Switch under Connected apps in Example.",
         }
         assert await _connection(session_factory, ada.id) is None
 
@@ -1913,9 +2137,8 @@ class TestWorkspaceSwitch:
             refused = await console.complete(code)
         assert refused.status_code == 400
         told = (
-            "Example would not say whose sign-in this is (HTTP 403). Switch has "
-            "stopped using the Example sign-in but cannot revoke it, so it still "
-            "works. Remove Switch under Connected apps in Example."
+            "Example would not say whose sign-in this is (HTTP 403). Remove "
+            "Switch under Connected apps in Example."
         )
         assert refused.json()["detail"] == told
         flow = await _flow_row(session_factory, console.state)
@@ -1965,6 +2188,7 @@ async def _grant_agent(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=connection.account_id,
             created_by=owner.id,
         )
@@ -2266,10 +2490,13 @@ class SitesWorld:
 
 
 def _sites_world(
-    session_factory: async_sessionmaker[AsyncSession], root: Path
+    session_factory: async_sessionmaker[AsyncSession], root: Path, *, web: bool
 ) -> SitesWorld:
     """Example at two sites, chosen before signing in, each its own
-    authorization server, accounts and MCP server."""
+    authorization server, accounts and MCP server. With `web`, the server
+    sends its sign-ins back to Core's callback, so the gateway can start one."""
+    named: RedirectMode | None = "core" if web else None
+    public_url = PUBLIC if web else None
     shutil.copytree(CATALOG_ROOT, root)
     _write_example(
         root,
@@ -2292,7 +2519,7 @@ def _sites_world(
         http=sites.client(),
         client_name="Switch (switch.example.com)",
         redirect_uris=redirect_uris(
-            "example", oauth.redirect, None, PUBLIC, oauth.loopback_ports
+            "example", oauth.redirect, PUBLIC, oauth.loopback_ports
         ),
         scopes=["read:items", "write:items"],
     )
@@ -2311,13 +2538,17 @@ def _sites_world(
         token_retention=timedelta(days=30),
         workspace_services=WorkspaceServiceStore(),
         workspace_gate=False,
-        public_url=None,
+        public_url=public_url,
         allow_non_expiring_keys=False,
     )
     harness = build_harness(session_factory)
     harness.gateway_app.state.service_broker = broker
     harness.gateway_app.state.service_flows = ServiceFlows(
-        None, {}, SignInFlows(session_factory, TEST_KEYRING)
+        public_url,
+        {} if named is None else {"example": named},
+        SignInFlows(session_factory, TEST_KEYRING),
+        "auto",
+        frozenset(),
     )
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(service_flows_router)
@@ -2350,7 +2581,7 @@ class TestChoices:
     async def test_signs_in_at_the_site_chosen_and_keeps_it(
         self, session_factory, tmp_path
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog")
+        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             console = Console(client, ada)
@@ -2396,7 +2627,7 @@ class TestChoices:
     async def test_a_start_without_a_choice_the_entry_offers_is_refused(
         self, session_factory, tmp_path, choices, detail
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog")
+        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             refused = await Console(client, ada).start(choices=choices)
@@ -2425,10 +2656,81 @@ class TestChoices:
         assert connection is not None
         assert (connection.choices, connection.method) == ({}, "oauth")
 
+    async def test_signs_in_from_the_web_at_the_site_chosen(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _sites_world(session_factory, tmp_path / "catalog", web=True)
+        flows = world.harness.gateway_app.state.service_flows
+        catalog = load_catalog(tmp_path / "catalog")
+        assert flows.web_ready(catalog["example"].definition) is True
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            browser = Browser(client, ada)
+            started = await browser.start(choices={"site": "eu.example.test"})
+            assert started.status_code == 200, started.text
+            state = started.json()["id"]
+            flow = await _flow_row(session_factory, state)
+            assert flow.details["choices"] == {"site": "eu.example.test"}
+            left = await browser.leave(started.json()["url"])
+            assert left.status_code == 307, left.text
+            assert left.headers["location"].startswith(
+                "https://auth.eu.example.test/authorize?"
+            )
+            callback = world.sites.authorize(left.headers["location"])
+            _returned_to_page(await browser.back(callback), state)
+            assert (await _web_status(browser, state))["account"] == (
+                "ada@eu.example.test"
+            )
+        connection = await _connection(session_factory, ada.id)
+        assert connection is not None
+        assert (connection.choices, connection.account_id) == (
+            {"site": "eu.example.test"},
+            "acct-eu",
+        )
+        assert world.sites["example.test"].paths == []
+
+    @pytest.mark.parametrize(
+        ("choices", "detail"),
+        [
+            (None, "Example site is required."),
+            (
+                {"site": "elsewhere.test"},
+                "Example site must be one of example.test, eu.example.test.",
+            ),
+        ],
+    )
+    async def test_a_web_start_without_a_choice_the_entry_offers_is_refused(
+        self, session_factory, tmp_path, choices, detail
+    ) -> None:
+        world = _sites_world(session_factory, tmp_path / "catalog", web=True)
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            refused = await Browser(client, ada).start(choices=choices)
+        assert refused.status_code == 422
+        assert refused.json()["detail"] == detail
+        assert await _flow_ids(session_factory) == set()
+
+    async def test_a_web_start_with_oversized_choices_is_refused(
+        self, session_factory, tmp_path
+    ) -> None:
+        """More choices than any entry asks, or a name or value longer than
+        any list holds, is refused before the entry's choices are checked."""
+        world = _sites_world(session_factory, tmp_path / "catalog", web=True)
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            for choices in (
+                {f"field{n}": "example.test" for n in range(5)},
+                {"x" * 65: "example.test"},
+                {"site": "x" * 257},
+            ):
+                refused = await Browser(client, ada).start(choices=choices)
+                assert refused.status_code == 422, choices
+        assert await _flow_ids(session_factory) == set()
+
     async def test_refreshes_and_revokes_at_the_connections_own_site(
         self, session_factory, tmp_path
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog")
+        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
         ada = await add_member(session_factory, "ada")
         eu = world.sites["eu.example.test"]
         async with world.harness.client() as client:
@@ -2454,7 +2756,7 @@ class TestChoices:
     async def test_people_at_two_sites_keep_both_connections(
         self, session_factory, tmp_path
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog")
+        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
         ada = await add_member(session_factory, "ada")
         grace = await add_member(session_factory, "grace")
         async with world.harness.client() as client:
@@ -2490,7 +2792,7 @@ class TestChoices:
     async def test_the_list_says_how_and_with_what_each_was_connected(
         self, session_factory, tmp_path, monkeypatch
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog")
+        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
         # The list answers the catalog the server loaded at import.
         monkeypatch.setattr(
             "switch_core.gateway.service_connections.CATALOG",
@@ -2522,7 +2824,7 @@ class TestChoices:
     async def test_a_session_calls_the_mcp_server_at_the_connections_site(
         self, session_factory, tmp_path
     ) -> None:
-        world = _sites_world(session_factory, tmp_path / "catalog")
+        world = _sites_world(session_factory, tmp_path / "catalog", web=False)
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             await _connect_at(world, Console(client, ada), "eu.example.test")
@@ -2537,6 +2839,7 @@ class TestChoices:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id="acct-eu",
                 created_by=ada.id,
             )
@@ -2603,6 +2906,58 @@ class TestConsentMarkers:
                 "and allow what it asks for."
             )
             assert (await console.status()).json()["status"] == "failed"
+        assert await _connection(session_factory, ada.id) is None
+
+    async def test_a_short_grant_says_what_the_entry_asks_to_tick(
+        self, session_factory, tmp_path
+    ) -> None:
+        entry = OAUTH_ENTRY.replace(
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback, core]\n"
+            '    short_grant: tick "Items" on its page.\n',
+        )
+        world = _world(session_factory, tmp_path / "catalog", entry=entry)
+        _granting(world.vendor, ["items_list"])
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            console = Console(client, ada)
+            refused = await console.complete(await _loopback_code(world, console))
+            assert refused.status_code == 400
+            assert refused.json()["detail"] == (
+                "Example granted less than Switch needs to read. Connect again "
+                'and tick "Items" on its page.'
+            )
+        assert await _connection(session_factory, ada.id) is None
+
+    async def test_a_write_only_entry_connects_as_write(
+        self, session_factory, tmp_path
+    ) -> None:
+        entry = OAUTH_ENTRY.replace('  read: { scopes: ["read:items"] }\n', "")
+        world = _world(session_factory, tmp_path / "catalog", entry=entry)
+        _granting(world.vendor, ["read:items", "write:items"])
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            connected = await _loopback_connect(world, Console(client, ada))
+        assert connected.json()["consent"] == "write"
+        connection = await _connection(session_factory, ada.id)
+        assert connection is not None and connection.consent == "write"
+
+    async def test_a_write_only_entry_refuses_less_than_write(
+        self, session_factory, tmp_path
+    ) -> None:
+        entry = OAUTH_ENTRY.replace('  read: { scopes: ["read:items"] }\n', "")
+        world = _world(session_factory, tmp_path / "catalog", entry=entry)
+        # Enough for a read level, but the entry has none to fall back to.
+        _granting(world.vendor, ["read:items"])
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            console = Console(client, ada)
+            refused = await console.complete(await _loopback_code(world, console))
+            assert refused.status_code == 400
+            assert refused.json()["detail"] == (
+                "Example granted less than Switch needs to connect. Connect again "
+                "and allow what it asks for."
+            )
         assert await _connection(session_factory, ada.id) is None
 
     async def test_without_markers_the_scopes_asked_for_decide(

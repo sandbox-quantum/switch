@@ -184,8 +184,10 @@ describe.skipIf(!dataDir)('agents as users of their own, under systemd', () => {
     expect(await unitUser(names.agentUnit(second!, 'standard'))).toBe(names.agentUser(second!));
     const root = agentRoot(config, first!);
     expect(readFileSync(join(root, '.switch-agent-id'), 'utf8').trim()).toBe('e2e-agent-1');
-    const environment = readFileSync(join(dataDir!, 'units', `0${first}`, 'environment'), 'utf8');
-    expect(environment).toContain('ANTHROPIC_API_KEY="sk-e2e-not-real-\'quoted\'"');
+    const environment = JSON.parse(
+      readFileSync(join(dataDir!, 'units', `0${first}`, 'environment.json'), 'utf8')
+    );
+    expect(environment.ANTHROPIC_API_KEY).toBe("sk-e2e-not-real-'quoted'");
 
     // The machine has no Claude login of its own; its owner gives it one.
     await waitFor(() => core.publicKey !== null, 'the machine registering its key');

@@ -66,6 +66,28 @@ const options = {
   clearTakenOver: false,
 };
 
+describe('SplitRuntime skills', () => {
+  it('has the launcher write the agents’ skills, in their own folder on the agents’ volume', async () => {
+    const r = runtime();
+    expect(r.skillsAtLaunch).toBe(true);
+    await r.writeCredentials(AGENT, credentials);
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    await r.launch(AGENT, template(), {
+      isolation: 'shared',
+      restart: false,
+      replaceIdentity: false,
+      clearTakenOver: false,
+      skills,
+    });
+    const launch = orders.find((order) => order.kind === 'launch') as Extract<
+      LauncherOrder,
+      { kind: 'launch' }
+    >;
+    expect(launch.directory).toBe('/data/agents/workspaces/a');
+    expect(launch.skills).toEqual(skills);
+  });
+});
+
 describe('SplitRuntime', () => {
   it('keeps credentials on the controller’s disk, and names the agents container’s path in templates', async () => {
     const r = runtime();

@@ -16,6 +16,7 @@ const { h } = vi.hoisted(() => ({
     reset: vi.fn(async () => {}),
     resetField: vi.fn(async () => {}),
     forgetInstallId: vi.fn(async () => {}),
+    forgetServerUserIds: vi.fn(async () => {}),
     logError: vi.fn(),
   },
 }));
@@ -28,6 +29,9 @@ vi.mock('@main/core/telemetry/launch-history', () => ({
   launchInstallKind: h.launchInstallKind,
 }));
 vi.mock('@main/core/telemetry/install-id', () => ({ forgetInstallId: h.forgetInstallId }));
+vi.mock('@main/core/telemetry/server-user-ids', () => ({
+  forgetServerUserIds: h.forgetServerUserIds,
+}));
 vi.mock('@main/lib/logger', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: h.logError },
 }));
@@ -307,6 +311,18 @@ describe('turning sharing off', () => {
     await appSettingsController.update('telemetry', { enabled: false, askedAt: 1 } as never);
 
     expect(h.forgetInstallId).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets the person each server reported, with the install's id", async () => {
+    await appSettingsController.update('telemetry', { enabled: false, askedAt: 1 } as never);
+
+    expect(h.forgetServerUserIds).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the person ids when sharing stays on', async () => {
+    await appSettingsController.update('telemetry', { enabled: true, askedAt: 1 } as never);
+
+    expect(h.forgetServerUserIds).not.toHaveBeenCalled();
   });
 
   it('forgets it only after the refusal is saved', async () => {

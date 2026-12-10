@@ -27,7 +27,11 @@ async def test_a_gitlab_flow_cannot_fall_back_to_read_consent(session_factory):
         owner = await _user(session, "gitlab-owner")
         await session.commit()
     flows = ServiceFlows(
-        "https://switch.example.test", {}, SignInFlows(session_factory, TEST_KEYRING)
+        "https://switch.example.test",
+        {},
+        SignInFlows(session_factory, TEST_KEYRING),
+        "auto",
+        frozenset(),
     )
     flow = await flows.start(
         definition=GITLAB,
@@ -46,7 +50,7 @@ async def test_a_gitlab_flow_cannot_fall_back_to_read_consent(session_factory):
         return flows.consent(
             Exchange(
                 flow.stored,
-                SignIn(ConnectionSecret({}), scopes, "synthetic-client"),
+                SignIn(ConnectionSecret({}), scopes, "synthetic-client", {}),
                 Identity("123", "ada"),
                 {},
             )

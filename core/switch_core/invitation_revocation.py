@@ -12,10 +12,17 @@ these revocations existed.
 
 from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.audit import (
+    AuditAction,
+    OrganizationAuditAction,
+    record_audit_event,
+    record_organization_audit_event,
+)
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
+from switch_core.db.tenant_lookup import tenants_of_organization
 
 
 async def revoke_invitations_made_by(
@@ -41,3 +48,52 @@ async def revoke_invitations_made_by(
             details={"reason": reason, "created_by": user_id},
         )
     return len(revoked)
+
+
+async def revoke_organization_links_made_by(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organization_id: str,
+    user_id: str,
+    actor_id: str | None,
+    reason: str,
+) -> int:
+    """Revoke the organization invite links `user_id` made in any workspace
+    of `organization_id`, once they are its `org_admin` no more: a link adds
+    people to the organization, so it stops with that role, whatever their
+    role in the workspace it sits in (the revocations above follow the
+    workspace role). Each is recorded in the workspace's audit log and the
+    organization's, one transaction per workspace. Returns how many."""
+    revoked = 0
+    for tenant_id in await tenants_of_organization(session_factory, organization_id):
+        async with tenant_session(session_factory, tenant_id) as session:
+            links = await InvitationStore().revoke_organization_links_made_by(
+                session, tenant_id, user_id
+            )
+            for link in links:
+                await record_audit_event(
+                    session,
+                    tenant_id=tenant_id,
+                    actor_user_id=actor_id,
+                    action=AuditAction.INVITATION_REVOKED,
+                    target_type="invitation",
+                    target_id=link.id,
+                    details={
+                        "reason": reason,
+                        "created_by": user_id,
+                        "organization_link": True,
+                    },
+                )
+                await record_organization_audit_event(
+                    session,
+                    organization_id=organization_id,
+                    actor_user_id=actor_id,
+                    action=OrganizationAuditAction.INVITE_LINK_REVOKED,
+                    target_type="invitation",
+                    target_id=link.id,
+                    details={"reason": reason, "created_by": user_id},
+                )
+            if links:
+                await session.commit()
+            revoked += len(links)
+    return revoked

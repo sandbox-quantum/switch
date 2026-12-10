@@ -77,6 +77,9 @@ vi.mock('@renderer/features/remote-hosts/host-reachability-store', () => ({
 vi.mock('@renderer/features/remote-hosts/host-unreachable-panel', () => ({
   HostUnreachablePanel: () => null,
 }));
+vi.mock('@renderer/features/workspaces/invite-access', () => ({
+  useWorkspaceInvite: () => ({ access: { kind: 'hidden' }, invite: () => {} }),
+}));
 vi.mock('@renderer/features/locations/stores/agents-store', () => ({
   agentsStore: { load: () => Promise.resolve() },
 }));
@@ -91,6 +94,9 @@ vi.mock('@renderer/features/switch-servers/GuardrailsSection', () => ({
 }));
 vi.mock('@renderer/features/switch-servers/home/use-ai-connected', () => ({
   useAiConnected: () => ({ connected: null, buddy: null }),
+}));
+vi.mock('@renderer/features/switch-buddy/use-buddy-start-here', () => ({
+  useBuddyStartHere: () => ({ kind: 'none' }),
 }));
 // Stubbed whole: loading the real panels would pull in modules these tests mock only in part.
 vi.mock('@renderer/features/switch-servers/home/home-panels', () => ({

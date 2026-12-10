@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ChatActivityItem } from '../contracts/activity';
 import type { ToolDetail } from '../contracts/reasoning';
-import type { ToolState } from '../model/activity-join';
+import { toolDuration, toolStartedAt, type ToolState } from '../model/activity-join';
 import { cn } from '../model/cn';
 import {
   presentTool,
@@ -9,7 +9,16 @@ import {
   type ToolDetailView,
   type ToolPresentation,
 } from '../model/tool-presentation';
-import { ToolKindIcon, WorkLogDetails, WorkLogNote, WorkLogPre, WorkLogRow } from '../ui/work-log';
+import {
+  DoneMark,
+  LiveElapsed,
+  RunningIcon,
+  ToolKindIcon,
+  WorkLogDetails,
+  WorkLogNote,
+  WorkLogPre,
+  WorkLogRow,
+} from '../ui/work-log';
 
 function Label({ presentation }: { presentation: ToolPresentation }) {
   const { verb, subject, code, kind } = presentation;
@@ -117,9 +126,10 @@ function Details({ view }: { view: ToolDetailView }) {
 }
 
 /**
- * One tool call as a work-log line. Running shimmers, failed is tinted red
- * and says so, done carries no mark at all. It opens only when the session
- * host gave it something to show.
+ * One tool call as a work-log line. Running spins in place of its icon,
+ * shimmers and counts the seconds; done carries a check and how long it took;
+ * failed is tinted red and says so. It opens only when the session host gave
+ * it something to show.
  */
 export function ToolRow({
   item,
@@ -136,13 +146,17 @@ export function ToolRow({
   const failed = state === 'failed';
   return (
     <WorkLogRow
-      icon={<ToolKindIcon kind={presentation.kind} />}
+      icon={state === 'running' ? <RunningIcon /> : <ToolKindIcon kind={presentation.kind} />}
       label={<Label presentation={presentation} />}
       title={presentation.subject ?? undefined}
       tone={failed ? 'failed' : state === 'declined' ? 'passive' : 'default'}
       active={state === 'running'}
       trailing={
-        failed ? (
+        state === 'running' ? (
+          <LiveElapsed since={toolStartedAt(item)} />
+        ) : state === 'done' ? (
+          <DoneMark duration={toolDuration(item)} />
+        ) : failed ? (
           <span className="shrink-0 text-xs text-foreground-destructive">Failed</span>
         ) : state === 'declined' ? (
           <span className="shrink-0 text-xs text-foreground-passive">Declined</span>

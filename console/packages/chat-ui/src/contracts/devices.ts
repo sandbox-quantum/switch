@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import type { MachineRest } from '../model/cloud-machine-state';
 import type { Tone } from '../primitives/tone-pill';
 
 /** What a device is to the app showing it: this computer, one of its SSH hosts, or neither. */
@@ -43,6 +44,12 @@ export type DeviceDetail = {
   state: 'online' | 'offline' | 'unknown' | 'revoked';
   /** The owner's Switch Cloud device. */
   cloud: boolean;
+  /**
+   * Why a Switch Cloud device is not connected when that is no trouble
+   * (`deviceRest`): asleep, put away, stopped or waking. Null for any other
+   * device, one that is connected, and one whose cloud machine is not known.
+   */
+  rest: MachineRest | null;
   local: DeviceLocal;
   /** It can be given a provider login sealed to its key. */
   acceptsLogins: boolean;

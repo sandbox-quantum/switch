@@ -349,6 +349,7 @@ async def test_a_stop_press_goes_in_under_the_shared_action_id() -> None:
             action_id=INTERRUPT_ACTION,
             value=RUNNING_TURN,
             message_ref=f"{CHANNEL_ID}:{STATUS_MESSAGE_ID}",
+            interaction_id="9001",
         )
     ]
 
@@ -451,4 +452,4 @@ async def test_a_press_discord_would_not_acknowledge_is_not_acted_on(
         await adapter._handle_interaction(press)  # type: ignore[arg-type]
 
     assert seen == []
-    assert "not acknowledged in time" in caplog.text
+    assert "would not accept the acknowledgement" in caplog.text

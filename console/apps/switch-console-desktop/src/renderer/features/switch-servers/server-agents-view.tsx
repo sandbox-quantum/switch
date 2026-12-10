@@ -4,6 +4,7 @@ import {
   AgentCardGrid,
 } from '@switch-console/chat-ui/components/agent-cards';
 import { ServerPage } from '@switch-console/chat-ui/components/server-page';
+import { expectedBuddyName } from '@switch-console/chat-ui/model/buddy';
 import { BUDDY_ICON_URL } from '@switch-console/chat-ui/model/switch-buddy';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -15,8 +16,6 @@ import { Bot, ExternalLink, RotateCcw, Trash2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
-import { CloudMachineCard } from '@renderer/features/cloud-agents/cloud-machine-card';
-import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
 import { useConfirmDeleteAgent } from '@renderer/features/locations/hooks/use-confirm-delete-agent';
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
 import { getLocationStore } from '@renderer/features/locations/stores/location-selectors';
@@ -24,15 +23,16 @@ import {
   managedAgentLabel,
   managedAgentState,
 } from '@renderer/features/managed-agents/managed-agent-state';
+import { useMachineRest } from '@renderer/features/managed-agents/use-machine-rest';
 import {
   useMachineLabel,
   useManagedAgents,
   withoutManaged,
 } from '@renderer/features/managed-agents/use-managed-agents';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
-import { expectedBuddyName } from '@renderer/features/switch-buddy/buddy-identity';
 import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
+import { useBuddyStartHere } from '@renderer/features/switch-buddy/use-buddy-start-here';
 import { AgentConnectionIndicator } from '@renderer/features/switch-rooms/connection-health';
 import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -73,7 +73,6 @@ const ServerAgentsPanel = observer(function ServerAgentsPanel() {
     void refreshSidebarRoomState(false);
   }, [serverId]);
 
-  const machines = useCloudMachines(serverId);
   const managed = useManagedAgents(serverId);
   const buddyPending = useBuddyPending(serverId);
   const buddyName = expectedBuddyName(buddyPerson(serverId));
@@ -93,16 +92,6 @@ const ServerAgentsPanel = observer(function ServerAgentsPanel() {
       term="agent"
       description={`Your agents created and registered on ${server?.name ?? 'this server'}.`}
     >
-      {machines.data
-        ?.filter((machine) => machine.state !== 'deleted')
-        .map((machine) => (
-          <CloudMachineCard key={machine.machine_id} machine={machine} serverId={serverId} />
-        ))}
-      {machines.error && (
-        <p role="alert" className="mb-3 text-sm text-destructive">
-          {failureText(machines.error, 'Could not load the cloud machine.')}
-        </p>
-      )}
       {any && (
         <SearchInput
           containerClassName="mb-4"
@@ -141,6 +130,7 @@ const ServerAgentsPanel = observer(function ServerAgentsPanel() {
 /** A setup entry for switch-buddy, matching the sidebar before the agent exists. */
 function PendingBuddyCard({ serverId, name }: { serverId: string; name: string }) {
   const { navigate } = useNavigate();
+  const start = useBuddyStartHere(serverId, true);
   return (
     <div className="flex min-h-[184px] flex-col rounded-[11px] bg-[var(--surface-2)] p-[14px]">
       <div className="flex flex-1 items-center justify-center py-1 opacity-60 grayscale">
@@ -156,7 +146,14 @@ function PendingBuddyCard({ serverId, name }: { serverId: string; name: string }
         <span className="truncate text-sm font-medium text-foreground">{name}</span>
         <Badge variant="secondary">Not set up</Badge>
       </div>
-      <div className="text-xs text-foreground-muted">Connect an AI provider</div>
+      {/* Blank, at its height, while that is being found out, rather than one line then another. */}
+      <div className="min-h-4 text-xs text-foreground-muted">
+        {start.kind === 'ready'
+          ? `${start.provider.name} is ready`
+          : start.kind === 'none'
+            ? 'Connect an AI provider'
+            : null}
+      </div>
       <Button
         size="sm"
         className="mt-2 w-full"
@@ -173,7 +170,7 @@ function PendingBuddyCard({ serverId, name }: { serverId: string; name: string }
 function ManagedAgentCard({ agent }: { agent: ManagedAgentView }) {
   const { navigate } = useNavigate();
   const label = managedAgentLabel(agent);
-  const state = managedAgentState(agent);
+  const state = managedAgentState(agent, useMachineRest(agent));
   const provider = providerDisplayName(agent.definition.provider) ?? agent.definition.provider;
   const machine = useMachineLabel(agent);
   return (
@@ -194,7 +191,7 @@ function ManagedAgentCard({ agent }: { agent: ManagedAgentView }) {
         <div
           className={`pointer-events-none px-3.5 pb-3 text-xs ${state.tone === 'problem' ? 'text-destructive' : 'text-foreground-muted'}`}
         >
-          {state.label}
+          {state.tone === 'idle' && state.detail ? `${state.label} — ${state.detail}` : state.label}
         </div>
       }
       actions={null}

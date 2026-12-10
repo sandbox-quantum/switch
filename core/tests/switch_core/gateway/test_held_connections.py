@@ -116,11 +116,8 @@ class _RunningClients:
     def __init__(self, by_agent: dict[str, Any]) -> None:
         self._by_agent = by_agent
 
-    def get_by_agent_id(self, agent_id: str) -> Any:
-        return self._by_agent.get(agent_id)
-
     def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
-        return self.get_by_agent_id(agent_id)
+        return self._by_agent.get(agent_id)
 
     def get(self, client_id: str) -> Any:
         return next(
@@ -290,10 +287,10 @@ def _config() -> SimpleNamespace:
         gateway_signup_max_per_hour=100,
         gateway_signup_refused_header=None,
         gateway_admin_email="admin@example.invalid",
-        decision_routing_enabled=False,
         decision_endpoint_url=None,
         decision_api_key=None,
         feature_flags={"switch_cloud": False},
+        deployment_kind="self_hosted",
         default_routing=RoutingMode.FOLLOW_UPS,
         hosted_pool_size=0,
         **LOGIN_LIMIT_DEFAULTS,
@@ -335,6 +332,7 @@ def _app(
         gw_deps.get_agent_store: AgentStore,
         gw_deps.get_config: _config,
         hosted_settings: lambda: None,
+        gw_deps.get_email_confirmation_mailer: lambda: None,
     }
     app.dependency_overrides.update(overrides)
     return tracker.wrap(app)
@@ -350,6 +348,7 @@ def _client(app: Any, user: User) -> httpx.AsyncClient:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),

@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -32,9 +33,12 @@ from starlette.types import ASGIApp
 from uvicorn.main import STARTUP_FAILURE
 
 from switch_core.accounts.organization_purge import OrganizationPurge
+from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
+from switch_core.accounts.workos_offboarding import WorkOSOffboarding
 from switch_core.announcer import Announcer
 from switch_core.box_cluster import box_cluster_at_boot
+from switch_core.bridges.agent.agent_change_requests import own_agent_change_lapses
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.agent_connections import (
     HEARTBEAT_TTL_SECONDS,
@@ -43,6 +47,9 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.agent_event_listener import AgentEventListener
 from switch_core.bridges.agent.protocol.connection_rows import SharedConnections
+from switch_core.bridges.agent.protocol.connection_rows import (
+    own_prune as own_connection_prune,
+)
 from switch_core.bridges.agent.protocol.controller_presence import ControllerPresence
 from switch_core.bridges.agent.protocol.event_buffer import (
     EventBuffer,
@@ -101,7 +108,10 @@ from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import enforce_awake_budgets
 from switch_core.chats.service import ChatService
 from switch_core.chats.signals import ChatSignals
-from switch_core.chats.stream_reads import chat_stream_slots_for
+from switch_core.chats.stream_reads import (
+    chat_first_pass_slots_for,
+    chat_stream_slots_for,
+)
 from switch_core.clients.actor import Actor, AgentActor, HumanActor, SystemActor
 from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
@@ -193,6 +203,8 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.db.tenant_lookup import (
     all_tenant_ids,
+    tenants_with_agent_events_before,
+    tenants_with_due_attachment_groups,
     tenants_with_pending_decisions,
 )
 from switch_core.decision.gate import (
@@ -207,6 +219,8 @@ from switch_core.decision.routing_gauge import (
 )
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
+from switch_core.delivery.fan_out import FanOutLimits
+from switch_core.delivery.media_limits import MediaLimits
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import (
     DECISION_SWEEP_SECONDS,
@@ -214,12 +228,13 @@ from switch_core.delivery.router import (
     MessageRouter,
     sweep_pending_decisions,
 )
+from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
-from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
 from switch_core.gateway.hosted_sweep import start_hosted_sweep
+from switch_core.gateway.identity_sessions import IdentitySessions, authkit_for
 from switch_core.gateway.invite_mail import SmtpInviteMailer
 from switch_core.gateway.ui import GatewayUi
 from switch_core.keys import Keyring
@@ -252,11 +267,13 @@ from switch_core.process_identity import new_process_id
 from switch_core.process_lease import ProcessLease
 from switch_core.provisioning import Provisioning
 from switch_core.provisioning.postgres import PostgresProvisioning
+from switch_core.quotas import CreationQuotas
 from switch_core.retention.audit_history import check_purge_function
 from switch_core.retention.erasure import ErasureService, erasure_loop
-from switch_core.retention.service import retention_loop
+from switch_core.retention.health import SweepHealth
+from switch_core.retention.service import own_retention
 from switch_core.room_changes import COALESCE_SECONDS, RoomChanges
-from switch_core.room_schedules import own_room_schedules
+from switch_core.room_schedules import ScheduleLimits, own_room_schedules
 from switch_core.room_service import RoomService
 from switch_core.runtime_errors import install_task_exception_counter
 from switch_core.session_activity.listener import AgentSessionActivityListener
@@ -282,10 +299,11 @@ from switch_core.trust.setup import build_trust_client
 from switch_core.trust.signals import TrustSettingsSignals
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from switch_core.version import switch_core_version
+from switch_core.visibility.box_update_notice import notify_box_update
+from switch_core.visibility.box_updates import UpdateTarget, box_update_pass
 from switch_core.visibility.operators import OperatorList, warn_if_operators_hold_admin
 from switch_core.workos_directory import WorkOSDirectory
 from switch_core.workos_mirror import WorkOSMirror, own_workos_mirror
-from switch_core.workos_sign_in import WorkOSOrganizationSignIn
 from switch_core.workspace_archive import WorkspaceArchive
 
 logger = logging.getLogger(__name__)
@@ -309,12 +327,26 @@ _CONNECTION_SWEEP_INTERVAL = 2.0
 _FORCED_EXIT_GRACE_SECONDS = 3.0
 
 
+# What FORWARDED_ALLOW_IPS holds when it names no proxy, only this host.
+_THIS_HOST = frozenset({"127.0.0.1", "::1", "localhost", ""})
+
+
 def uvicorn_config(app: ASGIApp, config: SwitchConfig) -> uvicorn.Config:
     """How the server listens. A request's client address is taken from
     `X-Forwarded-For` only when it comes from `FORWARDED_ALLOW_IPS`, the
     ingress in front of this server; the access log, sign-in events and the
     refusal breaker all read the address this resolves."""
     trusted = [entry.strip() for entry in config.forwarded_allow_ips.split(",")]
+    if set(trusted) <= _THIS_HOST:
+        logger.warning(
+            "FORWARDED_ALLOW_IPS names no proxy, so each request's address is "
+            "the one that connected. Behind a reverse proxy or load balancer, "
+            "every request then arrives with that proxy's private address, and "
+            "the sign-in and sign-up limits per client address do not apply: "
+            "only the per-email limits and the deployment's sign-up cap do. Set "
+            "FORWARDED_ALLOW_IPS to the proxy's address range to count each "
+            "client on its own."
+        )
     if "*" in trusted:
         logger.warning(
             "FORWARDED_ALLOW_IPS is '*': every caller's X-Forwarded-For is "
@@ -385,15 +417,25 @@ async def _agent_event_retention_loop(
     session_factory: async_sessionmaker[AsyncSession], buffer: EventBuffer
 ) -> None:
     """Once a minute, delete agent events and position tickets older than the
-    retention window, one tenant at a time."""
+    retention window (`expire_agent_events_once`)."""
     with no_tenant():
         while True:
             await asyncio.sleep(_AGENT_EVENT_RETENTION_INTERVAL)
             try:
-                for tenant_id in await all_tenant_ids(session_factory):
-                    await buffer.expire(tenant_id)
+                await expire_agent_events_once(session_factory, buffer)
             except Exception:
                 logger.exception("Agent event retention pass failed")
+
+
+async def expire_agent_events_once(
+    session_factory: async_sessionmaker[AsyncSession], buffer: EventBuffer
+) -> None:
+    """One retention pass, one tenant at a time. Only tenants with an event
+    or ticket that old are visited."""
+    for tenant_id in await tenants_with_agent_events_before(
+        session_factory, buffer.retention_cutoff()
+    ):
+        await buffer.expire(tenant_id)
 
 
 async def _attachment_group_sweep_loop(
@@ -406,20 +448,26 @@ async def _attachment_group_sweep_loop(
     with no_tenant():
         while True:
             await asyncio.sleep(GROUP_SWEEP_SECONDS)
-            try:
-                tenants = await all_tenant_ids(session_factory)
-            except Exception:
-                logger.exception("Attachment group sweep failed")
-                continue
-            # One tenant at a time, each on its own: a tenant whose sweep
-            # fails leaves the tenants after it to be swept all the same.
-            for tenant_id in tenants:
-                try:
-                    await router.flush_due_groups(tenant_id)
-                except Exception:
-                    logger.exception(
-                        "Attachment group sweep failed for tenant %s", tenant_id
-                    )
+            await sweep_attachment_groups_once(session_factory, router)
+
+
+async def sweep_attachment_groups_once(
+    session_factory: async_sessionmaker[AsyncSession], router: MessageRouter
+) -> None:
+    """One pass of the attachment group sweep. Only tenants with a post whose
+    wait is over are visited."""
+    try:
+        tenants = await tenants_with_due_attachment_groups(session_factory)
+    except Exception:
+        logger.exception("Attachment group sweep failed")
+        return
+    # One tenant at a time, each on its own: a tenant whose sweep
+    # fails leaves the tenants after it to be swept all the same.
+    for tenant_id in tenants:
+        try:
+            await router.flush_due_groups(tenant_id)
+        except Exception:
+            logger.exception("Attachment group sweep failed for tenant %s", tenant_id)
 
 
 async def _decision_sweep_loop(
@@ -655,12 +703,12 @@ def _organization_directory(
     # `_validate_organization_directory` has refused a missing key or
     # sign-in already.
     assert config.workos_api_key is not None
-    assert config.gateway_oidc_issuer_url is not None
+    assert config.identity_issuer is not None
     return WorkOSDirectory(
         http,
         config.workos_api_key,
         config.workos_api_url,
-        config.gateway_oidc_issuer_url,
+        config.identity_issuer,
         MembersService(http, config.members_service_url)
         if config.members_service_url
         else None,
@@ -878,7 +926,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         store=OwnershipLeaseStore(),
         processes=SwitchCoreProcessStore(),
     )
-    own_session_activity_maintenance(ownership, session_factory)
     # Every owned consumer's progress, written in batches
     # (`transport/cursors.py`).
     cursor_writer = CursorWriter(
@@ -971,14 +1018,13 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     message_telemetry = MessageTelemetry(
         telemetry=telemetry, session_factory=session_factory
     )
+    own_session_activity_maintenance(ownership, session_factory, telemetry)
 
     # ── Switch Trust guardrails ──────────────────────────────────────────────
     trust_client, trust_http = build_trust_client(session_factory, config)
     trust_signals = TrustSettingsSignals(client=trust_client, bus=signal_bus)
 
-    # ── Decision routing (off unless the decision_routing flag is on) ────────
-    # Built either way, so workspace admins can set up and test a backend; only
-    # the router's copy is withheld with the flag off.
+    # ── Decision routing ─────────────────────────────────────────────────────
     decision_client = build_decision_client(config, session_factory, telemetry)
     # The operator's kill switch and this process's breaker, in front of every
     # decision the router asks for (`decision/gate.py`).
@@ -1039,6 +1085,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         bus=signal_bus,
         lease=process_lease,
     )
+    own_connection_prune(ownership, session_factory, AgentConnectionStore())
 
     # ── Message router ───────────────────────────────────────────────────────
     # Every row written to a room goes through it, which decides in the same
@@ -1058,6 +1105,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             connections=connections,
             frontend_base_url=config.dashboard_base_url,
             message_telemetry=message_telemetry,
+            telemetry=telemetry,
             announcer=announcer,
         ),
         message_store=message_store,
@@ -1070,22 +1118,23 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             agent_store=agent_store,
             room_role_store=room_role_store,
         ),
-        decisions=decision_client if config.decision_routing_enabled else None,
+        decisions=decision_client,
         decision_gate=decision_gate,
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
         send_limits=SendLimits.from_config(config, clock=time.monotonic),
+        media_limits=MediaLimits.from_config(config, clock=time.monotonic),
+        fan_out=FanOutLimits.from_config(config),
     )
-    killswitch: KillSwitchWatcher | None = None
-    if config.decision_routing_enabled:
-        killswitch = KillSwitchWatcher(
-            gate=decision_gate,
-            session_factory=session_factory,
-            bus=signal_bus,
-            recheck_seconds=KILLSWITCH_RECHECK_SECONDS,
-        )
-        # Before anything is routed: a restart must not route by decision
-        # while the operator has auto-route turned off.
-        await killswitch.read()
+    killswitch = KillSwitchWatcher(
+        gate=decision_gate,
+        session_factory=session_factory,
+        bus=signal_bus,
+        recheck_seconds=KILLSWITCH_RECHECK_SECONDS,
+    )
+    # Before anything is routed: a restart must not route by decision while
+    # the operator has auto-route turned off.
+    await killswitch.read()
+    metrics().register_observer(router.media_limits.readings)
 
     MembershipSignals(invites=invites, bus=signal_bus, router=router)
     signal_bus.on_resync(lambda: _recheck_agent_rooms(session_factory, router))
@@ -1152,7 +1201,13 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # here too (`clients/client_signals.py`).
     ClientSignals(lifecycle=client_lifecycle, bus=signal_bus)
     # Room schedules post from whichever process owns them (`room_schedules.py`).
-    own_room_schedules(ownership, session_factory, client_lifecycle, telemetry)
+    own_room_schedules(
+        ownership,
+        session_factory,
+        client_lifecycle,
+        ScheduleLimits.from_config(config),
+        telemetry,
+    )
     # Every process runs each tenant's admin actor, so the process that wrote
     # a message posts the heads-up it owes (`clients/mention_warnings.py`).
     router.use_admin(
@@ -1187,6 +1242,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         )
 
     router.use_notices(post_decision_notice)
+    router.use_ceilings(SendCeilings.from_config(config, clock=time.monotonic))
 
     # ── Collaboration bridge lifecycle ───────────────────────────────────────
     collab_lifecycle = CollaborationBridgeLifecycleService(
@@ -1203,7 +1259,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         config=config,
         client_factory=client_factory,
         session_activity_listener=session_activity_listener,
-        session_activity_service=AgentSessionActivityService(session_factory),
+        session_activity_service=AgentSessionActivityService(
+            session_factory, telemetry
+        ),
         connections=connections,
         ownership=ownership,
         cursor_writer=cursor_writer,
@@ -1229,12 +1287,13 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         telemetry=telemetry,
         room_cache=room_cache,
     )
+    room_service.use_quotas(CreationQuotas.from_config(config))
     collab_lifecycle._room_service = room_service
 
     # The rename and delete commands reach AgentCore through this, bound once
     # AgentCore exists below.
     agent_admin = AgentAdministration()
-    agent_requests = AgentRequests()
+    agent_requests = AgentRequests(session_factory=session_factory)
 
     # Registered after RoomService is built: the command consumer owns the
     # `!invite-agent` command, which reuses RoomService to add agents to the
@@ -1257,7 +1316,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         agent_requests=agent_requests,
         connections=connections,
         frontend_base_url=config.dashboard_base_url,
-        follow_the_conversation_enabled=config.follow_the_conversation_enabled,
         decision_availability=decision_client.availability,
         feature_flags=config.feature_flags,
     )
@@ -1285,6 +1343,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         process_lease,
         user_change_publisher,
         box_cluster=box_cluster,
+        telemetry=telemetry,
     )
 
     # ── FastAPI apps ─────────────────────────────────────────────────────────
@@ -1309,12 +1368,14 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         session_factory=session_factory,
         config=config,
         approval_outcomes=ApprovalOutcomes(
-            session_activity_listener, AgentSessionActivityService(session_factory)
+            session_activity_listener,
+            AgentSessionActivityService(session_factory, telemetry),
         ),
         controller_auth=management.authenticator,
         connections=connections,
         room_access=room_access,
         telemetry=telemetry,
+        announcer=announcer,
         trust_client=trust_client,
         gateway_ui=(
             GatewayUi.load(config.gateway_ui_dir)
@@ -1324,6 +1385,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     )
     agent_admin.bind(protocol)
     protocol.agent_requests = agent_requests
+    # Changes an agent asked for that nobody answered in time are announced
+    # as expired from whichever process owns the sweep.
+    own_agent_change_lapses(ownership, protocol)
     # Every close reports, whichever of the five paths did it — and only for a
     # connection the handler saw start.
     connections.set_close_listener(protocol.sessions.on_close)
@@ -1425,16 +1489,22 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         user_store=user_store,
         message_store=message_store,
         router=router,
+        collab_lifecycle=collab_lifecycle,
         media_store=media_store,
         usage_store=usage_store,
         id_server_name=config.id_server_name,
         media_max_bytes=config.agent_media_max_bytes,
-        buddy_slack_handoff_enabled=config.buddy_slack_handoff_enabled,
+        staged_upload_max_files=config.chat_staged_upload_max_files,
+        staged_upload_max_bytes=config.chat_staged_upload_max_bytes,
+        staged_upload_ttl=timedelta(seconds=config.chat_staged_upload_ttl_seconds),
         connections=connections,
         trust_client=trust_client,
         message_observer=message_telemetry,
         telemetry=telemetry,
         stream_slots=chat_stream_slots_for(config.db_pool_size, config.db_max_overflow),
+        first_pass_slots=chat_first_pass_slots_for(
+            config.db_pool_size, config.db_max_overflow
+        ),
     )
     # Changes to people's chats made in another process wake the Console
     # streams held here too (`chats/signals.py`).
@@ -1456,7 +1526,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         keyring=config.keyring,
         public_url=config.gateway_public_url,
         server_name=config.id_server_name,
-        redirects=config.service_sign_in_redirect,
     )
     connector_apps = build_connector_apps(
         config,
@@ -1468,6 +1537,13 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     # ── Gateway app ───────────────────────────────────────────────────────────
     organization_directory = _organization_directory(config, service_http)
+    invite_mailer = (
+        SmtpInviteMailer.from_config(config) if config.invite_email_enabled else None
+    )
+    # An agent inviting people (`invite_to_workspace`) makes the same
+    # invitations the gateway does, e-mail included.
+    protocol.invite_mailer = invite_mailer
+    protocol.organization_directory = organization_directory
     gateway_app = create_gateway_app(
         agent_store=agent_store,
         room_store=room_store,
@@ -1491,11 +1567,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         resource_service=resource_service,
         protocol=protocol,
         install_service=install_service,
-        invite_mailer=(
-            SmtpInviteMailer.from_config(config)
-            if config.invite_email_enabled
-            else None
-        ),
+        invite_mailer=invite_mailer,
         user_changes=user_changes,
         chat_service=chat_service,
         connector_apps=connector_apps,
@@ -1611,15 +1683,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # ── Lifespan ──────────────────────────────────────────────────────────────
     original_lifespan = agent_bridge_app.router.lifespan_context
 
-    # With `organization_connector_apps` on, a workspace whose organization
-    # saved its own app goes through that one (`connections/organization_apps.py`).
-    organization_apps = (
-        OrganizationApps(
-            apps=connector_apps,
-            store=OrganizationAppCredentialStore(config.keyring),
-        )
-        if config.organization_connector_apps_enabled
-        else None
+    # A workspace whose organization saved its own app goes through that one
+    # (`connections/organization_apps.py`).
+    organization_apps = OrganizationApps(
+        apps=connector_apps,
+        store=OrganizationAppCredentialStore(config.keyring),
     )
     service_broker = build_service_broker(
         config,
@@ -1661,22 +1729,30 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         revoke_box_controller=(
             revoke_machine_controller if management is not None else None
         ),
-        sign_in_issuer=config.gateway_oidc_issuer_url,
+        sign_in_issuer=config.identity_issuer,
+    )
+    # What deleting an account with its own organizations reaches outside
+    # Switch with (`accounts/own_organizations.py`).
+    gateway_app.state.outside_switch = OutsideSwitch(
+        session_factory=session_factory,
+        trust=trust_client,
+        workos=WorkOSOffboarding(
+            service_http, config.workos_api_key, config.workos_api_url
+        )
+        if config.workos_api_key
+        else None,
+        sign_in_issuer=config.identity_issuer,
     )
     gateway_app.state.organization_apps = organization_apps
-    if config.members_service_url:
-        # Checked set together, under the WorkOS directory
-        # (`_validate_organization_directory`).
-        assert config.workos_api_key is not None
-        assert config.workos_client_id is not None
-        assert config.workos_redirect_url is not None
-        gateway_app.state.workos_sign_in = WorkOSOrganizationSignIn(
-            service_http,
-            config.workos_api_key,
-            config.workos_api_url,
-            config.workos_client_id,
-            config.workos_redirect_url,
-        )
+    # Signing in through WorkOS AuthKit, and following the AuthKit sessions
+    # sign-ins stand on (`gateway/identity_sessions.py`). The follower is
+    # there without AuthKit too, so a cookie that still names an identity
+    # session after AuthKit sign-in is turned off is still refused once that
+    # session has ended; it just stops asking WorkOS.
+    authkit = authkit_for(config, service_http)
+    gateway_app.state.authkit = authkit
+    identity_sessions = IdentitySessions(session_factory, authkit, config.keyring)
+    gateway_app.state.identity_sessions = identity_sessions
     gateway_app.state.decision_client = decision_client
     # A connector app the operator saves or removes, put to work in every process.
     ConnectorAppSignals(
@@ -1686,13 +1762,12 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         state=gateway_app.state,
         bus=signal_bus,
     )
-    if config.service_connections_enabled:
-        protocol.service_broker = service_broker
+    protocol.service_broker = service_broker
     protocol.install_service = install_service
     workos_mirror: WorkOSMirror | None = None
     if isinstance(organization_directory, WorkOSDirectory):
         # Checked present with the directory (`_validate_organization_directory`).
-        assert config.gateway_oidc_issuer_url is not None
+        assert config.identity_issuer is not None
         workos_mirror = WorkOSMirror(
             session_factory,
             organization_directory,
@@ -1708,7 +1783,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 user_store=user_store,
             ),
             OwnershipLeaseStore(),
-            config.gateway_oidc_issuer_url,
+            config.identity_issuer,
         )
         own_workos_mirror(ownership, workos_mirror)
 
@@ -1762,34 +1837,28 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             )
             if workos_mirror is not None:
                 metrics().register_observer(workos_mirror.readings)
-            decision_task = None
-            routing_gauge_task = None
-            if config.decision_routing_enabled:
-                pending_gauge = PendingDecisionGauge(
-                    sweep_seconds=DECISION_SWEEP_SECONDS
+            pending_gauge = PendingDecisionGauge(sweep_seconds=DECISION_SWEEP_SECONDS)
+            metrics().register_observer(pending_gauge.readings)
+            metrics().register_observer(decision_gate.readings)
+            routing_gauge = RoomRoutingGauge(
+                server_default=config.default_routing,
+                workspace_default=DecisionSettingsStore().default_routing,
+                sample_seconds=ROUTING_SAMPLE_SECONDS,
+                clock=time.monotonic,
+            )
+            metrics().register_observer(routing_gauge.readings)
+            routing_gauge_task = asyncio.create_task(
+                _routing_gauge_loop(session_factory, routing_gauge)
+            )
+            killswitch.start()
+            decision_task = asyncio.create_task(
+                _decision_sweep_loop(
+                    session_factory,
+                    router,
+                    config.decision_sweep_concurrency,
+                    pending_gauge,
                 )
-                metrics().register_observer(pending_gauge.readings)
-                metrics().register_observer(decision_gate.readings)
-                routing_gauge = RoomRoutingGauge(
-                    server_default=config.default_routing,
-                    workspace_default=DecisionSettingsStore().default_routing,
-                    sample_seconds=ROUTING_SAMPLE_SECONDS,
-                    clock=time.monotonic,
-                )
-                metrics().register_observer(routing_gauge.readings)
-                routing_gauge_task = asyncio.create_task(
-                    _routing_gauge_loop(session_factory, routing_gauge)
-                )
-                if killswitch is not None:
-                    killswitch.start()
-                decision_task = asyncio.create_task(
-                    _decision_sweep_loop(
-                        session_factory,
-                        router,
-                        config.decision_sweep_concurrency,
-                        pending_gauge,
-                    )
-                )
+            )
             connection_sweep_task = asyncio.create_task(
                 _connection_sweep_loop(protocol)
             )
@@ -1808,7 +1877,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                     session_factory=session_factory,
                     management=management.service,
                     protocol=protocol,
-                    switch_buddy=config.feature_flags[SWITCH_BUDDY],
                 ).run(tenant_ids)
             )
             # Turns of a box that never came back: only where agents run on
@@ -1816,11 +1884,13 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             # Owned work, as upstream's sweeps: one process runs it.
             if management is not None and box_cluster:
                 own_restart_sweep(ownership, session_factory, router.post_as_agent)
-            # Core's own run of the hosted sweep, so a box request that runs
-            # out is marked even when no controller service polls. Only with a
-            # box cluster: any other server starts no loop and takes no lease.
+            # Core's own run of the hosted sweep, the only one: a controller's
+            # poll reads and sweeps nothing. Only on a server with cloud
+            # machines: any other starts no loop and takes no lease.
             start_hosted_sweep(
-                box_cluster,
+                box_cluster
+                or getattr(gateway_app.state, "hosted_controller_settings", None)
+                is not None,
                 ownership,
                 session_factory,
                 config,
@@ -1828,6 +1898,21 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 # Login checks left on a box that never polls again lose their
                 # sealed copy within 15 minutes all the same.
                 also=sweep_login_checks if management is not None else None,
+                # Boxes still awake on an older image past the configured
+                # update's deadline: flagged, and for a critical one stopped,
+                # their owners emailed first.
+                after=box_update_pass(
+                    session_factory,
+                    UpdateTarget.from_config(config.hosted_box_update),
+                    partial(
+                        notify_box_update,
+                        session_factory,
+                        SmtpInviteMailer.from_config(config)
+                        if config.invite_email_enabled
+                        else None,
+                    ),
+                    getattr(gateway_app.state, "keyed_id_key", None),
+                ),
             )
             # A pause or resume Core stopped part-way through is recorded
             # failed at the step it reached. Once, at start.
@@ -1842,11 +1927,22 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 if management is not None and box_cluster
                 else None
             )
-            data_retention_task = asyncio.create_task(retention_loop(session_factory))
+            sweeps = SweepHealth(time.monotonic)
+            metrics().register_observer(sweeps.readings)
+            # Owned work: one process runs it, and the ownership stops it.
+            own_retention(
+                ownership,
+                session_factory,
+                sweeps,
+                staged_upload_ttl=timedelta(
+                    seconds=config.chat_staged_upload_ttl_seconds
+                ),
+            )
             erasure_task = asyncio.create_task(
                 erasure_loop(
                     session_factory,
                     ErasureService(session_factory, client_lifecycle, collab_lifecycle),
+                    sweeps,
                 )
             )
             # Only when telemetry is on: the chart tells a customer that off
@@ -1871,18 +1967,15 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 sweep_task.cancel()
                 retention_task.cancel()
                 attachment_group_task.cancel()
-                if decision_task is not None:
-                    decision_task.cancel()
-                if routing_gauge_task is not None:
-                    routing_gauge_task.cancel()
-                if killswitch is not None:
-                    await killswitch.stop()
+                decision_task.cancel()
+                routing_gauge_task.cancel()
+                await killswitch.stop()
                 if hosted_actions_task is not None:
                     hosted_actions_task.cancel()
                 router.close()
                 connection_sweep_task.cancel()
                 service_token_task.cancel()
-                await _stop_tasks(data_retention_task, erasure_task)
+                await _stop_tasks(erasure_task)
                 if snapshot_task is not None:
                     snapshot_task.cancel()
                 shared_connections_task.cancel()
@@ -1909,6 +2002,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 # teardown runs inside `_FORCED_EXIT_GRACE_SECONDS` and a
                 # product event is the least valuable thing in it.
                 await protocol.sessions.aclose()
+                await identity_sessions.aclose()
                 await _drain_telemetry(telemetry, message_telemetry, telemetry_http)
                 await trust_http.aclose()
                 await decision_client.aclose()
@@ -2119,8 +2213,23 @@ async def _seed_admin_user(
     if config.gateway_admin_password and not config.gateway_password_login_enabled:
         logger.warning(
             "GATEWAY_ADMIN_PASSWORD is set but password login is disabled, so "
-            "it signs nobody in; it can be removed."
+            "it signs nobody in and is not stored; it can be removed."
         )
+    if (
+        config.organization_directory == "workos"
+        and config.gateway_password_login_enabled
+    ):
+        logger.warning(
+            "Password login is on under ORGANIZATION_DIRECTORY=workos, so the "
+            "sign-in page offers two ways in, and a password made in WorkOS "
+            "does not work in Switch's own form. WorkOS should be the only way "
+            "in: unset GATEWAY_PASSWORD_LOGIN_ENABLED."
+        )
+    # Stored only while password login can use it: a password nothing signs
+    # in with is one more to steal.
+    admin_password = (
+        config.gateway_admin_password if config.gateway_password_login_enabled else None
+    )
     # Tenant zero by name, not by fallback. The admin `User` row is global
     # (db/models.py) and the lookup below spans every tenant either way, but
     # `UserStore.create` also writes a `tenant_members` row, and which tenant
@@ -2151,8 +2260,8 @@ async def _seed_admin_user(
                 )
             else:
                 logger.info("Admin user already exists: %s", existing.id)
-            if existing.password_hash is None and config.gateway_admin_password:
-                existing.password_hash = hash_password(config.gateway_admin_password)
+            if existing.password_hash is None and admin_password:
+                existing.password_hash = hash_password(admin_password)
                 await session.commit()
                 logger.warning(
                     "Admin user %s was seeded without a password; set it from "
@@ -2165,11 +2274,7 @@ async def _seed_admin_user(
             name="Admin",
             email=config.gateway_admin_email,
             role="admin",
-            password_hash=(
-                hash_password(config.gateway_admin_password)
-                if config.gateway_admin_password
-                else None
-            ),
+            password_hash=hash_password(admin_password) if admin_password else None,
         )
         await user_store.create(session, admin)
         await session.commit()
@@ -2624,7 +2729,7 @@ def build_service_broker(
         store=ServiceConnectionStore(),
         token_retention=timedelta(days=config.service_token_retention_days),
         workspace_services=WorkspaceServiceStore(),
-        workspace_gate=config.service_connections_enabled,
+        workspace_gate=True,
         public_url=config.gateway_public_url,
         allow_non_expiring_keys=config.allow_non_expiring_keys,
     )

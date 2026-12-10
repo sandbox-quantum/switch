@@ -598,7 +598,11 @@ def read_anthropic(message: Any, options: list[str]) -> ModelAnswer:
 
 
 # One client per API key, cached by a hash of the key so the raw key is never
-# a dict key that could end up in a log or a traceback.
+# a dict key that could end up in a log or a traceback. At most
+# `_MAX_ANTHROPIC_CLIENTS`, least recently used dropped first. A dropped client
+# isn't closed here: a request may still be using it, and the SDK's HTTP client
+# closes itself once nothing holds it.
+_MAX_ANTHROPIC_CLIENTS = 64
 _anthropic_clients: dict[str, anthropic.AsyncAnthropic] = {}
 _SERVICE_KEY = "service"
 
@@ -612,13 +616,15 @@ def anthropic_client(
 ) -> anthropic.AsyncAnthropic:
     """The client for a per-request key, or the service-wide one (ANTHROPIC_API_KEY)."""
     cache_key = key_fingerprint(api_key) if api_key else _SERVICE_KEY
-    client = _anthropic_clients.get(cache_key)
+    client = _anthropic_clients.pop(cache_key, None)
     if client is None:
         kwargs: dict[str, Any] = {"timeout": settings.timeout_s, "max_retries": 1}
         if api_key:
             kwargs["api_key"] = api_key
         client = anthropic.AsyncAnthropic(**kwargs)
-        _anthropic_clients[cache_key] = client
+        while len(_anthropic_clients) >= _MAX_ANTHROPIC_CLIENTS:
+            del _anthropic_clients[next(iter(_anthropic_clients))]
+    _anthropic_clients[cache_key] = client
     return client
 
 

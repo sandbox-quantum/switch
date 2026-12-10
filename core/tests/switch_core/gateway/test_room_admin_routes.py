@@ -117,21 +117,29 @@ async def test_a_room_admin_cannot_choose_others_but_can_step_down(
         refused = await client.put(f"/rooms/{room_id}/admins/{bea.id}")
         stepped = await client.delete(f"/rooms/{room_id}/admins/{max_.id}")
     assert refused.status_code == 403
-    assert "owner or a workspace admin" in refused.json()["detail"]
+    assert "Only the room's owner can" in refused.json()["detail"]
     assert stepped.status_code == 200, stepped.text
     assert stepped.json()["room_admins"] == []
     assert stepped.json()["viewer_is_room_admin"] is False
 
 
-async def test_a_workspace_admin_may_and_someone_outside_cannot_be_one(
+async def test_the_operator_may_and_someone_outside_cannot_be_one(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     olivia = await _user(session_factory, f"olivia-{uuid.uuid4().hex[:4]}", "member")
     ada = await _user(session_factory, f"ada-{uuid.uuid4().hex[:4]}", "admin")
+    operator = await _user(
+        session_factory, f"op-{uuid.uuid4().hex[:4]}", "member", operator=True
+    )
     outsider = await _user(session_factory, f"out-{uuid.uuid4().hex[:4]}", "member")
     room_id = await _room(session_factory, olivia)
 
+    # A workspace admin can't see someone else's private room, let alone
+    # choose its room admins.
     async with _as(_app(session_factory), ada) as client:
+        hidden = await client.put(f"/rooms/{room_id}/admins/{ada.id}")
+    assert hidden.status_code == 404
+    async with _as(_app(session_factory), operator) as client:
         refused = await client.put(f"/rooms/{room_id}/admins/{outsider.id}")
     assert refused.status_code == 400
     assert refused.json()["detail"].startswith("Only people in the room")

@@ -7,11 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.authz import Principal, can, can_manage, can_read_in_package, owns
 from switch_core.bridges.resource.service import ResourceService
-from switch_core.db.models import Package, User
+from switch_core.db.models import Package, User, require_tenant_id
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore, readable_by
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_room_access,
@@ -45,7 +46,8 @@ def _to_detail(
     pkg: Package,
     reader: Principal,
     *,
-    owner_name: str | None = None,
+    owner_name: str | None,
+    owner_in_workspace: bool,
     references_count: int = 0,
     documents_count: int = 0,
     attached_rooms_count: int = 0,
@@ -55,6 +57,7 @@ def _to_detail(
         id=pkg.id,
         owner_id=pkg.owner_id,
         owner_name=owner_name,
+        owner_in_workspace=owner_in_workspace,
         read_visibility=pkg.read_visibility,
         write_visibility=pkg.write_visibility,
         name=pkg.name,
@@ -88,17 +91,15 @@ async def _enrich(
     )
     ref_counts = await resource_service.get_package_reference_counts(session, ids)
     doc_counts = await resource_service.get_package_document_counts(session, ids)
-    owner_ids = list({p.owner_id for p in pkgs})
-    owners: dict[str, str] = {}
-    for oid in owner_ids:
-        u = await user_store.get(session, oid)
-        if u is not None:
-            owners[oid] = u.name
+    owner_ids = {p.owner_id for p in pkgs}
+    owners = await user_store.names_by_id(session, owner_ids)
+    staying = await user_store.on_roster(session, require_tenant_id(), owner_ids)
     return [
         _to_detail(
             p,
             reader,
             owner_name=owners.get(p.owner_id),
+            owner_in_workspace=p.owner_id in staying,
             references_count=ref_counts.get(p.id, 0),
             documents_count=doc_counts.get(p.id, 0),
             attached_rooms_count=rooms[p.id].attached,
@@ -128,10 +129,10 @@ async def list_packages(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[PackageDetail]:
     pkgs = await resource_service.list_packages_shown_to(
-        session, user.id, is_admin=is_admin
+        session, caller_principal(user, is_admin)
     )
     return await _enrich(
-        session, pkgs, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkgs, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -158,7 +159,7 @@ async def create_package(
         raise HTTPException(status_code=400, detail=str(e)) from e
     await session.commit()
     return await _enrich_one(
-        session, pkg, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkg, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -173,14 +174,14 @@ async def get_package(
 ) -> PackageDetail:
     try:
         pkg = await resource_service.open_package(
-            session, package_id, user.id, is_admin=is_admin
+            session, package_id, caller_principal(user, is_admin)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     return await _enrich_one(
-        session, pkg, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkg, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -198,8 +199,7 @@ async def patch_package(
         pkg = await resource_service.update_package(
             session,
             package_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
             name=req.name,
             description=req.description,
             instructions=req.instructions,
@@ -212,7 +212,7 @@ async def patch_package(
         raise HTTPException(status_code=403, detail=str(e)) from e
     await session.commit()
     return await _enrich_one(
-        session, pkg, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkg, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -228,8 +228,7 @@ async def delete_package(
         detached = await resource_service.delete_package(
             session,
             package_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -250,20 +249,20 @@ async def list_rooms_for_package(
 ) -> list[ResourceRoom]:
     try:
         resource = await resource_service.open_package(
-            session, package_id, user.id, is_admin=is_admin
+            session, package_id, caller_principal(user, is_admin)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     rooms = await resource_service.list_rooms_for_package(
-        session, package_id, reader_id=user.id, reader_is_admin=is_admin
+        session, package_id, reader=caller_principal(user, is_admin)
     )
     return await resource_rooms(
         session,
         room_store,
         rooms,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         resource_owner_id=resource.owner_id,
     )
 
@@ -283,7 +282,7 @@ async def _open(
     `can_read_in_package`."""
     try:
         return await resource_service.open_package(
-            session, package_id, user.id, is_admin=is_admin
+            session, package_id, caller_principal(user, is_admin)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -301,7 +300,7 @@ async def list_package_references(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[ReferenceDetail]:
     pkg = await _open(session, resource_service, package_id, user, is_admin)
-    reader = Principal(user.id, is_admin)
+    reader = caller_principal(user, is_admin)
     refs = await resource_service.list_package_references(session, package_id)
     return await enrich_refs(
         session,
@@ -327,8 +326,7 @@ async def add_reference_to_package(
             session,
             package_id,
             reference_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -352,8 +350,7 @@ async def remove_reference_from_package(
             session,
             package_id,
             reference_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -376,7 +373,7 @@ async def list_package_documents(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[DocumentSummary]:
     pkg = await _open(session, resource_service, package_id, user, is_admin)
-    reader = Principal(user.id, is_admin)
+    reader = caller_principal(user, is_admin)
     docs = await resource_service.list_package_documents(session, package_id)
     return await enrich_doc_summaries(
         session,
@@ -403,8 +400,7 @@ async def add_document_to_package(
             session,
             package_id,
             document_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -428,8 +424,7 @@ async def remove_document_from_package(
             session,
             package_id,
             document_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -457,7 +452,7 @@ async def list_room_packages(
     await require_room_access(session, room_store, room_id, user, "read", is_admin)
     pkgs = await resource_service.list_room_packages(session, room_id)
     return await _enrich(
-        session, pkgs, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkgs, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -478,8 +473,7 @@ async def attach_package_to_room(
             session,
             room_id,
             package_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -489,11 +483,10 @@ async def attach_package_to_room(
     pkg = await resource_service.get_package_for_user(
         session,
         package_id,
-        user.id,
-        is_admin=is_admin,
+        caller_principal(user, is_admin),
     )
     return await _enrich_one(
-        session, pkg, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkg, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -514,7 +507,8 @@ async def detach_package_from_room(
         room_id,
         user,
         is_admin,
-        owns_target=pkg is not None and owns(Principal(user.id, False), pkg.owner_id),
+        owns_target=pkg is not None
+        and owns(caller_principal(user, is_admin), pkg.owner_id),
     )
     await resource_service.detach_package_from_room(session, room_id, package_id)
     await session.commit()
@@ -533,7 +527,7 @@ async def _member_removed(
     readable = await room_store.visible_room_ids(
         session,
         [rid for rid, _ in affected],
-        readable_by(user.id, is_admin=is_admin),
+        readable_by(caller_principal(user, is_admin)),
     )
     shown = [(rid, name) for rid, name in affected if rid in readable]
     return PackageMemberRemoveResponse(

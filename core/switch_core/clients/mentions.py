@@ -4,6 +4,8 @@ import functools
 import re
 from collections.abc import Callable
 
+from switch_core.bridges.collaboration.chunking import FencedCode, split_fenced_code
+
 # Characters that may appear inside an agent / role / alias name (e.g.
 # "cc-bug-fixing-2", "claude-code.my-project.alice").
 NAME_CHAR = r"[A-Za-z0-9._-]"
@@ -49,9 +51,23 @@ def sub_outside_inline_code(
     repl: Callable[[re.Match[str]], str] | str,
     text: str,
 ) -> str:
-    """Apply `re.sub(pattern, repl, ...)` only outside single-backtick inline
-    code spans, leaving `` `@name` `` examples literal on outbound bridges."""
+    """Apply `re.sub(pattern, repl, ...)` only outside code: fenced blocks and
+    single-backtick inline spans, leaving `` `@name` `` examples and code
+    literal on outbound bridges."""
     compiled = re.compile(pattern) if isinstance(pattern, str) else pattern
+    return "\n".join(
+        part.source
+        if isinstance(part, FencedCode)
+        else _sub_outside_spans(compiled, repl, part)
+        for part in split_fenced_code(text)
+    )
+
+
+def _sub_outside_spans(
+    compiled: re.Pattern[str],
+    repl: Callable[[re.Match[str]], str] | str,
+    text: str,
+) -> str:
     parts = _INLINE_CODE_SPLIT.split(text)
     if len(parts) == 1:
         return compiled.sub(repl, text)

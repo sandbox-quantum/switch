@@ -35,7 +35,7 @@ auth:
     # there. Each sign-in is its own grant, and Airtable gives the integration
     # every base any of them shared: one left behind widens the next.
     remove_access: >-
-      Remove it in Airtable under Integrations, Third-party integrations, in
+      Remove the Switch sign-in in Airtable under Integrations, Third-party integrations, in
       your account menu, where each sign-in is listed separately. Until then,
       any Airtable connection you make reaches the bases it shared too.
   identity:

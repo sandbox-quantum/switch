@@ -23,6 +23,7 @@ from switch_core.bridges.collaboration.collaboration_core import (
     CollaborationCore,
     _log_id,
 )
+from switch_core.bridges.collaboration.mattermost.adapter import MattermostAdapter
 from switch_core.bridges.collaboration.models import InboundMessage
 
 LOGGER = "switch_core.bridges.collaboration.collaboration_core"
@@ -63,6 +64,7 @@ async def test_a_failed_hand_in_logs_one_warning_with_ids_and_the_error_type_onl
 
     bridge = SimpleNamespace(
         _bridge_type="mattermost",
+        _adapter=object.__new__(MattermostAdapter),
         _channel_to_room={"chan-123": ("room-1", "!room:switch.local")},
         _bridge_tenant_id="tenant-1",
         _room_tenant=room_tenant,

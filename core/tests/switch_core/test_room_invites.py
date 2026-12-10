@@ -210,7 +210,7 @@ class TestGatewayRule:
                 room=room,
                 targets=[target],
                 user_id=user_id,
-                is_admin=is_admin,
+                is_operator=is_admin,
             )
 
     async def test_bystander_on_a_public_room_is_refused(
@@ -372,7 +372,7 @@ class TestNewRoomAndCandidates:
                         ExternalUserStore(),
                         agents=agents,
                         user_id=carol,
-                        is_admin=False,
+                        is_operator=False,
                         room=target,
                     )
                 )
@@ -453,7 +453,7 @@ class TestSubagentsAndAgentCreatedRooms:
                     room=room,
                     targets=targets,
                     user_id=alice,
-                    is_admin=False,
+                    is_operator=False,
                 )
 
     async def test_an_agent_may_not_create_a_room_holding_an_agent_its_owner_cannot_address(

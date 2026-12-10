@@ -56,6 +56,8 @@ class _FakeProvisioning:
 
 
 class _RecordingAdapter:
+    dm_channel_is_private_channel = False
+
     def __init__(self, calls: list[str]) -> None:
         self._calls = calls
 
@@ -101,6 +103,9 @@ class _RecordingCollaborationCore:
     def end_provisioning(self, external_channel_id: str) -> None:
         return None
 
+    async def announce_connection(self, channel_id: str) -> None:
+        return None
+
     def add_room_mapping(self, *args: Any) -> None:
         self.calls.append("add_room_mapping")
 
@@ -125,11 +130,8 @@ class _FakeLifecycle:
 
 
 class _NoRunningClients:
-    def get_by_agent_id(self, agent_id: str) -> Any:
-        return None
-
     def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
-        return self.get_by_agent_id(agent_id)
+        return None
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
         return []
@@ -231,7 +233,13 @@ async def test_link_bridge_refuses_another_tenants_bridge(setup: Any) -> None:
             RoomCreateConfig(name="r", description="d", internal_only=True)
         )
         with pytest.raises(ValueError, match="Bridge not found"):
-            await svc.link_bridge_to_room(own.room.id, bridge_a, "channel_public")
+            await svc.link_bridge_to_room(
+                own.room.id,
+                bridge_a,
+                "channel_public",
+                acting_user_id=None,
+                acting_is_operator=True,
+            )
     assert core_a.calls == []
 
 
@@ -242,7 +250,12 @@ async def test_change_bridge_refuses_another_tenants_bridge(setup: Any) -> None:
             RoomCreateConfig(name="r", description="d", internal_only=True)
         )
         with pytest.raises(ValueError, match="Bridge not found"):
-            await svc.change_bridge(own.room.id, bridge_id=bridge_a)
+            await svc.change_bridge(
+                own.room.id,
+                bridge_id=bridge_a,
+                acting_user_id=None,
+                acting_is_operator=True,
+            )
     assert core_a.calls == []
 
 

@@ -7,7 +7,7 @@
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "Scout"
+      "username": "Scout (AI agent)"
     },
     "method": "chat.postMessage"
   },
@@ -19,7 +19,7 @@
       "thread_ts": "1800000000.000001",
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "Scout"
+      "username": "Scout (AI agent)"
     },
     "method": "chat.postMessage"
   },
@@ -31,7 +31,7 @@
       "thread_ts": "1700000000.000100",
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "Scout"
+      "username": "Scout (AI agent)"
     },
     "method": "chat.postMessage"
   },
@@ -43,7 +43,7 @@
       "thread_ts": "1700000000.000200",
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "Scout"
+      "username": "Scout (AI agent)"
     },
     "method": "chat.postMessage"
   },
@@ -55,7 +55,7 @@
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "Scout"
+      "username": "Scout (AI agent)"
     },
     "method": "chat.postMessage"
   },

@@ -111,22 +111,17 @@ cp "$REPO/.env.example" "$ENV_FILE"
 "$REPO/deploy/local/generate-env-secrets.sh" "$ENV_FILE" e2e
 if [ "$LANE" = browser ]; then
   # Every flag a page of the role matrix (gateway/src/routes/roleMatrix.ts)
-  # needs, so every page is there to open: connectors, the organization's
-  # connector apps, chats and getting started on the web, with the buddy and
-  # cloud machines it needs (agent management is always on). Not follow-ups,
-  # nor their short window: only the fast lane's follow-ups scenario uses them.
-  # Nor message routing: a page that names a flag is checked with the server's
-  # flags as they are, so its "not turned on" page is the one checked here.
-  FLAGS=service_connections,organization_connector_apps,gateway_chats,gateway_onboarding,switch_buddy,hosted_agents
-  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=$FLAGS|" "$ENV_FILE"
+  # needs, so every page is there to open: cloud machines, which getting
+  # started on the web follows (agent management is always on).
+  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=hosted_agents|" "$ENV_FILE"
   rm -f "$ENV_FILE.bak"
 elif [ "$NEEDS_CONTROLLER" = 0 ]; then
-  # Follow-ups, with a window short enough for a scenario to wait out. Not on
-  # the controller lanes: there an untagged answer to a request card, or an
-  # agentic scenario's unaddressed setup message, would become a follow-up.
-  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=follow_the_conversation|" "$ENV_FILE"
-  rm -f "$ENV_FILE.bak"
+  # A follow-up window short enough for a scenario to wait out.
   printf 'FOLLOW_THE_CONVERSATION_WINDOW_SECONDS=%s\n' "$FOLLOW_WINDOW_SECONDS" >>"$ENV_FILE"
+else
+  # Mentions only on the controller lanes: there an agentic scenario's
+  # unaddressed setup message would otherwise become a follow-up.
+  printf 'DECISION_DEFAULT_ROUTING=mentions_only\n' >>"$ENV_FILE"
 fi
 # The harness makes its own accounts by signing up, as people do: sign-up on,
 # landing in the default workspace (GATEWAY_SIGNUP_MODE's default), with an
@@ -212,11 +207,13 @@ if [ "$NEEDS_CONTROLLER" = 1 ]; then
     || { echo "console package build failed; see $OUT/console-build.log" >&2; exit 1; }
 
   JAR="$WORK/gateway.cookies"
-  curl -sf -c "$JAR" -o /dev/null -H 'Content-Type: application/json' \
+  # X-Switch-Client: the gateway's Origin check passes a request with no
+  # Origin (a script's) only when it names its client.
+  curl -sf -c "$JAR" -o /dev/null -H 'Content-Type: application/json' -H 'X-Switch-Client: e2e' \
     -d "$(jq -n --arg e "$GATEWAY_ADMIN_EMAIL" --arg p "$GATEWAY_ADMIN_PASSWORD" '{email: $e, password: $p}')" \
     http://localhost:8000/gateway/auth/login \
     || { echo "could not sign in to the gateway as $GATEWAY_ADMIN_EMAIL" >&2; exit 1; }
-  CONTROLLER="$(curl -sf -b "$JAR" -H 'Content-Type: application/json' \
+  CONTROLLER="$(curl -sf -b "$JAR" -H 'Content-Type: application/json' -H 'X-Switch-Client: e2e' \
     -d "$(jq -n --arg os "$(uname -s | tr '[:upper:]' '[:lower:]')" --arg arch "$(uname -m)" \
              --arg osv "$(uname -r)" \
              '{name: "e2e-controller", kind: "console", version: "e2e",

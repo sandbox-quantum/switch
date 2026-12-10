@@ -84,7 +84,8 @@ const createRoom: BrowserScenario = {
     await dialog.getByPlaceholder('Name this room').fill(name);
     await dialog.getByPlaceholder('What this room is for').fill(description);
     await dialog.getByRole('combobox', { name: 'Add agents or people' }).fill(agent.name);
-    await dialog.getByRole('option').filter({ hasText: agent.name }).click();
+    // The suggestions float in a layer of their own, outside the dialog.
+    await ui.page.getByRole('option').filter({ hasText: agent.name }).click();
     // The room is known from the create call's answer, not from where the page
     // goes next, so it is removed even if the page never gets there.
     const created = ui.page.waitForResponse(

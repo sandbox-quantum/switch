@@ -2,6 +2,7 @@ import {
   type BuddySetupServices,
   BuddySetupCards as SharedBuddySetupCards,
 } from '@switch-console/chat-ui/components/buddy-setup-cards';
+import { isBuddyWelcomeChatName } from '@switch-console/chat-ui/model/buddy-welcome-message';
 import { consoleLink } from '@switch-console/chat-ui/model/console-links';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { SwitchConsoleMark } from '@switch-console/chat-ui/primitives/switch-console-mark';
@@ -11,7 +12,9 @@ import { observer } from 'mobx-react-lite';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { followConsoleLink } from '@renderer/features/deeplinks/console-link-handler';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
+import { mayConnectMessagingApp } from '@renderer/features/switch-servers/workspace-admin';
 import { BridgeIcon } from '@renderer/lib/components/bridge-icon';
+import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { CopyCommand } from '@renderer/lib/components/copy-command';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -23,7 +26,7 @@ import type { RemoteBridge } from '@shared/core/switch-servers/switch-servers';
 import { typedCommand } from '@shared/core/switch-servers/typed-command';
 import { buddyHandoffRefusal } from './buddy-setup-step';
 import { ChatAppChecklist, useGroupProgress, useTalkedIn } from './chat-app-checklist';
-import { BUDDY_CHAT_NAME, continueBuddyInChannel, resumeBuddyInChannel } from './open-buddy';
+import { continueBuddyInChannel, resumeBuddyInChannel } from './open-buddy';
 
 /** What the person says in the Welcome chat when they choose to stay in Console. */
 export const BUDDY_STAY_MESSAGE = 'I’ll stay in Switch Console for now.';
@@ -47,7 +50,7 @@ export const BuddySetupCards = observer(function BuddySetupCards({
   roomId: string;
 }) {
   const chat = chatsStore.chat(roomId);
-  if (!chat || chat.name !== BUDDY_CHAT_NAME || chat.bridgeType !== null) return null;
+  if (!chat || !isBuddyWelcomeChatName(chat.name) || chat.bridgeType !== null) return null;
   return (
     <Cards
       serverId={serverId}
@@ -76,6 +79,7 @@ const Cards = observer(function Cards({
   const identities = useMyIdentities(workspaceId);
   const identitiesRefresh = identities.refresh;
   const showClaimIdentity = useShowModal('claimIdentityModal');
+  const showTeamsPlacement = useShowModal('teamsPlacementModal');
   const timeline = chatsStore.timelines.get(serverId, roomId);
   const stayed =
     timeline.messages.some(
@@ -84,6 +88,7 @@ const Cards = observer(function Cards({
 
   const services: BuddySetupServices<RemoteBridge> = {
     scope: workspaceId,
+    canConnect: mayConnectMessagingApp(workspaceId),
     useBridges: () => {
       const query = useQuery({
         queryKey: ['remote-bridges', workspaceId],
@@ -105,8 +110,12 @@ const Cards = observer(function Cards({
         createdAt: room.createdAt ?? null,
       };
     },
-    connect: (platform, onClosed) => showConnect({ serverId, platform, onClosed }),
-    linkAccount: (bridge) => showClaimIdentity({ workspaceId, bridgeId: bridge.id }),
+    steps: {
+      kind: 'modals',
+      connect: (platform, onClosed) => showConnect({ serverId, platform, onClosed }),
+      linkAccount: (bridge) =>
+        showClaimIdentity({ workspaceId, bridgeId: bridge.id, offerBuddy: false }),
+    },
     manageLinkedAccounts: () => appState.navigation.navigate('settings', { tab: 'messaging-apps' }),
     openChannel: (url, label) =>
       void reportOpenAttempt(
@@ -114,6 +123,7 @@ const Cards = observer(function Cards({
         `Could not open ${label}`,
         url
       ),
+    channelInBrowser: () => null,
     stay: {
       icon: <SwitchConsoleMark size={28} />,
       name: 'Switch Console',
@@ -131,12 +141,20 @@ const Cards = observer(function Cards({
         requestId: null,
       }),
     bridgeIcon: (bridgeType, size) => <BridgeIcon bridgeType={bridgeType} size={size} />,
+    platformLabel: bridgePlatformLabel,
     inviteCommand: (bridge, name) => (
       <CopyCommand command={typedCommand(bridge, 'invite-agent', { agent: name })} />
     ),
+    manageTeams: mayConnectMessagingApp(workspaceId)
+      ? (bridge) =>
+          showTeamsPlacement({
+            workspaceId,
+            bridgeId: bridge.id,
+            bridgeDisplayName: bridge.displayName,
+          })
+      : null,
     checklist: (bridge, label) => (
       <ChatAppChecklist
-        serverId={serverId}
         workspaceId={workspaceId}
         bridge={bridge}
         label={label}
@@ -161,7 +179,14 @@ const Cards = observer(function Cards({
       <CreatedSince workspaceId={workspaceId} buddyId={agentId} since={since} />
     ),
   };
-  return <SharedBuddySetupCards services={services} agentId={agentId} agentName={agentName} />;
+  return (
+    <SharedBuddySetupCards
+      services={services}
+      agentId={agentId}
+      agentName={agentName}
+      openOnBridgeId={null}
+    />
+  );
 });
 
 /**

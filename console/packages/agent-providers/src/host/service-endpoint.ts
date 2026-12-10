@@ -8,6 +8,7 @@ import { REPOSITORY } from './service-github';
 import {
   serviceFallbackNotice,
   type ServiceNotices,
+  missingRepositoryNotice,
   ungrantedRepositoryNotice,
 } from './service-notices';
 import type { HostAsk } from './session-channel';
@@ -136,12 +137,24 @@ export async function startServiceEndpoint(input: {
     if (answer.kind === 'token') {
       ended.delete(service);
       redactServiceToken(input.redactions, answer.token);
-      if (repository !== null && !(await reaches(answer.token, repository)))
+      if (repository !== null && !(await reaches(answer.token, repository))) {
+        const missing = answer.missing?.find(
+          (entry) => entry.name !== null && entry.name.toLowerCase() === repository.toLowerCase()
+        );
+        if (missing)
+          return {
+            status: 403,
+            body: {
+              error: `${repository} is in this agent's ${service} grant, but Switch can't reach it now.`,
+            },
+            notice: missingRepositoryNotice(service, repository.toLowerCase(), missing.reason),
+          };
         return {
           status: 403,
           body: { error: `${repository} is not in this agent's ${service} grant.` },
           notice: ungrantedRepositoryNotice(service, repository.toLowerCase(), input.fallback),
         };
+      }
       return { status: 200, body: { token: answer.token, expires_at: answer.expiresAt } };
     }
     if (answer.final) {

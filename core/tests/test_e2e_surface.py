@@ -72,7 +72,7 @@ def test_each_route_names_the_flags_it_is_mounted_behind() -> None:
     }
     assert routes["POST /gateway/rooms"] == []
     assert routes["POST /gateway/management/agents"] == []
-    assert routes["GET /gateway/service-connections"] == ["service_connections"]
+    assert routes["GET /gateway/service-connections"] == []
 
 
 def test_routes_behind_the_box_cluster_gate_name_the_box_cluster_label() -> None:

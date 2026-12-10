@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import ApiKey, User
+from switch_core.db.models import Agent, ApiKey, User
 from switch_core.db.stores.user_store import UserStore
 
 BOOTSTRAP_KEY_TYPE = "bootstrap"
@@ -102,9 +102,11 @@ SERVICE_ACCOUNT_ADMIN_REFUSAL = (
     "Agents added with the shared registration token act with this account's "
     "role, so it can't be made an admin."
 )
-"""Why the bootstrap owner is never made a workspace or organization admin:
-the agents it owns act with its role (`AgentCore._resolve_acting_identity`),
-so an admin's would hand every one of them what an admin may do."""
+"""Why the bootstrap owner is never made a workspace or organization admin.
+The agents it owns act for nobody (`acting_owner_id`), so its role reaches
+none of them through the acting identity; it stays a non-admin so that no
+path reading an agent's owner of record, the gateway's included, finds an
+admin behind every agent added with the shared token."""
 
 
 def is_bootstrap_owner(owner: User) -> bool:
@@ -114,6 +116,19 @@ def is_bootstrap_owner(owner: User) -> bool:
     if meta.get(BOOTSTRAP_OWNER_MARKER_META_KEY):
         return True
     return BOOTSTRAP_LAST_SEEDED_HASH_META_KEY in meta
+
+
+async def acting_owner_id(session: AsyncSession, agent: Agent) -> str | None:
+    """The person `agent` acts for: its owner, or None when that is the
+    bootstrap owner. That account owns agents for people with nothing in
+    common, so it never makes them each other's owner's agents, nor lets one
+    reach the rooms, agents or resources of another."""
+    if agent.owner_id is None:
+        return None
+    owner = await session.get(User, agent.owner_id)
+    if owner is not None and is_bootstrap_owner(owner):
+        return None
+    return agent.owner_id
 
 
 def _raise_unless_genuine(owner: User) -> None:

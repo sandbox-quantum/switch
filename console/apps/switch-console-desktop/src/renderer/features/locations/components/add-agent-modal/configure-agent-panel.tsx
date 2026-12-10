@@ -124,6 +124,7 @@ export const AgentSettingsSection = observer(function AgentSettingsSection({
         <AddressingPolicyControl
           value={form.addressingPolicy}
           onChange={form.setAddressingPolicy}
+          ownedByViewer
           rooms={roomOptions}
           roomGroups={groupOptions}
           users={userOptions}
@@ -131,6 +132,11 @@ export const AgentSettingsSection = observer(function AgentSettingsSection({
           unlinkedApps={unlinkedApps}
           onOpenMessagingApps={onOpenMessagingApps}
           inlineLabel={null}
+          notice={null}
+          // The agent is registered to whoever adds it, managed or not, and
+          // its owner may let anyone in.
+          canWiden
+          suggestedIndex={null}
         />
       }
     >

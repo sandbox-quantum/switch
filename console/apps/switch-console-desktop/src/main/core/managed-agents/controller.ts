@@ -6,7 +6,11 @@ import {
   VERTEX_PROVIDERS_ONLY,
   vertexLoginCredential,
 } from '@switch-console/agent-providers';
-import type { MachineLoginInput } from '@switch-console/chat-ui/contracts/machine-logins';
+import type {
+  BrowserSignInState,
+  MachineLoginInput,
+} from '@switch-console/chat-ui/contracts/machine-logins';
+import { browserSignInState } from '@switch-console/chat-ui/model/browser-sign-in';
 import { agentMigrationService } from '@main/core/agent-migration/agent-migration';
 import { embeddedControllerService } from '@main/core/embedded-controller/embedded-controllers';
 import { hostControllerService } from '@main/core/host-controllers/host-controllers';
@@ -14,20 +18,30 @@ import {
   AgentManagementUnavailableError,
   deleteAgent,
   fetchAdvancedConfigSchema,
+  fetchMachineBrowserSignIn,
+  fetchMachineGivenLogins,
   fetchManagedAgents,
   fetchMachineOperation,
   fetchManagementControllers,
   GatewayError,
   giveMachineLogin,
   issueMachineEnrollment,
+  managementErrorCode,
   recheckMachineProvider,
   type ManagementController,
   managementErrorMessage,
   revokeManagementController,
+  sendMachineSignInCode,
   setManagedAgentDesiredState,
+  startMachineBrowserSignIn,
   updateManagedAgent,
   updateManagementController,
+  withdrawMachineLogin,
 } from '@main/core/switch-servers/gateway-client';
+import {
+  localClaudeSettingsPath,
+  localClaudeUsesVertex,
+} from '@main/core/switch-servers/local-claude-vertex';
 import {
   localGoogleCredentialsPath,
   readLocalGoogleCredentials,
@@ -143,6 +157,16 @@ function machinesOn(serverId: string): Promise<OwnedMachine[] | null> {
 }
 
 /** Runs a management call, giving a refusal Switch explains (a 4xx) in Switch's own words. */
+/** Why an agent can't start when its machine has no working login for its provider, and what to do. */
+export function notSignedInToStart(
+  code: 'provider_login_missing' | 'provider_login_expired',
+  names: { provider: string; machine: string }
+): string {
+  return code === 'provider_login_expired'
+    ? `${names.provider}'s sign-in on ${names.machine} has expired. Sign in again from ${names.machine}'s page, then start the agent.`
+    : `${names.provider} isn't signed in on ${names.machine}. Sign in from ${names.machine}'s page, then start the agent.`;
+}
+
 async function inSwitchsWords<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
@@ -354,6 +378,57 @@ export const managedAgentsController = createRPCController({
     ),
 
   /**
+   * Whether Claude Code on this computer runs on Google Vertex AI, so a
+   * machine is offered Vertex AI for Claude before a browser sign-in: an
+   * Anthropic sign-in is no use to someone whose company has them on Vertex.
+   */
+  localClaudeUsesVertex: (): Promise<boolean> =>
+    localClaudeUsesVertex(process.env, localClaudeSettingsPath(process.env)),
+
+  /**
+   * Has one of the owner's machines sign a provider in through a browser:
+   * the machine runs the provider's own sign-in and keeps the login it ends
+   * with, sealed to its own key, so nothing is sealed or sent from here.
+   * Answers the operation; `machineBrowserSignIn` follows it.
+   */
+  startMachineBrowserSignIn: (params: {
+    serverId: string;
+    machineId: string;
+    provider: AgentProviderId;
+  }): Promise<{ operationId: string }> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => startMachineBrowserSignIn(server, params.machineId, params.provider))
+    ),
+
+  /** Where a browser sign-in `startMachineBrowserSignIn` started stands: the page to open, or how it ended. */
+  machineBrowserSignIn: (params: {
+    serverId: string;
+    machineId: string;
+    operationId: string;
+  }): Promise<BrowserSignInState> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) =>
+      browserSignInState(
+        (await fetchMachineBrowserSignIn(server, params.machineId, params.operationId)) ??
+          undefined,
+        {
+          expired: 'The machine did not finish the sign-in in time. Start it again.',
+          cancelled: 'A newer sign-in replaced this one.',
+          failed: 'The machine could not sign in.',
+        }
+      )
+    ),
+
+  /** Sends a browser sign-in the code its page showed, once. */
+  sendMachineSignInCode: (params: {
+    serverId: string;
+    operationId: string;
+    code: string;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => sendMachineSignInCode(server, params.operationId, params.code))
+    ),
+
+  /**
    * Has one of the owner's machines check a provider's install and sign-in
    * again. Answers the operation; `machineRecheckOutcome` says how it went,
    * and the machine's next report carries what it found.
@@ -365,6 +440,25 @@ export const managedAgentsController = createRPCController({
   }): Promise<{ operationId: string }> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
       recheckMachineProvider(server, params.machineId, params.provider)
+    ),
+
+  /** The providers one of the owner's machines holds a login for that Switch gave it. */
+  machineGivenLogins: (params: { serverId: string; machineId: string }): Promise<string[]> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => fetchMachineGivenLogins(server, params.machineId))
+    ),
+
+  /**
+   * Takes back the login Switch gave one of the owner's machines for a
+   * provider. The machine stops using it and checks the provider again.
+   */
+  removeMachineLogin: (params: {
+    serverId: string;
+    machineId: string;
+    provider: AgentProviderId;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => withdrawMachineLogin(server, params.machineId, params.provider))
     ),
 
   /**
@@ -428,10 +522,22 @@ export const managedAgentsController = createRPCController({
     serverId: string;
     agentId: string;
     desiredState: 'running' | 'stopped';
+    /** How to name its provider and machine when starting it is refused for want of a login. */
+    names?: { provider: string; machine: string };
   }): Promise<void> =>
-    withReachableServerWorkspaceSession(params.serverId, (server) =>
-      setManagedAgentDesiredState(server, params.agentId, params.desiredState)
-    ),
+    withReachableServerWorkspaceSession(params.serverId, async (server) => {
+      try {
+        await setManagedAgentDesiredState(server, params.agentId, params.desiredState);
+      } catch (error) {
+        const code = managementErrorCode(error);
+        if (
+          params.names &&
+          (code === 'provider_login_missing' || code === 'provider_login_expired')
+        )
+          throw new Error(notSignedInToStart(code, params.names));
+        throw error;
+      }
+    }),
 
   /** Deletes the agent: its machine stops it, and it is gone from Switch.
    * One call: Switch stops managing an agent it deletes, while stopping

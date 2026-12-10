@@ -186,7 +186,10 @@ auto-route is turned on there.
                 "channel_deleted",
                 "channel_archive",
                 "group_deleted",
-                "group_archive"
+                "group_archive",
+                "reaction_added",
+                "reaction_removed",
+                "app_home_opened"
             ]
         },
         "interactivity": {

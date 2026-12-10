@@ -33,6 +33,7 @@ import {
   readOnlySentence,
   stateLabel,
   usedBy,
+  ownAppsSentence,
 } from './connector-apps';
 import { useLastChecks, useReloadConnectorApps } from './connector-apps-queries';
 import { useConnectorAppDialogs } from './connector-apps-tab';
@@ -112,6 +113,9 @@ export function ConnectorAppProfile({
                   ? configuredSentence(app)
                   : usedBy(app)}
             </p>
+            {ownAppsSentence(app) && (
+              <p className="text-sm text-foreground-muted">{ownAppsSentence(app)}</p>
+            )}
           </div>
           <div className="flex shrink-0 gap-2">
             {primary && (

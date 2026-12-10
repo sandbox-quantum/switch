@@ -12,12 +12,14 @@ publication draws is the whole of what a channel sees of a turn.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import discord
 import pytest
 
+import switch_core.session_activity.publisher as publisher_module
 from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
     RequestCard,
@@ -34,6 +36,7 @@ from switch_core.bridges.collaboration.discord.adapter import (
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
 
+from .agent_senders import every_sender_an_agent
 from .session_fixtures import _item, _turn, open_request
 
 GUILD_ID = 900
@@ -112,7 +115,7 @@ class _Message:
         self.deleted = True
         self.channel.deleted_ids.append(self.id)
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         return self.channel.open_thread(self.id, name)
 
 
@@ -121,7 +124,7 @@ class _PartialMessage:
         self.id = message_id
         self._channel = channel
 
-    async def create_thread(self, *, name: str) -> Any:
+    async def create_thread(self, *, name: str, auto_archive_duration: int) -> Any:
         return self._channel.open_thread(self.id, name)
 
     async def delete(self) -> None:
@@ -324,6 +327,7 @@ def _adapter(channels: dict[int, Any]) -> DiscordAdapter:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter._connection._bot_user_id = BOT_USER_ID
     adapter._connection._client = _Client(channels)  # type: ignore[assignment]
     return adapter
@@ -399,7 +403,7 @@ async def test_a_turn_posts_into_its_thread_under_the_agents_own_identity() -> N
     )
 
     assert channel.sent == []
-    assert webhook.sent[0]["username"] == "my-agent"
+    assert webhook.sent[0]["username"] == "my-agent (AI agent)"
     assert webhook.sent[0]["thread"] is thread
     assert webhook.sent[0]["wait"] is True
     assert ref == f"{ROOT_MESSAGE_ID}:901"
@@ -470,7 +474,7 @@ async def test_a_dm_inlines_the_agent_name_because_there_is_no_webhook() -> None
 
     ref = await adapter.post_rich(str(DM_CHANNEL_ID), "my-agent", _activity(), None)
 
-    assert dm.sent[0]["content"].startswith("**my-agent**: ")
+    assert dm.sent[0]["content"].startswith("**my-agent (AI agent)**: ")
     assert ref == f"{DM_CHANNEL_ID}:501"
 
 
@@ -567,6 +571,97 @@ async def test_a_thread_the_bot_cannot_open_never_becomes_the_whole_channel() ->
     assert webhook.sent == []
 
 
+# ── One line in the channel ──────────────────────────────────────────────────
+
+
+async def test_a_turn_asked_in_the_channel_is_one_silent_line_there() -> None:
+    """The status sits between the messages people are reading, so it says
+    only what the agent is doing and for how long, and it pings nobody: the
+    reply that follows is what notifies."""
+    adapter, _channel, _thread, webhook = _guild_setup()
+    running = _item(title="nproc && cat /proc/loadavg", status="in-progress")
+
+    await adapter.post_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        TurnActivity([running], _turn("running"), elapsed_seconds=30),
+        None,
+    )
+
+    sent = webhook.sent[0]
+    assert sent["content"] == "Running `nproc && cat /proc/loadavg` (30s)"
+    assert sent["silent"] is True
+    assert "thread" not in sent
+
+
+async def test_a_finished_turn_steps_back_into_grey_text() -> None:
+    adapter, _channel, _thread, webhook = _guild_setup()
+
+    await adapter.update_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        f"{CHANNEL_ID}:901",
+        TurnActivity([], _turn("completed"), elapsed_seconds=65),
+        None,
+    )
+
+    assert webhook.edits[0]["content"] == "-# Done (1m 5s)"
+
+
+async def test_a_long_finished_turn_writes_its_hours_out() -> None:
+    adapter, _channel, _thread, webhook = _guild_setup()
+
+    await adapter.update_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        f"{CHANNEL_ID}:901",
+        TurnActivity([], _turn("interrupted"), elapsed_seconds=5460),
+        None,
+    )
+
+    assert webhook.edits[0]["content"] == "-# Stopped (1h 31m)"
+
+
+def test_the_line_s_clock_moves_at_least_every_three_seconds() -> None:
+    """Still for longer than that, the status line reads as stuck. The
+    publisher looks at running turns often enough for the step to hold."""
+    adapter, _channel, _thread, _webhook = _guild_setup()
+    assert adapter.redraws_for_elapsed_time
+    assert adapter.clock_redraw_seconds <= 3
+    assert publisher_module._TICK_SECONDS <= 1
+
+
+async def test_past_an_hour_the_line_shows_when_the_turn_started() -> None:
+    """Discord limits edits to messages older than an hour, so the line stops
+    being redrawn for its clock there and shows a timestamp the client keeps
+    current by itself."""
+    adapter, _channel, _thread, webhook = _guild_setup()
+
+    await adapter.post_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        TurnActivity([], _turn("running"), elapsed_seconds=7200),
+        None,
+    )
+
+    assert re.fullmatch(r"Thinking… \(started <t:\d+:R>\)", webhook.sent[0]["content"])
+    assert adapter.clock_redraws_for_seconds == 3600
+
+
+async def test_what_somebody_has_to_act_on_still_notifies() -> None:
+    adapter, _channel, _thread, webhook = _guild_setup()
+
+    await adapter.post_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        _activity(error_summary="The agent could not complete this request."),
+        None,
+    )
+    await adapter.post_rich(str(CHANNEL_ID), "my-agent", await _card(), None)
+
+    assert [sent["silent"] for sent in webhook.sent] == [False, False]
+
+
 # ── Failure semantics ────────────────────────────────────────────────────────
 
 
@@ -578,7 +673,7 @@ async def test_a_refusal_is_reported_as_one_so_the_reservation_is_dropped() -> N
         await adapter.post_rich(str(CHANNEL_ID), "my-agent", _activity(), None)
 
     # What the channel would have shown, so a caller can say what it now cannot.
-    assert raised.value.text == "**Working…**"
+    assert raised.value.text == "Thinking…"
 
 
 async def test_an_unknown_outcome_keeps_its_reservation_by_raising_itself() -> None:
@@ -709,7 +804,25 @@ async def test_a_dm_redraw_writes_the_agent_name_back_into_the_body() -> None:
     await adapter.update_rich(str(DM_CHANNEL_ID), "my-agent", ref, _activity(), None)
 
     assert dm.messages[501].edited is not None
-    assert dm.messages[501].edited.startswith("**my-agent**: ")
+    assert dm.messages[501].edited.startswith("**my-agent (AI agent)**: ")
+
+
+async def test_a_finished_dm_line_greys_the_name_with_it() -> None:
+    """Discord reads the subtext mark only at the start of a line, so in a DM
+    it goes before the agent's name rather than after it."""
+    dm = _DMChannel()
+    adapter = _adapter({DM_CHANNEL_ID: dm})
+
+    ref = await adapter.post_rich(str(DM_CHANNEL_ID), "my-agent", _activity(), None)
+    await adapter.update_rich(
+        str(DM_CHANNEL_ID),
+        "my-agent",
+        ref,
+        TurnActivity([], _turn("completed"), elapsed_seconds=4),
+        None,
+    )
+
+    assert dm.messages[501].edited == "-# **my-agent (AI agent)**: Done (4s)"
 
 
 async def test_a_dm_redraw_still_names_the_agent_after_a_restart() -> None:
@@ -725,7 +838,7 @@ async def test_a_dm_redraw_still_names_the_agent_after_a_restart() -> None:
     await restarted.update_rich(str(DM_CHANNEL_ID), "my-agent", ref, _activity(), None)
 
     assert dm.messages[501].edited is not None
-    assert dm.messages[501].edited.startswith("**my-agent**: ")
+    assert dm.messages[501].edited.startswith("**my-agent (AI agent)**: ")
 
 
 async def test_a_settled_card_is_never_taken_down() -> None:
@@ -872,7 +985,9 @@ async def test_a_dm_card_is_recovered_from_the_bots_own_message() -> None:
 async def test_a_dm_reply_from_the_same_bot_is_still_not_the_card() -> None:
     dm = _DMChannel()
     adapter = _adapter({DM_CHANNEL_ID: dm})
-    reply = _posted_card(dm, 502, "**my-agent**: about request `R7` — ", None)
+    reply = _posted_card(
+        dm, 502, "**my-agent (AI agent)**: about request `R7` — ", None
+    )
     reply.author = _Author(BOT_USER_ID)
     dm.history_messages = [reply]
 

@@ -16,9 +16,6 @@ service, `decision/settings.py`), so a workspace saves only:
 Any other backend, a model name included, is refused with
 `backend_not_offered`. The key is never returned. How the server's service
 names its default comes from its `/health` (`decision/server_info.py`).
-
-Mounted only with the `decision_routing` flag on (`gateway/app.py`): on a
-server without auto-route there is no decision service to set or test.
 """
 
 from __future__ import annotations
@@ -100,7 +97,7 @@ def _response(
     info: ServerDefaultInfo,
 ) -> DecisionSettingsResponse:
     resolved = resolve(row, checks.server)
-    applies = availability(checks.enabled, resolved)
+    applies = availability(resolved)
     own_endpoint = resolved.source == "workspace" and resolved.backend == "endpoint"
     return DecisionSettingsResponse(
         backend="endpoint" if own_endpoint else "server_default",
@@ -263,6 +260,9 @@ async def test_decision_settings(
     saved, and no room's data is sent."""
     if req.backend not in ("default", "server_default"):
         _refuse_unoffered(req.backend, client.availability)
+    if req.backend == "endpoint":
+        assert req.endpoint is not None
+        await _refuse_unreachable(req.endpoint, client.outbound_policy)
     existing = await _STORE.get(session, require_tenant_id())
     # Not held across the call to the decision service.
     await session.commit()

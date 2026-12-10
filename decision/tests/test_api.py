@@ -1,5 +1,6 @@
 """The HTTP surface: per-request backend override, service token, and what the logs keep."""
 
+import asyncio
 import logging
 from dataclasses import replace
 from types import SimpleNamespace
@@ -323,6 +324,31 @@ def test_anthropic_clients_are_cached_by_key_hash(monkeypatch):
     assert backends.anthropic_client(s, "fake-key-0002") is not a
     assert ANTHROPIC_KEY not in backends._anthropic_clients
     assert backends.key_fingerprint(ANTHROPIC_KEY) in backends._anthropic_clients
+
+
+def test_anthropic_clients_evict_the_least_recently_used_without_closing_it(
+    monkeypatch,
+):
+    """An evicted client may still be serving a request, so it isn't closed."""
+    monkeypatch.setattr(backends, "_anthropic_clients", {})
+    monkeypatch.setattr(backends, "_MAX_ANTHROPIC_CLIENTS", 2)
+    s = replace(_settings(), backend="anthropic", model="claude-haiku-5-5")
+
+    async def run():
+        c1 = backends.anthropic_client(s, "fake-key-0001")
+        c2 = backends.anthropic_client(s, "fake-key-0002")
+        assert backends.anthropic_client(s, "fake-key-0001") is c1
+        c3 = backends.anthropic_client(s, "fake-key-0003")
+        await asyncio.sleep(0)
+        assert set(backends._anthropic_clients) == {
+            backends.key_fingerprint("fake-key-0001"),
+            backends.key_fingerprint("fake-key-0003"),
+        }
+        assert not c2._client.is_closed
+        assert not c1._client.is_closed
+        assert not c3._client.is_closed
+
+    asyncio.run(run())
 
 
 # ── service token ───────────────────────────────────────────────────────────

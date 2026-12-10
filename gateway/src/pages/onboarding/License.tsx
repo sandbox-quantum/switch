@@ -1,81 +1,34 @@
-import { Alert } from "@switch-console/chat-ui/primitives/alert";
-import { Button } from "@switch-console/chat-ui/primitives/button";
-import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { useEffect, useState } from "react";
-import { type LicenseAcceptance, type LicenseText, acceptLicense, fetchLicense } from "../../data/api";
-import { PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
-import CenteredCard from "./CenteredCard";
-
-function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+import { LicenseStep as SharedLicenseStep, useLicenseText as useSharedLicenseText } from "@switch-console/chat-ui/components/license-step";
+import type { LicenseAcceptance, LicenseText } from "@switch-console/chat-ui/contracts/onboarding";
+import { acceptLicense, fetchLicense } from "../../data/api";
+import { ONBOARDING_TELEMETRY } from "../../telemetry/onboarding";
 
 /** The license Switch is offered under, as the server ships it. */
 export function useLicenseText(): { license: LicenseText | null; error: string | null } {
-  const [license, setLicense] = useState<LicenseText | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    fetchLicense().then(setLicense, (err: unknown) =>
-      setError(`Couldn't load the license: ${message(err)}`),
-    );
-  }, []);
-  return { license, error };
+  return useSharedLicenseText(fetchLicense);
 }
 
-export function LicensePanel({ text }: { text: string }) {
-  return (
-    <pre
-      tabIndex={0}
-      aria-label="License text"
-      className="max-h-[55vh] overflow-y-auto whitespace-pre-wrap rounded-xl border border-black/10 bg-white/80 p-6 font-mono text-xs leading-relaxed text-neutral-800 dark:border-white/10 dark:bg-black/30 dark:text-neutral-200"
-    >
-      {text}
-    </pre>
-  );
-}
-
-/** Asks the signed-in person to accept the license, once per version of it. */
+/** Asks the signed-in person to accept the license, once per version of it,
+ * through the dashboard's API. `showSteps` marks it as sign-up's step after
+ * the account. The card's content; `BuddyFrame` draws the page around it. */
 export function LicenseStep({
-  signingUp,
+  showSteps,
+  userId,
   onAccepted,
 }: {
-  signingUp: boolean;
+  showSteps: boolean;
+  /** Whose acceptance a pending click is: the signed-in person's. */
+  userId: string;
   onAccepted: (acceptance: LicenseAcceptance) => void;
 }) {
-  const { license, error } = useLicenseText();
-  const [submitting, setSubmitting] = useState(false);
-  const [acceptError, setAcceptError] = useState<string | null>(null);
-
-  const accept = async () => {
-    if (license === null) return;
-    setSubmitting(true);
-    setAcceptError(null);
-    try {
-      onAccepted(await acceptLicense(license.version));
-    } catch (err) {
-      setAcceptError(`Couldn't record that you accepted the license: ${message(err)}`);
-      setSubmitting(false);
-    }
-  };
-
   return (
-    <CenteredCard
-      title="Review the license"
-      subtitle={
-        signingUp
-          ? "Switch is offered under this license. Read it, then accept it to get started."
-          : "The license Switch is offered under has changed. Read it, then accept it to carry on."
-      }
-      width="xl"
-    >
-      {signingUp && <SignUpSteps active={3} />}
-      <div className="flex flex-col gap-5">
-        {(error ?? acceptError) && <Alert variant="destructive">{error ?? acceptError}</Alert>}
-        {license ? <LicensePanel text={license.text} /> : !error && <Spinner className="mx-auto size-5" />}
-        <Button className={PRIMARY_BUTTON} disabled={license === null || submitting} onClick={() => void accept()}>
-          {submitting && <Spinner className="size-4" />}I have reviewed and accept the license
-        </Button>
-      </div>
-    </CenteredCard>
+    <SharedLicenseStep
+      showSteps={showSteps}
+      userId={userId}
+      readLicense={fetchLicense}
+      acceptLicense={acceptLicense}
+      onAccepted={onAccepted}
+      telemetry={ONBOARDING_TELEMETRY}
+    />
   );
 }

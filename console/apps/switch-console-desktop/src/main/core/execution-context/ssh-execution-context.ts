@@ -80,7 +80,7 @@ export function buildSshCommand(
   const escaped = args.map(quoteShellArg).join(' ');
   const executable = withNonInteractiveGitEnv(command);
   const inner = args.length ? `${executable} ${escaped}` : executable;
-  const prefixed = marker ? `printf '%s\\n' ${quoteShellArg(marker)}; ${inner}` : inner;
+  const prefixed = marker ? `printf '%s\\n' ${quoteShellArg(marker)} && ${inner}` : inner;
   const body = root ? `cd ${quoteShellArg(root)} && ${prefixed}` : prefixed;
   return buildRemoteShellCommand(profile ?? FALLBACK_REMOTE_SHELL_PROFILE, body);
 }

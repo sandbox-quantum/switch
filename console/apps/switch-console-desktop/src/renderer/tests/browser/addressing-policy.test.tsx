@@ -52,7 +52,10 @@ function rule(patch: Partial<AddressingRule> = {}): AddressingRule {
 }
 
 /** Renders the editor on one rule and returns the last policy it emitted. */
-async function editing(only: AddressingRule): Promise<{
+async function editing(
+  only: AddressingRule,
+  ownedByViewer = true
+): Promise<{
   el: HTMLDivElement;
   emitted: () => AddressingRule | null;
 }> {
@@ -67,6 +70,9 @@ async function editing(only: AddressingRule): Promise<{
       roomGroups={[]}
       users={USERS}
       agents={AGENTS}
+      ownedByViewer={ownedByViewer}
+      canWiden
+      suggestedIndex={null}
     />
   );
   // A rule that arrives already saved opens collapsed; the dimension pickers
@@ -92,7 +98,11 @@ async function pickOption(label: string): Promise<void> {
 }
 
 describe('the chooser', () => {
-  async function control(value: AddressingPolicy | null, unlinkedApps: string[] = ['Slack Test']) {
+  async function control(
+    value: AddressingPolicy | null,
+    unlinkedApps: string[] = ['Slack Test'],
+    ownedByViewer = true
+  ) {
     let last: AddressingPolicy | null | 'unset' = 'unset';
     const el = await render(
       <AddressingPolicyControl
@@ -100,6 +110,7 @@ describe('the chooser', () => {
         onChange={(next) => {
           last = next;
         }}
+        ownedByViewer={ownedByViewer}
         rooms={[]}
         roomGroups={[]}
         users={USERS}
@@ -107,6 +118,9 @@ describe('the chooser', () => {
         unlinkedApps={unlinkedApps}
         onOpenMessagingApps={() => {}}
         inlineLabel={null}
+        notice={null}
+        canWiden
+        suggestedIndex={null}
       />
     );
     return { el, emitted: () => last };
@@ -117,6 +131,32 @@ describe('the chooser', () => {
 
     const labels = await openSelect(el.querySelector('button')!);
     expect(labels).toEqual(['Me and my agents (default)', 'Only me', 'Anyone', 'Custom rules']);
+  });
+
+  it('speaks of its owner to someone viewing another person’s agent', async () => {
+    // A workspace admin can open someone else's agent's settings; "Only me"
+    // would read as the admin.
+    const { el } = await control({ rules: [rule({ owner: true, owner_agents: true })] }, [], false);
+
+    expect(el.querySelector('button')!.textContent).toContain('Its owner and their agents');
+    expect(el.textContent).toContain(
+      'Its owner, and any agent they own — so one of their agents can hand this one work. Nobody else.'
+    );
+    const labels = await openSelect(el.querySelector('button')!);
+    expect(labels).toEqual([
+      'Its owner and their agents (default)',
+      'Only its owner',
+      'Anyone',
+      'Custom rules',
+    ]);
+  });
+
+  it('does not tell someone else that they have not linked an account', async () => {
+    // Whether the owner is reachable turns on the owner's accounts, not the
+    // viewer's, so the warning is the owner's alone.
+    const { el } = await control({ rules: [rule({ owner: true })] }, ['Slack Test'], false);
+
+    expect(el.textContent).not.toContain('you have not linked a messaging account');
   });
 
   it('shows the answer in the box, not the value stored behind it', async () => {
@@ -235,6 +275,14 @@ describe('the rule editor', () => {
     const { el } = await editing(rule({ users: '*', owner_agents: true }));
 
     expect(el.querySelector('[aria-label^="Remove My agents"]')).not.toBeNull();
+  });
+
+  it('names the owner’s entries as its owner’s to someone else', async () => {
+    const { el } = await editing(rule({ owner: true, owner_agents: true }), false);
+
+    expect(el.querySelector('[aria-label="Remove Its owner"]')).not.toBeNull();
+    expect(el.querySelector('[aria-label^="Remove Its owner’s agents"]')).not.toBeNull();
+    expect(el.querySelector('[aria-label^="Remove Me"]')).toBeNull();
   });
 
   it('takes the owner back out when that entry is removed', async () => {

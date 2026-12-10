@@ -67,6 +67,7 @@ function deps(overrides: Partial<OperationDeps> = {}) {
       return claudeStatus;
     },
     takeUpLogin: async () => ({ status: claudeStatus, problem: null }),
+    signInWithBrowser: async () => ({ outcome: 'succeeded' }),
     restartController: () => null,
     log: silentLogger,
     ...overrides,
@@ -152,12 +153,42 @@ describe('executeOperation', () => {
     });
   });
 
+  it('signs a provider out where the machine keeps its login, and says why it could not', async () => {
+    const signOut = (params: Record<string, unknown>) =>
+      operation({ kind: 'provider.sign_out', agent_id: null, params });
+    const asked: string[] = [];
+    const box = deps({
+      signOut: async (provider) => {
+        asked.push(provider);
+        return provider === 'cursor'
+          ? { status: claudeStatus }
+          : { problem: { code: 'operation_unsupported', message: 'No sign-in kept.' } };
+      },
+    }).deps;
+    expect(await executeOperation(signOut({ provider: 'cursor' }), box)).toEqual({
+      outcome: 'succeeded',
+      output: { provider: claudeStatus },
+    });
+    expect(await executeOperation(signOut({ provider: 'codex' }), box)).toEqual({
+      outcome: 'failed',
+      error: { code: 'operation_unsupported', message: 'No sign-in kept.' },
+    });
+    expect(asked).toEqual(['cursor', 'codex']);
+    expect(await executeOperation(signOut({ provider: 'nope' }), box)).toMatchObject({
+      error: { code: 'validation_error' },
+    });
+    // A controller that keeps no sign-in of its own (not a box).
+    expect(await executeOperation(signOut({ provider: 'cursor' }), deps().deps)).toMatchObject({
+      error: { code: 'operation_unsupported' },
+    });
+  });
+
   it('checks a login sent only to be checked, answering fixed words only', async () => {
     const check = (params: Record<string, unknown>) =>
       operation({ kind: 'provider.check_login', agent_id: null, params });
     const sealed = { alg: 'X25519-HKDF-SHA256-A256GCM', ciphertext: 'c' };
     const asked: unknown[] = [];
-    const withVerdict = (verdict: 'ok' | 'rejected' | 'unreachable') =>
+    const withVerdict = (verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable') =>
       deps({
         checkLogin: async (provider, given) => {
           asked.push([provider, given]);
@@ -177,6 +208,16 @@ describe('executeOperation', () => {
     expect(
       await executeOperation(check({ provider: 'codex', sealed }), withVerdict('unreachable'))
     ).toMatchObject({ outcome: 'failed', error: { code: 'login_not_checked' } });
+    // An OpenCode Go key whose account has no subscription: refused, saying so.
+    expect(
+      await executeOperation(check({ provider: 'opencode', sealed }), withVerdict('unsubscribed'))
+    ).toMatchObject({
+      outcome: 'failed',
+      error: {
+        code: 'login_rejected',
+        message: expect.stringContaining('no OpenCode Go subscription'),
+      },
+    });
     const refused = deps({
       checkLogin: async () => ({ problem: { code: 'provider_login_missing', message: 'No.' } }),
     }).deps;
@@ -198,6 +239,32 @@ describe('executeOperation', () => {
     ).toMatchObject({ error: { code: 'validation_error' } });
   });
 
+  it('signs Claude Code, Codex, Cursor, Antigravity and OpenCode in through a browser, and no other provider', async () => {
+    const started: string[] = [];
+    const { deps: d } = deps({
+      signInWithBrowser: async (operationId, provider) => {
+        started.push(`${operationId}:${provider}`);
+        return { outcome: 'succeeded', output: { provider: claudeStatus } };
+      },
+    });
+    const login = (provider: string) =>
+      operation({
+        kind: 'provider.login',
+        agent_id: null,
+        params: { provider, method: 'browser' },
+      });
+    expect(await executeOperation(login('claude'), d)).toEqual({
+      outcome: 'succeeded',
+      output: { provider: claudeStatus },
+    });
+    for (const provider of ['cursor', 'antigravity', 'opencode'])
+      expect(await executeOperation(login(provider), d)).toMatchObject({ outcome: 'succeeded' });
+    expect(await executeOperation(login('pi'), d)).toMatchObject({
+      error: { code: 'operation_unsupported' },
+    });
+    expect(started).toEqual(['op-1:claude', 'op-1:cursor', 'op-1:antigravity', 'op-1:opencode']);
+  });
+
   it('answers any other kind with operation_unsupported', async () => {
     const { deps: d } = deps();
     for (const kind of ['agent.start', 'session.send', 'something.new'])
@@ -209,6 +276,34 @@ describe('executeOperation', () => {
 });
 
 describe('processPendingOperations', () => {
+  it('runs a browser sign-in beside the operations after it, not before them', async () => {
+    let finishSignIn: (result: OperationResult) => void = () => {};
+    const browser = operation({
+      id: 'op-browser',
+      kind: 'provider.login',
+      agent_id: null,
+      params: { provider: 'codex', method: 'browser' },
+    });
+    const { deps: d, results } = deps({
+      client: {
+        pendingOperations: async () => [browser, operation({ id: 'op-2' })],
+        claimOperation: async (id) => (id === 'op-browser' ? browser : operation({ id })),
+        operationResult: async (id, result) => {
+          results.set(id, result);
+        },
+      },
+      signInWithBrowser: () =>
+        new Promise((resolve) => {
+          finishSignIn = resolve;
+        }),
+    });
+    expect(await processPendingOperations(d)).toBe(2);
+    expect([...results.keys()]).toEqual(['op-2']);
+    finishSignIn({ outcome: 'succeeded' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(results.get('op-browser')).toEqual({ outcome: 'succeeded' });
+  });
+
   it('claims, runs and reports each pending operation, skipping ones lost to others', async () => {
     const { deps: d, results } = deps({
       client: {

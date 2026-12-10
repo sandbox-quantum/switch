@@ -94,7 +94,7 @@ describe("RoomRoutingPanel", () => {
     expect(screen.getByRole("radio", { name: "Mentions only" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("radio", { name: "Follow-ups" }).hasAttribute("data-disabled")).toBe(true);
     expect(
-      screen.getByText("Only the room’s owner, a room admin or a workspace admin can change this."),
+      screen.getByText("Only the room’s owner or a room admin can change this."),
     ).toBeTruthy();
   });
 });

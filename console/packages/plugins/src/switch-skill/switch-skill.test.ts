@@ -49,18 +49,22 @@ describe('switch skill', () => {
 
   it('says who may change the routing mode, and who may name the triage agent', () => {
     const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
+    expect(text).toContain("Changing it is for the room's owner or a room admin.");
     expect(text).toContain(
-      "Changing it is for the room's owner, a room admin or a workspace admin"
-    );
-    expect(text).toContain(
-      "The room's owner, a room admin or a workspace admin can name a triage agent for those messages"
+      "The room's owner or a room admin can name a triage agent for those messages"
     );
   });
 
-  it('says auto-route is only on some servers, and not to suggest it where it is missing', () => {
+  it('says auto-route needs a decision service, and not to suggest it where it is missing', () => {
     const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
-    expect(text).toContain('Automatic routing is a feature only some Switch servers have.');
+    expect(text).toContain('Auto-route needs a decision service');
     expect(text).toContain('`!auto-route` answers "Unknown command"');
-    expect(text).toMatch(/don't suggest it, and offer what the server does have instead/);
+    expect(text).toMatch(/so don't suggest it, and offer tagging the agent/);
+  });
+
+  it("says a connected service's own confirmation forms may never reach the session", () => {
+    const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
+    expect(text).toContain('in other hosts it may never reach your session');
+    expect(text).toContain('your own confirmation is the safeguard');
   });
 });

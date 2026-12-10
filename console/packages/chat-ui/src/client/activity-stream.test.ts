@@ -83,6 +83,25 @@ describe('ChatActivityStream', () => {
     stream.stop();
   });
 
+  it('waits at least as long as the server asked when it refuses the feed', async () => {
+    const waits: number[] = [];
+    const stream = new ChatActivityStream({
+      open: async () =>
+        new Response('Too Many Requests', { status: 429, headers: { 'Retry-After': '12' } }),
+      isUnauthorized: () => false,
+      warn: () => {},
+      backoffMs: () => 1000,
+      setTimer: (_fn, ms) => {
+        waits.push(ms);
+        return () => {};
+      },
+      sink: { activity: () => {}, approval: () => {}, resync: () => {}, state: () => {} },
+    });
+    stream.start();
+    await vi.waitFor(() => expect(waits).toContain(12_000));
+    stream.stop();
+  });
+
   it('reconnects at once when started while waiting to retry', async () => {
     let opened = 0;
     const timers: { cancelled: boolean }[] = [];

@@ -6,7 +6,7 @@
         "$bytes_base64": "Ynl0ZXM="
       },
       "filename": "plot.png",
-      "initial_comment": "*Scout*: the plot",
+      "initial_comment": "*Scout (AI agent)*: the plot",
       "thread_ts": "1700000000.000100"
     },
     "method": "files.upload_v2"
@@ -19,7 +19,7 @@
       "thread_ts": "1700000000.000100",
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "Scout"
+      "username": "Scout (AI agent)"
     },
     "method": "chat.postMessage"
   }

@@ -1,6 +1,13 @@
 import { BUDDY_TEMPLATE_ID, findBuddy } from "@switch-console/chat-ui/model/buddy";
 import { createBuddy as createBuddyShared, type TemplateRunResult } from "@switch-console/chat-ui/model/create-buddy";
-import { buddyWelcomeMessage } from "@switch-console/chat-ui/model/buddy-welcome-message";
+import {
+  BUDDY_PRESET_CHATS,
+  BUDDY_WELCOME_CHAT_NAME,
+  buddyPresetChatGreeting,
+  buddyPresetChatRequestId,
+  GATEWAY_BUDDY_WELCOME_MESSAGE,
+  isBuddyWelcomeChatName,
+} from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { type ProviderLogin, sealProviderLogin } from "@switch-console/chat-ui/model/seal-login";
 import {
   type CloudMachine,
@@ -52,8 +59,30 @@ async function refusal(res: Response): Promise<Error> {
 }
 
 /** Whether the workspace may have a cloud device on this server, and the person's own when they have one. */
-export function fetchHostedMachines(): Promise<{ available: boolean; machines: CloudMachine[] }> {
+/** Whether the workspace may have a cloud device here, the person's own in it when they have one,
+ * and whether they already have one in another workspace (`box_elsewhere`, never which). */
+export function fetchHostedMachines(): Promise<{
+  available: boolean;
+  machines: CloudMachine[];
+  box_elsewhere?: boolean;
+}> {
   return call("/hosted-machines");
+}
+
+/**
+ * Tells the server the person is back (the page opened, or its tab came back
+ * into view): their sleeping cloud device in this workspace wakes, and an
+ * awake one is kept from sleeping. A server from before it took this answers
+ * 405 (the path reads as a machine's id there, and only a GET is known) or
+ * 404, which leaves things as they were.
+ */
+export async function wakeOnReturn(): Promise<void> {
+  await call<{ machine: CloudMachine | null }>("/hosted-machines/wake", { method: "POST" }).catch(
+    (caught: unknown) => {
+      if (!(caught instanceof ManagementApiError && (caught.status === 404 || caught.status === 405)))
+        throw caught;
+    },
+  );
 }
 
 /**
@@ -77,7 +106,13 @@ export async function wakeCloudMachine(machine: CloudMachine): Promise<void> {
 }
 
 /** What every Switch Cloud device installs, so these can be picked before it has reported its own. */
-export const CLOUD_DEVICE_PROVIDERS: readonly string[] = ["claude", "codex"];
+export const CLOUD_DEVICE_PROVIDERS: readonly string[] = [
+  "claude",
+  "codex",
+  "opencode",
+  "cursor",
+  "antigravity",
+];
 
 /**
  * Gives the machine a provider login, sealed here to the machine's own key.
@@ -108,10 +143,13 @@ export async function giveMachineLogin(
   return answer.operation.id;
 }
 
+/** What a login the device never took up fails with, as against one it refused. */
+export const LOGIN_NOT_TAKEN_UP = "The cloud device did not take the login up in time. Try again.";
+
 /** How the cloud device took a login up: still working on it, signed in, or why not. */
 export function loginOutcome(controllerId: string, operationId: string): Promise<OperationOutcome> {
   return operationOutcome(controllerId, operationId, {
-    expired: "The cloud device did not take the login up in time. Try again.",
+    expired: LOGIN_NOT_TAKEN_UP,
     failed: "The cloud device could not sign in with that login.",
   });
 }
@@ -168,6 +206,10 @@ export async function createBuddy(input: {
         res.status === 409
           ? ((await res.json().catch(() => null)) as TemplateRunRefusal | null)
           : null;
+      if (refused?.problems?.some((problem) => problem.code === "buddy_exists"))
+        return { kind: "buddy_exists" };
+      if (refused?.problems?.some((problem) => problem.code === "buddy_being_created"))
+        return { kind: "being_created" };
       if (refused?.problems?.some((problem) => problem.code === "name_taken"))
         return { kind: "name_taken" };
       if (refused?.problems?.some((problem) => problem.code === "machine_starting"))
@@ -199,13 +241,15 @@ export const START_OVER_LIMIT_MS = 15 * 60_000;
  * this browser out. Waits while the device is being removed, asking again
  * until it is done. For workspaces the server skips (TENANT_ZERO_ID and
  * shared workspaces with keep_login=True), cleans up switch-buddy and
- * sealed logins client-side after the server confirms reset.
+ * sealed logins client-side after the server confirms reset. Answers where
+ * the browser goes for WorkOS to end the AuthKit session it stood on, as
+ * signing out does, or null when it stood on none.
  */
 export async function startOver(input: {
   buddyId: string | null;
   controller: Controller | null;
   email: string;
-}): Promise<void> {
+}): Promise<string | null> {
   const until = Date.now() + START_OVER_LIMIT_MS;
   for (;;) {
     const progress = await startOverTestAccount(input.email).catch((caught: unknown) => {
@@ -222,7 +266,7 @@ export async function startOver(input: {
               `/management/controllers/${encodeURIComponent(controller.id)}/provider-logins/${encodeURIComponent(status.provider)}`,
               { method: "DELETE" },
             );
-      return;
+      return progress.endSessionUrl;
     }
     if (Date.now() >= until)
       throw new Error(
@@ -233,31 +277,47 @@ export async function startOver(input: {
 }
 
 /** The name the buddy's first chat goes by, as Console names it. */
-export const WELCOME_CHAT = "Welcome";
+export const WELCOME_CHAT = BUDDY_WELCOME_CHAT_NAME;
 
 /**
- * The buddy's Welcome chat: the one the person has, else one made now with
- * the buddy's welcome as its first message, as Console makes it.
+ * The buddy's Welcome! chat: the one the person has, else one made now with
+ * the buddy's welcome as its first message, along with the four preset topic
+ * chats seeded beneath it on first open, as Console makes them. `created`
+ * says it was made now.
  */
 export async function welcomeChat(input: {
   agentId: string;
   agentName: string;
-  firstName: string | null;
-}): Promise<string> {
+}): Promise<{ roomId: string; created: boolean }> {
   const chats = await webChatsClient.listChats();
-  const found = chats.find(
+  const direct = chats.filter(
     (chat) =>
       chat.channelType === "direct" &&
-      chat.name === WELCOME_CHAT &&
+      chat.bridgeType === null &&
       chat.agents.length === 1 &&
       chat.agents[0]!.id === input.agentId,
   );
-  if (found) return found.roomId;
+  const found = direct.find((chat) => isBuddyWelcomeChatName(chat.name)) ?? direct[0];
+  if (found) return { roomId: found.roomId, created: false };
+  for (const preset of [...BUDDY_PRESET_CHATS].reverse()) {
+    try {
+      await webChatsClient.createChat({
+        agentIds: [input.agentId],
+        name: preset.name,
+        requestId: buddyPresetChatRequestId(input.agentId, preset.key),
+        greeting: buddyPresetChatGreeting(preset, { agentName: input.agentName }),
+      });
+    } catch {
+      // A preset seeding hiccup should never block opening Welcome!.
+    }
+  }
   const chat = await webChatsClient.createChat({
     agentIds: [input.agentId],
     name: WELCOME_CHAT,
+    // Fresh id each time so deleting Welcome! and reopening Buddy never hits a
+    // 403 on the old request id.
     requestId: crypto.randomUUID(),
-    greeting: buddyWelcomeMessage({ firstName: input.firstName, agentName: input.agentName }),
+    greeting: GATEWAY_BUDDY_WELCOME_MESSAGE,
   });
-  return chat.roomId;
+  return { roomId: chat.roomId, created: true };
 }

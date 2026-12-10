@@ -578,3 +578,38 @@ def test_room_then_start_fits_inside_cores_connect_timeout():
     from switch_hosted_controller.box_scaler import CORE_CONNECT_TIMEOUT_S
 
     assert ROOM_LIMIT_S + START_LIMIT_S <= CORE_CONNECT_TIMEOUT_S
+
+
+def test_the_local_tunnel_is_called_over_plain_http_and_nothing_else_is():
+    """Core behind a tunnel on this machine is http://127.0.0.1, which `check_core_origin` allows. The kept
+    connection must reach it, and must still refuse plain HTTP to any other host."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.error import URLError
+    from urllib.request import Request
+
+    from switch_hosted_controller.box_scaler import _open
+
+    class Answer(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            body = b'{"machines": []}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):  # type: ignore[no-untyped-def]
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/hosted-controller/machines"
+        assert _open(Request(url), None).read() == b'{"machines": []}'
+        assert _open(Request(url), None).read() == b'{"machines": []}'
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    with pytest.raises(URLError):
+        _open(Request("http://core.example.invalid/hosted-controller/machines"), None)

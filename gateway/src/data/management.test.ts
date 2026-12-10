@@ -114,6 +114,7 @@ describe("shellQuote", () => {
     expect(shellQuote("swce_a-b.c")).toBe("swce_a-b.c");
     expect(shellQuote("two words")).toBe("'two words'");
     expect(shellQuote("it's")).toBe("'it'\\''s'");
+    expect(shellQuote("test'; id; echo '")).toBe("'test'\\''; id; echo '\\'''");
     expect(shellQuote("")).toBe("''");
   });
 });

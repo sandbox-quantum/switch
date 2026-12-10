@@ -15,6 +15,9 @@ vi.mock('@renderer/lib/ipc', () => ({
   },
 }));
 vi.mock('@renderer/lib/telemetry/report', () => ({ report }));
+vi.mock('@renderer/features/onboarding/onboarding-store', () => ({
+  onboardingStore: { rehearsal: false },
+}));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'ws-1' },
 }));
@@ -115,10 +118,43 @@ describe('createBuddy', () => {
     await expect(createBuddy(input)).rejects.toThrow(/Every name tried/);
     expect(runTemplateDocument).toHaveBeenCalledTimes(5);
     expect(recordTemplateRun).not.toHaveBeenCalled();
-    expect(report).toHaveBeenCalledWith('buddy_step', {
-      action: 'create_failed',
-      provider: 'claude',
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'claude', rehearsal: false },
+      expect.anything()
+    );
+  });
+
+  it('opens the buddy the server says the person already has (buddy_exists)', async () => {
+    list
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ agentId: 'a-web', name: 'switch-buddy-max-tam' }]);
+    runTemplateDocument.mockResolvedValue(
+      refused({ code: 'buddy_exists', message: 'You already have a switch-buddy.' })
+    );
+
+    await expect(createBuddy(input)).resolves.toEqual({
+      agentId: 'a-web',
+      name: 'switch-buddy-max-tam',
     });
+    expect(runTemplateDocument).toHaveBeenCalledTimes(1);
+    expect(recordTemplateRun).not.toHaveBeenCalled();
+  });
+
+  it('opens the buddy another run was making (buddy_being_created)', async () => {
+    list
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ agentId: 'a-other', name: 'switch-buddy-max-tam' }]);
+    runTemplateDocument.mockResolvedValue(
+      refused({ code: 'buddy_being_created', message: 'switch-buddy is being created.' })
+    );
+
+    await expect(createBuddy(input)).resolves.toEqual({
+      agentId: 'a-other',
+      name: 'switch-buddy-max-tam',
+    });
+    expect(runTemplateDocument).toHaveBeenCalledTimes(1);
+    expect(recordTemplateRun).not.toHaveBeenCalled();
   });
 
   it("fails with the server's own reasons for any other refusal", async () => {
@@ -146,10 +182,11 @@ describe('createBuddy', () => {
 
     await expect(createBuddy({ ...input, provider: 'something-new' })).rejects.toThrow();
 
-    expect(report).toHaveBeenCalledWith('buddy_step', {
-      action: 'create_failed',
-      provider: 'none',
-    });
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'none', rehearsal: false },
+      expect.anything()
+    );
   });
 
   it('rethrows a failed template run as the same error, so its code and details reach the person', async () => {
@@ -164,9 +201,10 @@ describe('createBuddy', () => {
     const caught = await createBuddy(input).catch((e: unknown) => e);
 
     expect(caught).toBe(rpcError);
-    expect(report).toHaveBeenCalledWith('buddy_step', {
-      action: 'create_failed',
-      provider: 'claude',
-    });
+    expect(report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'create_failed', provider: 'claude', rehearsal: false },
+      expect.anything()
+    );
   });
 });

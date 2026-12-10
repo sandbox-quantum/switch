@@ -157,7 +157,7 @@ describe("OrganizationWorkspacesSettings", () => {
     // Stats: icon + number pairs, with a singular/plural aria label.
     expect(screen.getByRole("img", { name: "3 users" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "1 agent" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "2 rooms" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "2 rooms in this workspace" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "0 agents" })).toBeTruthy();
 
     // Admins: two names, then a muted "+N" listing the rest.
@@ -173,6 +173,32 @@ describe("OrganizationWorkspacesSettings", () => {
         "No one in this workspace has the workspace admin role yet. Org admins can still administer it.",
       ),
     ).toBeTruthy();
+  });
+
+  it("offers only switching, and restoring where the server allows it, where members come from a directory", async () => {
+    auth.canAddWorkspace = false;
+    answerFetch({
+      "GET /organizations/current": [200, org({ members_from_directory: true })],
+      "GET /organizations/current/workspaces": [
+        200,
+        [
+          workspace({ id: "w1", name: "Acme" }),
+          workspace({ id: "w2", name: "Beta", can_archive: false }),
+          workspace({ id: "w3", name: "Gamma", archived_at: "2026-02-01", can_restore: true }),
+        ],
+      ],
+    });
+
+    render(<OrganizationWorkspacesSettings />);
+    await screen.findByText("Beta");
+
+    expect(screen.queryByRole("button", { name: "Create workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Actions for Acme" })).toBeNull();
+    expect(menuItems("Beta").map((item) => item.label)).toEqual(["Switch to workspace"]);
+    expect(menuItems("Gamma").map((item) => item.label)).toEqual([
+      "Switch to workspace",
+      "Restore workspace",
+    ]);
   });
 
   it("disables archiving with the server's own reason", async () => {

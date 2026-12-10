@@ -52,6 +52,11 @@ function message(seq: number, overrides: Partial<ChatMessage>): ChatMessage {
     threadReplyCount: 0,
     threadLastReplySeq: null,
     kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
     ...overrides,
   };
 }
@@ -143,6 +148,7 @@ it('draws a kickoff as a card from the agent that sent it', async () => {
             activities={[]}
             onReply={() => {}}
             entrance={NO_ENTRANCE}
+            direct={false}
           />
         </ChatHostProvider>
       </QueryClientProvider>

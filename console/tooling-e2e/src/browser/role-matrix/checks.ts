@@ -143,7 +143,10 @@ export async function openAndCompare(
   await ui.open(url);
   const at = new URL(ui.page.url());
   const state = await ui.pageState();
-  const wrongPath = at.pathname !== expected.path;
+  const opens = PAGES.find((row) => row.path === expected.path)?.opens;
+  const openedOnItsOwn =
+    opens !== undefined && new RegExp(`^${opens.replace(/:[^/]+/g, '[^/]+')}$`).test(at.pathname);
+  const wrongPath = at.pathname !== expected.path && !openedOnItsOwn;
   const wrongQuery =
     (expected.query !== null && !at.search.includes(expected.query)) ||
     (expected.dialog !== null && at.searchParams.has(expected.dialog.param));

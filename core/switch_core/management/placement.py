@@ -22,9 +22,11 @@ Its status report is not what makes it online; the report carries the
 details (providers, disk, agents).
 
 Placement needs the controller online and its last status report fresh,
-within three status intervals (the interval being what each controller is
-told as `report_within_s`), since that report is what the provider checks
-read. It refuses, with a contract reason code, when either is not so, when
+within three status intervals, since that report is what the provider checks
+read. The interval is the one an attached controller is told
+(`attached_report_within_s`): ten status intervals, since its socket already
+says it is alive, except a Switch Cloud machine's, which keeps the status
+interval (`report_within_s`). It refuses, with a contract reason code, when either is not so, when
 the definition's provider is not installed there, or when its login is
 missing or expired. A provider whose login is `unknown` passes: the
 controller could not tell, and refusing would block every provider whose CLI
@@ -47,6 +49,10 @@ if TYPE_CHECKING:
 ControllerState = Literal["online", "offline", "unknown", "revoked"]
 
 STALE_AFTER_INTERVALS = 3
+
+# How many status intervals an attached controller may go without reporting
+# when nothing in its report changed.
+ATTACHED_REPORT_INTERVALS = 10
 
 PROVIDER_AUTH_STATES = frozenset({"ok", "expired", "missing", "unknown"})
 
@@ -90,6 +96,15 @@ def went_with_its_process(controller: AgentController | ControllerConnection) ->
         controller.disconnected_at is None
         or controller.disconnect_reason == SERVER_SHUTDOWN
     )
+
+
+def attached_report_within_s(controller: AgentController, interval_seconds: int) -> int:
+    """How often the controller must report while its socket is attached. A
+    Switch Cloud machine keeps the status interval: its awake time is counted
+    from the gaps between its reports."""
+    if controller.kind == "ec2":
+        return interval_seconds
+    return ATTACHED_REPORT_INTERVALS * interval_seconds
 
 
 def status_is_fresh(

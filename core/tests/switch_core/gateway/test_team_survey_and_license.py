@@ -24,11 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.models import User
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
-from switch_core.gateway import license_acceptance
+from switch_core.gateway import license_acceptance, team_survey
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.license_acceptance import router as license_router
 from switch_core.gateway.team_survey import router as team_survey_router
 from switch_core.keys import Keyring
+from tests.telemetry_records import recording_telemetry
 
 _SECRET = "unit-test-jwt-key-unit-test-jwt-key-unit-test"  # gitleaks:allow
 _KEYRING = Keyring.parse("test:" + _SECRET, legacy_secret=None)
@@ -51,11 +52,15 @@ def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.include_router(team_survey_router)
     app.include_router(license_router)
     app.dependency_overrides[gw_deps.get_session] = _session_dep
+    app.dependency_overrides[gw_deps.get_system_session] = _session_dep
     app.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory
     app.dependency_overrides[gw_deps.get_user_store] = lambda: _USER_STORE
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
-        keyring=_KEYRING, gateway_tenant_choice_enabled=False
+        keyring=_KEYRING,
+        gateway_tenant_choice_enabled=False,
+        hosted_agents_enabled=False,
     )
+    app.state.hosted_controller_settings = None
     return app
 
 
@@ -90,6 +95,7 @@ def _client(app: FastAPI, user_id: str | None) -> httpx.AsyncClient:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test", cookies=cookies
@@ -115,8 +121,32 @@ class TestTeamSurvey:
             "1,000+",
         ]
         assert "Security / Compliance" in body["choices"]["role"]
-        assert set(body["choices"]) == {"company_size", "role", "use_cases"}
+        assert set(body["choices"]) == {
+            "company_size",
+            "role",
+            "use_cases",
+            "heard_from",
+        }
+        assert "An AI assistant" in body["choices"]["heard_from"]
         assert "Agents in Slack or Teams" in body["choices"]["use_cases"]
+
+    async def test_asks_only_someone_who_created_an_organization(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _seed_user(session_factory)
+        app = _app(session_factory)
+        async with _client(app, user_id) as client:
+            joined = (await client.get("/auth/me/team-survey")).json()
+        assert joined["asked"] is False
+
+        async with session_factory() as session:
+            user = await _USER_STORE.get(session, user_id)
+            assert user is not None
+            user.organizations_created = 1
+            await session.commit()
+        async with _client(app, user_id) as client:
+            created = (await client.get("/auth/me/team-survey")).json()
+        assert created["asked"] is True
 
     async def test_keeps_the_answers_on_the_person(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -128,13 +158,84 @@ class TestTeamSurvey:
         assert saved.status_code == 200, saved.text
 
         stored = await _stored(session_factory, user_id)
-        assert stored.team_survey == _ANSWERS
+        assert stored.team_survey == {**_ANSWERS, "heard_from": None}
         assert stored.team_survey_answered_at is not None
 
         async with _client(app, user_id) as client:
             read = (await client.get("/auth/me/team-survey")).json()
-        assert read["answers"] == _ANSWERS
+        assert read["answers"] == {**_ANSWERS, "heard_from": None}
         assert read["answered_at"] is not None
+
+    async def test_reports_the_answers_as_slugs_of_the_choices(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        service, sink = recording_telemetry()
+        monkeypatch.setattr(team_survey, "current_telemetry", lambda: service)
+        user_id = await _seed_user(session_factory)
+        async with _client(_app(session_factory), user_id) as client:
+            saved = await client.put("/auth/me/team-survey", json=_ANSWERS)
+        assert saved.status_code == 200, saved.text
+
+        assert sink.events("team_survey_answered") == [
+            {
+                "company_size": "11_50",
+                "role": "platform_devops",
+                "use_coding_agents": True,
+                "use_agents_in_chat": False,
+                "use_automating_workflows": False,
+                "use_support_triage": False,
+                "use_internal_tools": True,
+                "use_other": False,
+                "heard_from": "none",
+            }
+        ]
+        assert sink.sent[0].identity["user_id"]
+
+    async def test_reports_where_they_heard_of_switch(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        service, sink = recording_telemetry()
+        monkeypatch.setattr(team_survey, "current_telemetry", lambda: service)
+        user_id = await _seed_user(session_factory)
+        async with _client(_app(session_factory), user_id) as client:
+            saved = await client.put(
+                "/auth/me/team-survey",
+                json={**_ANSWERS, "heard_from": "A colleague or friend"},
+            )
+            refused = await client.put(
+                "/auth/me/team-survey", json={**_ANSWERS, "heard_from": "my cousin"}
+            )
+        assert saved.status_code == 200, saved.text
+        assert refused.status_code == 422
+        assert sink.events("team_survey_answered")[0]["heard_from"] == "colleague"
+
+    def test_every_choice_has_its_own_slug(self) -> None:
+        assert team_survey.COMPANY_SIZE_SLUGS == {
+            "1-10": "1_10",
+            "11-50": "11_50",
+            "51-200": "51_200",
+            "201-1,000": "201_1000",
+            "1,000+": "1000_plus",
+        }
+        assert team_survey.ROLE_SLUGS == {
+            "AI / ML Engineer": "ai_ml_engineer",
+            "Platform / DevOps": "platform_devops",
+            "Engineering Leader": "engineering_leader",
+            "Security / Compliance": "security_compliance",
+            "Other": "other",
+        }
+        assert team_survey.USE_CASE_SLUGS == {
+            "Coding agents for my team": "coding_agents",
+            "Agents in Slack or Teams": "agents_in_chat",
+            "Automating workflows": "automating_workflows",
+            "Support and triage": "support_triage",
+            "Internal tools": "internal_tools",
+            "Other": "other",
+        }
 
     async def test_reads_back_answers_given_to_a_question_since_retired(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -150,7 +251,7 @@ class TestTeamSurvey:
         async with _client(_app(session_factory), user_id) as client:
             read = await client.get("/auth/me/team-survey")
         assert read.status_code == 200, read.text
-        assert read.json()["answers"] == _ANSWERS
+        assert read.json()["answers"] == {**_ANSWERS, "heard_from": None}
 
     async def test_refuses_an_answer_that_is_not_a_choice_and_keeps_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -180,10 +281,14 @@ class TestTeamSurvey:
 
 
 class TestLicense:
-    async def test_serves_the_repository_license_and_a_digest_of_it_without_a_session(
+    async def test_serves_the_service_agreement_and_a_digest_of_it_without_a_session(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        text = (_REPO / "LICENSE").read_text()
+        text = (
+            files("switch_core")
+            .joinpath("SERVICE_AGREEMENT.txt")
+            .read_text(encoding="utf-8")
+        )
         async with _client(_app(session_factory), None) as client:
             response = await client.get("/license")
         assert response.status_code == 200, response.text
@@ -191,7 +296,12 @@ class TestLicense:
             "version": hashlib.sha256(text.encode()).hexdigest()[:16],
             "text": text,
         }
-        assert text.startswith("Software: Agent Switch")
+        assert text.startswith(
+            "Switch AI Service Agreement\n\nPLEASE READ THIS SERVICE AGREEMENT"
+        )
+        assert text.endswith("\n\nEND OF SERVICE AGREEMENT\n")
+        # Plain text, as the panel shows it: none of the page's Markdown.
+        assert "**" not in text and "](" not in text and "\n#" not in text
 
     async def test_records_who_accepted_which_version_and_when(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -218,6 +328,27 @@ class TestLicense:
         assert after["accepted_version"] == version
         assert after["accepted_at"] is not None
 
+    async def test_accepting_starts_the_persons_cloud_machine(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        warmed: list[tuple[str, str | None]] = []
+
+        async def _warm(factory, user_id, tenant_id, config, settings) -> None:
+            warmed.append((user_id, tenant_id))
+
+        monkeypatch.setattr(license_acceptance, "warm_after_sign_in", _warm)
+        user_id = await _seed_user(session_factory)
+        async with _client(_app(session_factory), user_id) as client:
+            version = (await client.get("/license")).json()["version"]
+            refused = await client.put("/auth/me/license", json={"version": "older"})
+            assert refused.status_code == 409
+            assert warmed == []
+            accepted = await client.put("/auth/me/license", json={"version": version})
+        assert accepted.status_code == 200, accepted.text
+        assert [each[0] for each in warmed] == [user_id]
+
     async def test_refuses_a_version_that_is_not_the_current_one(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -231,7 +362,7 @@ class TestLicense:
         ).license_accepted_version is None
 
     def test_the_package_ships_the_repository_license_unchanged(self) -> None:
-        # The copy every install reads; the repository's LICENSE is the source.
+        # The source code license, shipped with every install; the repository's LICENSE is the source.
         shipped = files("switch_core").joinpath("LICENSE").read_text(encoding="utf-8")
         assert shipped == (_REPO / "LICENSE").read_text(encoding="utf-8"), (
             "core/switch_core/LICENSE differs from the repository's LICENSE: "
@@ -241,7 +372,7 @@ class TestLicense:
 
 @pytest.fixture
 def license_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
-    """An install whose switch_core package lacks its LICENSE."""
+    """An install whose switch_core package lacks its service agreement."""
     license_acceptance._read_license.cache_clear()
     monkeypatch.setattr(license_acceptance, "files", lambda _package: tmp_path)
     yield
@@ -265,7 +396,7 @@ class TestLicenseMissing:
             ]
         for response in responses:
             assert response.status_code == 503, response.text
-            assert "switch_core/LICENSE" in response.json()["detail"]
+            assert "switch_core/SERVICE_AGREEMENT.txt" in response.json()["detail"]
         assert "license file shipped with switch_core" in caplog.text
         assert (
             await _stored(session_factory, user_id)

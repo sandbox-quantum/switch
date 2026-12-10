@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID as TENANT_ZERO,
 )
@@ -33,6 +34,7 @@ from switch_core.db.stores.template_install_store import (
 )
 from switch_core.room_schedules import (
     RoomScheduler,
+    ScheduleLimits,
     report_schedule_created,
     report_schedule_removed,
 )
@@ -45,6 +47,7 @@ from switch_core.telemetry.origins import (
     most_specific,
     origin_of,
 )
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from switch_core.transport.observer import ParticipantMessage
@@ -71,6 +74,7 @@ def _service(sink: _RecordingSink) -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
 
 
@@ -230,7 +234,9 @@ class TestMessagesCarryTheOrigin:
         await service.aclose()
 
         origins = {
-            record.name: declared(record)["agent_origin"] for record in sink.sent
+            record.name: declared(record)["agent_origin"]
+            for record in sink.sent
+            if "agent_origin" in record.properties
         }
         assert origins == {
             "switch_core.message_sent": "buddy",
@@ -360,6 +366,9 @@ class TestRoomScheduleEvents:
         assert properties["age_days"] >= 0
 
 
+_LIMITS = ScheduleLimits.from_config(SwitchConfig.model_construct())
+
+
 class TestRoomScheduleFired:
     @pytest.mark.parametrize(
         ("outcome", "reason"),
@@ -369,6 +378,7 @@ class TestRoomScheduleFired:
             ("paused", "setter_left"),
             ("paused", "no_agents"),
             ("skipped", "room_read_only"),
+            ("skipped", "room_allowance"),
         ],
     )
     async def test_every_outcome_the_scheduler_reports_is_declared(
@@ -379,7 +389,9 @@ class TestRoomScheduleFired:
         scheduler = RoomScheduler(
             session_factory=None,  # type: ignore[arg-type]
             client_lifecycle=None,  # type: ignore[arg-type]
+            limits=_LIMITS,
             telemetry=service,
+            clock=lambda: 0.0,
         )
         now = datetime.now(UTC)
         schedule = RoomSchedule(cron=None, run_at=now)
@@ -402,7 +414,9 @@ class TestRoomScheduleFired:
         scheduler = RoomScheduler(
             session_factory=None,  # type: ignore[arg-type]
             client_lifecycle=None,  # type: ignore[arg-type]
+            limits=_LIMITS,
             telemetry=service,
+            clock=lambda: 0.0,
         )
         now = datetime.now(UTC)
 
@@ -429,7 +443,9 @@ class TestDeclared:
                 "known_agent_type": "claude-code",
                 "registration_path": "gateway",
                 "has_parent": False,
+                "placement": "none",
                 "created_by_buddy": True,
+                "from_template": False,
             },
         )
         validate(
@@ -438,5 +454,6 @@ class TestDeclared:
                 "start_source": "room",
                 "known_agent_type": "claude-code",
                 "agent_origin": "buddy",
+                "placement": "none",
             },
         )

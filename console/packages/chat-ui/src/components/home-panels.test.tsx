@@ -67,6 +67,33 @@ describe('ConnectAiPanel', () => {
     expect(onConnect).toHaveBeenCalledOnce();
   });
 
+  it("says today's text when given no label", () => {
+    render(<ConnectAiPanel onConnect={vi.fn()} unavailableReason={null} />);
+
+    expect(screen.getByText('Connect to an AI provider to get started')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect to AI' })).toBeTruthy();
+  });
+
+  it('says what it is given, and acts from that button', async () => {
+    const user = userEvent.setup();
+    const onConnect = vi.fn();
+    render(
+      <ConnectAiPanel
+        onConnect={onConnect}
+        unavailableReason={null}
+        label="Start switch-buddy with Claude Code"
+        actionLabel="Start"
+      />
+    );
+
+    expect(screen.getByText('Start switch-buddy with Claude Code')).toBeTruthy();
+    expect(screen.queryByText('Connect to an AI provider to get started')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Connect to AI' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Start' }));
+
+    expect(onConnect).toHaveBeenCalledOnce();
+  });
+
   it('is off, saying why, when there is nothing to connect', () => {
     render(<ConnectAiPanel onConnect={null} unavailableReason="No switch-buddy here." />);
 

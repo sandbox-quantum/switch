@@ -5,28 +5,34 @@ import uuid
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import (
+    AliasChoices,
+    AwareDatetime,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from switch_core.bridges.collaboration.inbound_limits import (
+    DEFAULT_DOWNLOADS_AT_ONCE,
+    DEFAULT_FILES_PER_MESSAGE,
+)
 from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
-    BUDDY_SLACK_HANDOFF,
-    DECISION_ROUTING,
     FLAG_REQUIRES,
-    FOLLOW_THE_CONVERSATION,
-    GATEWAY_ONBOARDING,
+    FOLLOWING_FEATURE_FLAGS,
     HOSTED_AGENTS,
     HOSTED_AWAKE_BUDGETS,
     KNOWN_FEATURE_FLAGS,
-    ORGANIZATION_CONNECTOR_APPS,
-    SERVICE_CONNECTIONS,
     SWITCH_CLOUD,
 )
 from switch_core.keys import Keyring
@@ -49,6 +55,9 @@ _DB_ROLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 _TEAMS_APP_SHORT_NAME_LIMIT = 30
 # A Microsoft partner ID: digits, and a Teams manifest takes at most 10.
 _TEAMS_APP_PARTNER_ID_RE = re.compile(r"[0-9]{1,10}")
+# Room in an upload's body for its caption (64 Ki characters at most, four
+# bytes each), its other form fields and each part's headers and boundary.
+UPLOAD_FORM_OVERHEAD_BYTES = 1024 * 1024
 
 
 def _require_rsa_private_key(name: str, pem: str) -> rsa.RSAPrivateKey:
@@ -133,6 +142,30 @@ _RESERVED_OIDC_PARAMS = frozenset(
         "code_challenge_method",
     }
 )
+
+
+# Where identities that sign in through WorkOS AuthKit are kept
+# (`oidc_identities.iss`). Not the token's `iss`, which names the default
+# application's client and changes when an environment adds a custom auth
+# domain: a WorkOS user id is unique across WorkOS, so one fixed name keys
+# them for good.
+# Switch Trust's public web app (`SwitchConfig.trust_app_url`'s default).
+PUBLIC_TRUST_APP_URL = "https://app.switchagents.ai"
+
+WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
+
+
+class HostedBoxUpdate(BaseModel):
+    """The box image update now rolling out, as `HOSTED_BOX_UPDATE` (JSON):
+    the operator's target `image` (pinned by digest), how urgently a box
+    that never goes quiet is made to take it (`critical` at once, `high`
+    within 4 hours, `low` within 2 days), and when it was published, which
+    that counts from (`visibility/box_updates.py`). Set beside the
+    operator's own `image`; it applies to that image only."""
+
+    image: str = Field(pattern=r"^[^\s@]+@sha256:[0-9a-f]{64}$")
+    urgency: Literal["critical", "high", "low"]
+    published_at: AwareDatetime
 
 
 class OidcLoginOption(BaseModel):
@@ -243,19 +276,32 @@ class SwitchConfig(BaseSettings):
 
     # Feature flags that are on for this deployment: comma-separated keys from
     # `feature_flags.KNOWN_FEATURE_FLAGS`. Every other flag is off, except the
-    # `ALWAYS_ON_FEATURE_FLAGS`. Fixed for the life of the process; an unknown
+    # `ALWAYS_ON_FEATURE_FLAGS`, and each of the `FOLLOWING_FEATURE_FLAGS` is
+    # whatever the flag it follows is. Fixed for the life of the process; an unknown
     # key is a startup error rather than a silently ignored typo.
     feature_flags_enabled: str = ""
     # Set by Switch Console on a server it runs for someone (MANAGED_BY_CONSOLE),
     # so an agent can tell them apart from Switch Cloud and a self-hosted server.
     managed_by_console: bool = False
 
-    # Follow the conversation (feature flag `follow_the_conversation`).
-    # How long after an agent's answer a person's next channel message still
-    # counts as a follow-up to it.
+    # Follow the conversation (`delivery/conversation.py`): how long after an
+    # agent's answer a person's next channel message still counts as a
+    # follow-up to it.
     follow_the_conversation_window_seconds: int = Field(default=300, ge=1, le=3600)
 
-    # Decision routing (feature flag `decision_routing`): the decision service
+    # How far one message reaches (`delivery/router.py`). The most agents one
+    # message may name, roles and aliases counted by the agents they reach:
+    # each is a copy, its decision inside the writer's transaction and a model
+    # turn. And how many messages in a row agents may name one another in a
+    # room with no person writing between them: past it, an agent's message
+    # that names an agent is refused until a person writes there. 0 turns
+    # that bound off, and is the default: a crew of agents working a queue
+    # hands work on for hours with no person writing, and a bound would stop
+    # it silently. An operator who sees loops sets one.
+    message_max_addressed_agents: int = Field(default=20, ge=1)
+    agent_turns_without_person: int = Field(default=0, ge=0)
+
+    # Decision routing (`delivery/decision.py`): the decision service
     # Switch asks who should answer a message no rule delivered to anyone
     # (`POST {DECISION_ENDPOINT_URL}`). Every workspace uses it, and the model
     # behind it is that service's configuration, unless (self-hosted servers
@@ -278,7 +324,8 @@ class SwitchConfig(BaseSettings):
     decision_breaker_cooloff_s: float = Field(default=300.0, gt=0, le=86400)
     # The routing mode of a room that has not chosen one (`!routing`) in a
     # workspace that has no default of its own (`decision/routing.py`):
-    # `auto_route`, `follow_ups` or `mentions_only`. Unset, `auto_route`. Read
+    # `auto_route`, `follow_ups` or `mentions_only`. Unset, `auto_route` where
+    # DECISION_ENDPOINT_URL is set and `follow_ups` where it is not. Read
     # through `default_routing`.
     decision_default_routing: DefaultRoutingSetting | None = None
     # Deprecated, replaced by DECISION_DEFAULT_ROUTING: false, with that unset,
@@ -355,7 +402,10 @@ class SwitchConfig(BaseSettings):
     # addresses are authoritative (corporate directory, HR-provisioned).
     #
     # This only controls whether an unverified login is accepted at all — for
-    # a brand-new identity, or one already linked to an account. It never lets
+    # a brand-new identity, or one already linked to an account. Accepted,
+    # it leaves the account's address unconfirmed (`users.email_verified_at`),
+    # so it still can't accept an invitation sent to that address or join a
+    # workspace by its domain. It never lets
     # an unverified email link a *new* identity into a *different*,
     # pre-existing account: that always requires the IdP to assert
     # `email_verified=true`, regardless of this setting. See
@@ -367,15 +417,27 @@ class SwitchConfig(BaseSettings):
     # That is not new here; it is the same subject-only match this login has
     # always done for such a row. See OidcIdentity's docstring in models.py.
     gateway_oidc_require_email_verified: bool = True
+    # Which single sign-on the gateway offers. "oidc": the generic OIDC
+    # client above, against any provider (off unless `GATEWAY_OIDC_*` are
+    # set). "workos": WorkOS AuthKit's own sign-in, with the AuthKit
+    # application in `WORKOS_CLIENT_ID` and its key in `WORKOS_API_KEY`, so the
+    # gateway holds the person's AuthKit session and can end and follow it
+    # (`gateway/workos_authkit.py`). The routes, the redirect URL setting, the
+    # button label and the email-verified rule are the same for both.
+    gateway_sign_in_provider: Literal["oidc", "workos"] = "oidc"
     # Lets the password login path be disabled (OIDC-only) without code changes.
+    # Off by default under ORGANIZATION_DIRECTORY=workos, where WorkOS holds
+    # every password; a value that is set wins either way.
     gateway_password_login_enabled: bool = True
     # Open self sign-up with email and password: anyone who can reach the
     # gateway can create an account. Only takes effect while password login is
     # enabled and gateway_signup_mode is "default_tenant", where the account
     # lands in tenant zero, or "open", where it lands in no workspace and the
-    # web dashboard has it create one. Sign-up does not verify that the address
-    # is the person's, so invitations to it are theirs to take: a public
-    # deployment needs email verification first.
+    # web dashboard has it create one. Sign-up does not prove the address is
+    # the person's, so the account starts unconfirmed and is mailed a link to
+    # confirm it (`gateway/email_verification.py`); until it does, it can't
+    # accept an invitation sent to that address or join a workspace by its
+    # domain. Without a mail relay (GATEWAY_SMTP_HOST) no link can be sent.
     gateway_signup_enabled: bool = False
     # Counts every user created in the last hour (sign-up, admin-created and
     # OIDC first sign-in alike), read from the users table so it holds across
@@ -408,6 +470,15 @@ class SwitchConfig(BaseSettings):
     gateway_login_max_failures_per_address: int = Field(default=50, ge=1)
     gateway_login_failure_window_minutes: int = Field(default=15, ge=1)
     gateway_login_lock_minutes: int = Field(default=15, ge=1)
+    # Password checks (one bcrypt comparison each, a few hundred milliseconds
+    # of a CPU) one process runs at once, for sign-ins and password changes.
+    # A slot is taken only after the attempt has passed the per-email and
+    # per-address limits; one that finds them all taken waits up to the
+    # seconds below for one, then is refused 429 and not counted
+    # (`gateway/auth.py`). The wait must be above 0: a wait of 0 would refuse
+    # every sign-in, a free slot included.
+    gateway_password_checks_at_once: int = Field(default=4, ge=1)
+    gateway_password_check_wait_seconds: float = Field(default=2.0, gt=0)
     # The name of a request header that a trusted edge in front of the server
     # (prod's WAF) adds to requests from countries where new accounts are not
     # offered. A request carrying it, with any value (empty included), may not
@@ -425,19 +496,26 @@ class SwitchConfig(BaseSettings):
     # How many cloud machines may exist at once across the whole server (one
     # count, not per workspace); 0 means this server
     # cannot run them. The `hosted_agents` flag is what offers them.
-    hosted_launch_capacity: int = Field(default=0, ge=0, le=100)
+    hosted_launch_capacity: int = Field(default=0, ge=0)
     # How many live cloud machines may serve any one workspace, under
     # `hosted_launch_capacity`, so one workspace can't take every machine. A box
-    # serving several workspaces counts in each. 0 means no per-workspace limit
-    # (Core warns at start when machines can run).
-    hosted_launch_capacity_per_workspace: int = Field(default=0, ge=0, le=100)
+    # counts in the one workspace it serves. 0 means no per-workspace limit
+    # (Core warns at start when machines can run), which an operator has to
+    # choose: without it a few accounts could hold every machine.
+    hosted_launch_capacity_per_workspace: int = Field(default=10, ge=0)
+    # How many live cloud boxes one person may have, one per workspace they use
+    # hosted agents in, so making more workspaces can't be used to get more
+    # boxes. A claim for a new box past it is refused at once (waiting won't
+    # free one). 0 means no per-person limit.
+    hosted_boxes_per_person: int = Field(default=3, ge=0, le=100)
     # The warm pool: how many boxes wait, made ahead, for the
-    # next person's first start. 0 makes none (and retires any waiting); at
-    # most 50. Waiting and requested pool boxes count towards
+    # next person's first start. 0 makes none (and retires any waiting). Its
+    # size is the deployment's to set, with no maximum here: the box ceiling
+    # and the cost alarms are the spend stop. Waiting and requested pool boxes count towards
     # `hosted_launch_capacity` and `hosted_box_ceiling`, and Core refuses to
     # start if the pool would leave fewer than 2 of either for people.
-    hosted_pool_size: int = Field(default=0, ge=0, le=50)
-    hosted_idle_stop_minutes: int = Field(default=30, ge=0, le=1440)
+    hosted_pool_size: int = Field(default=0, ge=0)
+    hosted_idle_stop_minutes: int = Field(default=120, ge=0, le=1440)
     # How long a message may wait for room on a full box before it's let go and the agent shows
     # `waiting_too_long`. Sent to each box controller in Core's answer to its status report.
     # Separate from the box's 3-minute start timeout.
@@ -452,6 +530,10 @@ class SwitchConfig(BaseSettings):
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
     hosted_box_ceiling: int = Field(default=50, ge=1, le=10_000)
+    # The box image update now rolling out (`HostedBoxUpdate`), or none: its
+    # urgency, for the operator's target image. Without one, the operator's
+    # reported target is rolled out as `low`.
+    hosted_box_update: HostedBoxUpdate | None = None
     # How long a record of each service token Core issued is kept: which agent,
     # on whose connection, through which controller, with what reach.
     service_token_retention_days: int = Field(default=30, ge=1)
@@ -500,6 +582,15 @@ class SwitchConfig(BaseSettings):
     # ask for some scopes, e.g. {"google-workspace": "drive-file"}. Unknown
     # services or profiles stop the server.
     service_access_profiles: dict[str, str] = Field(default_factory=dict)
+    # Catalog services whose app this server registered at the vendor is
+    # still waiting on the vendor's review, as JSON: ["<slug>", ...]. Until the
+    # vendor passes it, its consent page warns that the app is unverified, so
+    # a person about to sign in through the server's app is told what they
+    # will see and how to go on. An organization's own app is never marked.
+    # Take a service out once the vendor passes the app. A malformed name
+    # stops the server; a service that does not sign in through an app the
+    # server registers is ignored with a warning.
+    service_apps_in_review: list[str] = Field(default_factory=list)
     # Where a service's sign-ins come back, for a catalog entry that lists more
     # than one way (Atlassian's, Datadog's), as JSON:
     # {"<slug>": "loopback" | "core"}.
@@ -511,12 +602,21 @@ class SwitchConfig(BaseSettings):
     # lists. A slug not in the catalog, or a way its entry does not list, stops
     # the server; `core` without GATEWAY_PUBLIC_URL is a warning at startup,
     # and that service signs in through loopback where its entry lists it.
-    # Core's callback is registered with a vendor only where sign-ins use it,
-    # so naming `core` for a service whose client Core registers itself, or no
-    # longer naming it, registers a new client, and every connection to that
-    # service on this server must be reconnected once. Set the same value on
-    # every replica: they share one registered client per service.
+    # This names the way back for Switch Console's sign-ins only: one started
+    # in the gateway always comes back to Core's callback, which is registered
+    # wherever the entry lists `core` and GATEWAY_PUBLIC_URL is set. Set the
+    # same value on every replica: they share one registered client per
+    # service.
     service_sign_in_redirect: dict[str, _RedirectMode] = Field(default_factory=dict)
+    # Where the dashboard offers to sign in to a connector whose vendor
+    # admits this server's callback only once its admin approves it (Atlassian,
+    # Datadog) with a manual step: the vendor sends the browser to a loopback
+    # address, which the person pastes back. `auto` offers it except on a
+    # server whose GATEWAY_PUBLIC_URL is a loopback address (local
+    # development), whose own callback a vendor takes without approval. A
+    # server with no GATEWAY_PUBLIC_URL offers it, as its only web sign-in.
+    # `always` offers it everywhere, to try it.
+    service_manual_sign_in: Literal["auto", "always"] = "auto"
     # Whether a connector that takes a credential pasted in place of its
     # sign-in offers one that never expires (its catalog method says
     # `expires: never`, such as API and application keys), and hands it to
@@ -525,9 +625,32 @@ class SwitchConfig(BaseSettings):
     # way; a pasted credential its vendor ends (`expires: vendor`, a token
     # made with an end date) is offered either way. A never-expiring key can
     # only be revoked at the vendor: disconnecting or removing a grant
-    # forgets it in Switch but leaves it working. An `api_key` catalog entry
-    # stays refused either way.
-    allow_non_expiring_keys: bool = False
+    # forgets it in Switch but leaves it working. The same goes for an
+    # `api_key` catalog entry whose key its entry lets agents be handed (its
+    # token names a max_lifetime, as Marketo's does): off, it cannot be
+    # connected or granted. `true` allows them for every connector; a
+    # comma-separated list of connectors (`marketo`) only for those.
+    allow_non_expiring_keys: Annotated[bool | frozenset[str], NoDecode] = False
+
+    @field_validator("allow_non_expiring_keys", mode="before")
+    @classmethod
+    def _parse_allow_non_expiring_keys(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        text = value.strip().lower()
+        if text in ("true", "1", "yes", "on"):
+            return True
+        if text in ("false", "0", "no", "off", ""):
+            return False
+        slugs = frozenset(part.strip() for part in text.split(",") if part.strip())
+        for slug in sorted(slugs):
+            if not _SERVICE_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    "ALLOW_NON_EXPIRING_KEYS is true, false, or a comma-separated "
+                    f"list of connectors, not {slug!r}"
+                )
+        return slugs
+
     # Sets the Secure flag on the gateway's cookies (the switch_auth session
     # and the OIDC sign-in cookie), so they are never sent over plain HTTP.
     # Only a local stack served over http:// should turn it off.
@@ -577,6 +700,24 @@ class SwitchConfig(BaseSettings):
     # docs/old/multi-tenancy-phase2-tenants.md, §5.
     gateway_max_workspaces_per_user: int = 3
 
+    # How much one person and one workspace may create (`quotas.py`), counted
+    # in the database so every process agrees. A person is counted in the
+    # workspace they create in. Operators are exempt, as from the workspace
+    # quota. A request past one is refused, naming the setting; nothing that
+    # exists is deleted. The defaults sit well above ordinary use: an official
+    # template creates at most 3 agents and 1 room, and a group request at
+    # most 50 rooms, so the hourly room rate admits two of those. A subagent
+    # is counted against its parent, not its owner or the workspace: one
+    # coding agent can bring a few dozen.
+    quota_agents_per_user: int = Field(default=100, ge=1)
+    quota_agents_per_workspace: int = Field(default=500, ge=1)
+    quota_subagents_per_agent: int = Field(default=100, ge=1)
+    quota_rooms_per_workspace: int = Field(default=5000, ge=1)
+    quota_rooms_per_user_per_hour: int = Field(default=100, ge=1)
+    quota_api_keys_per_user: int = Field(default=50, ge=1)
+    quota_controllers_per_user: int = Field(default=20, ge=1)
+    quota_enrollment_codes_per_user: int = Field(default=10, ge=1)
+
     # Each person may create one organization (`users.organizations_created`),
     # and each organization has one workspace: anyone else joins by
     # invitation. Bounds self-service only, so the platform operator may
@@ -605,14 +746,12 @@ class SwitchConfig(BaseSettings):
     # Changes made from Switch to a linked organization's members, sent to
     # the service every product in the WorkOS environment changes them
     # through (`members_service.py`), with the admin's own WorkOS access
-    # token. All three or none; unset, Switch takes nothing to WorkOS,
-    # refuses what grants, and what it takes away lasts only until WorkOS is
-    # read again. `WORKOS_CLIENT_ID` is the AuthKit application Switch signs
-    # admins in to for that token, and `WORKOS_REDIRECT_URL` its callback
-    # (`.../gateway/auth/workos/callback`), registered on that application.
+    # token, renewed from their sign-in (`gateway/admin_tokens.py`). Unset,
+    # Switch takes nothing to WorkOS, refuses what grants, and what it takes
+    # away lasts only until WorkOS is read again. `WORKOS_CLIENT_ID` is the
+    # AuthKit application people sign in through.
     members_service_url: str | None = None
     workos_client_id: str | None = None
-    workos_redirect_url: str | None = None
 
     # Outbound mail for invitations addressed to an e-mail. Setting the host
     # turns it on; any SMTP relay works. Unset, an addressed invitation is
@@ -631,6 +770,19 @@ class SwitchConfig(BaseSettings):
     # sign-up open anyone can create a workspace, so without this the server is
     # a relay for mail to arbitrary addresses. Operators are not limited.
     gateway_invite_emails_per_day: int = 50
+    # How many email-confirmation links the whole server may mail in 24
+    # hours, across every account (`gateway/email_verification.py`). Each
+    # account is limited on its own as well; this bounds what many accounts
+    # signed up with other people's addresses could send through the relay.
+    gateway_email_confirmations_per_day: int = Field(default=500, ge=1)
+    # Where the dashboard's "Contact support" dialog sends what people write
+    # (`gateway/support.py`), on Switch Cloud only, through the relay above.
+    # Each person may send `gateway_support_requests_per_hour` an hour, and
+    # each workspace `gateway_support_requests_per_day` a day, so the
+    # dialog cannot be used to flood the inbox.
+    gateway_support_email: str = "support@switchagents.ai"
+    gateway_support_requests_per_hour: int = Field(default=5, ge=1)
+    gateway_support_requests_per_day: int = Field(default=50, ge=1)
 
     # ── Logging ──────────────────────────────────────────────────────────────
     # "text" for a terminal, "json" for a log pipeline that parses fields.
@@ -654,6 +806,21 @@ class SwitchConfig(BaseSettings):
     # takes this process out of service: with one replica there is no other
     # to send traffic to, so it does not.
     core_replicas: int = Field(default=1, ge=1)
+
+    # The most messages one room, and one workspace, take whoever sends them
+    # (`delivery/send_ceilings.py`): `burst` at once, then `per_minute`, kept
+    # by each process as its `core_replicas`-th share. A sender's requests
+    # land on whichever process the load balancer picks, and a bridged room's
+    # people all reach the process holding its bridge, so what one sender can
+    # count on is one process's share. The defaults leave that share above
+    # one sender's own allowance (`message_rate_burst`,
+    # `message_rate_per_second`: 30 at once, then 2 a second) with up to 4
+    # replicas: 60 at once, then 4 a second, in a room. So a room's ceiling is
+    # reached by several senders at full rate together, not by one.
+    room_message_burst: int = Field(default=240, ge=1)
+    room_messages_per_minute: float = Field(default=960.0, gt=0)
+    workspace_message_burst: int = Field(default=2400, ge=1)
+    workspace_messages_per_minute: float = Field(default=9600.0, gt=0)
 
     # The placeholder a log line carries when no tenant is bound at all —
     # deliberately not a tenant id, and it must not be set to one. An
@@ -756,6 +923,16 @@ class SwitchConfig(BaseSettings):
     # separately by email domain whether or not this is set.
     telemetry_internal: bool = False
 
+    # Workspaces whose events are never sent, by name: a JSON list of
+    # shell-style patterns, matched whatever the case
+    # (`["prod-loadtest-*"]`). For a load test on a live deployment, whose
+    # thousands of agents and messages are nobody's usage and whose message
+    # events carry nothing to take them out by afterwards. The daily counts
+    # leave these workspaces out too. Anyone who can rename a workspace can
+    # name it to match, so pick a pattern customers would not
+    # (`telemetry/excluded.py`). Empty leaves nothing out.
+    telemetry_excluded_workspaces: list[str] = []
+
     # Whether agents and people may be drawn by outside avatar services. An
     # agent with no icon of its own wears a face from api.dicebear.com seeded
     # with its name, and a person relayed from another platform a lettered
@@ -795,6 +972,26 @@ class SwitchConfig(BaseSettings):
     collaboration_callback_port: int = 8081
 
     frontend_base_url: str | None = None
+
+    # Switch Trust's web app, which the dashboard's product switcher opens:
+    # the public one unless this deployment pairs with another (a staging
+    # Trust, say).
+    trust_app_url: str = PUBLIC_TRUST_APP_URL
+
+    @field_validator("trust_app_url", mode="before")
+    @classmethod
+    def _check_trust_app_url(cls, value: object) -> object:
+        # `TRUST_APP_URL=` is how an env file leaves it to the default.
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return PUBLIC_TRUST_APP_URL
+        if not isinstance(value, str):
+            return value
+        parts = urlsplit(value.strip())
+        if parts.scheme != "https" or not parts.netloc:
+            raise ValueError(
+                f"TRUST_APP_URL must be an https:// address, not {value!r}"
+            )
+        return value.strip().rstrip("/")
 
     # Public origin (scheme + host, no path) of the Switch API — the same host
     # Switch Console reports as its `server`, e.g. https://switch-api.<tailnet>.ts.net.
@@ -984,6 +1181,34 @@ class SwitchConfig(BaseSettings):
     # of being truncated or silently dropped.
     agent_media_max_bytes: int = 20 * 1024 * 1024
 
+    # The most files an agent may post at once. A post over it is refused
+    # before any file is read.
+    agent_media_max_files: int = Field(default=10, ge=1)
+
+    # The largest request body any route but the two uploads takes: JSON,
+    # webhooks and controller routes. Checked before anything reads the body
+    # (`body_limit.py`), so it bounds what a caller can make the process hold
+    # before authentication. The largest documents an agent may send (a room
+    # document or a template, 1 MiB each) fit with room for JSON escaping.
+    # REQUEST_BODY_MAX_BYTES, its name in an earlier release, is still read.
+    request_max_bytes: int = Field(
+        default=4 * 1024 * 1024,
+        ge=1024,
+        validation_alias=AliasChoices("request_max_bytes", "request_body_max_bytes"),
+    )
+
+    @property
+    def upload_max_bytes(self) -> int:
+        """The body cap of the two upload routes: the most one post may carry,
+        and room for the caption, the form fields and the part headers."""
+        return (
+            min(
+                self.media_max_bytes_per_post,
+                self.agent_media_max_files * self.agent_media_max_bytes,
+            )
+            + UPLOAD_FORM_OVERHEAD_BYTES
+        )
+
     # The longest message, in characters, a sender may write to a room. Every
     # room row is copied to each agent in the room, so one message costs this
     # many times the agents there. A longer message is refused with a reason
@@ -1001,6 +1226,48 @@ class SwitchConfig(BaseSettings):
     message_rate_burst: int = Field(default=30, ge=1)
     message_rate_per_second: float = Field(default=2.0, gt=0)
 
+    # What one report of an agent's tool and model calls
+    # (`POST /agents/{id}/events/report`) may carry: this many events, each at
+    # most this many bytes as stored. Each report is one row per event in the
+    # room's log and draws one from the agent's message allowance above.
+    agent_report_max_events: int = Field(default=50, ge=1)
+    agent_report_max_event_bytes: int = Field(default=64 * 1024, ge=1)
+
+    # Room schedules (`room_schedules.py`). How many one room and one
+    # workspace may hold, paused ones and one-offs already sent included; how
+    # many agents one may address; and how close together a recurring one's runs may fall (cron's
+    # own floor is a minute). Set on the gateway route and the agent tool
+    # alike; a schedule kept from before a cap was lowered goes on firing
+    # until it is next edited.
+    room_schedules_per_room: int = Field(default=50, ge=1)
+    room_schedules_per_workspace: int = Field(default=1000, ge=1)
+    room_schedule_max_agents: int = Field(default=20, ge=1)
+    room_schedule_min_interval_seconds: int = Field(default=300, ge=60)
+    # The allowance one room's scheduled posts draw on, as one sender's
+    # messages draw on theirs: `burst` at once, then `per_minute`. A run that
+    # finds it spent is skipped, not retried, and the schedule records why.
+    # Kept by the process running the loop, so it starts full when another
+    # process takes the loop over.
+    room_schedule_posts_burst: int = Field(default=20, ge=1)
+    room_schedule_posts_per_minute: float = Field(default=2.0, gt=0)
+    # The most runs one workspace has fired in one pass of the loop (every
+    # ten seconds): the rest of a backlog waits for the next pass, so one
+    # workspace's backlog cannot hold up the others'.
+    room_schedule_runs_per_workspace_per_pass: int = Field(default=50, ge=1)
+
+    # What a chat bridge takes in from its platform (`inbound_limits.py`).
+    # The files of one message past `bridge_inbound_files_max` are not
+    # downloaded, and the room is told which. A bridge downloads at most
+    # `bridge_inbound_downloads_max` files at once, whoever sent them.
+    bridge_inbound_files_max: int = Field(default=DEFAULT_FILES_PER_MESSAGE, ge=1)
+    bridge_inbound_downloads_max: int = Field(default=DEFAULT_DOWNLOADS_AT_ONCE, ge=1)
+    # The most people one chat bridge comes to know, and the most rooms it
+    # makes for channels on its own, unset for no limit. Past either, a new
+    # person's message, or a message in a new channel, is not relayed, and
+    # the channel is told why.
+    bridge_people_max: int | None = Field(default=None, ge=1)
+    bridge_auto_rooms_max: int | None = Field(default=None, ge=1)
+
     # Development only. No agent host speaks the session interaction contract
     # yet, so there is no session whose requests could reach a channel. With
     # this set, `!session-demo` in a bridged Slack channel posts the recorded
@@ -1012,6 +1279,24 @@ class SwitchConfig(BaseSettings):
     # itself is unbounded, so raising this is a deploy-time change and never a
     # migration. Oversize uploads are refused rather than truncated.
     template_max_bytes: int = 1024 * 1024
+
+    # How much file data a post, a sender and a workspace may store
+    # (`delivery/media_limits.py`). Files are kept in the database every
+    # workspace shares, for as long as a message refers to them, so each post
+    # with files is held to these before any of it is stored. A post carries
+    # at most this many files and bytes in all, for agents, Switch Console and
+    # files a chat bridge relays alike.
+    media_max_files_per_post: int = Field(default=10, ge=1)
+    media_max_bytes_per_post: int = Field(default=64 * 1024 * 1024, ge=1)
+    # One sender stores at most `media_sender_bytes_burst` at once, then
+    # `media_sender_bytes_per_hour`, counted in each process as the message
+    # rate is. 256 MiB an hour is a dozen full-size files.
+    media_sender_bytes_burst: int = Field(default=256 * 1024 * 1024, ge=1)
+    media_sender_bytes_per_hour: int = Field(default=256 * 1024 * 1024, ge=1)
+    # The most file bytes one workspace stores in all, counted in the database
+    # so every process sees the same total. Ordinary use stays far below it; a
+    # post that would pass it is refused, and nothing stored is deleted.
+    workspace_media_quota_bytes: int = Field(default=10 * 1024 * 1024 * 1024, ge=1)
 
     # Every authenticated agent request resolves its bearer token against the
     # database before the handler runs, so the pool is sized against connection
@@ -1050,6 +1335,15 @@ class SwitchConfig(BaseSettings):
     # agent lost, against 161 pool timeouts and 56 agents lost without the
     # gate (dev-abel, 28 Oct 2026). 0 turns it off.
     agent_open_limit: int = Field(default=8, ge=0)
+    # Rooms this process's readers deliver at once beyond each reader's first,
+    # together (`ExtraRooms`). A collaboration bridge posts up to 8 of its
+    # channels at once so one slow or throttled channel does not hold up the
+    # rest, and each room in hand reads and writes through this pool: without
+    # a cap shared by every bridge, each bridge the process holds would add 7
+    # more. 4 is a tenth of 30 + 10, well inside the 10 the gateway's share
+    # leaves for the process's own work. 0 has every reader take its rooms one
+    # at a time.
+    extra_rooms_at_once: int = Field(default=4, ge=0)
     # The share of a process's pool (its size and overflow) gateway requests
     # may hold at once. The rest stays for the process's own work: renewing
     # its lease, recording controllers' connections, storing and delivering
@@ -1059,12 +1353,26 @@ class SwitchConfig(BaseSettings):
     # drops the process's agents. 0.75 of 30 + 10 is 30, leaving 10.
     gateway_pool_share: float = Field(default=0.75, gt=0, le=1)
     # Gateway requests one caller (a signed-in person, a bearer token, or an
-    # address) may run at once in a process, so one caller cannot take the
+    # address) may run at once in a process, so a few callers cannot take the
     # share everyone's requests run in. Past it, its requests wait their turn
-    # and then are answered 429. A Switch Console sidebar sends two at a
-    # time; one from before `GET /gateway/agents/rooms` sends one per agent,
-    # which queue.
-    gateway_requests_per_caller: int = Field(default=8, ge=1)
+    # and then are answered 429. With the share at 30, 4 takes 8 callers to
+    # fill it (7 at 4 hold 28 and leave 2), where 8 took 4. A Switch Console
+    # sidebar sends two at a time; one from before `GET /gateway/agents/rooms`
+    # sends one per agent, which queue.
+    gateway_requests_per_caller: int = Field(default=4, ge=1)
+    # The part of the gateway's share (`gateway_pool_share`) requests with no
+    # valid session or cloud controller's bearer may hold at once, however
+    # many addresses they come from. Past it they wait their turn and then
+    # are answered 503, while signed-in people are still served: 0.25 of 30
+    # is 7, leaving 23 to them.
+    gateway_anonymous_share: float = Field(default=0.25, gt=0, lt=1)
+    # How long a gateway request's body may take to arrive once the request
+    # has its turn, in seconds. It holds its turn meanwhile, so a client
+    # trickling bodies in would otherwise hold turns for as long as it liked.
+    # Past it the request is answered 408 and gives its turn back. 60 s
+    # lets a 20 MiB attachment (`agent_media_max_bytes`) arrive at about
+    # 3 Mbit/s.
+    gateway_request_body_timeout_s: float = Field(default=60.0, gt=0)
     # The longest one statement of a gateway read (GET or HEAD) may run, a
     # Postgres interval. A read that slow is a bug or someone loading the
     # database on purpose, and its client gave up well before: the tailnet's
@@ -1108,6 +1416,18 @@ class SwitchConfig(BaseSettings):
     # this window resumes without a gap; one away for longer is told it missed
     # events.
     agent_event_retention_seconds: float = Field(default=24 * 60 * 60, gt=0)
+    # How long a file staged in a Console chat waits for the message that
+    # carries it. One no message uses by then is deleted, its file with it, by
+    # the hourly data retention pass. A day, the age at which the same pass
+    # deletes any other file nothing refers to, so someone who attaches a file
+    # and finishes writing later still has it.
+    chat_staged_upload_ttl_seconds: float = Field(default=24 * 60 * 60, gt=0)
+    # The most files, and bytes, one person may have staged in a workspace's
+    # Console chats and not yet sent. A further upload is refused, with why,
+    # until a message uses them or they expire. The bytes fit ten files of
+    # `agent_media_max_bytes`.
+    chat_staged_upload_max_files: int = Field(default=50, ge=1)
+    chat_staged_upload_max_bytes: int = Field(default=200 * 1024 * 1024, ge=1)
     # Bound on the memo. One entry per distinct live token; the oldest is
     # evicted past this, so a flood of tokens cannot grow the process.
     agent_auth_cache_max_entries: int = 4096
@@ -1120,6 +1440,64 @@ class SwitchConfig(BaseSettings):
     # evicted past it. Kept as the controller-token cache keeps its rows, for
     # `AGENT_AUTH_CACHE_TTL_SECONDS` or while the signal connection listens.
     room_access_cache_max_entries: int = Field(default=20_000, ge=1)
+    # Session activity rows (each step of a turn a session host reports) one
+    # agent may add: `session_activity_new_rows_burst` at once, then
+    # `session_activity_new_rows_per_second`, counted in each process. A
+    # report that updates a row already stored is never counted. And the most
+    # rows one agent, and one of its sessions, may hold within the activity
+    # retention (7 days). Past any of these a new row is refused with 429
+    # (`session_activity/allowance.py`).
+    #
+    # There are no figures from real hosts behind these, so they are set where
+    # a busy agent stays clear of them. The rate: a turn reports a few dozen
+    # steps over tens of seconds, so 5 new rows a second sustained (one turn
+    # every ~10 s around the clock) and a burst of 500 (several turns' worth
+    # at once) leave ordinary work alone and still bound a flood. The cap:
+    # assuming about 50 steps a turn, 250,000 rows is about 5,000 turns a
+    # week, 700 a day, more than a box agent serving a busy team makes, while
+    # bounding what made-up ids can store. A session's cap is the agent's, so
+    # a room's long-lived session is never stopped before its agent would be;
+    # it only matters when an operator lowers it.
+    session_activity_new_rows_burst: int = Field(default=500, ge=1)
+    session_activity_new_rows_per_second: float = Field(default=5.0, gt=0)
+    session_activity_max_rows_per_agent: int = Field(default=250_000, ge=1)
+    session_activity_max_rows_per_session: int = Field(default=250_000, ge=1)
+    # The most entries a client's stream position may hold: its own events
+    # and one per room. A longer one is refused when the stream opens.
+    agent_position_max_entries: int = Field(default=1_000, ge=1)
+
+    # The share of a process's pool (its size and overflow) requests to the
+    # agent bridge (/agents, /agent-sessions, /mcp, /v1) may hold at once, so
+    # a client sending enough of them together cannot fill the pool the
+    # process's own work needs (`bridges/agent/admission.py`). Past it,
+    # requests wait their turn and then are answered 503. 0.5 of 30 + 10 is
+    # 20. Gateway requests have a line of their own (`gateway_pool_share`).
+    agent_pool_share: float = Field(default=0.5, gt=0, le=1)
+    # Agent bridge requests one caller may run at once in a process. The
+    # caller is the bearer token, and on an agent's routes the agent too, so
+    # a controller acting for many agents has a line for each. An agent makes
+    # one tool call at a time; 4 leaves room for a status report or a typing
+    # notice beside it. Past it, the caller's requests wait their turn and
+    # then are answered 429.
+    agent_requests_per_caller: int = Field(default=4, ge=1)
+    # Notification and event long polls one agent may hold at once in a
+    # process, and the longest one may wait. Every one held is woken into a
+    # database read by each event for the agent. Past the count, a new one is
+    # answered 429; a longer timeout is held to the ceiling, so the poll
+    # answers sooner and the client polls again.
+    agent_long_polls_per_agent: int = Field(default=4, ge=1)
+    agent_long_poll_max_timeout_s: float = Field(default=30.0, gt=0)
+    # Database lookups this process runs at once for bearer tokens it has not
+    # yet seen succeed. A stream of made-up tokens costs one lookup each; past
+    # this many at once, more wait their turn for a few seconds and are then
+    # answered 503. A token this process has seen succeed is looked up without
+    # waiting on this.
+    agent_unknown_token_lookups: int = Field(default=4, ge=1)
+    # The share of the open gate's slots (`agent_open_limit`) one caller may
+    # hold, counting its opens waiting for one. 0.5 of 8 is 4: a controller
+    # reopening every agent it runs after a pod goes away leaves the other
+    # half to everyone else.
+    agent_open_caller_share: float = Field(default=0.5, gt=0, le=1)
 
     # AGENT_MANAGEMENT_ENABLED, replaced: agent management is always on. Read
     # only to refuse a deployment that still turns it on.
@@ -1131,8 +1509,10 @@ class SwitchConfig(BaseSettings):
     # the other.
     controller_token_secret: str | None = None
     # How often a controller must report status. Sent to controllers as
-    # `report_within_s`; a controller that has not reported for three of these
-    # is shown as unknown and refused new placements.
+    # `report_within_s`. A controller whose socket is attached is told ten of
+    # these as `attached_report_within_s` (a Switch Cloud machine is not), and
+    # one that has not reported for three of what it was told is refused new
+    # placements.
     controller_status_interval_seconds: int = 60
     # The agent controller release every controller is told to run, in
     # answer to its status report. Set all three or none: with none, no
@@ -1525,7 +1905,7 @@ class SwitchConfig(BaseSettings):
             return self.frontend_base_url
         if self.gateway_ui_dir is None:
             return None
-        if self.gateway_oidc_enabled and self.gateway_oidc_redirect_url:
+        if self.gateway_sso_enabled and self.gateway_oidc_redirect_url:
             callback = urlsplit(self.gateway_oidc_redirect_url)
             return f"{callback.scheme}://{callback.netloc}"
         if self.gateway_public_url:
@@ -1619,6 +1999,17 @@ class SwitchConfig(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _default_password_login_by_directory(self) -> "SwitchConfig":
+        # WorkOS holds every password where organizations are kept there, so
+        # the password form is off unless a deployment turns it on on purpose.
+        if (
+            self.organization_directory == "workos"
+            and "gateway_password_login_enabled" not in self.model_fields_set
+        ):
+            self.gateway_password_login_enabled = False
+        return self
+
+    @model_validator(mode="after")
     def _validate_gateway_admin_password(self) -> "SwitchConfig":
         if self.gateway_password_login_enabled and not self.gateway_admin_password:
             raise ValueError(
@@ -1675,6 +2066,11 @@ class SwitchConfig(BaseSettings):
         """Every known flag and whether this deployment turned it on, or
         whether it is on whatever the deployment says."""
         enabled = self._enabled_feature_flags() | ALWAYS_ON_FEATURE_FLAGS
+        for flag, leader in FOLLOWING_FEATURE_FLAGS.items():
+            if leader in enabled:
+                enabled.add(flag)
+            else:
+                enabled.discard(flag)
         return {key: key in enabled for key in sorted(KNOWN_FEATURE_FLAGS)}
 
     @property
@@ -1702,45 +2098,23 @@ class SwitchConfig(BaseSettings):
         return self.feature_flags[HOSTED_AWAKE_BUDGETS]
 
     @property
-    def gateway_onboarding_enabled(self) -> bool:
-        return self.feature_flags[GATEWAY_ONBOARDING]
-
-    @property
-    def service_connections_enabled(self) -> bool:
-        return self.feature_flags[SERVICE_CONNECTIONS]
-
-    @property
-    def organization_connector_apps_enabled(self) -> bool:
-        return self.feature_flags[ORGANIZATION_CONNECTOR_APPS]
-
-    @property
-    def follow_the_conversation_enabled(self) -> bool:
-        return self.feature_flags[FOLLOW_THE_CONVERSATION]
-
-    @property
-    def decision_routing_enabled(self) -> bool:
-        return self.feature_flags[DECISION_ROUTING]
-
-    @property
     def default_routing(self) -> RoutingMode:
         """The server's default routing mode: DECISION_DEFAULT_ROUTING, else
-        `follow_ups` where the deprecated DECISION_AUTO_ROUTE_DEFAULT_ON is
-        false, else `auto_route`. A server that does not route by decision
-        defaults to `follow_ups` in place of `auto_route`, which could not
-        act there."""
+        what the deprecated DECISION_AUTO_ROUTE_DEFAULT_ON says (`follow_ups`
+        for false, `auto_route` for true), else `auto_route` on a server with
+        a decision service (DECISION_ENDPOINT_URL) and `follow_ups` on one
+        without, where auto-route could not act."""
         if self.decision_default_routing is not None:
-            mode = RoutingMode(self.decision_default_routing)
-        elif self.decision_auto_route_default_on is False:
-            mode = RoutingMode.FOLLOW_UPS
-        else:
-            mode = RoutingMode.AUTO_ROUTE
-        if mode is RoutingMode.AUTO_ROUTE and not self.decision_routing_enabled:
+            return RoutingMode(self.decision_default_routing)
+        if self.decision_auto_route_default_on is not None:
+            return (
+                RoutingMode.AUTO_ROUTE
+                if self.decision_auto_route_default_on
+                else RoutingMode.FOLLOW_UPS
+            )
+        if self.decision_endpoint_url is None:
             return RoutingMode.FOLLOW_UPS
-        return mode
-
-    @property
-    def buddy_slack_handoff_enabled(self) -> bool:
-        return self.feature_flags[BUDDY_SLACK_HANDOFF]
+        return RoutingMode.AUTO_ROUTE
 
     @model_validator(mode="after")
     def _validate_outbound_allowed_private_hosts(self) -> "SwitchConfig":
@@ -1796,6 +2170,12 @@ class SwitchConfig(BaseSettings):
         pool = self.db_pool_size + self.db_max_overflow
         return max(1, int(pool * self.gateway_pool_share))
 
+    @property
+    def gateway_anonymous_requests_at_once(self) -> int:
+        """Gateway requests without a session a process runs at once
+        (`gateway_anonymous_share`)."""
+        return max(1, int(self.gateway_requests_at_once * self.gateway_anonymous_share))
+
     @model_validator(mode="after")
     def _validate_github_app(self) -> "SwitchConfig":
         if (self.github_app_config_path is None) != (
@@ -1837,6 +2217,15 @@ class SwitchConfig(BaseSettings):
                 raise ValueError(
                     f"SERVICE_ACCESS_PROFILES names an invalid profile for {slug}: "
                     f"{profile!r}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_service_apps_in_review(self) -> "SwitchConfig":
+        for slug in self.service_apps_in_review:
+            if not _SERVICE_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    f"SERVICE_APPS_IN_REVIEW names an invalid service: {slug!r}"
                 )
         return self
 
@@ -1940,11 +2329,12 @@ class SwitchConfig(BaseSettings):
                 "ORGANIZATION_DIRECTORY=workos needs WORKOS_API_KEY, to read "
                 "who belongs to which organization."
             )
-        if not self.gateway_oidc_issuer_url:
+        if not self.gateway_workos_sign_in:
             raise ValueError(
-                "ORGANIZATION_DIRECTORY=workos needs the gateway's OIDC sign-in "
-                "(GATEWAY_OIDC_*) set up against the same WorkOS environment: "
-                "the sign-in is what names the person there."
+                "ORGANIZATION_DIRECTORY=workos needs GATEWAY_SIGN_IN_PROVIDER=workos: "
+                "people sign in through the WorkOS environment's AuthKit, as in "
+                "every product that shares it, and the sign-in is what names the "
+                "person there."
             )
         # An organization someone creates for themselves under `open` is
         # Switch's own (`WorkOSDirectory.create_organization` records nothing
@@ -1954,17 +2344,50 @@ class SwitchConfig(BaseSettings):
                 "ORGANIZATION_DIRECTORY=workos cannot be combined with "
                 "GATEWAY_SIGNUP_MODE=default_tenant; use invite_only or open."
             )
-        changes = (
-            self.members_service_url,
-            self.workos_client_id,
-            self.workos_redirect_url,
-        )
-        if 0 < sum(1 for value in changes if value) < len(changes):
+        return self
+
+    @model_validator(mode="after")
+    def _validate_gateway_sign_in_provider(self) -> "SwitchConfig":
+        if self.gateway_sign_in_provider != "workos":
+            return self
+        missing = [
+            name
+            for name, value in (
+                ("WORKOS_CLIENT_ID", self.workos_client_id),
+                ("WORKOS_API_KEY", self.workos_api_key),
+                ("GATEWAY_OIDC_REDIRECT_URL", self.gateway_oidc_redirect_url),
+            )
+            if not value
+        ]
+        if missing:
             raise ValueError(
-                "MEMBERS_SERVICE_URL, WORKOS_CLIENT_ID and WORKOS_REDIRECT_URL "
-                "are set together: changes to a linked organization's members "
-                "go to the members service with a token from that AuthKit "
-                "application."
+                "GATEWAY_SIGN_IN_PROVIDER=workos needs "
+                f"{', '.join(missing)}: the AuthKit application people sign in "
+                "through, its API key, and the callback registered on it "
+                "(.../gateway/auth/oidc/callback)."
+            )
+        generic = [
+            name
+            for name, value in (
+                ("GATEWAY_OIDC_ISSUER_URL", self.gateway_oidc_issuer_url),
+                ("GATEWAY_OIDC_CLIENT_ID", self.gateway_oidc_client_id),
+                ("GATEWAY_OIDC_CLIENT_SECRET", self.gateway_oidc_client_secret),
+                ("GATEWAY_OIDC_SCOPES", self.gateway_oidc_scopes),
+            )
+            if value
+        ]
+        if generic:
+            raise ValueError(
+                "GATEWAY_SIGN_IN_PROVIDER=workos signs in through AuthKit, not "
+                f"the generic OIDC client: unset {', '.join(generic)}."
+            )
+        if self.gateway_oidc_login_options:
+            raise ValueError(
+                "GATEWAY_OIDC_LOGIN_OPTIONS is not used with "
+                "GATEWAY_SIGN_IN_PROVIDER=workos: AuthKit's own sign-in page "
+                "offers the ways to sign in, and going around it skips what it "
+                "handles (email verification, multi-factor sign-in, an "
+                "organization's own single sign-on)."
             )
         return self
 
@@ -2255,11 +2678,40 @@ class SwitchConfig(BaseSettings):
 
     @property
     def gateway_oidc_enabled(self) -> bool:
+        """The generic OIDC client is configured."""
         return bool(
             self.gateway_oidc_issuer_url
             and self.gateway_oidc_client_id
             and self.gateway_oidc_client_secret
         )
+
+    @property
+    def gateway_workos_sign_in(self) -> bool:
+        return self.gateway_sign_in_provider == "workos"
+
+    @property
+    def gateway_sso_enabled(self) -> bool:
+        """Some single sign-on is offered: the generic OIDC client, or WorkOS
+        AuthKit. Both are reached through `/auth/oidc/login`."""
+        return self.gateway_workos_sign_in or self.gateway_oidc_enabled
+
+    @property
+    def organizations_created_in_directory(self) -> bool:
+        """Whether an organization created here is created in the WorkOS
+        directory's account service first (`members_service.py`), so it
+        exists in every product sharing the environment, with one workspace."""
+        return self.organization_directory == "workos" and bool(
+            self.members_service_url
+        )
+
+    @property
+    def identity_issuer(self) -> str | None:
+        """The issuer this server's single sign-on identities are kept and
+        looked up under (`oidc_identities.iss`), or None with no single
+        sign-on."""
+        if self.gateway_workos_sign_in:
+            return WORKOS_IDENTITY_ISSUER
+        return self.gateway_oidc_issuer_url if self.gateway_oidc_enabled else None
 
     @property
     def gateway_signup_open(self) -> bool:
@@ -2268,7 +2720,7 @@ class SwitchConfig(BaseSettings):
         return (
             self.gateway_signup_enabled
             and self.gateway_password_login_enabled
-            and not self.gateway_oidc_enabled
+            and not self.gateway_sso_enabled
             and self.gateway_signup_mode in ("default_tenant", "open")
         )
 
@@ -2346,6 +2798,23 @@ def deprecated_env_names() -> list[str]:
         warnings.append(
             "MATRIX_SERVER_NAME is deprecated and will stop being read in a later "
             "release; set ID_SERVER_NAME instead."
+        )
+    if "REQUEST_BODY_MAX_BYTES" in os.environ:
+        if "REQUEST_MAX_BYTES" in os.environ:
+            warnings.append(
+                "REQUEST_BODY_MAX_BYTES is deprecated and ignored while "
+                "REQUEST_MAX_BYTES is set; remove it."
+            )
+        else:
+            warnings.append(
+                "REQUEST_BODY_MAX_BYTES is deprecated and will stop being read in "
+                "a later release; set REQUEST_MAX_BYTES instead."
+            )
+    if "ATTACHMENT_UPLOAD_MAX_BYTES" in os.environ:
+        warnings.append(
+            "ATTACHMENT_UPLOAD_MAX_BYTES is no longer read: an upload's body is "
+            "held to MEDIA_MAX_BYTES_PER_POST, or AGENT_MEDIA_MAX_FILES files of "
+            "AGENT_MEDIA_MAX_BYTES if that is less; remove it."
         )
     if "DECISION_AUTO_ROUTE_DEFAULT_ON" in os.environ:
         if "DECISION_DEFAULT_ROUTING" in os.environ:

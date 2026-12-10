@@ -1,10 +1,12 @@
-import { type ReactNode, useEffect, useState } from "react";
-import { useNavigate } from "react-router";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { AGENT_MANAGEMENT, GATEWAY_ONBOARDING, SWITCH_BUDDY } from "../../data/featureFlags";
+import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
 import { type CloudMachine, fetchManagedAgents } from "../../data/management";
-import { ensureCloudMachine, fetchHostedMachines, wakeCloudMachine } from "./onboarding";
+import { ensureCloudMachine, fetchHostedMachines, wakeCloudMachine, wakeOnReturn } from "./onboarding";
 import { GET_STARTED, sentKey } from "./paths";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed } from "../../telemetry/onboarding";
 
 /** Warmed in this tab already, so a page change does not ask again. */
 const warmed = new Set<string>();
@@ -27,9 +29,14 @@ export function firstVisitWithoutAgents(userId: string, tenantId: string): Promi
     const [hosted, agents] = await Promise.all([fetchHostedMachines(), fetchManagedAgents()]);
     if (!hosted.available && hosted.machines.length === 0) return false;
     localStorage.setItem(key, new Date().toISOString());
-    return agents.length === 0;
+    const send = agents.length === 0;
+    if (send) reportDone("sent_to_get_started");
+    return send;
   })();
-  decision.catch(() => decisions.delete(key));
+  decision.catch((caught: unknown) => {
+    reportFailed("sent_to_get_started", failureReason(caught));
+    decisions.delete(key);
+  });
   decisions.set(key, decision);
   return decision;
 }
@@ -53,34 +60,58 @@ export function forgetGetStartedVisit(userId: string, tenantId: string): void {
  * nothing says the person was sent there already.
  */
 export function FirstVisitGate({ children }: { children: ReactNode }) {
-  const { user, session, capabilities } = useAuth();
+  const { user, session } = useAuth();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
-  // Get started ends on meeting switch-buddy, so a server without it is not sent there.
-  const buddyOffered = capabilities.features[SWITCH_BUDDY] === true;
-  const [decided, setDecided] = useState(false);
+  const [stage, setStage] = useState<"deciding" | "sending" | "decided">("deciding");
+  // The gate stays for the whole visit, and `navigate` changes with every
+  // page: once it has decided, nothing may send the person back.
+  const decidedOnce = useRef(false);
+  const navigateTo = useRef(navigate);
+  useEffect(() => {
+    navigateTo.current = navigate;
+  }, [navigate]);
+  // The router moves in a transition, after the gate's own update: the page
+  // asked for must not be drawn, opening its dialogs and redirects, meanwhile.
+  const arrived = stage === "sending" && pathname === GET_STARTED;
 
   useEffect(() => {
-    if (!buddyOffered || userId === null || tenantId === null) {
-      setDecided(true);
+    if (decidedOnce.current) return;
+    if (userId === null || tenantId === null) {
+      decidedOnce.current = true;
+      setStage("decided");
       return;
     }
     let live = true;
     firstVisitWithoutAgents(userId, tenantId)
       .then((send) => {
-        if (send && live) navigate(GET_STARTED, { replace: true });
+        if (!live) return;
+        decidedOnce.current = true;
+        if (!send) {
+          setStage("decided");
+          return;
+        }
+        setStage("sending");
+        navigateTo.current(GET_STARTED, { replace: true });
       })
-      .catch((caught: unknown) => console.warn("Whether to open Get started could not be read:", caught))
-      .finally(() => {
-        if (live) setDecided(true);
+      .catch((caught: unknown) => {
+        console.warn("Whether to open Get started could not be read:", caught);
+        if (!live) return;
+        decidedOnce.current = true;
+        setStage("decided");
       });
     return () => {
       live = false;
     };
-  }, [buddyOffered, userId, tenantId, navigate]);
+  }, [userId, tenantId]);
 
-  return decided ? <>{children}</> : null;
+  useEffect(() => {
+    if (arrived) setStage("decided");
+  }, [arrived]);
+
+  return stage === "decided" || arrived ? <>{children}</> : null;
 }
 
 /**
@@ -91,7 +122,7 @@ export function FirstVisitGate({ children }: { children: ReactNode }) {
 export default function CloudWarmUp() {
   const { user, session, capabilities } = useAuth();
   const on =
-    capabilities.features[GATEWAY_ONBOARDING] === true &&
+    capabilities.features[HOSTED_AGENTS] === true &&
     capabilities.features[AGENT_MANAGEMENT] === true;
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
@@ -107,7 +138,7 @@ export default function CloudWarmUp() {
         if (!hosted.available) return;
         const isFirstVisit = await firstVisitWithoutAgents(userId, tenantId);
         let machine: CloudMachine | null = hosted.machines[0] ?? null;
-        if (machine === null && isFirstVisit) {
+        if ((machine === null || machine.desired_state === "retained") && isFirstVisit) {
           machine = await ensureCloudMachine().catch((caught: unknown): CloudMachine | null => {
             console.warn("Your cloud device could not be started ahead of time:", caught);
             return null;
@@ -125,5 +156,40 @@ export default function CloudWarmUp() {
     })();
   }, [on, userId, tenantId]);
 
+  // At each sign of the person (the page opened, its tab came back, a click
+  // or a key), their sleeping device wakes and an awake one is kept from
+  // sleeping, at most once a minute: a sleeping one shows its agents offline
+  // otherwise. A page left open with nobody at it gives none of these, so it
+  // never keeps a device awake.
+  useEffect(() => {
+    if (!on || userId === null || tenantId === null) return;
+    let due = 0;
+    const wake = () => {
+      const now = Date.now();
+      if (document.visibilityState === "hidden" || now < due) return;
+      due = now + WAKE_EVERY_MS;
+      void wakeOnReturn().catch((caught: unknown) => {
+        // The next sign of the person tries again soon.
+        due = now + WAKE_RETRY_MS;
+        console.warn("Your cloud device could not be woken:", caught);
+      });
+    };
+    wake();
+    for (const sign of SIGNS_OF_THE_PERSON) window.addEventListener(sign, wake, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", wake);
+    return () => {
+      for (const sign of SIGNS_OF_THE_PERSON) window.removeEventListener(sign, wake, { capture: true });
+      document.removeEventListener("visibilitychange", wake);
+    };
+  }, [on, userId, tenantId]);
+
   return null;
 }
+
+/** At most one wake a minute: focus, clicks and keys come often. */
+const WAKE_EVERY_MS = 60_000;
+
+/** After a wake that failed, how soon the next sign of the person tries again. */
+const WAKE_RETRY_MS = 15_000;
+
+const SIGNS_OF_THE_PERSON = ["focus", "pointerdown", "keydown"] as const;

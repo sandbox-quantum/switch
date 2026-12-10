@@ -8,7 +8,8 @@ import { supervisionBox } from './supervision';
 import { HubTickets } from './watcher-box';
 
 export { longRunning, stampConsole } from './log-stamp';
-export { NotSignedInError, recordedKindOf } from './start-failure';
+export { takeSessionHostProxyEnv } from './session-host-proxy';
+export { NotSignedInError, recordedKindOf, requireOpenCodeLogin } from './start-failure';
 export { HubTickets, HubValveChannel, readPushKey, supervisionBox };
 
 /**

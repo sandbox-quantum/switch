@@ -57,6 +57,8 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
   switchRoomsStore: {
     watchMembership: () => () => {},
     roomsFor: () => rooms.list,
+    // The user is in each of the agent's rooms here themselves, so each is listed.
+    isYourRoom: () => true,
     errorFor: () => null,
     roomNameById: () => undefined,
     roomBridgeTypeById: (roomId: string) => rooms.bridges[roomId] ?? null,
@@ -71,6 +73,12 @@ vi.mock('@renderer/features/switch-rooms/room-configuration-panel', () => ({
 vi.mock('@renderer/features/managed-agents/use-managed-agents', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useRunsOnThisComputer: () => machine.thisComputer,
+}));
+// Whether a Switch Cloud machine is resting is read from the server through a
+// query; the agent here has no machine, so it is never resting.
+vi.mock('@renderer/features/managed-agents/use-machine-rest', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useMachineRest: () => null,
 }));
 // The profile's power and move buttons start and stop the agent through the
 // server; what they call is covered where they are drawn (rooms-sidebar-polish).

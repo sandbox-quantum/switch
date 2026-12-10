@@ -15,10 +15,20 @@ describe("callGateway", () => {
     expect(fetchMock).toHaveBeenCalledWith("/gateway/chats/r1/read", {
       method: "PUT",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Switch-Client": "web" },
       body: JSON.stringify({ seq: 4 }),
       signal: undefined,
     });
+  });
+
+  it("names the dashboard on a call with no body too", async () => {
+    const fetchMock = vi.fn(async () => answer(200, []));
+    vi.stubGlobal("fetch", fetchMock);
+    await callGateway("/chats", {});
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/gateway/chats",
+      expect.objectContaining({ headers: { "X-Switch-Client": "web" } }),
+    );
   });
 
   it("raises a coded refusal with its code and the server's sentence", async () => {
@@ -34,6 +44,21 @@ describe("callGateway", () => {
     expect(webFailures.chatFailure(error)).toEqual({
       kind: "not-a-member",
       message: "You are not in this chat.",
+      uncertain: false,
+    });
+  });
+
+  it("reads a chat that is gone or out of sight as not found", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        answer(404, { detail: { code: "ROOM_NOT_FOUND", message: "Room not found." } }),
+      ),
+    );
+    const error = await callGateway("/chats/r1/messages", {}).catch((caught: unknown) => caught);
+    expect(webFailures.chatFailure(error)).toEqual({
+      kind: "not-found",
+      message: "Room not found.",
       uncertain: false,
     });
   });

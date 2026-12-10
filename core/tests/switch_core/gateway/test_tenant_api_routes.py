@@ -84,6 +84,7 @@ from switch_core.gateway.auth import (
     create_jwt,
     decode_jwt,
 )
+from switch_core.gateway.identity_sessions import IdentitySessions
 from switch_core.gateway.invite_mail import (
     InviteEmail,
     InviteEmailFailed,
@@ -94,6 +95,7 @@ from switch_core.gateway.tenants import router as tenants_router
 from switch_core.keys import Keyring, Purpose
 from switch_core.organization_directory import LocalDirectory
 from tests.ownership import NeverOwned
+from tests.switch_core.quota_defaults import QUOTA_DEFAULTS
 from tests.switch_core.statement_counts import StatementCounts
 
 _SECRET = "unit-test-jwt-key-unit-test-jwt-key-unit-test"  # gitleaks:allow
@@ -167,7 +169,9 @@ def _app(
     signup_mode: str = "default_tenant",
     mailer: InviteMailer | None = None,
     invite_emails_per_day: int = 50,
+    email_confirmations_per_day: int = 500,
     one_organization_one_workspace: bool = True,
+    deployment_kind: str = "self_hosted",
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -199,6 +203,7 @@ def _app(
         client_lifecycle or _FakeClientLifecycle(session_factory)
     )
     app.state.sign_in_flows = SignInFlows(session_factory, _KEYRING)
+    app.state.identity_sessions = IdentitySessions(session_factory, None, _KEYRING)
     app.state.service_broker = ServiceBroker(
         session_factory=session_factory,
         keyring=_KEYRING,
@@ -218,10 +223,16 @@ def _app(
         gateway_cookie_secure=False,
         gateway_tenant_choice_enabled=False,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
+        organizations_created_in_directory=False,
+        trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=one_organization_one_workspace,
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
+        gateway_email_confirmations_per_day=email_confirmations_per_day,
+        deployment_kind=deployment_kind,
+        gateway_support_email="support@example.com",
         dashboard_base_url="https://switch.example.com/",
+        **QUOTA_DEFAULTS,
     )
     return app
 
@@ -256,9 +267,18 @@ async def _make_member(
     `role` is the per-tenant membership role; `user_role` is the global
     `users.role`, which is a different axis entirely — `"admin"` there is the
     deployment operator bit, granted by nothing self-service.
+
+    Its address is confirmed, as a sign-in through an identity provider that
+    asserts it verified leaves it; `test_email_verification.py` covers one that
+    is not.
     """
     async with session_factory() as session:
-        user = User(name=name, email=email or f"{name}@example.invalid", role=user_role)
+        user = User(
+            name=name,
+            email=email or f"{name}@example.invalid",
+            role=user_role,
+            email_verified_at=datetime.now(UTC),
+        )
         session.add(user)
         await session.flush()
         session.add(TenantMember(tenant_id=tenant_id, user_id=user.id, role=role))
@@ -276,6 +296,7 @@ def _token(user_id: str, email: str, tenant_id: str | None) -> str:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
 
 
@@ -290,7 +311,12 @@ async def _make_unaffiliated_user(
     session_factory: async_sessionmaker[AsyncSession], *, name: str, role: str
 ) -> str:
     async with session_factory() as session:
-        user = User(name=name, email=f"{name}@example.invalid", role=role)
+        user = User(
+            name=name,
+            email=f"{name}@example.invalid",
+            role=role,
+            email_verified_at=datetime.now(UTC),
+        )
         session.add(user)
         await session.commit()
         return user.id
@@ -496,6 +522,7 @@ class TestCreateTenant:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         app = _app(session_factory, signup_mode="invite_only")
@@ -522,6 +549,7 @@ class TestCreateTenant:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         lifecycle = ClientLifecycleService(
             provisioning=MagicMock(),
@@ -830,6 +858,7 @@ class TestWorkspaceCreationLimit:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         async with _client(
@@ -1943,8 +1972,9 @@ class TestCurrentTenantRoute:
         statement_counts: StatementCounts,
     ) -> None:
         """Checking a member's role reads their membership row, and the
-        organization only when that row does not answer, so a workspace in an
-        organization costs a member no more statements than one without."""
+        organization's members only when that row does not answer. The
+        organization row is read once more, to say whether it takes its
+        members from a directory."""
         tenant_id = f"tenant-{uuid.uuid4().hex[:8]}"
         organization_id = f"org-{uuid.uuid4().hex[:8]}"
         async with session_factory() as session:
@@ -1984,7 +2014,7 @@ class TestCurrentTenantRoute:
         assert response.status_code == 200, response.text
         statements = statement_counts.scopes[-1].statements
         assert sum("organization_members" in s for s in statements) == 1
-        assert len(statements) <= 8, statements
+        assert len(statements) <= 9, statements
 
     async def test_a_member_is_told_the_workspace_they_are_bound_to(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -2014,6 +2044,7 @@ class TestCurrentTenantRoute:
             "administers": False,
             "can_delete": False,
             "can_manage_data_protection": False,
+            "members_from_directory": False,
         }
 
     @pytest.mark.parametrize(
@@ -2108,6 +2139,7 @@ class TestOrganizationAdmins:
             # membership of their own.
             "can_delete": False,
             "can_manage_data_protection": False,
+            "members_from_directory": False,
         }
 
     async def test_an_org_admin_is_offered_and_may_switch_to_every_workspace_of_it(
@@ -2160,6 +2192,7 @@ class TestOrganizationAdmins:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         claims = decode_jwt(token, _KEYRING)
         claims["auth_time"] = int(signed_in.timestamp())
@@ -3653,6 +3686,32 @@ class TestJoiningByDomain:
 
         assert response.status_code == 403
 
+    async def test_an_open_workspace_is_offered_with_its_organizations_name(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        _admin_id, admin_cookie = await self._admin(session_factory, "ada@acme.example")
+        organization_id = f"org-{uuid.uuid4().hex[:8]}"
+        async with session_factory() as session:
+            session.add(
+                Organization(id=organization_id, slug=organization_id, name="Acme Corp")
+            )
+            await session.flush()
+            tenant = await session.get(Tenant, TENANT_A)
+            assert tenant is not None
+            tenant.organization_id = organization_id
+            await session.commit()
+        _joiner_id, cookie = await self._outsider(session_factory, "bo@acme.example")
+
+        async with _client(_app(session_factory), admin_cookie) as client:
+            await client.post(
+                f"/tenants/{TENANT_A}/join-domains", json={"domain": "acme.example"}
+            )
+        async with _client(_app(session_factory), cookie) as client:
+            offered = await client.get("/joinable-tenants")
+
+        assert offered.status_code == 200, offered.text
+        assert [o["organization_name"] for o in offered.json()] == ["Acme Corp"]
+
     async def test_someone_at_the_domain_sees_and_joins_it_as_a_member(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3682,6 +3741,7 @@ class TestJoiningByDomain:
                 "tenant_id": TENANT_A,
                 "tenant_slug": TENANT_A,
                 "tenant_name": TENANT_A,
+                "organization_name": None,
                 "domain": "acme.example",
             }
         ]
@@ -3843,6 +3903,7 @@ class TestRetentionRoutes:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         async with _client(_app(session_factory), operator) as client:
@@ -3879,6 +3940,7 @@ class TestRetentionRoutes:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         async with _client(_app(session_factory), admin) as client:
             set_by_admin = await client.put(
@@ -4339,6 +4401,7 @@ class TestErasureRoutes:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         person_id = await self._person(session_factory, "ana")
 

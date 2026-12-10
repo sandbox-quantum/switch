@@ -1,4 +1,5 @@
-import { join, normalize, sep } from 'node:path';
+import { join, normalize, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { net, protocol, session } from 'electron';
 import { APP_NAME_LOWER } from '@shared/app-identity';
 import { devRendererCsp, RENDERER_CSP } from './content-security-policy';
@@ -46,11 +47,17 @@ function withRendererCsp(response: Response): Response {
 }
 
 export function setupAppProtocol(rendererRoot: string): void {
-  const root = normalize(rendererRoot);
+  const root = resolve(rendererRoot);
 
   protocol.handle(APP_SCHEME, async (request) => {
     const { pathname } = new URL(request.url);
-    const relPath = decodeURIComponent(pathname).replace(/^\/+/, '');
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(pathname);
+    } catch {
+      return new Response(null, { status: 403 });
+    }
+    const relPath = decodedPath.replaceAll('\\', '/').replace(/^\/+/, '');
     const resolved = normalize(join(root, relPath || 'index.html'));
 
     if (!resolved.startsWith(root + sep) && resolved !== root) {
@@ -58,9 +65,9 @@ export function setupAppProtocol(rendererRoot: string): void {
     }
 
     try {
-      return withRendererCsp(await net.fetch(`file://${resolved}`));
+      return withRendererCsp(await net.fetch(pathToFileURL(resolved).href));
     } catch {
-      return withRendererCsp(await net.fetch(`file://${join(root, 'index.html')}`));
+      return withRendererCsp(await net.fetch(pathToFileURL(join(root, 'index.html')).href));
     }
   });
 }

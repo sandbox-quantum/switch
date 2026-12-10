@@ -106,6 +106,16 @@ export function heldGatewayProxy(): string | null {
   return held;
 }
 
+/**
+ * The proxy variables a browser sign-in's CLI runs with on a split box: every
+ * spelling the box sets, each carrying the controller's own login, as each CLI
+ * reads a different one (Codex `HTTPS_PROXY`, OpenCode `https_proxy`) and the
+ * controller's own are the login-less URL squid refuses. None without a login.
+ */
+export function signInProxyEnv(proxy: string | null): Record<string, string> {
+  return proxy ? Object.fromEntries(INHERITED_PROXY_ENV.map((name) => [name, proxy])) : {};
+}
+
 /** Only for tests: forget the held proxy. */
 export function forgetGatewayProxy(): void {
   held = null;

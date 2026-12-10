@@ -17,7 +17,6 @@ export function unreachableFromInternet(
 /** How Console names Switch and what is added to it, in the connect dialog. */
 export const CONSOLE_MESSAGING_APP_WORDS: MessagingAppWords = {
   thisServer: 'this server',
-  thisSwitchServers: 'this Switch server’s',
   yourServers: 'your server’s',
   currentDefault: 'the server’s current default',
   onTheServer: 'on the server',

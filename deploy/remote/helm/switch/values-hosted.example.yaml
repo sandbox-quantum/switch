@@ -35,6 +35,9 @@ switchCore:
   # is a running box, so match it to how many new people arrive.
   hostedPoolSize: 10
   hostedLaunchCapacityPerWorkspace: 0
+  # The most boxes one person may have, one per workspace (switch-core's
+  # default is 8).
+  hostedBoxesPerPerson: 3
 
   # The Hosted area for Switch operators. Secret with keyed-id.key (random
   # bytes, read only by switch-core), and Secret with operators.json:

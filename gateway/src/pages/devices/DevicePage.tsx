@@ -15,7 +15,6 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
-import type { Capabilities } from "../../data/capabilities";
 import { type CloudMachine, cloudMachineLifecycle } from "../../data/management";
 import { listScopeOf } from "../../data/listScope";
 import { absoluteTitle, formatRelative } from "../../theme/format";
@@ -35,7 +34,6 @@ export default function DevicePage() {
         deviceId={deviceId}
         showOwner={listScopeOf(capabilities) === "workspace"}
         user={{ id: session.user.id, name: session.user.name }}
-        capabilities={capabilities}
       />
     </QueryClientProvider>
   );
@@ -45,12 +43,10 @@ function Device({
   deviceId,
   showOwner,
   user,
-  capabilities,
 }: {
   deviceId: string;
   showOwner: boolean;
   user: { id: string; name: string };
-  capabilities: Capabilities;
 }) {
   const navigate = useNavigate();
   const data = useDevicesData(user);
@@ -59,7 +55,6 @@ function Device({
     userId: user.id,
     devices: data.devices,
     label: data.label,
-    capabilities,
     showOwner,
     setNotice,
     refresh: data.refresh,
@@ -128,7 +123,7 @@ function Device({
 }
 
 /**
- * The device's AI providers: the person's own device's with Give login and
+ * The device's AI providers: the person's own device's with Sign in and
  * Recheck, as on AI providers; anyone else's as it reported them, for an
  * admin to read.
  */
@@ -140,7 +135,7 @@ function ProvidersCard({ device, label }: { device: WebDevice; label: (provider:
       </Card>
     );
   return (
-    <Card title="AI providers" subtitle={`Only ${device.owner} can give its providers a login or recheck them.`}>
+    <Card title="AI providers" subtitle={`Only ${device.owner} can sign in to its providers or recheck them.`}>
       <MachineProvidersTable
         machineName={device.detail.name}
         rows={reportedRows(device.detail, label)}
@@ -151,6 +146,7 @@ function ProvidersCard({ device, label }: { device: WebDevice; label: (provider:
           giveLogin: () => null,
           failureText,
         }}
+        access={{ kind: "online" }}
       />
     </Card>
   );
@@ -182,6 +178,7 @@ export function reportedRows(device: DeviceDetail, label: (provider: string) => 
         : null,
       canGive: false,
       canRecheck: false,
+      canRemove: false,
     };
   });
 }
@@ -207,6 +204,8 @@ function CloudMachinePanel({
   refresh: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
+  const { session } = useAuth();
+  const workspace = session?.tenant?.name ?? null;
   const shown = machinePresentation(machine, Date.now());
   const act = async (action: MachineAction) => {
     setBusy(true);
@@ -230,6 +229,12 @@ function CloudMachinePanel({
             title={shown.problem ?? undefined}
           />
           {shown.problem && <p className="text-foreground-warning">{shown.problem}</p>}
+          {/* Each workspace has its own cloud box: say whose this one is. */}
+          {workspace && (
+            <p className="text-[var(--fg-dim)]">
+              This cloud box belongs to {workspace}. Its files stay in this workspace.
+            </p>
+          )}
           {shown.disk && (
             <p className="text-[var(--fg-dim)]">
               Disk {shown.disk.usedPercent}% used{shown.disk.low ? ", running low" : ""}

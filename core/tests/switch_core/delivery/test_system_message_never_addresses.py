@@ -20,7 +20,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from switch_core.clients.admin_messages import ADMIN_MARKER, admin_extra_content
+from switch_core.clients.admin_messages import (
+    ADMIN_MARKER,
+    RELAY_FAILED_ABOUT_KEY,
+    AdminMessageType,
+    admin_extra_content,
+)
 from switch_core.clients.room_meta import RoomMeta
 from switch_core.delivery.addressing import AddressingResolver
 from switch_core.delivery.recipient import AgentRecipient
@@ -45,7 +50,7 @@ def _meta(channel_type: str) -> RoomMeta:
     return RoomMeta(room_id="room-1", name="a room", channel_type=channel_type)
 
 
-def _client(name: str = "flintai-sdk.ts") -> SimpleNamespace:
+def _client(name: str = "flintai-sdk.ts", agent_id: str = "a-1") -> SimpleNamespace:
     """A resolver with the store-backed checks stubbed out, in rooms holding
     one agent.
 
@@ -53,7 +58,7 @@ def _client(name: str = "flintai-sdk.ts") -> SimpleNamespace:
     tests, and what these pin is that the marker beats all three.
     """
     resolver = SimpleNamespace(
-        agent=SimpleNamespace(name=name),
+        agent=SimpleNamespace(id=agent_id, name=name),
         transport_user_id=f"@switch-agent-{name}:switch.local",
     )
 
@@ -138,3 +143,51 @@ async def test_the_marker_alone_is_enough_whatever_type_it_carries() -> None:
     assert ADMIN_MARKER in event.content
 
     assert await _addressed(_client(), event, _meta("direct")) is False
+
+
+def _relay_failed(about: str | None) -> InboundMessage:
+    """The bridge's notice that a message did not reach the messaging app."""
+    event = _event("⚠️ flintai-sdk.ts's message didn't reach Microsoft Teams")
+    event.content.update(admin_extra_content(AdminMessageType.RELAY_FAILED))
+    if about is not None:
+        event.content[RELAY_FAILED_ABOUT_KEY] = about
+    return event
+
+
+@pytest.mark.asyncio
+async def test_a_relay_failure_notice_addresses_the_agent_it_is_about() -> None:
+    # The one admin message that addresses anyone: the agent whose message
+    # people on the platform never saw, which nothing else would tell it.
+    notice = _relay_failed("a-1")
+
+    assert await _addressed(_client(agent_id="a-1"), notice, _meta("channel_public"))
+
+
+@pytest.mark.asyncio
+async def test_a_relay_failure_notice_addresses_nobody_else() -> None:
+    # Not the other agents in the room, and not even in a direct room, where
+    # every other message addresses its agent.
+    notice = _relay_failed("a-1")
+
+    assert not await _addressed(
+        _client("reviewer", agent_id="a-2"), notice, _meta("channel_public")
+    )
+    assert not await _addressed(
+        _client("reviewer", agent_id="a-2"), notice, _meta("direct")
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_relay_failure_notice_about_no_agent_addresses_nobody() -> None:
+    # Switch speaking for an agent (its greeting) did not reach the platform:
+    # the room is told, and no agent is woken for what it did not write.
+    assert not await _addressed(_client(), _relay_failed(None), _meta("direct"))
+
+
+@pytest.mark.asyncio
+async def test_the_about_key_without_the_marker_addresses_by_id_nobody() -> None:
+    # Only Switch writes the marker, so only Switch can address this way.
+    event = _event("just chatting")
+    event.content[RELAY_FAILED_ABOUT_KEY] = "a-1"
+
+    assert not await _addressed(_client(agent_id="a-1"), event, _meta("channel_public"))

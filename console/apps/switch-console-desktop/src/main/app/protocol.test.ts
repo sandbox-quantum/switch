@@ -39,6 +39,21 @@ describe('setupAppProtocol', () => {
     expect(response.headers.get('Content-Type')).toBe('text/html');
     expect(await response.text()).toContain('<div id="root">');
   });
+
+  it.each([
+    'app://switch-console/..%2f..%2f..%2f..%2fetc%2fpasswd',
+    'app://switch-console/..%5c..%5c..%5c..%5cetc%5cpasswd',
+    'app://switch-console/..\\..\\..\\..\\etc\\passwd',
+  ])('refuses path traversal requests (%s) with 403', async (url) => {
+    setupAppProtocol(root);
+    const serve = handle.mock.lastCall![1] as (request: Request) => Promise<Response>;
+    fetchFile.mockClear();
+
+    const response = await serve(new Request(url));
+
+    expect(response.status).toBe(403);
+    expect(fetchFile).not.toHaveBeenCalled();
+  });
 });
 
 describe('RENDERER_CSP', () => {

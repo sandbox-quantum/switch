@@ -29,6 +29,7 @@ function device(id: string, patch: Partial<OwnedMachine> = {}): OwnedMachine {
     state: 'online',
     providers: [{ provider: 'claude', ready: true, problem: null }],
     acceptsLogins: false,
+    browserSignIn: false,
     cloud: false,
     workspacesDir: null,
     os: null,

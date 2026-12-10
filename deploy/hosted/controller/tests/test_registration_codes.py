@@ -9,6 +9,7 @@ import pytest
 from switch_hosted_controller.box_scaler import CoreApi, CoreRefused, KubeApi, reconcile_once
 from switch_hosted_controller.registration_codes import (
     ASK_INTERVAL_S,
+    RETRY_AFTER_CONFLICT_S,
     RETRY_AFTER_REFUSAL_S,
     WAIT_BEFORE_RESTART_S,
     RegistrationCodes,
@@ -387,6 +388,33 @@ def test_a_refused_ask_for_a_waiting_starter_is_tried_again_in_seconds():
     assert core.asked == [M, M]
     assert kube.calls == [("secret", POOL_NS, "written")]
     assert "error" not in core.seen
+
+
+def test_a_not_bound_refusal_is_asked_again_in_two_seconds():
+    """409 (`not_bound`: a pool box whose owner Core is writing that moment) clears within seconds, so it is asked
+    again after 2 s, not 10."""
+    clock = Clock()
+    core, kube = RefusingOnce(answer=unregistered(CODE)), PodKube(replicas=1, ready=0)
+    _passes(core, kube, {M: POOL_NS}, clock, until_s=RETRY_AFTER_CONFLICT_S, step_s=1.0)
+    assert RETRY_AFTER_CONFLICT_S == 2.0
+    assert core.asked == [M, M]
+    assert kube.calls == [("secret", POOL_NS, "written")]
+
+
+def test_any_other_failed_ask_still_waits_ten_seconds():
+    """Core down or erroring isn't hurried: every waiting box asking every 2 s would only add to its load."""
+    clock = Clock()
+    core, kube = FakeCore(answer=unregistered(CODE), fail=True), PodKube(replicas=1, ready=0)
+    _passes(core, kube, {M: POOL_NS}, clock, until_s=RETRY_AFTER_REFUSAL_S - 1, step_s=1.0)
+    assert core.asked == [M]
+
+
+def test_writing_the_code_says_so_so_the_box_can_be_nudged_at_once():
+    clock = Clock()
+    core, kube = FakeCore(answer=unregistered(CODE)), PodKube(replicas=1, ready=0)
+    codes = codes_for(core, kube, clock, {M: POOL_NS})
+    assert codes.starter_waiting(M, POOL_NS) is True
+    assert codes.starter_waiting(M, POOL_NS) is False  # given: nothing new to show
 
 
 def test_a_waiting_starter_core_says_is_registered_gets_the_mark():

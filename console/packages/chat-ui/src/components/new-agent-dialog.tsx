@@ -7,6 +7,12 @@ import {
   useState,
 } from 'react';
 import type { AddressingPolicy } from '../contracts/switch-servers';
+import { newAgentMessage } from '../model/ask-buddy-messages';
+import {
+  MACHINE_REST_BADGE,
+  type MachineRest,
+  machineRestSentence,
+} from '../model/cloud-machine-state';
 import { failureText } from '../model/failures';
 import {
   type NewAgentFormDeps,
@@ -51,6 +57,8 @@ export type NewAgentDevice = {
   /** The person's Switch Cloud device: it runs every agent as a user of its own. */
   cloud: boolean;
   online: boolean;
+  /** Why the Switch Cloud device is not connected when that is no trouble (`deviceRest`); null otherwise. */
+  rest: MachineRest | null;
   /** What sort of device it is, said on the right of the list. */
   tag: string;
   icon: RunLocationIconKind;
@@ -109,6 +117,8 @@ export type NewAgentRequest = {
  * pieces of its own UI the dialog draws.
  */
 export type NewAgentHost = {
+  /** The server the agent is made on, as the app's chats name it. */
+  serverId: string;
   /**
    * The agent runs on the person's Switch Cloud device, the one in `devices`,
    * so no Run location is asked; otherwise it is picked among `devices`.
@@ -148,8 +158,8 @@ export type NewAgentHost = {
     settings: { addressingPolicy: AddressingPolicy | null; canManageAgents: boolean }
   ) => Promise<void>;
   openAgent: (agentId: string) => void;
-  /** The other ways to add an agent, as links under the title; each closes the dialog first. */
-  otherWays: { label: string; onClick: () => void }[];
+  /** Leaves for the templates, from a link in the footer; the dialog closes first. */
+  startFromTemplate: () => void;
   /** Where a person adds a device. */
   addDevice: () => void;
   /** Keeps the dialog open while a create is under way. */
@@ -368,7 +378,9 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             : `Choose a ${word}.`
           : device.online
             ? null
-            : `${device.name} is offline. Start its controller, or choose another ${word}.`;
+            : device.rest
+              ? machineRestSentence(device.name, device.rest)
+              : `${device.name} is offline. Start its controller, or choose another ${word}.`;
 
   const canSubmit =
     form.isValid &&
@@ -453,7 +465,9 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
 
   const entries: RunLocationEntry[] = (devices ?? []).map((candidate) => ({
     value: candidate.id,
-    label: candidate.online ? candidate.name : `${candidate.name} (offline)`,
+    label: candidate.online
+      ? candidate.name
+      : `${candidate.name} (${candidate.rest ? MACHINE_REST_BADGE[candidate.rest].label.toLowerCase() : 'offline'})`,
     tag: candidate.tag,
     icon: candidate.icon,
     disabled: !candidate.online,
@@ -464,13 +478,11 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
     <>
       <NewAgentHeader
         closable={submitState === 'idle'}
-        otherWays={host.otherWays.map((way) => ({
-          label: way.label,
-          onClick: () => {
-            host.onClose();
-            way.onClick();
-          },
-        }))}
+        askBuddy={{
+          serverId: host.serverId,
+          message: () => newAgentMessage({ name: form.agentName, description: form.description }),
+          onClose: host.onClose,
+        }}
       />
       <DialogContentArea
         data-autofocus
@@ -558,6 +570,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
         {device && (
           <MachineProviderPicker
             machineName={device.name}
+            cloud={device.cloud}
             reportedTo={host.reportedTo}
             reported={device.providers.length > 0}
             options={options}
@@ -620,6 +633,10 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
         )}
       </DialogContentArea>
       <NewAgentFooter
+        startFromTemplate={() => {
+          host.onClose();
+          host.startFromTemplate();
+        }}
         waitingFor={null}
         onBack={null}
         onCancel={host.onClose}

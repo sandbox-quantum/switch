@@ -11,13 +11,12 @@ the leg the outside world reaches. `/gateway` is not routed here from the
 public load balancer at all, and it would not help if it were — it is
 cookie-authenticated and this caller has no cookie of ours.
 
-**The reply is a page, not a redirect.** Sending the browser on to the gateway
-would work today, when the person installing is an operator who can reach it,
-and would break the moment the same flow is offered to a customer who cannot:
-the gateway is on a private hostname and the callback is not. So the outcome is
-rendered here, in one self-contained page, on the origin the browser already
-reached. It is deliberately plain; when there is a place to send people, this
-becomes a redirect and the page becomes its fallback.
+**A valid callback connects the workspace there and then**, and says so in
+one plain self-contained page on the origin the browser already reached. The
+install began in a tab of its own (the dashboard opens one, Switch Console
+hands the link to the system browser), and the place it began watches for the
+new connection, so this page only has to say what happened. On success it
+closes itself where the browser lets it: a tab the dashboard's script opened.
 
 The event routes answer nobody who reads English, so they answer in status
 codes and say the rest in the log.
@@ -29,10 +28,14 @@ import asyncio
 import functools
 import html
 import logging
-from typing import Annotated, Any, Literal
+from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Form, Query, Request, Response
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
+from starlette.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+)
 
 from switch_core.bridges.collaboration.install import (
     PUBLIC_PATH_PREFIX,
@@ -48,17 +51,12 @@ from switch_core.bridges.collaboration.install import (
     WebhookEndpoint,
     WebhookPayloadError,
     WebhookVerificationUnavailable,
-    oauth_confirm_path,
-)
-from switch_core.bridges.collaboration.install_confirmation import (
-    InstallTicketError,
 )
 from switch_core.bridges.collaboration.install_service import (
     InstallClaimNotPermitted,
     InstallClaimRepeated,
     InstallPlatformMismatch,
     MessagingInstallService,
-    PendingInstall,
     Revocation,
     WebhookBridgeUnavailable,
     WebhookTarget,
@@ -67,6 +65,7 @@ from switch_core.bridges.collaboration.install_service import (
     WebhookWorkspaceUnowned,
 )
 from switch_core.bridges.collaboration.install_state import InstallStateError
+from switch_core.bridges.collaboration.platforms import PLATFORMS
 from switch_core.db.stores.messaging_install_store import (
     MessagingInstallClaimedError,
     MessagingInstallStateError,
@@ -115,30 +114,21 @@ _PAGE = """<!doctype html>
  h1 {{ font-size: 1.25rem; }}
  p {{ color: #444; }}
 </style></head>
-<body><h1>{title}</h1><p>{detail}</p>{extra}</body></html>
+<body><h1>{title}</h1><p>{detail}</p>{script}</body></html>
 """
 
-_CONFIRM_FORM = """<dl>
- <dt>{platform} workspace</dt><dd>{workspace}</dd>
- <dt>Switch organisation</dt><dd>{organisation}</dd>
- <dt>Requested by</dt><dd>{requested_by}</dd>
-</dl>
-<form method="post" action="{action}">
- <input type="hidden" name="ticket" value="{ticket}">
- <button type="submit" name="decision" value="connect">Connect</button>
- <button type="submit" name="decision" value="cancel">Cancel</button>
-</form>
-<p>If you do not recognise this organisation or the person who requested it,
-choose Cancel. Closing this page connects nothing, but leaves the app in your
-workspace until you remove it there.</p>
-"""
+#: Closes a connected install's tab. Only a tab a script opened can be closed
+#: this way, which is the dashboard's; anywhere else it does nothing and the
+#: page says to close it.
+_CLOSE_SCRIPT = "window.close();"
 
-#: Every page here is a decision or the outcome of one; none may be framed by
-#: another site (a framed Connect button is a clickjacking target), cached, or
-#: leak the callback's query string as a referrer.
+#: Every page here is the outcome of an install; none may be framed by another
+#: site, cached, or leak the callback's query string as a referrer. The one
+#: script allowed is `_CLOSE_SCRIPT`, by its hash.
 _PAGE_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+        "default-src 'none'; style-src 'unsafe-inline'; "
+        "script-src 'sha256-Wn5wULmWNAS84lRO4JMQ9jE/kYWz1ADWjWy4z2jjosA='; form-action 'none'; "
         "frame-ancestors 'none'; base-uri 'none'"
     ),
     "X-Frame-Options": "DENY",
@@ -146,33 +136,22 @@ _PAGE_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 
+_PLATFORM_NAMES = {
+    platform.key: platform.adapter.display_name for platform in PLATFORMS
+}
 
-def _page(*, title: str, detail: str, status: int, extra: str = "") -> HTMLResponse:
+
+def _page(
+    *, title: str, detail: str, status: int, closes: bool = False
+) -> HTMLResponse:
     return HTMLResponse(
-        _PAGE.format(title=html.escape(title), detail=html.escape(detail), extra=extra),
+        _PAGE.format(
+            title=html.escape(title),
+            detail=html.escape(detail),
+            script=f"<script>{_CLOSE_SCRIPT}</script>" if closes else "",
+        ),
         status_code=status,
         headers=_PAGE_HEADERS,
-    )
-
-
-def _confirmation_page(pending: PendingInstall) -> HTMLResponse:
-    return _page(
-        title=f"Connect this {pending.platform} workspace to Switch?",
-        detail=(
-            "The app was approved on the platform. Check the organisation below "
-            "before it is connected."
-        ),
-        status=200,
-        extra=_CONFIRM_FORM.format(
-            platform=html.escape(pending.platform),
-            workspace=html.escape(
-                f"{pending.workspace_name} ({pending.external_workspace_id})"
-            ),
-            organisation=html.escape(pending.organisation),
-            requested_by=html.escape(pending.requested_by),
-            action=html.escape(oauth_confirm_path(pending.platform)),
-            ticket=html.escape(pending.ticket),
-        ),
     )
 
 
@@ -194,7 +173,9 @@ def create_messaging_install_router(
         state: str | None = Query(default=None),
         error: str | None = Query(default=None),
         error_description: str | None = Query(default=None),
-    ) -> HTMLResponse:
+    ) -> Response:
+        name = _PLATFORM_NAMES.get(platform, platform)
+
         # The platform's own refusal, which is usually the customer deciding
         # not to install after all. Nothing went wrong here and nothing was
         # written; saying so is the whole handling.
@@ -204,7 +185,7 @@ def create_messaging_install_router(
                     error=error, description=error_description
                 )
             except MessagingInstallError:
-                explained = f"{platform} reported: {error}."
+                explained = f"{name} reported: {error}."
             return _page(
                 title="Install cancelled",
                 detail=f"{explained} Nothing was connected.",
@@ -215,14 +196,14 @@ def create_messaging_install_router(
             return _page(
                 title="Install could not be completed",
                 detail=(
-                    f"{platform} did not send back everything this needs. Start "
+                    f"{name} did not send back everything this needs. Start "
                     "the install again from Switch."
                 ),
                 status=400,
             )
 
         try:
-            pending = await service.complete(
+            install = await service.complete(
                 platform=platform, code=code, state_token=state
             )
         except (InstallStateError, InstallPlatformMismatch) as failure:
@@ -240,82 +221,11 @@ def create_messaging_install_router(
             )
         except MessagingInstallStateError as failure:
             return _page(
-                title="Install link already used",
-                detail=str(failure),
-                status=400,
+                title="Install link already used", detail=str(failure), status=400
             )
         except MessagingInstallClaimedError as failure:
             return _page(
-                title="Workspace already connected",
-                detail=str(failure),
-                status=409,
-            )
-        except MessagingInstallError as failure:
-            return _page(
-                title="Install could not be completed",
-                detail=str(failure),
-                status=400,
-            )
-
-        return _confirmation_page(pending)
-
-    @router.post("/{platform}/oauth/confirm")
-    async def oauth_confirm(
-        platform: str,
-        ticket: Annotated[str, Form()],
-        decision: Annotated[Literal["connect", "cancel"], Form()],
-    ) -> HTMLResponse:
-        try:
-            if decision == "cancel":
-                try:
-                    grant = await service.cancel(platform=platform, ticket=ticket)
-                except MessagingInstallError as failure:
-                    logger.error(
-                        "Could not revoke the %s token of a cancelled install: %s",
-                        platform,
-                        failure,
-                    )
-                    return _page(
-                        title="Cancel did not finish",
-                        detail=(
-                            f"Switch could not give the app's access back to "
-                            f"{platform}. Nothing was connected to Switch. Go "
-                            "back and press Cancel again; if it keeps failing, "
-                            f"remove the app from the {platform} workspace."
-                        ),
-                        status=502,
-                    )
-                return _page(
-                    title="Install cancelled",
-                    detail=(
-                        f"Nothing was connected to Switch. The {platform} "
-                        f"workspace {grant.workspace_name} may still list the "
-                        "app; remove it there if you no longer want it."
-                    ),
-                    status=200,
-                )
-            install = await service.confirm(platform=platform, ticket=ticket)
-        except (InstallTicketError, InstallPlatformMismatch) as failure:
-            logger.warning("Refused a %s install confirmation: %s", platform, failure)
-            return _page(
-                title="Install could not be completed",
-                detail=(
-                    "This confirmation is not one Switch recognises, or it has "
-                    "expired. Start the install again from Switch."
-                ),
-                status=400,
-            )
-        except MessagingInstallStateError as failure:
-            return _page(
-                title="Install already decided",
-                detail=str(failure),
-                status=400,
-            )
-        except MessagingInstallClaimedError as failure:
-            return _page(
-                title="Workspace already connected",
-                detail=str(failure),
-                status=409,
+                title="Workspace already connected", detail=str(failure), status=409
             )
         except MessagingInstallError as failure:
             return _page(
@@ -325,13 +235,14 @@ def create_messaging_install_router(
             )
 
         return _page(
-            title="Switch is connected",
+            title=f"{name} is connected",
             detail=(
-                f"The {platform} workspace {install.external_workspace_id} is "
-                "connected to Switch. You can close this page and finish setting "
-                "it up there."
+                f"The {name} workspace {install.external_workspace_id} is "
+                "connected to Switch. Go back to Switch to finish setting it "
+                "up; you can close this tab."
             ),
             status=200,
+            closes=True,
         )
 
     async def _deliver(target: WebhookTarget, event: InboundWebhook) -> None:

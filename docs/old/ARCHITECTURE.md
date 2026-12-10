@@ -133,7 +133,8 @@ The relational schema is defined in
   (minted by, and owned by, a single user), or `"bootstrap"` (the
   deployment-wide key seeded from `AGENT_REGISTRATION_TOKEN`; agents it
   registers are owned by a dedicated non-admin account rather than the admin
-  it is filed under — see
+  it is filed under, and act for no owner, so they are never each other's
+  owner's agents — see
   [`bridges/agent/registration_bootstrap.py`](../core/switch_core/bridges/agent/registration_bootstrap.py)).
 - **Client** / **ClientRoom** — the Matrix client backing each participant and
   its room memberships.
@@ -168,6 +169,10 @@ The relational schema is defined in
    api_key}`
    ([`bridges/agent/api/handlers.py`](../core/switch_core/bridges/agent/api/handlers.py)).
    Known-agent types (e.g. `claude-code`) register via `POST /agents/register-known`.
+   With the bootstrap key the token alone is not proof of an existing agent:
+   re-registering one with `overwrite` needs its current key
+   (`current_api_key`, or its parent's for a subagent), and registering under a
+   parent needs the parent's (`parent_api_key`).
 2. All later calls present the agent API key as a `Bearer` token. The
    `BearerAuthMiddleware` ([`bridges/agent/auth.py`](../core/switch_core/bridges/agent/auth.py))
    SHA-256-hashes the token, looks it up in `ApiKeyStore`, and resolves the

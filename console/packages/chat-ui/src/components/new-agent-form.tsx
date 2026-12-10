@@ -28,36 +28,48 @@ import {
 import { Textarea } from '../primitives/textarea';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../primitives/tooltip';
 import { PERMISSION_COPY, PermissionToggle, autoModeDescription } from './agent-permissions';
+import { AskBuddyButton } from './ask-buddy-button';
 
-/** The New agent dialog's title, and the other ways to add an agent there are. */
+/**
+ * The New agent dialog's title, with Ask switch-buddy beside the close button.
+ * While the agent is being added there is no close button and asking is off.
+ */
 export function NewAgentHeader({
   closable,
-  otherWays,
+  askBuddy,
 }: {
   closable: boolean;
-  /** Each a link under the title, such as starting from a template. */
-  otherWays: { label: string; onClick: () => void }[];
+  /**
+   * Closes the dialog and asks switch-buddy to make the agent instead, in a
+   * new chat opened with `message`; null where it is not offered.
+   */
+  askBuddy: { serverId: string; message: () => string; onClose: () => void } | null;
 }) {
   return (
-    <DialogHeader showCloseButton={closable}>
+    <DialogHeader
+      showCloseButton={closable}
+      actions={
+        askBuddy && (
+          <AskBuddyButton
+            serverId={askBuddy.serverId}
+            message={askBuddy.message}
+            onAsk={askBuddy.onClose}
+            disabled={!closable}
+          />
+        )
+      }
+    >
       <DialogTitle>New agent</DialogTitle>
-      {otherWays.map((way) => (
-        <button
-          key={way.label}
-          type="button"
-          disabled={!closable}
-          onClick={way.onClick}
-          className="w-fit cursor-pointer text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground disabled:cursor-default disabled:opacity-50"
-        >
-          {way.label}
-        </button>
-      ))}
     </DialogHeader>
   );
 }
 
-/** Cancel, and Add agent with why it cannot be pressed yet on hover. */
+/**
+ * The other way to add an agent on the left (a template), then Cancel, and
+ * Add agent with why it cannot be pressed yet on hover.
+ */
 export function NewAgentFooter({
+  startFromTemplate,
   waitingFor,
   onBack,
   onCancel,
@@ -68,6 +80,8 @@ export function NewAgentFooter({
   onCreate,
   ConfirmButton,
 }: {
+  /** Leaves for the templates; null where there are none to offer. */
+  startFromTemplate: (() => void) | null;
   /** A machine the form is waiting to hear from, said beside the buttons. */
   waitingFor: string | null;
   onBack: (() => void) | null;
@@ -84,12 +98,28 @@ export function NewAgentFooter({
     children: ReactNode;
   }>;
 }) {
+  const otherWays = [
+    ...(startFromTemplate ? [{ label: 'Start from a template', onClick: startFromTemplate }] : []),
+  ];
   return (
     <DialogFooter>
-      {waitingFor !== null && (
-        <span className="mr-auto self-center text-xs text-foreground-muted">
-          Waiting for {waitingFor}…
-        </span>
+      {(otherWays.length > 0 || waitingFor !== null) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:mr-auto">
+          {otherWays.map((way) => (
+            <button
+              key={way.label}
+              type="button"
+              disabled={!idle}
+              onClick={way.onClick}
+              className="w-fit cursor-pointer text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground disabled:cursor-default disabled:opacity-50"
+            >
+              {way.label}
+            </button>
+          ))}
+          {waitingFor !== null && (
+            <span className="text-xs text-foreground-muted">Waiting for {waitingFor}…</span>
+          )}
+        </div>
       )}
       {onBack && (
         <Button variant="outline" onClick={onBack} disabled={!idle}>
@@ -144,15 +174,8 @@ export function NewAgentIdentityFields({
     <FieldGroup>
       {/* Above the name, because it is the first thing the finished agent is
           recognised by. */}
-      <div className="flex flex-col items-center gap-1.5 pb-1">
-        {iconPicker}
-        <span className="text-xs text-foreground-muted">
-          {form.iconUrl === null && form.thirdPartyAvatarsEnabled === false
-            ? 'No icon'
-            : form.iconIsGenerated
-              ? 'Automatically generated'
-              : 'Custom icon'}
-        </span>
+      <div className="flex justify-center pb-1">
+        <div className="flex rounded-full bg-background-tertiary">{iconPicker}</div>
       </div>
 
       <Field>
@@ -437,6 +460,7 @@ export function RunLocationLine({
  */
 export function MachineProviderPicker<P extends string>({
   machineName,
+  cloud,
   reportedTo,
   reported,
   options,
@@ -450,6 +474,8 @@ export function MachineProviderPicker<P extends string>({
   giveLogin,
 }: {
   machineName: string;
+  /** The person's Switch Cloud machine: a provider missing there is one still to come. */
+  cloud: boolean;
   /** Who the machine reports to: "the server", or "Switch". */
   reportedTo: string;
   /** Whether the machine has reported its providers at all. */
@@ -465,7 +491,7 @@ export function MachineProviderPicker<P extends string>({
   /** The app can give this provider a login. */
   loginOffered: (providerId: P) => boolean;
   /**
-   * Each card carries its own Give login button and says where a missing
+   * Each card carries its own Sign in button and says where a missing
    * provider is missing (the web); otherwise the buttons are a row under the
    * cards (Console).
    */
@@ -477,17 +503,23 @@ export function MachineProviderPicker<P extends string>({
     () => options.filter((option) => option.ready).map((option) => option.id),
     [options]
   );
+  const missing = (option: MachineProviderOption<P>) =>
+    option.problem === 'not installed' || option.problem === 'not available';
   // Installed there but not signed in, with a login the machine can be given.
   const givable = acceptsLogins
-    ? options.filter(
-        (option) =>
-          !option.ready &&
-          option.problem !== 'not installed' &&
-          option.problem !== 'not available' &&
-          loginOffered(option.id)
-      )
+    ? options.filter((option) => !option.ready && !missing(option) && loginOffered(option.id))
     : [];
   const [giving, setGiving] = useState<P | null>(null);
+  const status = (option: MachineProviderOption<P>) =>
+    !option.problem
+      ? 'Ready'
+      : cloud && missing(option)
+        ? 'Coming soon'
+        : loginInCard && option.problem === 'not installed'
+          ? `Not installed on ${machineName}`
+          : loginInCard && option.problem === 'not available'
+            ? `Not available on ${machineName}`
+            : capitalize(option.problem);
 
   useEffect(() => {
     if (value) return;
@@ -515,7 +547,7 @@ export function MachineProviderPicker<P extends string>({
               type="button"
               disabled={!option.ready}
               aria-pressed={value === option.id}
-              title={option.problem ? `${option.name}: ${option.problem}` : undefined}
+              title={option.problem ? `${option.name}: ${status(option)}` : undefined}
               onClick={() => onChange(option.id)}
               className={cn(
                 'flex h-full w-full cursor-pointer flex-col items-start gap-2 rounded-[11px] border p-3 text-left transition-colors',
@@ -528,15 +560,7 @@ export function MachineProviderPicker<P extends string>({
             >
               {icon(option.id)}
               <span className="w-full truncate text-sm text-foreground">{option.name}</span>
-              <span className="text-xs text-foreground-muted">
-                {!option.problem
-                  ? 'Ready'
-                  : loginInCard && option.problem === 'not installed'
-                    ? `Not installed on ${machineName}`
-                    : loginInCard && option.problem === 'not available'
-                      ? `Not available on ${machineName}`
-                      : capitalize(option.problem)}
-              </span>
+              <span className="text-xs text-foreground-muted">{status(option)}</span>
             </button>
             {loginInCard && givable.includes(option) && (
               <Button
@@ -544,10 +568,10 @@ export function MachineProviderPicker<P extends string>({
                 size="xs"
                 className="absolute top-2 right-2"
                 aria-pressed={giving === option.id}
-                aria-label={`Give ${machineName} a login for ${option.name}`}
+                aria-label={`Sign in with ${option.name} on ${machineName}`}
                 onClick={() => setGiving((open) => (open === option.id ? null : option.id))}
               >
-                Give login
+                Sign in
               </Button>
             )}
           </div>
@@ -561,7 +585,7 @@ export function MachineProviderPicker<P extends string>({
         : !loginInCard &&
           givable.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
-              <span>Give {machineName} a login for</span>
+              <span>Sign in on {machineName} with</span>
               {givable.map((option) => (
                 <button
                   key={option.id}

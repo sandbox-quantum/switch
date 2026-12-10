@@ -69,6 +69,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.telemetry.catalogue import KNOWN_RUNTIMES, connector_count_property
 from switch_core.telemetry.deployment import CONNECTOR_ADDED_PREFIX, claims_named
+from switch_core.telemetry.excluded import ExcludedWorkspaces
 from switch_core.telemetry.internal import internal_email_condition
 
 logger = logging.getLogger(__name__)
@@ -502,8 +503,9 @@ def _active_humans(
 
 def _identity_activity(
     tenant_id: str, since: datetime, until: datetime
-) -> Select[tuple[int, int]]:
-    """How many people, and how many integrations, used a room in
+) -> Select[tuple[int, int, int]]:
+    """How many people, how many integrations, and how many of the people on
+    a messaging platform no Switch account has claimed, used a room in
     `[since, until)`, in one read of the window's messages.
 
     An identity that posted as an app at least once in the window (a post the
@@ -513,10 +515,31 @@ def _identity_activity(
     no marker, and counting those as a person's would keep it in the people
     count until they age out. Every other identity is a person, on a messaging
     platform or in Switch Console.
+
+    Unclaimed is a platform person with no `ExternalUserClaim`: someone using
+    an agent without a Switch account linked to their chat account. A person
+    in Switch Console speaks as their account, so is never unclaimed.
     """
+    claimed = exists(
+        select(ExternalUserClaim.external_user_id)
+        .join(
+            ExternalUser,
+            and_(
+                ExternalUser.id == ExternalUserClaim.external_user_id,
+                ExternalUser.tenant_id == ExternalUserClaim.tenant_id,
+            ),
+        )
+        .where(
+            ExternalUser.client_id == Message.sender_client_id,
+            ExternalUser.tenant_id == tenant_id,
+        )
+    )
     per_identity = (
         select(
-            func.bool_or(Message.content.has_key(SENDER_IS_APP_MARKER)).label("is_bot")
+            func.bool_or(Message.content.has_key(SENDER_IS_APP_MARKER)).label("is_bot"),
+            func.bool_or(and_(Client.type == HUMAN_CLIENT_TYPE, ~claimed)).label(
+                "is_unclaimed"
+            ),
         )
         .join(Client, Client.id == Message.sender_client_id)
         .where(
@@ -531,6 +554,7 @@ def _identity_activity(
     return select(
         func.count().filter(~per_identity.c.is_bot),
         func.count().filter(per_identity.c.is_bot),
+        func.count().filter(~per_identity.c.is_bot, per_identity.c.is_unclaimed),
     ).select_from(per_identity)
 
 
@@ -1066,8 +1090,37 @@ async def _internal_among(session: AsyncSession, user_ids: set[str]) -> int:
     )
 
 
+async def counted_tenant_ids(
+    session_factory: async_sessionmaker[AsyncSession],
+    excluded: ExcludedWorkspaces | None,
+) -> list[str]:
+    """Every tenant the counts are made over: all of them but the workspaces
+    left out of telemetry (`telemetry/excluded.py`). One whose name could not
+    be read is counted, as its events are sent."""
+    tenant_ids = list(await all_tenant_ids(session_factory))
+    if excluded is None or not excluded.on:
+        return tenant_ids
+    counted: list[str] = []
+    for tenant_id in tenant_ids:
+        try:
+            if await excluded.excluded(tenant_id):
+                continue
+        except Exception:
+            logger.warning(
+                "Usage counts: could not tell whether tenant %s is left out of "
+                "telemetry; it is counted.",
+                tenant_id,
+                exc_info=True,
+            )
+        counted.append(tenant_id)
+    return counted
+
+
 async def collect_usage(
-    session_factory: async_sessionmaker[AsyncSession], *, now: datetime | None = None
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    now: datetime | None = None,
+    excluded: ExcludedWorkspaces | None = None,
 ) -> UsageCounts:
     """Every tenant's numbers, summed into one set of deployment totals.
 
@@ -1085,7 +1138,7 @@ async def collect_usage(
     # than none at all — nothing at the far end can tell it from data.
     started = time.monotonic()
     counts = UsageCounts()
-    tenant_ids = await all_tenant_ids(session_factory)
+    tenant_ids = await counted_tenant_ids(session_factory, excluded)
     failed_tenants: list[str] = []
     for tenant_id in tenant_ids:
         tenant_counts = UsageCounts()
@@ -1151,6 +1204,8 @@ class PeriodCounts:
     room_active: int = 0
     person_identity_active: int = 0
     bot_identity_active: int = 0
+    # Of `person_identity_active`, the platform people no account claims.
+    unlinked_person_active: int = 0
     account_ids: set[str] = field(default_factory=set)
     # The accounts that spoke in Switch Console chat, and of those, the ones
     # no platform account of theirs spoke for: people Switch reaches only
@@ -1198,7 +1253,7 @@ async def collect_period_counts(
                     session,
                     _human_interaction(tenant_id, start, end, PERSON_CLIENT_TYPES),
                 )
-                people, bots = (
+                people, bots, unlinked = (
                     await session.execute(_identity_activity(tenant_id, start, end))
                 ).one()
                 platform = set(
@@ -1229,6 +1284,7 @@ async def collect_period_counts(
         counts.room_active += rooms
         counts.person_identity_active += people
         counts.bot_identity_active += bots
+        counts.unlinked_person_active += unlinked
         counts.account_ids |= platform | console
         counts.platform_account_ids |= platform
         counts.console_account_ids |= console
@@ -1254,12 +1310,14 @@ async def collect_period_counts(
 async def collect_each_period_counts(
     session_factory: async_sessionmaker[AsyncSession],
     spans: Sequence[tuple[datetime, datetime]],
+    *,
+    excluded: ExcludedWorkspaces | None = None,
 ) -> list[PeriodCounts | None]:
     """`collect_period_counts` for each `(start, end)` in `spans`, in order,
     reading which tenants there are once for all of them rather than once a
     period. None for a span whose counts could not be collected at all, which
     is logged; a tenant that fails is contained within its span as usual."""
-    tenant_ids = await all_tenant_ids(session_factory)
+    tenant_ids = await counted_tenant_ids(session_factory, excluded)
     counted: list[PeriodCounts | None] = []
     for start, end in spans:
         try:
@@ -1447,6 +1505,7 @@ async def newly_active_rooms(
     *,
     since: datetime,
     now: datetime | None = None,
+    excluded: ExcludedWorkspaces | None = None,
 ) -> list[NewlyActiveRoom]:
     """Rooms that became active after `since`.
 
@@ -1481,7 +1540,7 @@ async def newly_active_rooms(
     """
     moment = now or datetime.now(UTC)
     found: list[NewlyActiveRoom] = []
-    tenant_ids = await all_tenant_ids(session_factory)
+    tenant_ids = await counted_tenant_ids(session_factory, excluded)
     failed_tenants: list[str] = []
 
     for tenant_id in tenant_ids:

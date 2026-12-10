@@ -56,7 +56,7 @@ describe("DevicePage", () => {
     expect(screen.getByText("100.0 GB free of 500.0 GB")).toBeTruthy();
 
     fireEvent.click(screen.getByText("helper").closest("button") as HTMLElement);
-    expect(await screen.findByText("At /agents/helper")).toBeTruthy();
+    expect(await screen.findByText("At /chats/agents/helper")).toBeTruthy();
   });
 
   it("asks your own device to restart its controller", async () => {
@@ -108,7 +108,7 @@ describe("DevicePage", () => {
     const calls = serve([THEIRS]);
     renderAt("grace-laptop");
 
-    expect(await screen.findByText(/Only Grace can give its providers a login or recheck them\./)).toBeTruthy();
+    expect(await screen.findByText(/Only Grace can sign in to its providers or recheck them\./)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Rename/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Restart controller/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Recheck/ })).toBeNull();
@@ -135,6 +135,8 @@ describe("DevicePage", () => {
     renderAt("cloud-1");
 
     expect(await screen.findByRole("heading", { name: "Switch Cloud", level: 2 })).toBeTruthy();
+    // Each workspace has its own cloud box: its page says whose.
+    expect(screen.getByText(/^This cloud box belongs to .+\. Its files stay in this workspace\.$/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Rename/ })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
 

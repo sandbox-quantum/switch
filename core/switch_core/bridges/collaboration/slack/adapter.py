@@ -10,7 +10,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, ClassVar, Literal, NoReturn
 from urllib.parse import urlsplit
 
@@ -31,6 +31,7 @@ from switch_core.bridges.collaboration.adapter import (
     AskedQuestion,
     MessagePartlySent,
     PlatformAdapter,
+    PlatformThrottled,
     RefusalKind,
     RemovalFailed,
     RequestCard,
@@ -45,11 +46,13 @@ from switch_core.bridges.collaboration.adapter import (
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.cooldown import Cooldown
+from switch_core.bridges.collaboration.inbound_files import read_capped
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeOperationError,
     ChannelMembers,
     ChannelNotUsable,
@@ -67,10 +70,13 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
+    error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
     SESSION_STOP_ACTION,
     position_action,
 )
@@ -83,10 +89,15 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
     render_attention,
     render_request,
     render_turn_with_request,
+    ticked_positions,
     with_mention,
 )
 from switch_core.bridges.collaboration.slack.agent_groups import (
     SlackAgentGroupDirectory,
+)
+from switch_core.bridges.collaboration.slack.app_home import (
+    HOME_VIEW_VERSION,
+    home_view,
 )
 from switch_core.bridges.collaboration.slack.avatar import (
     on_slack_background,
@@ -153,11 +164,14 @@ _RATE_LIMIT_DEFAULT_DELAY = 30
 # Python does, so a part it still calls too long is split again at the 4,000
 # characters Slack recommends a message keep to.
 _MESSAGE_TEXT_MAX = 40_000
+# The most text one section block takes.
+_SECTION_TEXT_MAX = 3000
 _MESSAGE_TEXT_RECOMMENDED = 4_000
 
 # Every attempt at one post, the first included, while Slack answers
-# `ratelimited`. Each waits the `Retry-After` Slack names, and the delivery
-# loop waits with it, so the bound is small.
+# `ratelimited`. Each waits the `Retry-After` Slack names, and the room's
+# delivery waits with it, so the bound is small: past it the post is handed
+# back to be posted later (`SlackStillRateLimited`).
 _SEND_ATTEMPTS = 3
 
 # These responses confirm that Slack rejected the format before publication.
@@ -274,10 +288,14 @@ class _AgentGroup:
 
 
 # Reactions on the message an SDK turn is handling: one for work under way,
-# one for a prompt the agent is holding behind something else.
+# one for a prompt the agent is holding behind something else, and the one
+# left for good once a finished turn's status has come down
+# (`removes_finished_status`).
 _REACTION: dict[ActivityMark, str] = {
     "working": "eyes",
     "queued": "hourglass_flowing_sand",
+    "done": "white_check_mark",
+    "stopped": "black_square_for_stop",
 }
 
 
@@ -322,6 +340,23 @@ def _retry_after_seconds(error: SlackApiError) -> int:
         return max(1, int(headers.get("Retry-After", _RATE_LIMIT_DEFAULT_DELAY)))
     except (TypeError, ValueError):
         return _RATE_LIMIT_DEFAULT_DELAY
+
+
+class SlackStillRateLimited(SlackApiError, PlatformThrottled):
+    """Slack answered `ratelimited` to every attempt at a post.
+
+    A `SlackApiError` still, so whatever handles Slack's refusals handles this
+    one as before (a later part of a split message is still `MessagePartlySent`);
+    a `PlatformThrottled` as well, so a post nothing of which went out is
+    posted again later instead of dropped.
+    """
+
+    def __init__(self, error: SlackApiError, *, retry_after: float) -> None:
+        # Not through `SlackApiError.__init__`, whose `super()` call would
+        # reach `PlatformThrottled` without the wait. Its message is the one
+        # `error` already carries; its response is set here as it would be.
+        PlatformThrottled.__init__(self, str(error), retry_after=retry_after)
+        self.response = error.response
 
 
 class SlackReactionsRateLimited(RuntimeError):
@@ -403,6 +438,9 @@ class SlackConnectionConfig(BridgeConnectionConfig):
 
 # Where Slack serves private files from, commercial and GovSlack.
 _SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
+_SLACK_FILE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
@@ -597,6 +635,39 @@ def _slack_failure_reason(exc: SlackApiError) -> FailureReason:
     return "platform_error"
 
 
+# Slack's error codes for each kind `switch.bridge.errors` counts. A code in
+# none of them falls back to the HTTP status Slack answered with.
+_SLACK_RATE_LIMIT_CODES = frozenset({"ratelimited", "rate_limited"})
+# The token is fine; this channel, or this action, is closed to it. A missing
+# scope is here rather than with the credential codes: reinstalling the app
+# with the scope fixes it, and every other call the token makes still works.
+_SLACK_FORBIDDEN_CODES = frozenset(
+    {"not_in_channel", "missing_scope", "restricted_action", "access_denied"}
+)
+_SLACK_GONE_CODES = frozenset({"channel_not_found", "is_archived"})
+_SLACK_OUTAGE_CODES = frozenset(
+    {"internal_error", "fatal_error", "service_unavailable"}
+)
+
+
+def _slack_error_kind(exc: SlackApiError) -> BridgeErrorKind | None:
+    """The kind of Slack's refusal, read from its error code and else from
+    the status; None when neither says (a bad block)."""
+    code = _slack_response_field(exc, "error")
+    if code in _SLACK_AUTH_ERROR_CODES:
+        return "auth"
+    if code in _SLACK_FORBIDDEN_CODES:
+        return "forbidden"
+    if code in _SLACK_RATE_LIMIT_CODES:
+        return "rate_limited"
+    if code in _SLACK_GONE_CODES:
+        return "not_found"
+    if code in _SLACK_OUTAGE_CODES:
+        return "platform_error"
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return error_kind_for_status(status) if isinstance(status, int) else None
+
+
 def _slack_response_field(exc: SlackApiError, key: str) -> Any:
     """`key` from the body of Slack's refusal, or None when it has no such
     field or no readable body."""
@@ -775,16 +846,26 @@ class SlackAdapter(PlatformAdapter):
     # A quiet Slack bridge opens no Socket Mode connection. One over the
     # Events API opens none anywhere: Slack posts each event to one process.
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    # Agents' user groups are made and kept in line by the process holding
+    # the bridge; a quiet copy only reads them (`learn_agent_identities`).
+    provisions_identities_when_quiet: ClassVar[bool] = False
     # Slack sends an event nobody acknowledged again, a minute later.
     sends_missed_events_again: ClassVar[bool] = True
     # Slack routes events to a new Socket Mode connection about a second
     # after it opens; a post in that second would otherwise come a minute late.
     listening_settles_seconds: ClassVar[float] = 5.0
+    checks_channel_membership: ClassVar[bool] = True
 
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
         if isinstance(exc, SlackApiError):
             return _slack_failure_reason(exc)
+        return None
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        if isinstance(exc, SlackApiError):
+            return _slack_error_kind(exc)
         return None
 
     @classmethod
@@ -802,6 +883,15 @@ class SlackAdapter(PlatformAdapter):
             seen = seen.__cause__
         return "transient"
 
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        seen: BaseException | None = exc
+        while seen is not None:
+            if isinstance(seen, SlackApiError):
+                return bool(_slack_response_field(seen, "error") == "is_archived")
+            seen = seen.__cause__
+        return False
+
     draws_session_activity: ClassVar[bool] = True
     separate_attention_slot: ClassVar[bool] = True
     #: `reply_broadcast`: the same message in the thread and in the channel,
@@ -810,6 +900,9 @@ class SlackAdapter(PlatformAdapter):
     channel_mention: ClassVar[str | None] = "<!channel>"
     #: `chat.postEphemeral`: in the channel, to one member alone.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
+
+    # Slack's own cap on a display name; a longer `username` is cut short.
+    sender_field_limit: ClassVar[int | None] = 80
     #: Cheap on a stream in a way it never was on an edit. An append is rate
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
@@ -823,6 +916,14 @@ class SlackAdapter(PlatformAdapter):
     #: message sent as a real member; `chat:write.customize` is not that, and
     #: the typing indicator has always been posted and deleted this way.
     removes_answered_cards: ClassVar[bool] = True
+
+    #: A turn's activity is a message of its own in the thread, and Slack's
+    #: Activity and Threads views list every one of them. Once the reply is
+    #: there, "Worked for 12s. 2 tool calls." is only in the way, so it is
+    #: deleted and the asking message keeps a checkmark instead. A turn that
+    #: failed or was stopped keeps its message: it says what did not happen.
+    removes_finished_status: ClassVar[bool] = True
+    keeps_stopped_status: ClassVar[bool] = True
 
     #: Every publication carries its token in `block_id` and in the message's
     #: metadata, so a status is as findable as a card despite printing no
@@ -1143,7 +1244,10 @@ class SlackAdapter(PlatformAdapter):
                     pending[:0] = split_markdown(part, _MESSAGE_TEXT_RECOMMENDED)
                     continue
                 if first_ref is None:
-                    logger.error(
+                    # An archived channel is a stale link, not a failure: the
+                    # bridge unlinks the room and says so.
+                    logger.log(
+                        logging.WARNING if refusal == "is_archived" else logging.ERROR,
                         "Slack refused a message for channel %s (%s), so none of "
                         "it was posted",
                         channel_id,
@@ -1218,14 +1322,19 @@ class SlackAdapter(PlatformAdapter):
         than losing what it posts.
 
         Slack names the wait in `Retry-After`. After `_SEND_ATTEMPTS` the last
-        refusal is raised like any other, so a caller handles a workspace that
-        stays throttled the way it handles every refusal."""
+        refusal is raised as `SlackStillRateLimited`, still a `SlackApiError`,
+        so a caller handles a workspace that stays throttled the way it
+        handles every refusal, and the relay can post it again later."""
         for attempt in range(1, _SEND_ATTEMPTS + 1):
             try:
                 return await call()
             except SlackApiError as error:
-                if attempt == _SEND_ATTEMPTS or not _rate_limit(error):
+                if not _rate_limit(error):
                     raise
+                if attempt == _SEND_ATTEMPTS:
+                    raise SlackStillRateLimited(
+                        error, retry_after=self._retry_after(error)
+                    ) from error
                 delay = self._retry_after(error)
                 logger.warning(
                     "Slack rate-limited the attempt to %s; trying again in %.0fs "
@@ -2076,6 +2185,7 @@ class SlackAdapter(PlatformAdapter):
         thread_ts = self._thread_ts_of(thread_root_id)
         requester = self._stream_recipient(content, thread_root_id)
         assert thread_ts is not None and requester is not None
+        agent = await self.agent_rendering(agent_name)
         try:
             opened = await client.chat_startStream(
                 channel=channel_id,
@@ -2083,10 +2193,8 @@ class SlackAdapter(PlatformAdapter):
                 recipient_user_id=requester,
                 recipient_team_id=self._team_id,
                 task_display_mode="plan",
-                username=agent_name,
-                icon_url=slack_icon_argument(
-                    await self.agent_icon_url(agent_name), agent_name
-                ),
+                username=agent.field_label,
+                icon_url=slack_icon_argument(agent.icon_url, agent_name),
             )
         except SlackApiError as error:
             logger.warning(
@@ -2698,8 +2806,10 @@ class SlackAdapter(PlatformAdapter):
     ) -> None:
         """Stop the stream, and settle it only once Slack says it is stopped.
 
-        The turn is over and the plan is the record of what it did, so unlike
-        the old progress card there is nothing here to delete.
+        The turn is over and the plan is the record of what it did, so there is
+        nothing here to delete. The publisher does not draw a turn that ended
+        well a last time: it deletes the message (`removes_finished_status`),
+        and `remove_publication` closes the stream on the way.
 
         A refused stop is the publication failing rather than a detail to log.
         The publisher records a turn as ended on a draw that reported success
@@ -2996,6 +3106,8 @@ class SlackAdapter(PlatformAdapter):
                     json={
                         "response_type": "ephemeral",
                         "text": self._render_outbound(text),
+                        "unfurl_links": False,
+                        "unfurl_media": False,
                     },
                 )
             response.raise_for_status()
@@ -3047,6 +3159,8 @@ class SlackAdapter(PlatformAdapter):
                         ],
                     },
                 ],
+                unfurl_links=False,
+                unfurl_media=False,
             )
         except SlackApiError as e:
             raise DirectMessageUnavailable(
@@ -3080,11 +3194,15 @@ class SlackAdapter(PlatformAdapter):
         channel, _, ts = message_ref.partition(":")
         body = self._render_outbound(text)
         try:
+            # Empty attachments take off any preview Slack unfurled under the
+            # prompt, which an update otherwise keeps.
             await self._web_client.chat_update(
                 channel=channel,
                 ts=ts,
                 text=body,
                 blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": body}}],
+                attachments=[],
+                unfurled_attachments=[],
             )
         except Exception as e:
             logger.warning(
@@ -3143,7 +3261,7 @@ class SlackAdapter(PlatformAdapter):
         # that posts as an agent on the same background.
         return on_slack_background(super().adapt_icon_url(icon_url))
 
-    def slash_invite_hint(self) -> str:
+    def slash_invite_hint(self, channel_id: str) -> str:
         # Slack passes a slash command's whole tail through as free text, so the
         # invocation reads exactly like the `!` form.
         return "`/invite-agent @agent-name` — the Slack slash command"
@@ -3216,6 +3334,126 @@ class SlackAdapter(PlatformAdapter):
             {"thread_ts": thread_ts, "unfurl_links": False, "unfurl_media": False},
         )
 
+    def _admin_card_text(self, content: str, expires_at: datetime | None) -> str:
+        """An admin card's Switch Markdown in mrkdwn, ending with when it
+        expires, which Slack shows in each reader's own time."""
+        text = self.translate_outbound(content)
+        if expires_at is None:
+            return text
+        fallback = expires_at.astimezone(UTC).strftime("%H:%M UTC")
+        return f"{text} · expires at <!date^{int(expires_at.timestamp())}^{{time}}|{fallback}>"
+
+    def _admin_card_blocks(
+        self, text: str, spec: UISpec | None
+    ) -> list[dict[str, Any]]:
+        return [
+            *(
+                {"type": "section", "text": {"type": "mrkdwn", "text": part}}
+                for part in split_markdown(text, _SECTION_TEXT_MAX)
+            ),
+            *(ui_spec_to_blocks(spec, self._card_mrkdwn) if spec is not None else ()),
+        ]
+
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
+    ) -> str | None:
+        """The notice as section blocks with the card's buttons under them,
+        posted as the Switch app itself, as `admin_message` posts. A notice
+        too long for one message, or blocks Slack refuses as malformed, go
+        as `fallback`, which says what to type instead."""
+        text = self._admin_card_text(content, expires_at)
+        if not self._web_client or len(text) > _MESSAGE_TEXT_MAX:
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        blocks = self._admin_card_blocks(text, spec)
+        thread_ts = (
+            self._parse_message_ref(thread_root_id)[1]
+            if thread_root_id and ":" in thread_root_id
+            else thread_root_id
+        )
+        client = self._web_client
+        try:
+            result = await self._waiting_out_rate_limits(
+                lambda: client.chat_postMessage(
+                    channel=channel_id,
+                    text=text,
+                    blocks=blocks,
+                    thread_ts=thread_ts,
+                    unfurl_links=False,
+                    unfurl_media=False,
+                ),
+                what=f"post a notice with buttons to channel {channel_id}",
+            )
+        except SlackApiError as exc:
+            if exc.response.get("error") not in _BLOCK_FORMAT_ERRORS:
+                raise
+            logger.warning(
+                "Slack rejected the buttons on a notice in %s (%s); posting its text",
+                channel_id,
+                exc.response.get("error"),
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        ts = result.get("ts", "")
+        if not ts:
+            raise RuntimeError(
+                f"Slack accepted a notice in channel {channel_id} without "
+                "returning its message reference."
+            )
+        return f"{channel_id}:{ts}"
+
+    def draws_admin_cards(self) -> bool:
+        return self._web_client is not None
+
+    async def update_admin_card(
+        self,
+        channel_id: str,
+        message_ref: str,
+        content: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
+    ) -> None:
+        """Rewrite the notice as `content` with the buttons of `spec`, or
+        none."""
+        _, ts = self._parse_message_ref(message_ref)
+        text = self._admin_card_text(content, expires_at)
+        if not self._web_client or not ts or len(text) > _MESSAGE_TEXT_MAX:
+            logger.warning(
+                "Cannot update the notice %s in %s: %s, so it stays as it was",
+                message_ref,
+                channel_id,
+                "the Slack client is not connected"
+                if not self._web_client
+                else "its reference names no message"
+                if not ts
+                else "its new text does not fit one message",
+            )
+            return
+        client = self._web_client
+        try:
+            await self._waiting_out_rate_limits(
+                lambda: client.chat_update(
+                    channel=channel_id,
+                    ts=ts,
+                    text=text,
+                    blocks=self._admin_card_blocks(text, spec),
+                ),
+                what=f"update a notice in channel {channel_id}",
+            )
+        except (SlackApiError, aiohttp.ClientError, TimeoutError) as error:
+            logger.warning(
+                "Slack refused to update the notice %s in %s (%s), so it stays "
+                "as it was",
+                message_ref,
+                channel_id,
+                error,
+            )
+
     async def send_attachment(
         self,
         channel_id: str,
@@ -3255,15 +3493,25 @@ class SlackAdapter(PlatformAdapter):
             else f"*{label}* sent `{filename}`"
         )
 
+        web_client = self._web_client
         try:
-            result = await self._web_client.files_upload_v2(
-                channel=channel_id,
-                file=data,
-                filename=filename,
-                initial_comment=comment,
-                thread_ts=thread_ts,
+            result = await self._waiting_out_rate_limits(
+                lambda: web_client.files_upload_v2(
+                    channel=channel_id,
+                    file=data,
+                    filename=filename,
+                    initial_comment=comment,
+                    thread_ts=thread_ts,
+                ),
+                what="upload a file",
             )
+        except SlackStillRateLimited:
+            # The file is shared by the last call of an upload, so nothing of
+            # it is in the channel: it is uploaded again later, whole.
+            raise
         except SlackApiError as e:
+            if self.refused_as_archived(e):
+                raise
             logger.error(
                 "Failed to upload attachment '%s' to Slack channel %s: %s",
                 filename,
@@ -3326,16 +3574,24 @@ class SlackAdapter(PlatformAdapter):
             else f"*{label}* sent {names}"
         )
 
+        web_client = self._web_client
         try:
-            result = await self._web_client.files_upload_v2(
-                channel=channel_id,
-                file_uploads=[
-                    {"file": file.data, "filename": file.filename} for file in files
-                ],
-                initial_comment=comment,
-                thread_ts=thread_ts,
+            result = await self._waiting_out_rate_limits(
+                lambda: web_client.files_upload_v2(
+                    channel=channel_id,
+                    file_uploads=[
+                        {"file": file.data, "filename": file.filename} for file in files
+                    ],
+                    initial_comment=comment,
+                    thread_ts=thread_ts,
+                ),
+                what="upload files",
             )
+        except SlackStillRateLimited:
+            raise
         except SlackApiError as e:
+            if self.refused_as_archived(e):
+                raise
             logger.error(
                 "Failed to upload %d attachments to Slack channel %s: %s",
                 len(files),
@@ -3412,6 +3668,7 @@ class SlackAdapter(PlatformAdapter):
         if not ts:
             raise RemovalFailed(f"Not a Slack message reference: {message_ref}.")
 
+        await self._stop_stream_being_removed(self._web_client, message_ref)
         try:
             await self._web_client.chat_delete(channel=channel_id, ts=ts)
         except SlackApiError as error:
@@ -3436,6 +3693,34 @@ class SlackAdapter(PlatformAdapter):
             # also look like.
             logger.warning(
                 "Slack card %s was already gone when it was taken back.", message_ref
+            )
+        self._unredrawable.pop(message_ref, None)
+
+    async def _stop_stream_being_removed(
+        self, client: AsyncWebClient, message_ref: str
+    ) -> None:
+        """Close the activity stream in a message about to be deleted, if any.
+
+        A turn that ends well has its message deleted rather than drawn a last
+        time (`removes_finished_status`), so nothing else closes its stream.
+        Closing it first means a deletion Slack refuses leaves a message that
+        has stopped, rather than one spinning over a turn that is over.
+
+        The stream is forgotten either way: the message is going, and a stop
+        Slack refuses is said out loud rather than allowed to hold the deletion
+        up, which is what the reader is owed.
+        """
+        stream = self._streams.pop(message_ref, None)
+        if stream is None:
+            return
+        try:
+            await client.chat_stopStream(channel=stream.channel_id, ts=stream.ts)
+        except SlackApiError as error:
+            logger.warning(
+                "Slack would not close the activity stream %s before it is "
+                "deleted (%s); deleting it anyway.",
+                message_ref,
+                error.response.get("error"),
             )
 
     # ── Typing ───────────────────────────────────────────────────────────────
@@ -3718,6 +4003,8 @@ class SlackAdapter(PlatformAdapter):
             )
         return RetireOutcome(outcome="archived")
 
+    dm_channel_is_private_channel: ClassVar[bool] = True
+
     async def create_dm_channel(
         self,
         *,
@@ -3807,6 +4094,32 @@ class SlackAdapter(PlatformAdapter):
                 "to the channel (/invite @Switch, public or private), then "
                 "try again."
             )
+
+    async def is_channel_member(self, channel_id: str, external_user_id: str) -> bool:
+        """From `conversations.members`, page by page, stopping at the person.
+
+        Needs `channels:read` for a public channel, `groups:read` for a private
+        one, `im:read` / `mpim:read` for a direct or group message."""
+        if not self._web_client:
+            raise RuntimeError("Slack client not connected")
+        cursor: str | None = None
+        try:
+            while True:
+                page = await self._web_client.conversations_members(
+                    channel=channel_id, limit=200, cursor=cursor
+                )
+                if external_user_id in (str(m) for m in page.get("members") or []):
+                    return True
+                cursor = (page.get("response_metadata") or {}).get(
+                    "next_cursor"
+                ) or None
+                if not cursor:
+                    return False
+        except SlackApiError as error:
+            reason = str(error.response.get("error") or error)
+            raise BridgeOperationError(
+                f"Slack would not say who is in channel {channel_id}: {reason}."
+            ) from error
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         if not self._web_client:
@@ -4115,6 +4428,17 @@ class SlackAdapter(PlatformAdapter):
         """The display name or description changed: the group's visible name
         and description follow it."""
         await self.create_agent_identity(agent)
+
+    async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
+        """Read the workspace's user groups and tie ours to these agents, and
+        change nothing in Slack. With events delivered over HTTP a message
+        reaches whichever process the request lands on, quiet copies included,
+        and `_translate_usergroup_mentions` resolves a group mention from what
+        this read fills in."""
+        if not self._agent_usergroups_available() or not self._web_client:
+            return
+        self._known_agents = {agent.agent_id: agent for agent in agents}
+        await self._load_agent_usergroups()
 
     async def sync_agent_identities(
         self, agents: Sequence[AgentIdentity]
@@ -4978,6 +5302,10 @@ class SlackAdapter(PlatformAdapter):
             await self._handle_member_left_channel(event)
         elif event_type == "subteam_updated":
             await self._handle_subteam_updated(event.get("subteam") or {})
+        elif event_type in ("reaction_added", "reaction_removed"):
+            await self._handle_reaction(event, added=event_type == "reaction_added")
+        elif event_type == "app_home_opened":
+            await self._handle_app_home_opened(event)
         elif event_type == "agent_session_stopped":
             await self._handle_session_stopped(event)
 
@@ -5048,6 +5376,9 @@ class SlackAdapter(PlatformAdapter):
         """
         if payload.get("type") != "block_actions":
             return
+        if (payload.get("view") or {}).get("type") == "home":
+            # The Home tab holds only link buttons, which Slack opens itself.
+            return
         if self._on_interaction is None:
             return
 
@@ -5092,8 +5423,17 @@ class SlackAdapter(PlatformAdapter):
                         sender_display_name=user.display_name,
                         action_id=action_id,
                         value=value,
+                        picked=ticked_positions(
+                            payload, str(action.get("block_id", ""))
+                        )
+                        if action_id == PICKS_ACTION
+                        else [],
                         message_ref=message_ref,
                         thread_ref=thread_ref,
+                        interaction_id=str(
+                            payload.get("trigger_id") or action.get("action_ts") or ""
+                        )
+                        or None,
                     )
                 )
             except Exception as error:
@@ -5223,6 +5563,66 @@ class SlackAdapter(PlatformAdapter):
             )
             return
         await self.report_message_deleted(channel_id, f"{channel_id}:{deleted_ts}")
+
+    async def _handle_reaction(self, event: dict[str, object], *, added: bool) -> None:
+        """A reaction added to a message, or taken off one. Slack names it by
+        its short name (`thumbsup`, `+1::skin-tone-2`) and does not say
+        whether it is one of the workspace's own emoji, so a name the
+        telemetry table does not know is counted as `other`. Only reactions
+        on messages, and never the bridge bot's own marks."""
+        item = event.get("item")
+        user_id = str(event.get("user") or "")
+        reaction = str(event.get("reaction") or "")
+        if not isinstance(item, dict) or item.get("type") != "message":
+            return
+        channel_id = str(item.get("channel") or "")
+        ts = str(item.get("ts") or "")
+        if not channel_id or not ts or not user_id or not reaction:
+            return
+        if user_id == self._bot_user_id:
+            return
+        await self.report_reaction(
+            channel_id,
+            f"{channel_id}:{ts}",
+            sender_id=user_id,
+            reaction=reaction,
+            custom=False,
+            added=added,
+        )
+
+    async def _handle_app_home_opened(self, event: dict[str, object]) -> None:
+        """Someone opened the app in Slack. Publish the Home tab for them
+        unless the view they already have is the current one; Slack sends that
+        view with the event, and none until one has been published."""
+        if event.get("tab") != "home":
+            return
+        user_id = str(event.get("user") or "")
+        if not user_id:
+            return
+        shown = event.get("view")
+        if (
+            isinstance(shown, dict)
+            and shown.get("private_metadata") == HOME_VIEW_VERSION
+        ):
+            return
+        if self._web_client is None or not self._bot_user_id:
+            logger.error(
+                "Cannot publish the Slack Home tab for %s: the Slack client is "
+                "not connected",
+                user_id,
+            )
+            return
+        try:
+            await self._web_client.views_publish(
+                user_id=user_id, view=home_view(self._bot_user_id)
+            )
+        except SlackApiError as exc:
+            logger.error(
+                "Could not publish the Slack Home tab for %s in workspace %s: %s",
+                user_id,
+                self._config.workspace_id,
+                _slack_response_field(exc, "error") or exc,
+            )
 
     def _is_own_post(self, message: dict[str, object]) -> bool:
         """Whether the bridge's own bot wrote `message` (loop prevention).
@@ -5554,7 +5954,7 @@ class SlackAdapter(PlatformAdapter):
             return
 
         if self._on_message:
-            attachments, attachment_failures = await self._fetch_attachments(
+            pending_files, attachment_failures = self._pending_files(
                 event.get("files", []) or []  # type: ignore[arg-type]
             )
             self_mention = bool(self._bot_user_id) and f"<@{self._bot_user_id}>" in text
@@ -5568,8 +5968,8 @@ class SlackAdapter(PlatformAdapter):
                     message_ref=message_ref,
                     root_id=root_id,
                     channel_name=channel_name,
-                    attachments=attachments,
                     attachment_failures=attachment_failures,
+                    pending_files=pending_files,
                     self_mention_token=self._bot_user_id if self_mention else None,
                     sender_is_app=bool(bot_id),
                 )
@@ -5684,18 +6084,14 @@ class SlackAdapter(PlatformAdapter):
 
     # ── Attachments ──────────────────────────────────────────────────────────
 
-    async def _fetch_attachments(
+    def _pending_files(
         self, files: list[dict[str, object]]
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """Download every attachment from a Slack message's `files`, whatever
-        the type.
-
-        Returns the successfully downloaded attachments and, separately, the
-        ones that could not be relayed. A file that is oversize or fails to
-        download is reported as a failure so the bridge can disclose it in the
-        room — never dropped silently.
-        """
-        attachments: list[Attachment] = []
+    ) -> tuple[list[PendingFile], list[AttachmentFailure]]:
+        """The files of a Slack message's `files`, whatever the type, for the
+        bridge to download once it has admitted the message
+        (`download_inbound_file`). A file Slack gives no download URL for is
+        reported as a failure so the bridge can disclose it in the room."""
+        pending: list[PendingFile] = []
         failures: list[AttachmentFailure] = []
         for file in files:
             mimetype = str(file.get("mimetype", "")) or "application/octet-stream"
@@ -5712,63 +6108,56 @@ class SlackAdapter(PlatformAdapter):
                 )
                 continue
             size = file.get("size")
-            if isinstance(size, int) and size > self._max_attachment_bytes:
-                logger.info(
-                    "Slack attachment %s is %d bytes, over the %d cap",
-                    filename,
-                    size,
-                    self._max_attachment_bytes,
+            pending.append(
+                PendingFile(
+                    filename=filename,
+                    mimetype=mimetype,
+                    size=size if isinstance(size, int) else None,
+                    source=url,
                 )
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
-                )
-                continue
-            try:
-                data = await self._download_file(url)
-            except Exception as exc:
-                logger.exception("Failed to download Slack attachment %s", filename)
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
-                continue
-            if len(data) > self._max_attachment_bytes:
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
-                )
-                continue
-            attachments.append(
-                Attachment(filename=filename, mimetype=mimetype, data=data)
             )
-        return attachments, failures
+        return pending, failures
 
-    async def _download_file(self, url: str) -> bytes:
-        """Fetch a Slack private file URL with the bot token, returning bytes.
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Fetch a Slack private file URL with the bot token, a chunk at a
+        time, stopping at the size limit.
 
         Refuses any host but Slack's own: the request carries the bot token,
         and the URL is read out of an event rather than built here.
         """
-        parts = urlsplit(url)
+        url = file.source
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+        except ValueError as exc:
+            raise ValueError(f"{url!r} is not a Slack file URL") from exc
         host = (parts.hostname or "").lower().rstrip(".")
-        if parts.scheme != "https" or not any(
-            host == domain.lstrip(".") or host.endswith(f".{domain.lstrip('.')}")
-            for domain in _SLACK_FILE_DOMAINS
+        if (
+            "\\" in url
+            or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
+            or parts.scheme != "https"
+            or port not in (None, 443)
+            or "@" in parts.netloc
+            or parts.username
+            or parts.password
+            or not _SLACK_FILE_HOST_RE.fullmatch(host)
+            or not any(
+                host == domain or host.endswith(f".{domain}")
+                for domain in _SLACK_FILE_DOMAINS
+            )
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(
+        async with (
+            httpx.AsyncClient(follow_redirects=False) as client,
+            client.stream(
+                "GET",
                 url,
                 headers={"Authorization": f"Bearer {self._config.bot_token}"},
-            )
+            ) as resp,
+        ):
             resp.raise_for_status()
-            return resp.content
+            data = await read_capped(resp.aiter_bytes(), self._max_attachment_bytes)
+        return Attachment(filename=file.filename, mimetype=file.mimetype, data=data)
 
     # ── User resolution ──────────────────────────────────────────────────────
 

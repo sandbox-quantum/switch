@@ -60,6 +60,14 @@ _ROUTES_WITH_NO_TENANT_BOUND = {
     # traded for the session cookie, before there is a session to bind from.
     ("POST", "/auth/oidc/exchange"),
     ("GET", "/auth/session"),
+    # The license, read and accepted by someone in no workspace yet: where
+    # organizations are created in the shared account, it comes before the
+    # first one. Only the person's own global `users` row.
+    ("GET", "/auth/me/license"),
+    ("PUT", "/auth/me/license"),
+    # That the person has seen the Free Beta dialog, which can be shown
+    # before their first workspace exists. Only their own `users` row.
+    ("PUT", "/auth/me/free-beta-seen"),
     ("POST", "/tenants"),
     ("POST", "/tenants/{tenant_id}/switch"),
     # Locks the caller's `users` row, which has no tenant, while it creates a
@@ -86,6 +94,9 @@ _ROUTES_WITH_NO_TENANT_BOUND = {
     # and its audit event written, in a `tenant_session` of its own.
     ("POST", "/auth/handoff/peek"),
     ("POST", "/auth/handoff/redeem"),
+    # The dashboard's product events, which the sign-in page sends too. Reads
+    # only the global `users` and `revoked_sessions` to say whose they are.
+    ("POST", "/telemetry/events"),
 }
 
 # Every route that does not resolve a tenant, for any reason. `get_current_user`
@@ -112,6 +123,8 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("GET", "/service-connections/{service}/flows/callback"),
     # No caller yet: the sign-in surface and what it hands back.
     ("GET", "/auth/config"),
+    # The dashboard's product events, which the sign-in page sends too.
+    ("POST", "/telemetry/events"),
     # The license text, which sign-up links to before any account exists.
     ("GET", "/license"),
     ("GET", "/auth/oidc/login"),
@@ -138,6 +151,14 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # What a signed-in caller's session resolves to — including that it
     # resolves to no workspace, which is the answer a caller with none needs.
     ("GET", "/auth/session"),
+    # The license, read and accepted by someone in no workspace yet: where
+    # organizations are created in the shared account, it comes before the
+    # first one. Only the person's own global `users` row.
+    ("GET", "/auth/me/license"),
+    ("PUT", "/auth/me/license"),
+    # That the person has seen the Free Beta dialog, which can be shown
+    # before their first workspace exists. Only their own `users` row.
+    ("PUT", "/auth/me/free-beta-seen"),
     # A caller with several memberships and no selection cannot reach
     # `get_current_user` by construction, and these are the routes such a
     # caller needs: list the workspaces, make one, pick one.
@@ -153,9 +174,11 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("GET", "/organizations"),
     ("POST", "/organizations"),
     # The organizations the caller is left in with none of their workspaces,
-    # and leaving one: there is no workspace of theirs to bind. Each opens an
-    # `organization_session` of its own — see `leave_organization`.
+    # and leaving one, or seeing what leaving would do: there may be no
+    # workspace of theirs to bind. Each opens an `organization_session` of
+    # its own — see `leave_organization`.
     ("GET", "/organizations/without-workspace"),
+    ("GET", "/organizations/{organization_id}/leave"),
     ("POST", "/organizations/{organization_id}/leave"),
     # Accepting an invitation binds the tenant the *token* names, which is
     # neither the one on the caller's session nor one they belong to yet. It
@@ -172,6 +195,11 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # `accept_my_invitation`.
     ("GET", "/invitations/mine"),
     ("POST", "/invitations/mine/accept"),
+    # Confirming the caller's address reads and writes their own `users` row,
+    # which carries no tenant; an account in no workspace is the one that
+    # needs it most — see `gateway/email_verification.py`.
+    ("POST", "/auth/email/confirmation"),
+    ("POST", "/auth/email/confirm"),
     # Workspaces open to the caller's e-mail domain are ones they are not in
     # yet, for the same reason. Listing opens a `tenant_session` per tenant
     # `tenants_open_to` names; joining opens one around the tenant in the path
@@ -209,6 +237,9 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # The box cluster's egress reporter, on its own bearer (`network_session`):
     # per-box connection counts, logged and never stored.
     ("POST", "/hosted-network/report"),
+    # Its threat-list hits, on a bearer of their own (`threat_factory`): the
+    # owner suspended and the box stopped, every hit audited.
+    ("POST", "/hosted-network/threat"),
 }
 
 

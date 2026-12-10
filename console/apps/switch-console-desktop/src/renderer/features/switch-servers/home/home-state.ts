@@ -29,6 +29,11 @@ export type HomeStateInputs = {
   signedIn: boolean | null;
   /** Whether switch-buddy can chat; null while that is being checked. */
   aiConnected: boolean | null;
+  /**
+   * Whether what Home offers in place of chatting is known: to start
+   * switch-buddy with a provider signed in here, or to connect one.
+   */
+  startKnown: boolean;
   /** Whether what the suggestions are picked from has been read. */
   suggestionsReady: boolean;
 };
@@ -40,7 +45,7 @@ export function homeState(inputs: HomeStateInputs): HomeState {
   if (inputs.signedIn === null) return 'loading';
   if (!inputs.signedIn) return 'signedOut';
   if (inputs.aiConnected === null) return 'loading';
-  if (!inputs.aiConnected) return 'connectAi';
+  if (!inputs.aiConnected) return inputs.startKnown ? 'connectAi' : 'loading';
   return inputs.suggestionsReady ? 'askBuddy' : 'loading';
 }
 

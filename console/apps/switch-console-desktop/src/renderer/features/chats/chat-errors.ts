@@ -5,6 +5,8 @@ import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 const API_CODES: Record<string, ChatFailure['kind']> = {
   NOT_A_MEMBER: 'not-a-member',
+  // A chat that is gone and one the person may not see answer alike.
+  ROOM_NOT_FOUND: 'not-found',
   REQUEST_REUSED: 'request-reused',
   MESSAGE_REFUSED: 'refused',
   NOT_A_MANAGER: 'not-a-manager',

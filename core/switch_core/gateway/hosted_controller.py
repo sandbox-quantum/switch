@@ -50,6 +50,7 @@ from switch_core.gateway.cloud_controllers import (
     forget_missing_box,
     given_up,
     live_controller,
+    note_code_issued,
     note_start_click,
     note_start_steps,
     note_waiting_for_room,
@@ -80,6 +81,7 @@ from switch_core.providers.hosted import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.telemetry import emit_after_commit
+from switch_core.telemetry.people import as_person
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.alerts import (
     CLUSTER_CONDITIONS,
@@ -126,6 +128,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/hosted-controller")
 
 QUEUED_TIMEOUT = timedelta(minutes=10)
+# A box in error that never hosted an agent is released this long after it
+# failed, however long idle boxes are kept awake: nobody is waiting on it.
+ERRORED_UNCLAIMED_AFTER = timedelta(minutes=30)
 
 
 def _now() -> datetime:
@@ -372,11 +377,13 @@ def _start_timed_out(machine: CloudMachine, now: datetime) -> bool:
 
 
 def _errored_unclaimed(machine: CloudMachine, now: datetime, idle_minutes: int) -> bool:
+    """Whether a box in error is past `ERRORED_UNCLAIMED_AFTER`. Never with
+    idle stops off (`idle_minutes` 0), when Switch releases nothing idle."""
     return (
         idle_minutes > 0
         and machine.state == "error"
         and machine.desired_state not in {"retained", "deleted"}
-        and now - machine.updated_at > timedelta(minutes=idle_minutes)
+        and now - machine.updated_at > ERRORED_UNCLAIMED_AFTER
     )
 
 
@@ -430,7 +437,9 @@ async def revoke_owned_box_controllers(
                 await session.commit()
         if machine is not None:
             await _revoke_box_controllers(
-                factory, machine, await workspaces_on(factory, machine_id)
+                factory,
+                machine,
+                await workspaces_on(factory, machine_id, every_row=True),
             )
 
 
@@ -526,9 +535,10 @@ async def _sweep(
             record_machine_event(session, "stopped", "retained", machine.backend)
         else:
             store.stop(machine, "idle", now)
-            emit_after_commit(
-                session, current_telemetry(), "cloud_machine_idle_stopped", {}
-            )
+            with as_person(machine.owner_id):
+                emit_after_commit(
+                    session, current_telemetry(), "cloud_machine_idle_stopped", {}
+                )
             record_machine_event(session, "stopped", "idle", machine.backend)
 
 
@@ -589,9 +599,13 @@ def _report_failure(
     """A machine has failed: product telemetry with `reason`, and the hosted
     metric and log line with `finer` where the operator can tell more
     (`wake_failed`, `stop_failed`) than product telemetry's fixed set says."""
-    emit_after_commit(
-        session, current_telemetry(), "cloud_machine_failed", {"reason": reason}
-    )
+    with as_person(machine.owner_id):
+        emit_after_commit(
+            session,
+            current_telemetry(),
+            "cloud_machine_failed",
+            {"backend": machine.backend, "reason": reason},
+        )
     word = finer or reason
     record_machine_event(session, "failed", word, machine.backend)
     # One line with a fixed event name, the reason and the machine id only
@@ -660,10 +674,10 @@ async def sweep_hosted_machines(
 ) -> list[CloudMachine]:
     """Switch's own lifecycle changes to cloud machines: the lifecycle sweep of
     every machine, v1's included, and with a box cluster the boxes' spent
-    codes, expired box requests and boxes to ask for again. Run by each
-    controller's poll (`GET /machines`) and, with a box cluster, by Core's own
-    loop (`hosted_sweep`), so a box whose request expires is marked even when
-    nothing polls. Returns the machines read at the start. The caller commits."""
+    codes, expired box requests and boxes to ask for again. Run by Core's own
+    loop (`hosted_sweep`), one process at a time, so it costs the same however
+    many controllers poll and however often, and runs when none does. Returns
+    the machines read at the start. The caller commits."""
     store = CloudMachineStore()
     candidates = list(
         await session.scalars(
@@ -766,16 +780,14 @@ async def _stuck_removal_alerts(
 @router.get("/machines")
 async def machines(
     session: Annotated[AsyncSession, Depends(controller_session)],
-    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
     scope: Annotated[ControllerScope, Depends(controller_scope)],
 ) -> dict:
+    """The machines this controller may act on. A read only: the lifecycle
+    sweep runs in Core's own loop (`hosted_sweep`), not on every poll, so a
+    controller polling every few seconds costs one read of the machines."""
     reconciler_heard()
-    now = datetime.now(UTC)
-    # Core's own housekeeping, whichever controller asked: the sweep reads every
-    # machine itself and takes no scope, so a v1 poll still sweeps boxes.
-    await sweep_hosted_machines(session, factory, config, settings, now)
     # What this controller is shown: only the machines it may act on.
     query = select(CloudMachine).where(CloudMachine.state != "deleted")
     if scope is not None:
@@ -925,6 +937,9 @@ async def prepare(
                         "prepare", "enrollment_unavailable", 409, str(error)
                     ) from None
                 await scoped.commit()
+                if code is not None:
+                    # For the start's `code_issued` stage.
+                    note_code_issued(machine, now)
                 controllers.append(
                     {
                         "key": row.id,
@@ -1054,6 +1069,10 @@ class Observation(_UpstreamObservation):
     # and the node it runs on (for the restart alert and the operator's Boxes tab).
     restarts: int | None = Field(default=None, ge=0, le=1_000_000)
     node: str | None = Field(default=None, pattern=NODE_NAME, max_length=253)
+    # The digest of the box container's image in the live pod, or in the box's
+    # pod template while it sleeps, for the version gauge and the operator's
+    # Boxes tab. Never a registry or name.
+    image: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     # The box scaler: a box still `provisioning` is waiting for room in the
     # cluster (its pod Pending and unschedulable), under its own longer
     # limit. A field, not a state: Core keeps the box provisioning and says
@@ -1164,11 +1183,14 @@ async def observe(
             },
         )
     # Kept whatever the revision too: they describe the box as it is now.
-    box_changed = bool(body.evictions or body.restarts or body.node is not None)
+    box_changed = bool(
+        body.evictions or body.restarts or body.node is not None or body.image
+    )
     if box_changed:
         machine.heartbeat = with_box_facts(
             machine.heartbeat,
             node=body.node,
+            image=body.image,
             restarts=body.restarts,
             evictions=body.evictions,
             now=now,

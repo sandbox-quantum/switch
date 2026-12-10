@@ -422,7 +422,7 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
       log: silentLogger,
       onChange: () => {},
     });
-    return { providers, tried };
+    return { providers, tried, runtime };
   }
   const works: ProviderReadiness = { status: 'authenticated', message: 'OK', models: [] };
   const fails: ProviderReadiness = {
@@ -447,6 +447,28 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     expect(tried).toHaveLength(1);
     await providers.check('claude', { verify: true });
     expect(tried).toHaveLength(2);
+  });
+
+  it('never tries one with verify: false, so its own sign-in check is the whole answer', async () => {
+    const { providers, tried } = build(() => fails);
+    expect((await providers.check('claude', { verify: false })).auth).toBe('ok');
+    expect(tried).toHaveLength(0);
+  });
+
+  it('takes a CLI’s own word that it signed in until its next check says otherwise', async () => {
+    const { providers, runtime } = build(() => fails);
+    expect((await providers.check('claude', { verify: false })).auth).toBe('ok');
+    expect(providers.signedInByItsCli('claude')).toMatchObject({
+      auth: 'ok',
+      auth_source: 'local',
+    });
+    expect(providers.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('ok');
+    // Fresh: starting an agent on it asks for its given login without checking again.
+    const probes = runtime.probes;
+    await providers.givenLogin('claude');
+    expect(runtime.probes).toBe(probes);
+    // The check behind it replaces it.
+    expect((await providers.check('claude', { verify: true })).auth).toBe('missing');
   });
 
   it('keeps trying a login that has not worked yet', async () => {
@@ -539,7 +561,7 @@ describe('ProviderStatuses with logins given to the machine', () => {
     credential: string,
     revision = 1,
     kind: 'setup-token' | 'vertex' | 'auth-json' | 'api-key' = 'setup-token',
-    provider: 'claude' | 'codex' = 'claude'
+    provider: 'claude' | 'codex' | 'opencode' = 'claude'
   ): SealedLoginResponse {
     return {
       provider,
@@ -603,18 +625,92 @@ describe('ProviderStatuses with logins given to the machine', () => {
     refusal = null;
   });
 
+  describe('a login kept on the box (Cursor, Antigravity)', () => {
+    it.each(['cursor', 'antigravity'] as const)(
+      'reports what %s’s own check said, not that no login was given',
+      async (provider) => {
+        const runtime = new FakeRuntime();
+        runtime.readiness = { status: 'unknown', message: 'Could not verify.', models: [] };
+        const statuses = buildBox(runtime);
+        expect(await statuses.check(provider, { verify: true })).toMatchObject({
+          auth: 'unknown',
+          auth_source: null,
+          auth_problem: 'Could not verify.',
+        });
+        expect(statuses.loginProblem(provider)).toBeNull();
+      }
+    );
+
+    it('still says no login was given for a provider the box fronts, and off a box', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      const notGiven = (provider: string) => ({
+        code: 'provider_login_missing',
+        message: `No ${provider} login has been given to this machine.`,
+      });
+      const box = buildBox(runtime);
+      await box.check('claude');
+      expect(box.loginProblem('claude')).toEqual(notGiven('claude'));
+      const desktop = build(runtime);
+      await desktop.check('cursor');
+      expect(desktop.loginProblem('cursor')).toEqual(notGiven('cursor'));
+    });
+  });
+
+  describe('signing in on Switch Cloud', () => {
+    it('says to sign in from Switch Console, not with a command nobody can run there', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = {
+        status: 'unauthenticated',
+        message: 'Run claude auth login on this device to sign in.',
+        models: [],
+      };
+      expect((await buildBox(runtime).check('claude')).auth_problem).toBe(
+        'Sign in from Settings → AI providers.'
+      );
+      expect((await build(runtime).check('claude')).auth_problem).not.toContain('Switch Console');
+    });
+
+    it('tries a given login with a real request when it is given or rechecked, not on a periodic check', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = sealedAnswer('sk-ant-given', 1, 'api-key', 'claude');
+      const statuses = buildBox(runtime);
+      await statuses.check('claude', { verify: true });
+      await statuses.check('claude');
+      expect(runtime.loginProbeVerifies).toEqual([true, false]);
+    });
+
+    it('checks a login again for real when an agent’s turn is refused, once per refusal and not too often', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = sealedAnswer('sk-ant-given', 1, 'api-key', 'claude');
+      const statuses = buildBox(runtime);
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+      statuses.signInRefused('agent-1', 'claude', '2026-12-08T10:00:00Z');
+      statuses.signInRefused('agent-1', 'claude', '2026-12-08T10:00:00Z');
+      await settle();
+      expect(runtime.loginProbeVerifies).toEqual([true]);
+      // Another refusal within the gap: the check just made stands.
+      statuses.signInRefused('agent-2', 'claude', '2026-12-08T10:01:00Z');
+      await settle();
+      expect(runtime.loginProbeVerifies).toEqual([true]);
+    });
+  });
+
   describe('a login this machine cannot use (the provider gateway cannot front it)', () => {
     // As the box controller wires it with the gateway on: only gateway-backed logins.
     const gatewayOnly = (login: GivenLogin) =>
       !(login.provider === 'codex' && login.kind === 'auth-json');
     const codexSignIn = JSON.stringify({ tokens: { access_token: 'given-codex-sign-in' } });
 
-    it("refuses Codex's own sign-in at once, saying why and what to give instead", async () => {
+    it('refuses a Codex sign-in file holding no ChatGPT sign-in at once, saying why and what to give instead', async () => {
       const runtime = new FakeRuntime();
       runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
       answer = sealedAnswer(codexSignIn, 2, 'auth-json', 'codex');
       const statuses = buildBox(runtime, undefined, gatewayOnly);
-      const message = "Switch Cloud can't use Codex's own sign-in. Add an OpenAI API key instead.";
+      const message =
+        'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
       expect(await statuses.check('codex', { verify: true })).toMatchObject({
         auth: 'missing',
         auth_source: 'sealed',
@@ -665,7 +761,9 @@ describe('ProviderStatuses with logins given to the machine', () => {
       const statuses = buildBox(runtime, undefined, gatewayOnly, log);
       const status = await statuses.check('codex', { verify: true });
       const problem = statuses.loginProblem('codex');
-      expect(problem?.message).toContain("Codex's own sign-in");
+      expect(problem?.message).toContain(
+        'a Codex sign-in file only when it holds a ChatGPT sign-in'
+      );
       expect(problem?.message).not.toContain('cloud machine');
       expect(JSON.stringify(status)).not.toContain(marker);
       expect(JSON.stringify(problem)).not.toContain(marker);
@@ -695,7 +793,10 @@ describe('ProviderStatuses with logins given to the machine', () => {
         /can't use Vertex AI in this login's region/
       );
       expect(unusableLoginMessage({ provider: 'codex', kind: 'auth-json' })).toMatch(
-        /OpenAI API key instead/
+        /add an OpenAI API key/
+      );
+      expect(unusableLoginMessage({ provider: 'opencode', kind: 'auth-json' })).toMatch(
+        /holds a ChatGPT sign-in\. Give OpenCode an OpenCode Go API key instead/
       );
       // On v2 the product is Switch Cloud: "cloud machine" means a v1 machine.
       for (const kind of ['auth-json', 'vertex', 'setup-token'] as const)
@@ -752,7 +853,8 @@ describe('ProviderStatuses with logins given to the machine', () => {
       expect(await statuses.checkCandidate('codex', candidate.sealed)).toEqual({
         problem: {
           code: 'provider_login_missing',
-          message: "Switch Cloud can't use Codex's own sign-in. Add an OpenAI API key instead.",
+          message:
+            'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.',
         },
       });
       expect(seen).toEqual([]);
@@ -841,6 +943,33 @@ describe('ProviderStatuses with logins given to the machine', () => {
       credential: vertexCredentialFixture(),
     });
     expect(runtime.loginProbes.map((login) => login.kind)).toEqual(['vertex']);
+  });
+
+  describe('a given OpenCode Go key is checked with OpenCode Go', () => {
+    it.each([
+      [
+        'rejected',
+        "OpenCode Go didn't accept this key. Check it's copied in full and still active.",
+      ],
+      [
+        'unsubscribed',
+        'This key works, but its OpenCode account has no OpenCode Go subscription. Subscribe at opencode.ai, or use a key from an account that has one.',
+      ],
+    ] as const)('reports a %s key in its own fixed words', async (verdict, message) => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = sealedAnswer('oc_sk_test-key-0001', 6, 'api-key', 'opencode');
+      const statuses = buildBox(runtime, async () => verdict);
+      const status = await statuses.check('opencode', { verify: true });
+      expect(status).toMatchObject({
+        auth: 'expired',
+        auth_source: 'sealed',
+        reason: 'provider_login_expired',
+        auth_problem: message,
+      });
+      expect(statuses.loginProblem('opencode')).toEqual({ code: 'login_rejected', message });
+      expect(JSON.stringify(status)).not.toContain('oc_sk_test-key-0001');
+    });
   });
 
   describe('a given Vertex AI login is checked with Google', () => {
@@ -1501,6 +1630,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
+      features: ['provider.login.browser'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -1614,6 +1744,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
+      features: ['provider.login.browser'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([

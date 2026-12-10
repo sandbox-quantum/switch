@@ -60,7 +60,7 @@ def _factory(session_factory: async_sessionmaker[AsyncSession]) -> ClientFactory
     factory = ClientFactory(
         client_store=ClientStore(),
         session_factory=session_factory,
-        config=SimpleNamespace(id_server_name="test"),  # type: ignore[arg-type]
+        config=SimpleNamespace(id_server_name="test", extra_rooms_at_once=4),  # type: ignore[arg-type]
         room_store=RoomStore(),
         message_store=MessageStore(),
         usage_store=UsageStore(),
@@ -156,7 +156,7 @@ class TestAFreshlyWrittenRowAlreadyCarriesIt:
             tenant_store=TenantStore(),
             client_factory=MagicMock(),
             session_factory=session_factory,
-            config=SimpleNamespace(id_server_name="test"),  # type: ignore[arg-type]
+            config=SimpleNamespace(id_server_name="test", extra_rooms_at_once=4),  # type: ignore[arg-type]
             tenants_isolated=True,
             ownership=NeverOwned(),  # type: ignore[arg-type]
             cursor_writer=MagicMock(),
@@ -180,7 +180,7 @@ class TestAFreshlyWrittenRowAlreadyCarriesIt:
             tenant_store=TenantStore(),
             client_factory=MagicMock(),
             session_factory=session_factory,
-            config=SimpleNamespace(id_server_name="test"),  # type: ignore[arg-type]
+            config=SimpleNamespace(id_server_name="test", extra_rooms_at_once=4),  # type: ignore[arg-type]
             tenants_isolated=True,
             ownership=NeverOwned(),  # type: ignore[arg-type]
             cursor_writer=MagicMock(),

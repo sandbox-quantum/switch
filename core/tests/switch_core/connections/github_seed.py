@@ -71,6 +71,7 @@ async def grant_repository(session: AsyncSession, agent_id: str, owner: str) -> 
             "installation_id": INSTALLATION_ID,
             "repository_ids": [REPOSITORY_ID],
         },
+        chosen_resources={},
         account_id="1001",
         created_by=owner,
     )

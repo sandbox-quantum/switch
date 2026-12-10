@@ -38,6 +38,7 @@ from switch_core.db.stores.hosted_machine_store import (
     idle_sleeping,
     machine_starting,
     owner_stopped,
+    serves_workspace,
 )
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
 from switch_core.process_lease import ProcessLeases
@@ -121,7 +122,7 @@ async def load_reason_signals(
         signals.boxes = {
             controller_id: machine
             for controller_id, machine in boxes.all()
-            if controller_id
+            if controller_id and serves_workspace(machine, tenant_id)
         }
     owners = sorted(set(owner_ids))
     since = await paused_since(session, owners)

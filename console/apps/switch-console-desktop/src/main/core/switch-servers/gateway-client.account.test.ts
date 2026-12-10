@@ -19,6 +19,7 @@ vi.mock('./auth', () => ({
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) }));
 
 const {
+  acceptLicense,
   changeMyPassword,
   createRegistrationKey,
   deleteApiKey,
@@ -156,18 +157,61 @@ describe('account', () => {
   });
 });
 
+describe('accepting the license', () => {
+  it('records the acceptance of the version that was shown', async () => {
+    fetchMock.mockImplementation(async () =>
+      response(200, { version: 'v2', accepted_version: 'v2', accepted_at: null })
+    );
+
+    await acceptLicense(SERVER, 'v2');
+
+    expect(lastCall()).toMatchObject({ method: 'PUT', body: { version: 'v2' } });
+    expect(lastCall().url).toMatch(/\/auth\/me\/license$/);
+  });
+});
+
 describe('deleting and resetting the account', () => {
   beforeEach(() => {
     fetchMock.mockImplementation(async () => response(200, {}));
   });
 
-  it('confirms a delete with the email', async () => {
-    await deleteMyAccount(SERVER, 'ada@example.test');
+  it('confirms a delete with the email, asking how far it got', async () => {
+    fetchMock.mockImplementationOnce(async () => response(200, { ok: true, finished: true }));
+    await expect(deleteMyAccount(SERVER, 'ada@example.test')).resolves.toEqual({
+      finished: true,
+      waiting: null,
+    });
     expect(lastCall()).toMatchObject({
-      url: 'https://switch.example.com/gateway/auth/me',
+      url: 'https://switch.example.com/gateway/auth/me?progress=1',
       method: 'DELETE',
       body: { email: 'ada@example.test' },
     });
+  });
+
+  it('says what a delete waits on while its cloud box is still being removed', async () => {
+    fetchMock.mockImplementationOnce(async () =>
+      response(200, { ok: false, finished: false, waiting: 'Your cloud box is going.' })
+    );
+    await expect(deleteMyAccount(SERVER, 'ada@example.test')).resolves.toEqual({
+      finished: false,
+      waiting: 'Your cloud box is going.',
+    });
+  });
+
+  it('counts a delete from a server too old to say how far it got as finished', async () => {
+    await expect(deleteMyAccount(SERVER, 'ada@example.test')).resolves.toEqual({
+      finished: true,
+      waiting: null,
+    });
+  });
+
+  it("raises a refused delete with the server's own reason", async () => {
+    fetchMock.mockImplementationOnce(async () =>
+      response(409, { detail: "You're the only admin of Acme." })
+    );
+    await expect(deleteMyAccount(SERVER, 'ada@example.test')).rejects.toThrow(
+      "You're the only admin of Acme."
+    );
   });
 
   it('confirms a test-account reset with the email', async () => {

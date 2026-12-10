@@ -11,7 +11,7 @@ export const TEMPLATE_ACCESS_OPTIONS: { value: TemplateAccess; label: string; hi
     hint: 'Everyone on the workspace can use it. You change it.',
   },
   { value: 'open', label: 'Open', hint: 'Everyone on the workspace can use it and change it.' },
-  { value: 'private', label: 'Private', hint: 'Only you and admins can see it.' },
+  { value: 'private', label: 'Private', hint: 'Only you can see it.' },
 ];
 
 export function accessOf(t: {
@@ -34,7 +34,7 @@ export function visibilityOf(access: TemplateAccess): {
 
 export function accessLine(access: TemplateAccess): string {
   return access === 'private'
-    ? 'Only you and admins can see it'
+    ? 'Only you can see it'
     : access === 'open'
       ? 'Shared with the workspace, anyone can edit it'
       : 'Shared with the workspace';

@@ -112,23 +112,57 @@ type SubagentFrontmatter = {
   tools: string[] | null;
 };
 
-function stripQuotes(value: string): string {
+/**
+ * A frontmatter value as written. A double-quoted one is read as JSON — what
+ * {@link yamlString} writes, and valid YAML — falling back to stripping the
+ * quotes for a hand-written value JSON does not read (a YAML-only escape).
+ */
+function readScalar(value: string): string {
   const trimmed = value.trim();
   if (trimmed.length >= 2) {
     const first = trimmed[0];
     const last = trimmed[trimmed.length - 1];
-    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+    if (first === '"' && last === '"') {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (typeof parsed === 'string') return parsed;
+      } catch {
+        // Not JSON: a YAML escape JSON lacks. Taken as written, as before.
+      }
       return trimmed.slice(1, -1);
     }
+    if (first === "'" && last === "'") return trimmed.slice(1, -1).replace(/''/g, "'");
   }
   return trimmed;
+}
+
+/**
+ * A frontmatter value as a YAML double-quoted scalar. A JSON string is one, so
+ * nothing in it — `: `, ` #`, `[`, `!`, `&`, `*` — is read as YAML syntax.
+ * JSON leaves DEL, the C1 controls and U+2028/U+2029 bare, which YAML does not
+ * allow or reads as a line break, so they are escaped too.
+ */
+function yamlString(value: string): string {
+  return JSON.stringify(value).replace(
+    /[\x7f-\x9f\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
+}
+
+/**
+ * One line of frontmatter. Each value is written on its own `key: value` line
+ * and read back a line at a time, so line breaks (YAML's Unicode ones too) are
+ * folded to a space.
+ */
+function oneLine(value: string): string {
+  return value.replace(/\s*[\r\n\u0085\u2028\u2029]+\s*/g, ' ').trim();
 }
 
 function splitList(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
     .split(',')
-    .map((t) => sanitizeSingleLine(t))
+    .map(oneLine)
     .filter((t) => t.length > 0);
 }
 
@@ -156,7 +190,7 @@ function parseFrontmatterFields(content: string): Record<string, string> {
     const sep = line.indexOf(':');
     if (sep <= 0) continue;
     const key = line.slice(0, sep).trim().toLowerCase();
-    const value = stripQuotes(line.slice(sep + 1));
+    const value = readScalar(line.slice(sep + 1));
     if (value.length > 0) fields[key] = value;
   }
   return fields;
@@ -189,7 +223,7 @@ const TERMINAL_ONLY_KEYS = new Set(['color', 'isolation']);
  * when there are no instructions.
  */
 function launchDefinitionFor(attributes: RepoAgentAttributes): RepoAgentLaunchDefinition {
-  const description = sanitizeSingleLine(attributes.description);
+  const description = sanitizeScalar(attributes.description);
   const definition: RepoAgentLaunchDefinition = {
     description,
     prompt: toScalar(attributes[BODY_KEY]) || description,
@@ -217,7 +251,7 @@ function launchDefinitionFor(attributes: RepoAgentAttributes): RepoAgentLaunchDe
       if (Number.isFinite(n) && n > 0) definition[key] = n;
       continue;
     }
-    const scalar = sanitizeSingleLine(raw);
+    const scalar = sanitizeScalar(raw);
     if (scalar.length > 0) definition[key] = scalar;
   }
   return definition;
@@ -236,15 +270,14 @@ function toScalar(value: RepoAgentAttributes[string] | undefined): string {
   return String(value).trim();
 }
 
-function sanitizeSingleLine(value: RepoAgentAttributes[string] | undefined): string {
-  return toScalar(value)
-    .replace(/\s*[\r\n\u0085\u2028\u2029]+\s*/g, ' ')
-    .trim();
+function sanitizeScalar(value: RepoAgentAttributes[string] | undefined): string {
+  return oneLine(toScalar(value));
 }
 
 function toList(value: RepoAgentAttributes[string] | undefined): string[] {
-  if (Array.isArray(value))
-    return value.map((v) => sanitizeSingleLine(v)).filter((v) => v.length > 0);
+  if (Array.isArray(value)) {
+    return value.map((v) => oneLine(String(v))).filter((v) => v.length > 0);
+  }
   if (typeof value === 'string') return splitList(value);
   return [];
 }
@@ -257,22 +290,22 @@ function toList(value: RepoAgentAttributes[string] | undefined): string[] {
  * the description when no system prompt is given.
  */
 function serializeDefinition(attributes: RepoAgentAttributes): string {
-  const name = safeId(sanitizeSingleLine(attributes.name), 'agent name');
-  const description = sanitizeSingleLine(attributes.description);
-  const lines = ['---', `name: ${name}`, `description: ${description}`];
+  const name = safeId(sanitizeScalar(attributes.name), 'agent name');
+  const description = sanitizeScalar(attributes.description);
+  const lines = ['---', `name: ${yamlString(name)}`, `description: ${yamlString(description)}`];
 
   for (const key of FRONTMATTER_FIELD_KEYS) {
     const raw = attributes[key];
     if (key === 'tools') {
       const list = toList(raw);
       if (list.length > 0) {
-        lines.push(`tools: ${dedupe([...list, ...SWITCH_TOOL_RULES]).join(', ')}`);
+        lines.push(`tools: ${yamlString(dedupe([...list, ...SWITCH_TOOL_RULES]).join(', '))}`);
       }
       continue;
     }
     if (key === 'disallowedTools') {
       const list = toList(raw).filter((t) => !SWITCH_RULES.includes(t));
-      if (list.length > 0) lines.push(`disallowedTools: ${list.join(', ')}`);
+      if (list.length > 0) lines.push(`disallowedTools: ${yamlString(list.join(', '))}`);
       continue;
     }
     if (BOOLEAN_KEYS.has(key)) {
@@ -284,8 +317,8 @@ function serializeDefinition(attributes: RepoAgentAttributes): string {
       if (Number.isFinite(n) && n > 0) lines.push(`${key}: ${n}`);
       continue;
     }
-    const scalar = sanitizeSingleLine(raw);
-    if (scalar.length > 0) lines.push(`${key}: ${scalar}`);
+    const scalar = sanitizeScalar(raw);
+    if (scalar.length > 0) lines.push(`${key}: ${yamlString(scalar)}`);
   }
 
   lines.push('---');
@@ -481,7 +514,7 @@ export const claudeRepoAgentsBehavior: IRepoAgentsBehavior = {
   },
 
   async writeDefinition(workdirFs, attributes: RepoAgentAttributes): Promise<void> {
-    const name = safeId(sanitizeSingleLine(attributes.name), 'agent name');
+    const name = safeId(sanitizeScalar(attributes.name), 'agent name');
     await workdirFs.write(definitionRelPath(name), serializeDefinition(attributes));
   },
 

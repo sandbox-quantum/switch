@@ -12,6 +12,7 @@ import type {
   InProcessRuntime,
   LaunchOptions,
   RelayCredentials,
+  ProbeOptions,
 } from './runtime';
 import type { Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
@@ -80,9 +81,10 @@ export class AgentRuntimes implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options?: ProbeOptions
   ): Promise<ProviderReadiness> {
-    return this.shared.probe(provider, binaryPath, cwd, login);
+    return this.shared.probe(provider, binaryPath, cwd, login, options);
   }
 
   /** In this process when it runs here; otherwise on the control port its own process opens. */

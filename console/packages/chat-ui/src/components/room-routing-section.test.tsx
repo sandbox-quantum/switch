@@ -246,9 +246,7 @@ describe('RoomRoutingSection', () => {
       />
     );
     expect(radio('Mentions only').hasAttribute('data-disabled')).toBe(true);
-    expect(
-      screen.getByText('Only the room’s owner, a room admin or a workspace admin can change this.')
-    ).toBeTruthy();
+    expect(screen.getByText('Only the room’s owner or a room admin can change this.')).toBeTruthy();
   });
 
   it('leaves the setting as it was when the server refuses, with its reason', async () => {

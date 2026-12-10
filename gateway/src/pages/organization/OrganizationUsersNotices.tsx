@@ -43,16 +43,15 @@ export default function OrganizationUsersNotices({
       {fromDirectory && directoryTakesChanges && !asOperator && (
         <Alert severity="info">
           This organization's users, and who is its admin, come from your organization's
-          account settings. Changes you make here are made there too; you may be asked to
-          confirm your sign-in there first. New people can't be added from here yet: add them
-          there.
+          account settings. Changes you make here are made there too; you may be asked to sign
+          in again first. Invite users sends the invitation email from there.
         </Alert>
       )}
       {fromDirectory && !directoryTakesChanges && !asOperator && (
         <Alert severity="info">
           This organization's users, and who is its admin, come from your organization's
           account settings. Add people and make someone an organization admin there; the change
-          shows here shortly. Removing someone here, or making an admin a Viewer, takes effect at
+          shows here shortly. Removing someone here, or making an admin a Member, takes effect at
           once but lasts only while the account settings agree: they are read again at the
           person's next sign-in and once a day. Make the same change there to keep it.
         </Alert>

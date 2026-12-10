@@ -1,5 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { Plus, Trash2 } from "lucide-react";
 import {
   Alert,
   Button,
@@ -37,8 +36,9 @@ import { LockedMark, OpensMark } from "../../components/RowAccess";
 
 interface Props {
   roomId: string;
-  // Attaching is for anyone in the room; unlinking for its owner or an
-  // admin, or a resource's own owner while they are in the room.
+  // Attaching is for anyone in the room; unlinking for the room's owner, a
+  // room admin or the operator, or a resource's own owner while they are in
+  // the room.
   canAttach: boolean;
   canUnlink: boolean;
   inRoom: boolean;
@@ -438,7 +438,7 @@ function RoomDocuments({
                       disabled={busy}
                       aria-label={`Delete ${doc.name || doc.description}`}
                     >
-                      <DeleteOutline fontSize="small" />
+                      <Trash2 size={18} />
                     </IconButton>
                   )}
                 </Stack>
@@ -624,7 +624,7 @@ function AttachControl({
       <Button
         size="small"
         variant="outlined"
-        startIcon={<AddIcon />}
+        startIcon={<Plus size="1em" />}
         onClick={() => setOpen(true)}
         sx={{ alignSelf: "flex-start" }}
       >

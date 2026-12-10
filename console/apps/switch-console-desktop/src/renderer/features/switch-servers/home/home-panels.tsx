@@ -42,8 +42,12 @@ const SUGGESTIONS_TIMEOUT_MS = 8_000;
 
 type HomeAction = RendererTelemetryEvents['home_action'];
 
-function reportHomeAction(action: HomeAction['action'], chip: HomeAction['chip']): void {
-  report('home_action', { action, chip });
+function reportHomeAction(
+  action: HomeAction['action'],
+  chip: HomeAction['chip'],
+  serverId: string
+): void {
+  report('home_action', { action, chip }, serverId);
 }
 
 /** Signed out: the account's state, and the server's own ways to sign in. */
@@ -67,6 +71,8 @@ export const SignedOutPanel = observer(function SignedOutPanel({ serverId }: { s
         <p className="text-sm text-foreground-muted">Sign in to connect to this server.</p>
         <ServerSignInFields
           signIn={signIn}
+          cloud={serverId === managedCloudServerId()}
+          authKit="whenAsked"
           idPrefix="switch-login"
           onSignedIn={onSignedIn}
           passwordSubmit={
@@ -87,23 +93,32 @@ export const SignedOutPanel = observer(function SignedOutPanel({ serverId }: { s
   );
 });
 
-/** Signed in, and switch-buddy has no AI provider to run on yet. */
+/**
+ * Signed in, and switch-buddy has no AI provider to run on yet. With no buddy
+ * and a provider already signed in on this computer (`startWith`), it offers
+ * to start switch-buddy with that one, in one click: the setup dialog opens
+ * already starting it.
+ */
 export function ConnectAiPanel({
   serverId,
   workspaceId,
+  startWith,
 }: {
   serverId: string;
   workspaceId: string | null;
+  /** The provider to start switch-buddy with, from `useBuddyStartHere`; null to connect one. */
+  startWith: { id: string; name: string } | null;
 }) {
   // Without switch-buddy there is nothing for a provider to be connected to here.
   const offered = buddyOffered(useFeatureFlags(serverId));
   const available = offered && workspaceId !== null;
   const connect = () => {
     if (workspaceId === null) return;
-    reportHomeAction('connect_ai', 'none');
+    reportHomeAction(startWith ? 'start_buddy' : 'connect_ai', 'none', serverId);
     showModal('buddySetupModal', {
       serverId,
       workspaceId,
+      startWith: startWith?.id ?? null,
       onSuccess: (agent) => void openBuddyChat(serverId, agent, 'slide-in'),
     });
   };
@@ -112,6 +127,8 @@ export function ConnectAiPanel({
     <SharedConnectAiPanel
       onConnect={available ? connect : null}
       unavailableReason={offered ? null : 'This server does not offer switch-buddy.'}
+      label={startWith ? `Start switch-buddy with ${startWith.name}` : undefined}
+      actionLabel={startWith ? 'Start' : undefined}
     />
   );
 }
@@ -204,7 +221,7 @@ export function AskBuddyPanel({
   chips: HomeChipId[];
 }) {
   const ask = async (body: string, chip: HomeChipId | null): Promise<void> => {
-    reportHomeAction(chip === null ? 'message' : 'chip', chip ?? 'none');
+    reportHomeAction(chip === null ? 'message' : 'chip', chip ?? 'none', serverId);
     try {
       await askBuddy(serverId, buddy, body);
     } catch (cause) {

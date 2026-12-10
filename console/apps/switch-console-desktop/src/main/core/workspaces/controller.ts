@@ -89,6 +89,9 @@ import {
   setServiceGrant,
   setWorkspaceService,
   removeServiceGrant,
+  checkServiceGrant,
+  dropServiceGrantRepositories,
+  getToolLevels,
   updateCanManageAgents,
   updateAgentDescription,
   updateMidTurnDelivery,
@@ -183,10 +186,11 @@ import type {
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
 import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
-import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
+import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
 import type {
   BridgeInstallState,
   AddressingPolicy,
+  AgentAddressing,
   AgentRenameOutcome,
   AddTeamsTeamResult,
   AgentIconBackfill,
@@ -243,10 +247,12 @@ import { createRPCController } from '@shared/lib/ipc/rpc';
 import {
   addWorkspaceJoinDomain,
   createWorkspaceInvitation,
+  inviteToWorkspaceOrganization,
   listWorkspaceInvitations,
   listWorkspaceJoinDomains,
   removeWorkspaceJoinDomain,
   revokeWorkspaceInvitation,
+  workspaceInviteWay,
 } from './invitations';
 import { listServersWithoutMembership } from './reconcile-workspaces';
 import {
@@ -383,6 +389,7 @@ function reportWithBridge(
 function reportRoomCreated(
   workspaceId: string,
   bridgeId: string | null | undefined,
+  serverId: string,
   rest: {
     server_kind: TelemetryServerKind;
     agent_count: number;
@@ -399,7 +406,8 @@ function reportRoomCreated(
         bridge_platform,
         outcome: rest.failure_reason === 'none' ? 'success' : 'failure',
       },
-      at
+      at,
+      { serverId }
     )
   );
 }
@@ -492,7 +500,8 @@ async function reportTemplateMade(
         failure_reason: 'none',
         source: 'template',
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 
@@ -511,8 +520,10 @@ async function reportTemplateMade(
         outcome: 'success',
         failure_reason: 'none',
         entry_point: entryPointOf(agents.entryPoint),
+        server_kind: serverKind,
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 }
@@ -576,6 +587,12 @@ export const workspacesController = createRPCController({
 
   listRooms: (workspaceId: string): Promise<RemoteRoomSummary[]> =>
     withWorkspaceSession(workspaceId, fetchRooms),
+
+  /** Whether the workspace invites with its own links, or through its organization's directory. */
+  inviteWay: workspaceInviteWay,
+
+  /** Org Admins of a `directory` organization only. */
+  inviteToOrganization: inviteToWorkspaceOrganization,
 
   /** Admins only; the gateway refuses anyone else with a 403. */
   listInvitations: listWorkspaceInvitations,
@@ -878,7 +895,7 @@ export const workspacesController = createRPCController({
     // within this call's would be left addressing whichever workspace the
     // session had moved on to by the time it ran.
     const report = (failure_reason: TelemetryRoomCreateFailure) =>
-      reportRoomCreated(params.workspaceId, params.bridgeId, {
+      reportRoomCreated(params.workspaceId, params.bridgeId, known.id, {
         server_kind: serverKindOf(known),
         agent_count: params.agentIds.length,
         has_instructions: (params.instructions?.trim().length ?? 0) > 0,
@@ -1534,7 +1551,11 @@ export const workspacesController = createRPCController({
   }): Promise<RetireOutcome | null> => {
     const known = await workspaceServer(params.workspaceId);
     const report = (outcome: TelemetryOutcome) =>
-      trackEvent('room_deleted', { server_kind: serverKindOf(known), outcome });
+      trackEvent(
+        'room_deleted',
+        { server_kind: serverKindOf(known), outcome },
+        { serverId: known.id }
+      );
 
     // A host that has gone down refuses the deletion as surely as the gateway
     // can, and the event has an outcome precisely so a refusal is counted.
@@ -1843,6 +1864,10 @@ export const workspacesController = createRPCController({
       })
     ),
 
+  /** What each level of a service offers, by its vendor's own tool labels. */
+  getToolLevels: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) => getToolLevels(server, params.service)),
+
   /** Remove the agent's grant on a service; owner only. Resolves to a warning or null. */
   removeServiceGrant: (params: {
     workspaceId: string;
@@ -1853,10 +1878,31 @@ export const workspacesController = createRPCController({
       removeServiceGrant(server, params.agentId, params.service)
     ),
 
+  /** Check the agent's GitHub grant with GitHub again; owner only. Resolves to the grant as checked. */
+  checkServiceGrant: (params: {
+    workspaceId: string;
+    agentId: string;
+    service: string;
+  }): Promise<ServiceGrant> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      checkServiceGrant(server, params.agentId, params.service)
+    ),
+
+  /** Drop repositories the agent's GitHub grant no longer reaches; owner only. Resolves to the grant after. */
+  dropServiceGrantRepositories: (params: {
+    workspaceId: string;
+    agentId: string;
+    service: string;
+    repositoryIds: number[];
+  }): Promise<ServiceGrant> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      dropServiceGrantRepositories(server, params.agentId, params.service, params.repositoryIds)
+    ),
+
   getAddressingPolicy: (params: {
     workspaceId: string;
     agentId: string;
-  }): Promise<AddressingPolicy | null> =>
+  }): Promise<AgentAddressing> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       fetchAddressingPolicy(server, params.agentId)
     ),

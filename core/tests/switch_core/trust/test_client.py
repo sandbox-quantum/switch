@@ -5,6 +5,7 @@ sites that use them.
 
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from switch_core.observability.catalogue import TRUST_CHECK_FAILURES
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.trust.client import (
+    _MAX_REDACTION_FINDINGS,
     TRUST_MESSAGE_TEXT_LIMIT,
     DynamicTrustClient,
     GuardrailBlockedError,
@@ -722,15 +724,97 @@ async def test_a_redacted_outcome_swaps_the_detected_text():
 
 
 @pytest.mark.asyncio
-async def test_a_redacted_outcome_with_no_detected_text_redacts_nothing():
+async def test_overlapping_detections_are_redacted_as_one():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": [
+                    {
+                        "category": "pii/name",
+                        "detector_name": "PiiDetector",
+                        "detected_string": "abcd",
+                    },
+                    {
+                        "category": "pii/name",
+                        "detector_name": "PiiDetector",
+                        "detected_string": "cdefg",
+                    },
+                ],
+            },
+        )
+
+    client = _client(handler)
+    result = await client.check(role="user", content="abcdefg", room_id="room-1")
+
+    assert result.outcome == "redacted"
+    assert result.redacted_content == "[redacted]"
+
+
+@pytest.mark.asyncio
+async def test_overlapping_occurrences_of_one_detection_are_redacted():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": [
+                    {
+                        "category": "pii/name",
+                        "detector_name": "PiiDetector",
+                        "detected_string": "aba",
+                    }
+                ],
+            },
+        )
+
+    client = _client(handler)
+    result = await client.check(role="user", content="ababa", room_id="room-1")
+
+    assert result.outcome == "redacted"
+    assert result.redacted_content == "[redacted]"
+
+
+@pytest.mark.asyncio
+async def test_a_redacted_outcome_with_no_detected_text_is_blocked():
     client = _client(
         lambda request: httpx.Response(
             200, json={"outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED", "findings": []}
         )
     )
     result = await client.check(role="user", content="hello", room_id="room-1")
-    assert result.outcome == "redacted"
-    assert result.redacted_content == "hello"
+    assert result.blocked
+    assert result.redacted_content is None
+
+
+@pytest.mark.asyncio
+async def test_a_redaction_whose_detected_text_is_not_in_the_message_is_blocked():
+    client = _client(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": [
+                    {
+                        "category": "pii/email",
+                        "detector_name": "PiiDetector",
+                        "detected_string": "user@example.com",
+                    },
+                    {
+                        "category": "secret/key",
+                        "detector_name": "SecretDetector",
+                        "detected_string": "sk-not-in-the-message",
+                    },
+                ],
+            },
+        )
+    )
+    result = await client.check(
+        role="user", content="email me at user@example.com", room_id="room-1"
+    )
+    assert result.blocked
+    assert result.redacted_content is None
 
 
 @pytest.mark.asyncio
@@ -1011,3 +1095,62 @@ async def test_unreadable_settings_give_no_session_eraser_but_an_error():
     store.fail_next = True
     with pytest.raises(GuardrailsCheckError):
         await _dynamic_client(None, _unreachable, store=store).session_eraser("org-1")
+
+
+@pytest.mark.asyncio
+async def test_bounded_work_regression_many_overlapping_detections():
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        findings = [
+            {
+                "category": "pii/name",
+                "detector_name": "PiiDetector",
+                "detected_string": "a" * (10000 + k),
+            }
+            for k in range(10)
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": findings,
+            },
+        )
+
+    client = _client(handler)
+    content = "a" * 20000
+    start = time.perf_counter()
+    result = await client.check(role="user", content=content, room_id="room-1")
+    elapsed = time.perf_counter() - start
+
+    assert result.outcome == "redacted"
+    assert result.redacted_content == "[redacted]"
+    assert elapsed < 1.0
+
+
+@pytest.mark.asyncio
+async def test_over_cap_detections_are_blocked():
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        findings = [
+            {
+                "category": "pii/name",
+                "detector_name": "PiiDetector",
+                "detected_string": f"string{k}",
+            }
+            for k in range(_MAX_REDACTION_FINDINGS + 1)
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": findings,
+            },
+        )
+
+    client = _client(handler)
+    content = "".join(f"string{k} " for k in range(_MAX_REDACTION_FINDINGS + 1))
+    result = await client.check(role="user", content=content, room_id="room-1")
+
+    assert result.outcome == "blocked"
+    assert result.redacted_content is None

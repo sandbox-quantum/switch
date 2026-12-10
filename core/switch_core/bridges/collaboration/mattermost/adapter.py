@@ -22,7 +22,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, ClassVar
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, quote, urlsplit
 
 import httpx
 import requests as sync_requests
@@ -57,6 +57,7 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
+from switch_core.bridges.collaboration.inbound_files import too_large
 from switch_core.bridges.collaboration.ingress import (
     CallbackEndpoint,
     CallbackRefused,
@@ -76,9 +77,9 @@ from switch_core.bridges.collaboration.mattermost.callback import (
 from switch_core.bridges.collaboration.mattermost.http_client import NoRedirectClient
 from switch_core.bridges.collaboration.models import (
     Attachment,
-    AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeOperationError,
     ChannelMembers,
     ChannelNotUsable,
@@ -96,8 +97,10 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
+    error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
@@ -115,7 +118,11 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
     render_request,
     turn_status,
 )
-from switch_core.outbound import OutboundPolicy, guarded_async_client
+from switch_core.outbound import (
+    OutboundPolicy,
+    OutboundURLRefused,
+    guarded_async_client,
+)
 from switch_core.sessions.contract import TURN_ENDED
 from switch_core.ui_spec import (
     ActionsProps,
@@ -372,6 +379,27 @@ def _server_url(value: str) -> SplitResult:
 _DRIVER_DEFAULT_PORTS = {"http": 8065, "https": 443}
 
 
+def _api_base_url(value: str) -> str:
+    """The REST API under `url`, on the port the driver would connect to."""
+    url = _server_url(value)
+    scheme = url.scheme.lower()
+    host = url.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    port = url.port or _DRIVER_DEFAULT_PORTS[scheme]
+    return f"{scheme}://{host}:{port}/api/v4"
+
+
+def _mattermost_error(response: httpx.Response) -> str:
+    """Mattermost's own message for a refused request, or its status."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    message = body.get("message") if isinstance(body, dict) else None
+    return str(message) if message else f"HTTP {response.status_code}"
+
+
 class MattermostConnectionConfig(BridgeConnectionConfig):
     url: str
     admin_user: str
@@ -520,46 +548,73 @@ class MattermostAdapter(PlatformAdapter):
     ) -> None:
         """Sign in as the admin user and find the team, as `start` will.
 
-        `url` has been through the outbound policy before this is called, so
-        the credentials are only sent where Switch may connect.
+        Through the guarded client, so the admin password is sent only to an
+        address the outbound policy allows, checked as the connection is made.
         """
         config = MattermostConnectionConfig.model_validate(connection_config)
-        driver = cls(config=config)._create_driver(
-            login_id=config.admin_user, password=config.admin_password
-        )
-        try:
-            await asyncio.to_thread(driver.login)
-        except NoAccessTokenProvided as exc:
-            raise BridgeCredentialError(
-                f"Mattermost refused the sign-in for {config.admin_user}: {exc}. "
-                "Check admin_user and admin_password."
-            ) from exc
-        except sync_requests.RequestException as exc:
-            raise BridgeCredentialError(
-                f"Could not sign in to Mattermost at {config.url} to check the "
-                f"credentials: {exc}"
-            ) from exc
-        try:
-            await asyncio.to_thread(driver.teams.get_team_by_name, config.team_name)
-        except (ResourceNotFound, NotEnoughPermissions) as exc:
-            raise BridgeCredentialError(
-                f"{config.admin_user} signed in, but Mattermost has no team "
-                f"named {config.team_name!r} it can see: {exc}"
-            ) from exc
-        except sync_requests.RequestException as exc:
-            raise BridgeCredentialError(
-                f"Could not look up the Mattermost team {config.team_name!r}: {exc}"
-            ) from exc
-        finally:
+        async with guarded_async_client(
+            outbound_policy,
+            verify=config.verify_tls,
+            base_url=_api_base_url(config.url),
+            timeout=_MM_REQUEST_TIMEOUT_SECONDS,
+        ) as http:
             try:
-                await asyncio.to_thread(driver.logout)
-            except sync_requests.RequestException:
-                logger.warning(
-                    "Could not sign out the Mattermost session opened to check "
-                    "%s's credentials; it lasts until the server expires it",
-                    config.admin_user,
-                    exc_info=True,
+                login = await http.post(
+                    "/users/login",
+                    json={
+                        "login_id": config.admin_user,
+                        "password": config.admin_password,
+                    },
                 )
+            except OutboundURLRefused as exc:
+                raise BridgeCredentialError(
+                    f"Switch may not connect to Mattermost at {config.url}: {exc}"
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise BridgeCredentialError(
+                    f"Could not sign in to Mattermost at {config.url} to check the "
+                    f"credentials: {exc}"
+                ) from exc
+            token = login.headers.get("Token")
+            if not login.is_success or not token:
+                raise BridgeCredentialError(
+                    f"Mattermost refused the sign-in for {config.admin_user}: "
+                    f"{_mattermost_error(login)}. Check admin_user and admin_password."
+                )
+            auth = {"Authorization": f"Bearer {token}"}
+            try:
+                team = await http.get(
+                    f"/teams/name/{quote(config.team_name, safe='')}", headers=auth
+                )
+                if team.status_code in (403, 404):
+                    raise BridgeCredentialError(
+                        f"{config.admin_user} signed in, but Mattermost has no team "
+                        f"named {config.team_name!r} it can see: "
+                        f"{_mattermost_error(team)}"
+                    )
+                if team.status_code != 200:
+                    raise BridgeCredentialError(
+                        f"Could not look up the Mattermost team "
+                        f"{config.team_name!r}: {_mattermost_error(team)}"
+                    )
+            except OutboundURLRefused as exc:
+                raise BridgeCredentialError(
+                    f"Switch may not connect to Mattermost at {config.url}: {exc}"
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise BridgeCredentialError(
+                    f"Could not look up the Mattermost team {config.team_name!r}: {exc}"
+                ) from exc
+            finally:
+                try:
+                    await http.post("/users/logout", headers=auth)
+                except (httpx.HTTPError, OutboundURLRefused):
+                    logger.warning(
+                        "Could not sign out the Mattermost session opened to check "
+                        "%s's credentials; it lasts until the server expires it",
+                        config.admin_user,
+                        exc_info=True,
+                    )
 
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
@@ -585,6 +640,34 @@ class MattermostAdapter(PlatformAdapter):
             | sync_requests.exceptions.InvalidJSONError,
         ):
             return "platform_error"
+        return None
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """The driver's named exceptions carry no response, so the class says
+        the status; any other status arrives as the `requests` error with the
+        response still on it. Its errors are `OSError`s, so they are read here
+        rather than left to the shared rules."""
+        if isinstance(exc, NoAccessTokenProvided):
+            return "auth"
+        if isinstance(exc, NotEnoughPermissions):
+            return "forbidden"
+        if isinstance(exc, ResourceNotFound):
+            return "not_found"
+        if isinstance(exc, FeatureDisabled):
+            return "platform_error"
+        if isinstance(
+            exc,
+            sync_requests.exceptions.ConnectionError | sync_requests.exceptions.Timeout,
+        ):
+            return "network"
+        if isinstance(exc, sync_requests.exceptions.HTTPError):
+            response = exc.response
+            return (
+                None
+                if response is None
+                else error_kind_for_status(response.status_code)
+            )
         return None
 
     @classmethod
@@ -647,6 +730,9 @@ class MattermostAdapter(PlatformAdapter):
     #: `POST /posts/ephemeral`, made as the admin the bridge connects as: the
     #: endpoint needs `create_post_ephemeral`, which a system admin holds.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
+
+    # Mattermost refuses a bot display name longer than this.
+    sender_field_limit: ClassVar[int | None] = 64
 
     #: The status is the turn's one post, not a line beside it, so the clock
     #: advancing is not on its own worth rewriting what a reader is reading.
@@ -1190,7 +1276,27 @@ class MattermostAdapter(PlatformAdapter):
             if not self._admin_driver:
                 return None
             bot_driver = self._admin_driver
-        return await self._create_posts(bot_driver, channel_id, content, thread_root_id)
+        return await self._create_posts(
+            bot_driver,
+            channel_id,
+            await self._attributed(sender_name, content),
+            thread_root_id,
+        )
+
+    async def _attributed(self, sender_name: str, text: str) -> str:
+        """`text` led by the agent's label, when the sender is an agent.
+
+        The bot's display name carries the label too, but a server left at
+        Mattermost's default `TeammateNameDisplay` shows bots by username and
+        never shows it, so the body says who is speaking as well. A person
+        relayed from another platform is not labelled."""
+        agent = await self.agent_rendering(sender_name)
+        if not agent.is_agent:
+            return text
+        if not text:
+            return f"**{agent.body_label}**"
+        separator = "\n" if "\n" in text else " "
+        return f"**{agent.body_label}:**{separator}{text}"
 
     async def send_ui_message(
         self,
@@ -1220,7 +1326,11 @@ class MattermostAdapter(PlatformAdapter):
             raise RuntimeError("Mattermost is not connected.")
         try:
             return await self._post_or_raise(
-                driver, channel_id, fallback_text, thread_root_id, props
+                driver,
+                channel_id,
+                await self._attributed(sender_name, fallback_text),
+                thread_root_id,
+                props,
             )
         except _MATTERMOST_REFUSALS as error:
             raise CardRejectedError(str(error)) from error
@@ -1620,7 +1730,9 @@ class MattermostAdapter(PlatformAdapter):
 
         post: dict[str, Any] = {
             "channel_id": channel_id,
-            "message": self.translate_outbound(caption) if caption else "",
+            "message": await self._attributed(
+                sender_name, self.translate_outbound(caption) if caption else ""
+            ),
             "file_ids": file_ids,
         }
         try:
@@ -1699,7 +1811,9 @@ class MattermostAdapter(PlatformAdapter):
 
         post: dict[str, Any] = {
             "channel_id": channel_id,
-            "message": self.translate_outbound(caption) if caption else "",
+            "message": await self._attributed(
+                sender_name, self.translate_outbound(caption) if caption else ""
+            ),
             "file_ids": file_ids,
         }
         try:
@@ -1989,7 +2103,9 @@ class MattermostAdapter(PlatformAdapter):
                 self._main_loop,
                 channel_id,
                 message_ref,
-                new_content,
+                await self._attributed_edit(
+                    self._admin_driver, self._main_loop, message_ref, new_content
+                ),
             )
         except Exception as e:
             logger.error("Failed to update Mattermost post %s: %s", message_ref, e)
@@ -2042,6 +2158,32 @@ class MattermostAdapter(PlatformAdapter):
             logger.error(
                 "The edit of Mattermost post %s was cut short: %s", message_ref, e
             )
+
+    async def _attributed_edit(
+        self,
+        admin: Driver,
+        loop: asyncio.AbstractEventLoop,
+        message_ref: str,
+        new_content: str,
+    ) -> str:
+        """`new_content` led by the label of the agent whose post it rewrites,
+        so an edit keeps saying who is speaking. The post is read for its
+        author; a post that cannot be read is rewritten without the label, and
+        a warning says so."""
+        try:
+            post = await loop.run_in_executor(None, admin.posts.get_post, message_ref)
+        except Exception as e:
+            logger.warning(
+                "Could not read Mattermost post %s to keep its agent's label "
+                "through an edit (%s); editing it without the label",
+                message_ref,
+                e,
+            )
+            return new_content
+        agent_name = self._bot_id_to_username.get(str(post.get("user_id", "")))
+        if agent_name is None:
+            return new_content
+        return await self._attributed(agent_name, new_content)
 
     def _author_driver(self, user_id: str) -> Driver | None:
         """The driver that posts as `user_id`, when it is one of this bridge's
@@ -2152,6 +2294,7 @@ class MattermostAdapter(PlatformAdapter):
             responder=responder,
             unavailable_reason=content.unavailable_reason,
             control_label_limit=MAX_BUTTON_LABEL if controls else None,
+            tick_menu=False,
         )
         return replace(drawn, text=f"{lead}{drawn.text}{tail}")
 
@@ -2313,7 +2456,11 @@ class MattermostAdapter(PlatformAdapter):
             props[_ATTACHMENTS_PROP] = [{"actions": rendered.actions}]
         try:
             ref = await self._post_or_raise(
-                driver, channel_id, rendered.text, thread_root_id, props or None
+                driver,
+                channel_id,
+                await self._attributed(agent_name, rendered.text),
+                thread_root_id,
+                props or None,
             )
         except Exception as error:
             failure = _as_rich_failure(
@@ -2380,7 +2527,9 @@ class MattermostAdapter(PlatformAdapter):
                 text=rendered.plain,
             )
         try:
-            patch: dict[str, Any] = {"message": rendered.text}
+            patch: dict[str, Any] = {
+                "message": await self._attributed(agent_name, rendered.text)
+            }
             if isinstance(content, RequestCard) or self._actions_changed(
                 message_ref, rendered.actions
             ):
@@ -3874,8 +4023,9 @@ class MattermostAdapter(PlatformAdapter):
         self._name_display_warned = True
         logger.warning(
             "Mattermost TeamSettings.TeammateNameDisplay is '%s', so agent "
-            "display names will not appear in the post header on this server — "
-            "set it to 'full_name' or 'nickname_full_name' to render them",
+            "display names will not appear in the post header on this server, "
+            "only in the label leading each post's text — set it to "
+            "'full_name' or 'nickname_full_name' to render them there too",
             setting,
         )
 
@@ -4055,6 +4205,10 @@ class MattermostAdapter(PlatformAdapter):
             self._handle_channel_deleted(event)
             return
 
+        if event_type in ("reaction_added", "reaction_removed"):
+            self._handle_reaction(event, added=event_type == "reaction_added")
+            return
+
         if event_type != "posted":
             return
 
@@ -4190,9 +4344,6 @@ class MattermostAdapter(PlatformAdapter):
 
         if self._on_message is None:
             return None
-        attachments, attachment_failures = await self._fetch_attachments(
-            post.get("file_ids", []), ws_loop
-        )
         inbound = InboundMessage(
             channel_id=channel_id,
             channel_type=channel_type,
@@ -4203,8 +4354,7 @@ class MattermostAdapter(PlatformAdapter):
             root_id=root_id,
             agent_name=agent_name,
             channel_name=channel_name,
-            attachments=attachments,
-            attachment_failures=attachment_failures,
+            pending_files=_pending_files(post),
             sender_is_app=sender_is_app,
         )
         return self._on_message(inbound)  # type: ignore[return-value]
@@ -4251,6 +4401,55 @@ class MattermostAdapter(PlatformAdapter):
             loop,
         )
 
+    def _handle_reaction(self, event: dict[str, Any], *, added: bool) -> None:
+        """A reaction added to a post, or taken off one. Every bot in the
+        channel receives it, so each is reported once. Mattermost names it by
+        its short name (`+1`, `white_check_mark`) and does not say whether it
+        is one of the server's own emoji, so a name the telemetry table does
+        not know is counted as `other`. The bridge's own bots are left out."""
+        data: dict[str, Any] = event.get("data", {})
+        try:
+            reaction = json.loads(data.get("reaction") or "")
+        except (json.JSONDecodeError, TypeError):
+            logger.warning("Mattermost reaction event without a readable reaction")
+            return
+        if not isinstance(reaction, dict):
+            return
+        user_id = str(reaction.get("user_id") or "")
+        post_id = str(reaction.get("post_id") or "")
+        emoji = str(reaction.get("emoji_name") or "")
+        channel_id = str(
+            reaction.get("channel_id")
+            or (event.get("broadcast") or {}).get("channel_id")
+            or ""
+        )
+        if not user_id or not post_id or not emoji or not channel_id:
+            return
+        if user_id in self._bridge_bot_ids or user_id == self._admin_user_id:
+            return
+        change = "added" if added else "removed"
+        if not self._first_sighting(
+            f"reaction:{change}:{post_id}:{user_id}:{emoji}:"
+            f"{reaction.get('create_at')}:{reaction.get('delete_at')}"
+        ):
+            return
+        loop = self._main_loop
+        if loop is None:
+            raise RuntimeError(
+                f"Cannot handle reaction_{change} event: adapter not started"
+            )
+        self._dispatch(
+            self.report_reaction(
+                channel_id,
+                post_id,
+                sender_id=user_id,
+                reaction=emoji,
+                custom=False,
+                added=added,
+            ),
+            loop,
+        )
+
     def _handle_channel_deleted(self, event: dict[str, Any]) -> None:
         """Mattermost sends the same `channel_deleted` event when a channel is
         archived, which can be undone, and when it is deleted for good (the
@@ -4292,69 +4491,32 @@ class MattermostAdapter(PlatformAdapter):
             return
         await self.report_channel_removed(channel_id, deleted=False)
 
-    async def _fetch_attachments(
-        self, file_ids: list[str], loop: asyncio.AbstractEventLoop
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """Download every attachment for a post's file ids, whatever the type.
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Download a post's file by its id, whatever the type: its metadata
+        first, refused there when Mattermost reports it over the size limit,
+        then its bytes a chunk at a time, stopping at the limit.
 
-        Metadata and bytes are fetched via the admin driver off the websocket
-        loop. Returns the downloaded attachments and, separately, the ones that
-        could not be relayed (oversize, download failure) so the bridge can
-        disclose them in the room rather than dropping them silently.
-        """
-        if not file_ids or self._admin_driver is None:
-            return [], []
-
+        The post names only the file's id, so its name and type come from the
+        metadata. Both reads go through the admin driver, off the loop."""
         driver = self._admin_driver
-        attachments: list[Attachment] = []
-        failures: list[AttachmentFailure] = []
-        for file_id in file_ids:
-            filename = file_id
-            try:
-                meta = await loop.run_in_executor(
-                    None, driver.files.get_file_metadata, file_id
-                )
-                mimetype = str(meta.get("mime_type", "")) or "application/octet-stream"
-                filename = str(meta.get("name", file_id))
-                size = meta.get("size")
-                if isinstance(size, int) and size > self._max_attachment_bytes:
-                    logger.warning(
-                        "[MM-INBOUND] attachment %s is %d bytes, over the %d cap",
-                        filename,
-                        size,
-                        self._max_attachment_bytes,
-                    )
-                    failures.append(
-                        AttachmentFailure(
-                            filename=filename,
-                            reason=f"{size} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                        )
-                    )
-                    continue
-                resp = await loop.run_in_executor(None, driver.files.get_file, file_id)
-                data: bytes = resp.content
-            except Exception as exc:
-                logger.exception(
-                    "[MM-INBOUND] failed to download attachment %s", file_id
-                )
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
-                continue
-            if len(data) > self._max_attachment_bytes:
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
-                )
-                continue
-            attachments.append(
-                Attachment(filename=filename, mimetype=mimetype, data=data)
-            )
-        return attachments, failures
+        if driver is None:
+            raise RuntimeError("Mattermost is not connected")
+        loop = asyncio.get_running_loop()
+        meta = await loop.run_in_executor(
+            None, driver.files.get_file_metadata, file.source
+        )
+        filename = str(meta.get("name", file.source))
+        mimetype = str(meta.get("mime_type", "")) or "application/octet-stream"
+        size = meta.get("size")
+        if isinstance(size, int) and size > self._max_attachment_bytes:
+            raise too_large(size, self._max_attachment_bytes)
+        data = await loop.run_in_executor(
+            None,
+            driver.client.get_file_capped,
+            file.source,
+            self._max_attachment_bytes,
+        )
+        return Attachment(filename=filename, mimetype=mimetype, data=data)
 
     async def _handle_user_removed(self, event: dict[str, Any]) -> None:
         """Someone left a channel, or was taken out of it.
@@ -4709,3 +4871,37 @@ class MattermostAdapter(PlatformAdapter):
         except Exception:
             pass
         return None
+
+
+def _pending_files(post: dict[str, Any]) -> list[PendingFile]:
+    """The files a post names, by the name, type and size its `metadata.files`
+    gives each, so a file that is not relayed is named as its sender knows
+    it. A file the metadata does not describe is named by its id, and its
+    type and size come from its own metadata when it is downloaded."""
+    metadata = post.get("metadata")
+    described: dict[str, dict[str, Any]] = {}
+    if isinstance(metadata, dict) and isinstance(metadata.get("files"), list):
+        described = {
+            str(info["id"]): info
+            for info in metadata["files"]
+            if isinstance(info, dict) and info.get("id")
+        }
+    pending: list[PendingFile] = []
+    for file_id in post.get("file_ids", []) or []:
+        info = described.get(str(file_id), {})
+        name = info.get("name")
+        mimetype = info.get("mime_type")
+        size = info.get("size")
+        pending.append(
+            PendingFile(
+                filename=str(name) if isinstance(name, str) and name else str(file_id),
+                mimetype=str(mimetype)
+                if isinstance(mimetype, str) and mimetype
+                else "application/octet-stream",
+                size=size
+                if isinstance(size, int) and not isinstance(size, bool)
+                else None,
+                source=str(file_id),
+            )
+        )
+    return pending

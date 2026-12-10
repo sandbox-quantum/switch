@@ -114,6 +114,7 @@ function turnOf(items: ChatActivityItem[], status: TurnActivity['status']): Turn
     status,
     roomId: 'room-1',
     messageId: 'm1',
+    startedAt: '2026-01-01T00:00:00Z',
     items,
     requests: [],
   };
@@ -178,6 +179,7 @@ describe('placeTurns', () => {
     status,
     roomId: 'room-1',
     messageId: null,
+    startedAt: '2026-01-01T00:00:00Z',
     items: [],
     requests: [],
   });
@@ -454,6 +456,7 @@ describe('foldTurnEndNotices', () => {
     status,
     roomId: 'room-1',
     messageId: null,
+    startedAt: '2026-01-01T00:00:00Z',
     items: [],
     requests: [],
   });

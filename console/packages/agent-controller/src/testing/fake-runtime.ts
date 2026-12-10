@@ -11,6 +11,7 @@ import {
   emptyObservation,
   type LaunchOptions,
   type RelayCredentials,
+  type ProbeOptions,
 } from '../runtime';
 import type { Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
@@ -26,6 +27,8 @@ export type RuntimeCall =
 /** An `AgentRuntime` that keeps every agent in memory and records what it was asked to do. */
 export class FakeRuntime implements AgentRuntime {
   readonly calls: RuntimeCall[] = [];
+  /** As a split box's runtime: the launcher writes the agents' skills. */
+  skillsAtLaunch = false;
   readonly agents = new Map<string, AgentObservation>();
   readonly credentials = new Map<string, RelayCredentials>();
   readiness: ProviderReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
@@ -37,6 +40,8 @@ export class FakeRuntime implements AgentRuntime {
     models: [],
   };
   readonly loginProbes: GivenLogin[] = [];
+  /** Whether each probe with a given login was asked to try it with a real request. */
+  readonly loginProbeVerifies: boolean[] = [];
   /** Thrown from the next launch, once. */
   failNextLaunch: Error | null = null;
   /** What the controller gave it to open each agent's event stream. */
@@ -162,10 +167,12 @@ export class FakeRuntime implements AgentRuntime {
     _provider: Provider,
     _binaryPath: string,
     _cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness> {
     if (login) {
       this.loginProbes.push(login);
+      this.loginProbeVerifies.push(options.verify === true);
       return this.loginReadiness;
     }
     this.probes++;

@@ -738,6 +738,44 @@ class TestTheSocketOverTime:
 
         assert refused["detail"]["code"] == "unknown_connection"
 
+    async def test_a_reattach_whose_holder_lease_lapsed_is_refused_at_once(
+        self, processes: tuple[Harness, Harness], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The holder was killed: it never writes that the socket went, and
+        its lease has lapsed. Waiting for the write is pointless, so the
+        attach is refused as `unknown_connection` at once, well inside a
+        let-go wait it would otherwise sit out holding an open-gate slot."""
+        monkeypatch.setattr(controller_routes, "LET_GO_WAIT_SECONDS", 30.0)
+        here, there = processes
+        owner = await add_member(here.session_factory, "ada")
+        async with here.client() as client:
+            controller = await enroll_console(here, client, owner)
+            opened = await open_connection(client, controller)
+        first = ControllerSocket(here, controller, opened)
+        await first.until("connection_state")
+        await here.management.ledger.flush_all()  # the socket attaching
+        written = _hold_writes(here.management.ledger, monkeypatch)
+        await first.go(timeout=2.0)
+        async with here.session_factory() as session:
+            await session.execute(
+                update(SwitchCoreProcess)
+                .where(SwitchCoreProcess.id == here.management.lease.process_id)
+                .values(
+                    beat_at=SwitchCoreProcess.beat_at - LEASE_TTL - timedelta(seconds=1)
+                )
+            )
+            await session.commit()
+
+        second = ControllerSocket(there, controller, opened)
+        started = time.monotonic()
+        try:
+            refused = await second.until("refused", timeout=5.0)
+        finally:
+            written.set()
+
+        assert refused["detail"]["code"] == "unknown_connection"
+        assert time.monotonic() - started < 5.0
+
 
 def _hold_writes(
     ledger: ControllerConnectionLedger, monkeypatch: pytest.MonkeyPatch

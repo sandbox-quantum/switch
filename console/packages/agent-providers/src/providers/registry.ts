@@ -3,7 +3,7 @@ import type { AcpProviderHooks } from '../acp/hooks';
 import type { ProviderAdapter } from '../adapter';
 import { antigravityAcp } from '../antigravity/antigravity-adapter';
 import { createClaudeAdapter } from '../claude/claude-adapter';
-import { checkClaudeSignIn, CLAUDE_LOGIN } from '../claude/sign-in';
+import { checkClaudeSignIn, CLAUDE_LOGIN, verifyClaudeSignIn } from '../claude/sign-in';
 import { clineAcp } from '../cline/cline-adapter';
 import { createCodexAdapter } from '../codex/codex-adapter';
 import { checkCodexSignIn, CODEX_LOGIN } from '../codex/sign-in';
@@ -72,6 +72,14 @@ export interface ProviderRuntime {
   createAdapter(options: ProviderRuntimeOptions): ProviderAdapter;
   /** Whether the CLI is signed in, answered without signing it in. */
   checkSignIn(input: SignInCheckInput): Promise<ProviderReadiness>;
+  /**
+   * Whether a login the CLI says it has actually gets answers: one small real
+   * request, as an agent's first would make. Only for providers whose
+   * `checkSignIn` can't tell (Claude Code's says a login is there, not that
+   * it works). It costs a request, so it runs when a login is given or
+   * rechecked, never on a periodic check.
+   */
+  verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness>;
 }
 
 /** An ACP-speaking CLI's runtime, made entirely from its hooks. */
@@ -104,6 +112,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     createAdapter: ({ binaryPath, logger }) =>
       createClaudeAdapter({ claudeExecutablePath: binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkClaudeSignIn,
+    verifySignIn: verifyClaudeSignIn,
   },
   {
     id: 'codex',

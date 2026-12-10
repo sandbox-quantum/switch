@@ -24,6 +24,10 @@ const state = vi.hoisted(() => ({
   localStart: vi.fn(),
   localDrift: null as unknown,
   showModal: vi.fn(),
+  invite: { kind: 'hidden' } as
+    | { kind: 'allowed' | 'hidden' }
+    | { kind: 'not-allowed'; reason: string },
+  openInvite: vi.fn(),
 }));
 
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
@@ -107,6 +111,9 @@ vi.mock('@renderer/features/switch-servers/MessagingAppsCard', () => ({
 vi.mock('@renderer/features/switch-servers/home/use-ai-connected', () => ({
   useAiConnected: () => ({ connected: null, buddy: null }),
 }));
+vi.mock('@renderer/features/switch-buddy/use-buddy-start-here', () => ({
+  useBuddyStartHere: () => ({ kind: 'none' }),
+}));
 // The pill reads connection and Docker state these tests do not model; the menu is what they check.
 vi.mock('@renderer/features/switch-servers/server-presentation', () => ({
   ServerStatusPill: () => null,
@@ -118,6 +125,10 @@ vi.mock('@renderer/features/switch-servers/home/home-panels', () => ({
   ConnectAiPanel: () => null,
   AskBuddyPanel: () => null,
   useHomeChips: () => null,
+}));
+// Who may invite is decided, and tested, in invite-access; these tests check the menu shows what it says.
+vi.mock('@renderer/features/workspaces/invite-access', () => ({
+  useWorkspaceInvite: () => ({ access: state.invite, invite: state.openInvite }),
 }));
 vi.mock('@renderer/features/switch-servers/server-sign-in', () => ({
   ServerSignInFields: () => null,
@@ -166,6 +177,8 @@ beforeEach(() => {
   state.localStart.mockReset();
   state.localDrift = null;
   state.showModal.mockReset();
+  state.invite = { kind: 'hidden' };
+  state.openInvite.mockReset();
 });
 
 afterEach(async () => {
@@ -223,7 +236,7 @@ describe('the server menu', () => {
     await render();
     await click(menuTrigger());
 
-    await click(button(/^Disconnect or delete…$/));
+    await click(button(/^Disconnect or delete$/));
 
     expect(state.showModal).toHaveBeenCalledWith(
       'deleteServerModal',
@@ -236,7 +249,32 @@ describe('the server menu', () => {
     await render();
     await click(menuTrigger());
 
-    expect(button(/^Delete server…$/)).toBeDefined();
+    expect(button(/^Delete server$/)).toBeDefined();
+  });
+
+  it('offers to invite members to the workspace, for someone who may', async () => {
+    state.invite = { kind: 'allowed' };
+    await render();
+    await click(menuTrigger());
+
+    await click(button(/^Invite members$/));
+
+    expect(state.openInvite).toHaveBeenCalled();
+  });
+
+  it('greys out inviting members for someone who may not', async () => {
+    state.invite = { kind: 'not-allowed', reason: 'Only workspace admins can invite people.' };
+    await render();
+    await click(menuTrigger());
+
+    expect(button(/^Invite members$/).hasAttribute('data-disabled')).toBe(true);
+  });
+
+  it('leaves inviting members out where nothing could take an invitation', async () => {
+    await render();
+    await click(menuTrigger());
+
+    expect(() => button(/^Invite members$/)).toThrow();
   });
 
   it('offers only to disconnect from a server someone else runs', async () => {
@@ -244,6 +282,6 @@ describe('the server menu', () => {
     await render();
     await click(menuTrigger());
 
-    expect(button(/^Disconnect from server…$/)).toBeDefined();
+    expect(button(/^Disconnect from server$/)).toBeDefined();
   });
 });

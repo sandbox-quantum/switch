@@ -3,7 +3,9 @@ import type { AddressingPolicy } from '../contracts/switch-servers';
 import {
   type AddressingMode,
   addressingModeOf,
+  anyoneRulePolicy,
   defaultAgentPolicy,
+  newRule,
   ownerAndMyAgentsPolicy,
   ownerOnlyPolicy,
   policyForMode,
@@ -143,7 +145,7 @@ describe('policyForMode', () => {
 
   it('round-trips every mode back to itself', () => {
     for (const mode of modes) {
-      expect(addressingModeOf(policyForMode(mode, null))).toBe(mode);
+      expect(addressingModeOf(policyForMode(mode, HAND_BUILT))).toBe(mode);
     }
   });
 
@@ -167,10 +169,11 @@ describe('policyForMode', () => {
 
   it('seeds custom rules from what the shortcut expressed', () => {
     expect(policyForMode('custom', ownerAndMyAgentsPolicy())).toEqual(ownerAndMyAgentsPolicy());
+    expect(policyForMode('custom', ownerOnlyPolicy())).toEqual(ownerOnlyPolicy());
   });
 
-  it('seeds custom rules from what anyone expressed, rather than from nothing', () => {
-    const seeded = policyForMode('custom', null);
+  it('seeds custom rules from what anyone expressed, when given it', () => {
+    const seeded = policyForMode('custom', anyoneRulePolicy());
     expect(seeded).toEqual({
       rules: [
         {
@@ -184,5 +187,27 @@ describe('policyForMode', () => {
       ],
     });
     expect(addressingModeOf(seeded)).toBe('custom');
+  });
+
+  it('starts custom rules from the default, not from everyone, with no rules to carry', () => {
+    expect(policyForMode('custom', null)).toEqual(ownerAndMyAgentsPolicy());
+    expect(policyForMode('custom', { rules: [] })).toEqual(ownerAndMyAgentsPolicy());
+  });
+});
+
+describe('newRule', () => {
+  it("starts from the owner and the owner's agents, for someone who may let more in", () => {
+    expect(newRule(true)).toEqual({
+      rooms: '*',
+      room_groups: '*',
+      users: [],
+      agents: [],
+      owner: true,
+      owner_agents: true,
+    });
+  });
+
+  it("leaves the owner's agents out for someone who may not", () => {
+    expect(newRule(false)).toMatchObject({ owner: true, owner_agents: false });
   });
 });

@@ -684,21 +684,14 @@ class WhatsAppAdapter(PlatformAdapter):
                     size,
                     cap,
                 )
-                return [], [
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {cap} byte limit",
-                    )
-                ]
+                return [], [AttachmentFailure.too_large(filename, cap)]
             data = await self._client.download(str(info["url"]), max_bytes=cap)
         except MediaTooLarge as exc:
             logger.warning("WhatsApp attachment %s: %s", filename, exc)
-            return [], [AttachmentFailure(filename=filename, reason=str(exc))]
-        except (WhatsAppGraphError, httpx.HTTPError, KeyError) as exc:
+            return [], [AttachmentFailure.too_large(filename, exc.limit)]
+        except (WhatsAppGraphError, httpx.HTTPError, KeyError):
             logger.exception("Failed to download WhatsApp attachment %s", filename)
-            return [], [
-                AttachmentFailure(filename=filename, reason=f"download failed: {exc}")
-            ]
+            return [], [AttachmentFailure.not_downloaded(filename, "WhatsApp")]
         return [Attachment(filename=filename, mimetype=mimetype, data=data)], []
 
     async def _mark_read(self, message_id: str, *, typing: bool) -> None:

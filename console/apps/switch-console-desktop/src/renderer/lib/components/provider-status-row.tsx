@@ -8,7 +8,7 @@ import { reportedHeadline } from './reported-provider';
 
 /**
  * One agent provider on one machine: its icon and name, whether it is
- * installed, and a status line under them. Settings → Agent providers lists
+ * installed, and a status line under them. Settings → AI providers lists
  * this computer's providers with it and a machine's page lists that
  * machine's, so the two read alike.
  */

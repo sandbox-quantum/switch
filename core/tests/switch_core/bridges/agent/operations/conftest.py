@@ -54,6 +54,9 @@ class FakeRoomService:
         self._sf = session_factory
         self._agents = agent_store
 
+    async def tell_made_by_agent(self, room: Room, creator_agent_id: str) -> None:
+        return None
+
     async def create_room(self, config: RoomCreateConfig) -> RoomCreateResult:
         async with self._sf() as session:
             agent_ids: list[str] = []
@@ -159,11 +162,8 @@ class FakeLifecycle:
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
         return [self.admin] if client_type == "admin" else []
 
-    def get_by_agent_id(self, agent_id: str) -> None:
-        return None
-
     def get_tenant_agent(self, agent_id: str, tenant_id: str) -> None:
-        return self.get_by_agent_id(agent_id)
+        return None
 
 
 @pytest_asyncio.fixture

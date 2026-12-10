@@ -153,6 +153,8 @@ function unavailableState(
             : `${entry.name} needs a server with an https address, or one on this computer, so it can't work on this one.`,
         fix: null,
       };
+    case 'key_never_expires':
+      return { ...unavailable, label: 'Disabled by policy', detail: reason, fix: null };
     case 'needs_public_url':
       return {
         ...unavailable,

@@ -1,6 +1,7 @@
-"""A workspace's admins see every device and managed agent in it, and remove
-any of them; everyone else sees and acts on their own. Removing a device
-takes its agents off it. A cloud device is Switch's to name and remove.
+"""Everyone sees their own devices in a workspace, admins included. Its
+admins see every managed agent in it, and remove any device or agent;
+everyone else sees and acts on their own. Removing a device takes its agents
+off it. A cloud device is Switch's to name and remove.
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentController,
     AgentDefinition,
-    TenantMember,
     User,
 )
 from switch_core.db.session_scope import tenant_session
@@ -32,10 +32,12 @@ from tests.switch_core.management.harness import (
     WORKSPACES_DIR,
     EnrolledController,
     Harness,
+    add_admin,
     add_member,
     build_harness,
     cookies_for,
     create_managed_agent,
+    enroll_cloud_device,
     enroll_console,
     enroll_daemon,
     ensure_connected,
@@ -56,21 +58,6 @@ _RELEASE = ControllerRelease(
 @pytest.fixture
 def harness(session_factory: async_sessionmaker[AsyncSession]) -> Harness:
     return build_harness(session_factory)
-
-
-async def _admin(session_factory: async_sessionmaker[AsyncSession], name: str) -> User:
-    user = await add_member(session_factory, name)
-    async with session_factory() as session:
-        await session.execute(
-            update(TenantMember)
-            .where(
-                TenantMember.tenant_id == TENANT_ZERO_ID,
-                TenantMember.user_id == user.id,
-            )
-            .values(role="admin")
-        )
-        await session.commit()
-    return user
 
 
 async def _device_with_agent(
@@ -111,32 +98,27 @@ def _flags(row: dict, *names: str) -> tuple[bool, ...]:
 
 
 class TestTheWorkspaceList:
-    async def test_an_admin_sees_every_device_and_agent_with_its_owner(
+    async def test_an_admin_sees_their_own_devices_and_every_agent_with_its_owner(
         self, harness: Harness
     ) -> None:
         ada = await add_member(harness.session_factory, "ada")
         bob = await add_member(harness.session_factory, "bob")
-        carol = await _admin(harness.session_factory, "carol")
+        carol = await add_admin(harness.session_factory, "carol")
         async with harness.client() as client:
             ada_device, ada_agent = await _device_with_agent(
                 harness, client, ada, "scout"
             )
             await enroll_console(harness, client, bob, name="bob-laptop")
+            await enroll_console(harness, client, carol, name="carol-laptop")
             as_admin = await client.get(WORKSPACE, cookies=cookies_for(carol))
             as_ada = await client.get(WORKSPACE, cookies=cookies_for(ada))
 
         assert as_admin.status_code == 200, as_admin.text
-        devices = {row["name"]: row for row in as_admin.json()["devices"]}
-        assert set(devices) == {"scout-laptop", "bob-laptop"}
-        scout = devices["scout-laptop"]
-        assert (scout["owner_id"], scout["owner_name"]) == (ada.id, "ada")
-        assert (scout["agents_total"], scout["agents_running"]) == (1, 1)
-        assert scout["type"] == "computer"
-        assert scout["providers"] == ["claude"]
-        assert _flags(scout, "can_edit", "can_recheck", "can_remove") == (
-            False,
-            False,
-            True,
+        [admins_own] = as_admin.json()["devices"]
+        assert admins_own["name"] == "carol-laptop"
+        assert (admins_own["owner_id"], admins_own["owner_name"]) == (
+            carol.id,
+            "carol",
         )
         [agent] = as_admin.json()["managed_agents"]
         assert (agent["agent_id"], agent["owner_name"]) == (ada_agent, "ada")
@@ -147,6 +129,10 @@ class TestTheWorkspaceList:
         assert as_ada.status_code == 200, as_ada.text
         [own] = as_ada.json()["devices"]
         assert own["name"] == "scout-laptop"
+        assert (own["owner_id"], own["owner_name"]) == (ada.id, "ada")
+        assert (own["agents_total"], own["agents_running"]) == (1, 1)
+        assert own["type"] == "computer"
+        assert own["providers"] == ["claude"]
         assert _flags(own, "can_edit", "can_recheck", "can_remove") == (
             True,
             True,
@@ -177,12 +163,11 @@ class TestTheWorkspaceList:
     async def test_each_device_says_how_it_is_doing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        # What an admin needs to tell a device that is fine from one that is
+        # What its owner needs to tell a device that is fine from one that is
         # not: its connection, its release, each provider's install and
         # sign-in, and an agent's reason and whether it is still updating.
         harness = build_harness(session_factory, controller_release=_RELEASE)
         ada = await add_member(harness.session_factory, "ada")
-        carol = await _admin(harness.session_factory, "carol")
         async with harness.client() as client:
             controller, agent_id = await _device_with_agent(
                 harness, client, ada, "scout"
@@ -212,7 +197,7 @@ class TestTheWorkspaceList:
                     }
                 ],
             )
-            listed = await client.get(WORKSPACE, cookies=cookies_for(carol))
+            listed = await client.get(WORKSPACE, cookies=cookies_for(ada))
 
         [device] = listed.json()["devices"]
         assert device["connection"]["connected_at"] is not None
@@ -243,7 +228,6 @@ class TestTheWorkspaceList:
         # nor more than a short run of its own words, reaches whoever sees it.
         harness = build_harness(session_factory, controller_release=_RELEASE)
         ada = await add_member(harness.session_factory, "ada")
-        carol = await _admin(harness.session_factory, "carol")
         async with harness.client() as client:
             controller, _agent = await _device_with_agent(harness, client, ada, "scout")
             report = status_report(
@@ -269,7 +253,7 @@ class TestTheWorkspaceList:
                 headers=controller.headers,
             )
             assert reported.status_code < 300, reported.text
-            listed = await client.get(WORKSPACE, cookies=cookies_for(carol))
+            listed = await client.get(WORKSPACE, cookies=cookies_for(ada))
 
         [device] = listed.json()["devices"]
         [report] = device["provider_reports"]
@@ -332,7 +316,7 @@ class TestAnAdminRemoving:
         self, harness: Harness
     ) -> None:
         ada = await add_member(harness.session_factory, "ada")
-        carol = await _admin(harness.session_factory, "carol")
+        carol = await add_admin(harness.session_factory, "carol")
         async with harness.client() as client:
             controller, agent_id = await _device_with_agent(
                 harness, client, ada, "scout"
@@ -456,7 +440,7 @@ class TestAnAdminRemoving:
 
     async def test_a_members_agent_stops_being_managed(self, harness: Harness) -> None:
         ada = await add_member(harness.session_factory, "ada")
-        carol = await _admin(harness.session_factory, "carol")
+        carol = await add_admin(harness.session_factory, "carol")
         async with harness.client() as client:
             _controller, agent_id = await _device_with_agent(
                 harness, client, ada, "scout"
@@ -477,7 +461,7 @@ class TestACloudDevice:
         self, harness: Harness
     ) -> None:
         ada = await add_member(harness.session_factory, "ada")
-        carol = await _admin(harness.session_factory, "carol")
+        carol = await add_admin(harness.session_factory, "carol")
         async with harness.client() as client:
             controller = await enroll_console(harness, client, ada, name="Switch cloud")
             async with harness.session_factory() as session:
@@ -498,7 +482,7 @@ class TestACloudDevice:
                     "/gateway/management/controllers", cookies=cookies_for(ada)
                 )
             ).json()
-            [row] = (await client.get(WORKSPACE, cookies=cookies_for(carol))).json()[
+            [row] = (await client.get(WORKSPACE, cookies=cookies_for(ada))).json()[
                 "devices"
             ]
 
@@ -509,6 +493,112 @@ class TestACloudDevice:
         assert _flags(own, "can_edit", "can_remove") == (False, False)
         assert row["type"] == "cloud"
         assert _flags(row, "can_edit", "can_remove") == (False, False)
+
+
+_REST_FIELDS = {
+    "state",
+    "desired_state",
+    "sleeping",
+    "stopped_by_admin",
+    "error_code",
+    "retain_until",
+    "backend",
+    "start",
+}
+
+
+class TestACloudDeviceRests:
+    async def test_each_person_is_told_how_their_cloud_device_rests(
+        self, harness: Harness
+    ) -> None:
+        ada = await add_member(harness.session_factory, "ada")
+        bob = await add_member(harness.session_factory, "bob")
+        dan = await add_member(harness.session_factory, "dan")
+        carol = await add_admin(harness.session_factory, "carol")
+        kept_until = datetime(2027, 1, 1, tzinfo=UTC)
+        async with harness.client() as client:
+            await enroll_cloud_device(
+                harness,
+                client,
+                ada,
+                state="stopped",
+                desired_state="stopped",
+                stop_reason="idle",
+                retain_until=None,
+            )
+            await enroll_cloud_device(
+                harness,
+                client,
+                bob,
+                state="retained",
+                desired_state="retained",
+                stop_reason=None,
+                retain_until=kept_until,
+            )
+            awake = await enroll_cloud_device(
+                harness,
+                client,
+                dan,
+                state="ready",
+                desired_state="running",
+                stop_reason=None,
+                retain_until=None,
+            )
+            await ensure_connected(client, awake)
+            await enroll_console(harness, client, carol, name="carol-laptop")
+            devices = {}
+            for person in (ada, bob, dan, carol):
+                listed = await client.get(WORKSPACE, cookies=cookies_for(person))
+                assert listed.status_code == 200, listed.text
+                [row] = listed.json()["devices"]
+                devices[row["name"]] = row
+
+        asleep = devices["ada-cloud"]
+        assert asleep["state"] == "unknown"
+        assert asleep["cloud_rest"] == {
+            "state": "stopped",
+            "desired_state": "stopped",
+            "sleeping": True,
+            "stopped_by_admin": False,
+            "error_code": None,
+            "retain_until": None,
+            "backend": "box",
+            "start": None,
+        }
+        put_away = devices["bob-cloud"]["cloud_rest"]
+        assert set(put_away) == _REST_FIELDS
+        assert (put_away["state"], put_away["desired_state"]) == (
+            "retained",
+            "retained",
+        )
+        assert put_away["sleeping"] is False
+        assert put_away["retain_until"] == kept_until.isoformat()
+        running = devices["dan-cloud"]
+        assert running["state"] == "online"
+        assert set(running["cloud_rest"]) == _REST_FIELDS
+        assert running["cloud_rest"]["desired_state"] == "running"
+        assert running["cloud_rest"]["sleeping"] is False
+        assert devices["carol-laptop"]["cloud_rest"] is None
+
+    async def test_a_cloud_device_on_no_machine_says_nothing_of_one(
+        self, harness: Harness
+    ) -> None:
+        ada = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, ada, name="Switch cloud")
+            async with harness.session_factory() as session:
+                await session.execute(
+                    update(AgentController)
+                    .where(AgentController.id == controller.controller_id)
+                    .values(kind="ec2")
+                )
+                await session.commit()
+            [row] = (await client.get(WORKSPACE, cookies=cookies_for(ada))).json()[
+                "devices"
+            ]
+
+        assert row["type"] == "cloud"
+        assert row["cloud_rest"] is None
 
 
 @pytest.mark.parametrize(

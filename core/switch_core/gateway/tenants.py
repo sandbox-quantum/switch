@@ -3,12 +3,20 @@ from __future__ import annotations
 import hashlib
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -59,6 +67,7 @@ from switch_core.db.audit import (
 from switch_core.db.models import (
     MAX_MESSAGE_RETENTION_DAYS,
     TENANT_ZERO_ID,
+    Agent,
     AuditEvent,
     Invitation,
     Organization,
@@ -98,6 +107,7 @@ from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.retention_store import RetentionStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway.admin_tokens import signed_in_creator_token
 from switch_core.gateway.auth import (
     AuthenticatedCaller,
     AuthenticatedSession,
@@ -107,11 +117,14 @@ from switch_core.gateway.auth import (
     get_current_user,
     get_tenant_is_admin,
     holds_membership_in,
+    in_linked_organization,
     initial_tenant_claim,
     list_tenant_memberships,
     may_bind_tenant,
+    open_workspaces_of,
     rebind_if_left,
     record_operator_entry,
+    refuse_in_linked_organization,
     require_tenant_admin,
     session_signed_in,
     set_session_cookie,
@@ -131,6 +144,7 @@ from switch_core.gateway.dependencies import (
     get_config,
     get_erasure_store,
     get_invitation_store,
+    get_invite_link_join_notices,
     get_invite_mailer,
     get_join_domain_store,
     get_organization_directory,
@@ -144,7 +158,13 @@ from switch_core.gateway.dependencies import (
     get_usage_store,
     get_user_store,
 )
+from switch_core.gateway.directory_errors import (
+    NOTHING_CHANGED,
+    LicenseFirst,
+    directory_failed,
+)
 from switch_core.gateway.email_domains import email_domain, join_domain_refusal
+from switch_core.gateway.email_verification import require_verified_email
 from switch_core.gateway.invite_mail import (
     InviteEmail,
     InviteEmailFailed,
@@ -200,22 +220,34 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.gateway.service_connections import service_refusal
 from switch_core.gateway.workspace_creation import (
-    NOTHING_CHANGED,
     create_organization_for,
-    directory_failed,
     refuse_a_workspace_name_taken,
 )
 from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_access import (
     AccessRevocation,
+    lock_membership_for_removal,
     removal_heir,
     remove_membership,
 )
-from switch_core.organization_directory import DirectoryError, OrganizationDirectory
+from switch_core.organization_directory import (
+    CreatorToken,
+    DirectoryError,
+    OrganizationDirectory,
+)
+from switch_core.organization_invite_link_notices import (
+    InviteLinkJoinNotices,
+    LinkJoin,
+)
 from switch_core.private_channel_rooms import PrivateChannelRooms, notice_poster
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_after_commit, emit_safely
-from switch_core.telemetry.ages import age_hours
+from switch_core.telemetry.ages import age_days, age_hours
+from switch_core.telemetry.people import (
+    report_workspace_join,
+    report_workspace_leave,
+    workspace_role,
+)
 from switch_core.tenant_context import current_tenant_id
 from switch_core.visibility.activity_names import member_names, names_for
 from switch_core.visibility.keyed_id import KeyedIdKey
@@ -341,13 +373,19 @@ async def _refuse_organization_admin(
         )
 
 
-def _require_invitation_usable(invitation: Invitation, caller_email: str) -> None:
-    """Raise 403 unless `invitation` may still be accepted by `caller_email`.
+def _require_invitation_usable(
+    config: SwitchConfig, invitation: Invitation, caller: AuthenticatedCaller
+) -> None:
+    """Raise 403 unless `invitation` may still be accepted by `caller`.
 
     Checked in this order, but every branch is independent: revocation,
     expiry, remaining uses and an addressed email are four separate ways an
     invitation stops working, none of them optional
-    (`docs/old/multi-tenancy-phase2-tenants.md`, §5).
+    (`docs/old/multi-tenancy-phase2-tenants.md`, §5). An invitation addressed
+    to the caller's email is theirs only once their account has proved it
+    owns that address (`require_verified_email`): anyone can sign up with
+    an address that is not theirs. A shareable link names no address, so the
+    token alone is what grants it.
 
     This is for the message, not for the decision. Three of the four gates are
     re-checked inside `InvitationStore.consume`'s own `UPDATE`, which is what
@@ -364,14 +402,47 @@ def _require_invitation_usable(invitation: Invitation, caller_email: str) -> Non
         raise HTTPException(
             status_code=403, detail="This invitation has already been used"
         )
-    if (
-        invitation.email is not None
-        and invitation.email.lower() != caller_email.lower()
-    ):
+    if invitation.organization_link:
+        # It adds the person to the organization's directory, so the address
+        # it judges them by has to be theirs, whatever domains it names.
+        require_verified_email(config, caller.email_verified_at)
+        if invitation.allowed_domains and not _in_domains(
+            caller.email, invitation.allowed_domains
+        ):
+            raise HTTPException(status_code=403, detail=LINK_DOMAIN_REFUSAL)
+        return
+    if invitation.email is None:
+        return
+    if invitation.email.lower() != caller.email.lower():
         raise HTTPException(
             status_code=403,
             detail="This invitation is addressed to a different email",
         )
+    require_verified_email(config, caller.email_verified_at)
+
+
+LINK_DOMAIN_REFUSAL = (
+    "This invite link is only for certain email addresses. Sign in with your "
+    "work email address, or ask an admin of the organization to invite you."
+)
+ORGANIZATION_LINK_ELSEWHERE = (
+    "This is an organization invite link. An organization admin revokes it in "
+    "Organization settings › Users."
+)
+ORGANIZATION_LINK_GONE = (
+    "This invite link no longer works. Ask an admin of the organization for a new one."
+)
+ORGANIZATION_LINK_MAKER_GONE = (
+    "This invite link no longer works: whoever made it is no longer an admin "
+    "of this organization. Ask an admin for a new one."
+)
+
+
+def _in_domains(email: str, domains: list[str]) -> bool:
+    try:
+        return email_domain(email) in domains
+    except ValueError:
+        return False
 
 
 @router.get("/tenants")
@@ -449,11 +520,115 @@ async def workspace_counts(
     return counts
 
 
+LAST_OPEN_WORKSPACE = (
+    "This is the organization's only open workspace, so it can't be deleted."
+)
+
+
+async def _linked_org_admin(
+    session: AsyncSession,
+    user_store: UserStore,
+    organization_directory: OrganizationDirectory,
+    tenant_id: str,
+    user_id: str,
+) -> bool:
+    """Whether `user_id` is `org_admin` of a linked organization. See
+    `authz.admin_by_own_membership`."""
+    if (
+        await user_store.organization_role(session, tenant_id, user_id)
+        != ORGANIZATION_ADMIN_ROLE
+    ):
+        return False
+    tenant = await session.get(Tenant, tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="That workspace doesn't exist.")
+    return await in_linked_organization(
+        session, organization_directory, tenant.organization_id
+    )
+
+
+async def _refuse_in_bound_linked_organization(
+    session: AsyncSession,
+    organization_directory: OrganizationDirectory,
+    tenant_id: str,
+) -> None:
+    """`refuse_in_linked_organization` for the workspace `session` is bound to."""
+    tenant = await session.get(Tenant, tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="That workspace doesn't exist.")
+    await refuse_in_linked_organization(
+        session, organization_directory, tenant.organization_id
+    )
+
+
+async def _refuse_unless_invitation_enters(
+    session: AsyncSession,
+    organization_directory: OrganizationDirectory,
+    invitation: Invitation,
+) -> None:
+    """A workspace's own invitation is refused in a linked organization, as
+    every other change there (`_refuse_in_bound_linked_organization`). An
+    organization invite link is that organization's one way in besides its
+    own e-mailed invitation, so it is let through there, and only there: in
+    an organization no longer linked it opens nothing."""
+    if not invitation.organization_link:
+        await _refuse_in_bound_linked_organization(
+            session, organization_directory, invitation.tenant_id
+        )
+        return
+    tenant = await session.get(Tenant, invitation.tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="That workspace doesn't exist.")
+    if not await in_linked_organization(
+        session, organization_directory, tenant.organization_id
+    ):
+        raise HTTPException(status_code=403, detail=ORGANIZATION_LINK_GONE)
+
+
+class _DeletionRule(NamedTuple):
+    is_last_open: bool
+    members_block_deletion: bool
+
+
+async def _deletion_rule(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant: Tenant,
+    *,
+    linked: bool,
+) -> _DeletionRule:
+    """How deleting `tenant` is limited. In a linked organization the last
+    open workspace cannot be deleted. Other members block a deletion only
+    while no other open workspace has them. The organization's workspaces are
+    read in sessions of their own, as committed: the deletion holds the
+    organization's row locked meanwhile, so two at once can't each count the
+    other."""
+    if not linked:
+        return _DeletionRule(is_last_open=False, members_block_deletion=True)
+    assert tenant.organization_id is not None
+    others = [
+        tenant_id
+        for tenant_id in await open_workspaces_of(
+            session_factory, tenant.organization_id
+        )
+        if tenant_id != tenant.id
+    ]
+    return _DeletionRule(
+        is_last_open=tenant.archived_at is None and not others,
+        members_block_deletion=not others,
+    )
+
+
 @router.get("/tenants/current")
 async def current_tenant(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> CurrentTenantResponse:
     """The tenant this request is bound to, and the caller's standing in it.
@@ -476,6 +651,18 @@ async def current_tenant(
         role = ORGANIZATION_ADMIN_TENANT_ROLE
     if tenant is None or role is None:
         raise HTTPException(status_code=404, detail="Tenant not found")
+    linked = await in_linked_organization(
+        session, organization_directory, tenant.organization_id
+    )
+    linked_org_admin = linked and organization_role == ORGANIZATION_ADMIN_ROLE
+    own_admin = admin_by_own_membership(tenant_role, linked_org_admin=linked_org_admin)
+    if own_admin and linked:
+        # Nothing is held while the organization's workspaces are read.
+        await session.commit()
+    is_last_open = (
+        own_admin
+        and (await _deletion_rule(session_factory, tenant, linked=linked)).is_last_open
+    )
     return CurrentTenantResponse(
         id=tenant.id,
         slug=tenant.slug,
@@ -490,13 +677,22 @@ async def current_tenant(
             organization_role=organization_role,
         ),
         can_delete=can_delete_workspace(
-            tenant_role=tenant_role, is_default=tenant.id == TENANT_ZERO_ID
+            tenant_role=tenant_role,
+            linked_org_admin=linked_org_admin,
+            is_default=tenant.id == TENANT_ZERO_ID,
+            is_last_open=is_last_open,
         ),
-        can_manage_data_protection=admin_by_own_membership(tenant_role),
+        can_manage_data_protection=own_admin,
+        members_from_directory=linked,
     )
 
 
-@router.post("/tenants", status_code=201, deprecated=True)
+@router.post(
+    "/tenants",
+    status_code=201,
+    deprecated=True,
+    response_model=TenantMembershipResponse,
+)
 async def create_tenant(
     req: TenantCreateRequest,
     request: Request,
@@ -513,26 +709,31 @@ async def create_tenant(
     ],
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
     config: Annotated[SwitchConfig, Depends(get_config)],
-) -> TenantMembershipResponse:
+    creator_token: Annotated[CreatorToken, Depends(signed_in_creator_token)],
+) -> TenantMembershipResponse | JSONResponse:
     """`POST /organizations` under its old name, kept for one release for
     clients that still call it: an organization and its first workspace, both
     named `name`, with the caller switched into the workspace. Answers with the
     workspace alone, as it always has.
     """
-    created = await create_organization_for(
-        response,
-        caller,
-        session,
-        session_factory,
-        user_store,
-        organization_store,
-        organization_directory,
-        client_lifecycle,
-        config,
-        name=req.name,
-        workspace_name=req.name,
-        signed_in=session_signed_in(request),
-    )
+    try:
+        created = await create_organization_for(
+            response,
+            caller,
+            session,
+            session_factory,
+            user_store,
+            organization_store,
+            organization_directory,
+            client_lifecycle,
+            config,
+            creator_token,
+            name=req.name,
+            workspace_name=req.name,
+            signed_in=session_signed_in(request),
+        )
+    except LicenseFirst as refusal:
+        return refusal.response()
     return created.workspace
 
 
@@ -544,6 +745,9 @@ async def rename_tenant(
     session: Annotated[AsyncSession, Depends(get_session)],
     session_factory: Annotated[
         async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
     ],
     user: Annotated[User, Depends(require_tenant_admin)],
 ) -> TenantRenameResponse:
@@ -565,6 +769,9 @@ async def rename_tenant(
     tenant = await session.get(Tenant, tenant_id)
     if tenant is None:
         raise HTTPException(status_code=404, detail="That workspace doesn't exist.")
+    await refuse_in_linked_organization(
+        session, organization_directory, tenant.organization_id
+    )
     # A workspace from before organizations has none to compare names in.
     if tenant.organization_id is not None and req.name != tenant.name:
         await refuse_a_workspace_name_taken(
@@ -645,6 +852,9 @@ async def delete_tenant(
         async_sessionmaker[AsyncSession], Depends(get_session_factory)
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
@@ -654,20 +864,24 @@ async def delete_tenant(
 
     Its admins only, by their own admin membership: not the deployment
     operator's bypass, and not an organization admin acting as one, since
-    deleting a workspace is the one act that cannot be undone by anyone. The
-    caller confirms by typing its name.
+    deleting a workspace is the one act that cannot be undone by anyone
+    (`authz.admin_by_own_membership`). The caller confirms by typing its name.
     A workspace that still holds anything is refused, 409, with what is left
-    by kind and count (`accounts/workspace_deletion.py`). The session cookie
-    is re-minted without it, onto the caller's only other workspace if there
-    is exactly one.
+    by kind and count (`accounts/workspace_deletion.py`). In an organization
+    that takes its members from a directory, other members do not count
+    while another open workspace has them too, and the last open workspace
+    is refused. The session cookie is re-minted without it, onto the
+    caller's only other workspace if there is exactly one.
     """
     _require_bound_tenant(tenant_id)
-    if not admin_by_own_membership(
-        await user_store.tenant_role(session, tenant_id, user.id)
-    ):
-        raise HTTPException(
-            status_code=403, detail="Only a workspace admin may delete the workspace"
-        )
+    await _require_admin_membership(
+        session,
+        user_store,
+        organization_directory,
+        tenant_id,
+        user,
+        "delete the workspace",
+    )
     tenant = await session.get(Tenant, tenant_id)
     if tenant is None:
         # Deleted by a request that got here first.
@@ -676,13 +890,44 @@ async def delete_tenant(
         raise HTTPException(
             status_code=400, detail="That name doesn't match this workspace."
         )
+    linked = await in_linked_organization(
+        session, organization_directory, tenant.organization_id
+    )
+    if linked:
+        # Locked to the commit, so two of its workspaces deleted at once can't
+        # each see the other open and leave it none.
+        await session.scalar(
+            select(Organization)
+            .where(Organization.id == tenant.organization_id)
+            .with_for_update(key_share=True)
+        )
+    rule = await _deletion_rule(session_factory, tenant, linked=linked)
+    if rule.is_last_open:
+        raise HTTPException(status_code=409, detail=LAST_OPEN_WORKSPACE)
+    member_count = await session.scalar(
+        select(func.count())
+        .select_from(TenantMember)
+        .where(TenantMember.tenant_id == tenant_id)
+    )
+    age = age_days(tenant.created_at)
     try:
-        key_hashes = await delete_workspace(session, tenant_id, user.id, user.id)
+        key_hashes = await delete_workspace(
+            session,
+            tenant_id,
+            user.id,
+            user.id,
+            members_block_deletion=rule.members_block_deletion,
+        )
     except WorkspaceDeletionRefused as refused:
         await session.rollback()
         raise HTTPException(status_code=409, detail=str(refused)) from None
     await session.commit()
     logger.info("Admin %s deleted workspace %s", user.id, tenant_id)
+    emit_safely(
+        current_telemetry(),
+        "workspace_deleted",
+        {"age_days": age, "member_count": member_count or 0},
+    )
 
     for key_hash in key_hashes:
         protocol.api_key_cache.invalidate(key_hash)
@@ -767,6 +1012,9 @@ async def create_invitation(
     user: Annotated[User, Depends(require_tenant_admin)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     mailer: Annotated[InviteMailer | None, Depends(get_invite_mailer)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
 ) -> InvitationCreateResponse:
     """Mint an invitation to the bound tenant. Admins only.
 
@@ -776,8 +1024,18 @@ async def create_invitation(
     stands, and `email_delivery` tells the admin to share the link instead.
     """
     _require_bound_tenant(tenant_id)
+    await _refuse_in_bound_linked_organization(
+        session, organization_directory, tenant_id
+    )
     return await mint_invitation(
-        session, invitation_store, config, mailer, tenant_id, req, actor=user
+        session,
+        invitation_store,
+        config,
+        mailer,
+        tenant_id,
+        req,
+        actor=user,
+        via_agent=None,
     )
 
 
@@ -790,16 +1048,27 @@ async def mint_invitation(
     req: InvitationCreateRequest,
     *,
     actor: User,
+    via_agent: Agent | None,
 ) -> InvitationCreateResponse:
     """Mint an invitation to `tenant_id` as `actor`, on a session bound to it,
     commit, and send its e-mail when it names one. Shared by the workspace's
-    own route and its organization's (`gateway/organization_workspaces.py`)."""
+    own route, its organization's (`gateway/organization_workspaces.py`) and
+    the `invite_to_workspace` agent operation, which names the agent that
+    asked (`via_agent`) for the audit log."""
     # Its admins can't be in it to ask, but its organization's can: nobody
     # could accept what they made.
     if await is_archived(session, tenant_id):
         raise HTTPException(status_code=409, detail=WORKSPACE_ARCHIVED)
     role = validated_member_role(req.role)
     if req.email is not None and mailer is not None and actor.role != "admin":
+        # Held until the commit, so invitations minted at once (an agent
+        # asked to invite several people) count one another against the
+        # limit rather than all reading the same count.
+        await session.execute(
+            select(Tenant.id)
+            .where(Tenant.id == tenant_id)
+            .with_for_update(key_share=True)
+        )
         sent_today = await invitation_store.count_addressed_since(
             session, datetime.now(UTC) - timedelta(days=1)
         )
@@ -835,6 +1104,11 @@ async def mint_invitation(
             "role": invitation.role,
             "email": invitation.email,
             "uses_remaining": invitation.uses_remaining,
+            **(
+                {"via_agent": {"id": via_agent.id, "name": via_agent.name}}
+                if via_agent is not None
+                else {}
+            ),
         },
     )
     tenant = await session.get(Tenant, tenant_id)
@@ -849,7 +1123,15 @@ async def mint_invitation(
         workspace_name=tenant.name,
         inviter_name=actor.name,
     )
-    emit_safely(current_telemetry(), "invitation_sent", {"delivery": delivery})
+    emit_safely(
+        current_telemetry(),
+        "invitation_sent",
+        {
+            "delivery": delivery,
+            "role": workspace_role(invitation.role),
+            "addressed": invitation.email is not None,
+        },
+    )
     return InvitationCreateResponse(
         token=token, email_delivery=delivery, **_invitation_fields(invitation)
     )
@@ -1208,6 +1490,9 @@ async def set_retention_policy(
     retention_store: Annotated[RetentionStore, Depends(get_retention_store)],
     user: Annotated[User, Depends(require_tenant_admin)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
 ) -> RetentionPolicyResponse:
     """Delete the bound tenant's room messages once they are older than
     `message_retention_days`. Admins only, by their own admin membership:
@@ -1217,7 +1502,12 @@ async def set_retention_policy(
     """
     _require_bound_tenant(tenant_id)
     await _require_admin_membership(
-        session, user_store, tenant_id, user, "set when messages are deleted"
+        session,
+        user_store,
+        organization_directory,
+        tenant_id,
+        user,
+        "set when messages are deleted",
     )
     previous = await retention_store.get_policy(session)
     previous_days = None if previous is None else previous.message_retention_days
@@ -1249,6 +1539,9 @@ async def clear_retention_policy(
     retention_store: Annotated[RetentionStore, Depends(get_retention_store)],
     user: Annotated[User, Depends(require_tenant_admin)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
 ) -> RetentionPolicyResponse:
     """Keep the bound tenant's messages forever. Admins only, by their own
     admin membership, the same as setting a policy.
@@ -1258,7 +1551,12 @@ async def clear_retention_policy(
     """
     _require_bound_tenant(tenant_id)
     await _require_admin_membership(
-        session, user_store, tenant_id, user, "change when messages are deleted"
+        session,
+        user_store,
+        organization_directory,
+        tenant_id,
+        user,
+        "change when messages are deleted",
     )
     previous = await retention_store.get_policy(session)
     if previous is not None:
@@ -1443,16 +1741,20 @@ def _erasure_detail(erasure: PersonErasure) -> ErasureDetail:
 async def _require_admin_membership(
     session: AsyncSession,
     user_store: UserStore,
+    organization_directory: OrganizationDirectory,
     tenant_id: str,
     user: User,
     action: str,
 ) -> None:
-    """What cannot be undone, erasing a person or setting messages to be
-    deleted, takes, like deleting the workspace, the caller's own admin
-    membership: not the deployment operator's bypass, and not an organization
-    admin acting as one. `action` completes "Only a workspace admin may"."""
+    """Deleting the workspace, erasing a person and setting when messages are
+    deleted cannot be undone. They take the caller's own admin membership
+    (`authz.admin_by_own_membership`). `action` completes "Only a workspace
+    admin may"."""
     if not admin_by_own_membership(
-        await user_store.tenant_role(session, tenant_id, user.id)
+        await user_store.tenant_role(session, tenant_id, user.id),
+        linked_org_admin=await _linked_org_admin(
+            session, user_store, organization_directory, tenant_id, user.id
+        ),
     ):
         raise HTTPException(
             status_code=403, detail=f"Only a workspace admin may {action}"
@@ -1466,6 +1768,9 @@ async def list_people(
     erasure_store: Annotated[ErasureStore, Depends(get_erasure_store)],
     user: Annotated[User, Depends(require_tenant_admin)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
 ) -> list[PersonDetail]:
     """Everyone seen in the bound tenant's rooms: through a chat app, with how
     many messages each sent and which members claim them, including former
@@ -1474,7 +1779,7 @@ async def list_people(
     this is the list a person is erased from."""
     _require_bound_tenant(tenant_id)
     await _require_admin_membership(
-        session, user_store, tenant_id, user, "erase people"
+        session, user_store, organization_directory, tenant_id, user, "erase people"
     )
     people = [
         PersonDetail(
@@ -1525,12 +1830,15 @@ async def list_erasures(
     erasure_store: Annotated[ErasureStore, Depends(get_erasure_store)],
     user: Annotated[User, Depends(require_tenant_admin)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
 ) -> list[ErasureDetail]:
     """The bound tenant's erasure requests, newest first. Admins only, by
     their own admin membership."""
     _require_bound_tenant(tenant_id)
     await _require_admin_membership(
-        session, user_store, tenant_id, user, "erase people"
+        session, user_store, organization_directory, tenant_id, user, "erase people"
     )
     return [
         _erasure_detail(e) for e in await erasure_store.list_erasures(session, limit=50)
@@ -1545,6 +1853,9 @@ async def create_erasure(
     erasure_store: Annotated[ErasureStore, Depends(get_erasure_store)],
     user: Annotated[User, Depends(require_tenant_admin)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
 ) -> ErasureDetail:
     """Queue the erasure of one person: every message the named identities
     and member clients sent, their files, and the platform identities
@@ -1556,7 +1867,7 @@ async def create_erasure(
     """
     _require_bound_tenant(tenant_id)
     await _require_admin_membership(
-        session, user_store, tenant_id, user, "erase people"
+        session, user_store, organization_directory, tenant_id, user, "erase people"
     )
     ids = list(dict.fromkeys(body.external_user_ids))
     former_ids = list(dict.fromkeys(body.former_sender_ids))
@@ -1671,8 +1982,13 @@ async def revoke_invitation(
     invitation_store: Annotated[InvitationStore, Depends(get_invitation_store)],
     user: Annotated[User, Depends(require_tenant_admin)],
 ) -> InvitationDetail:
-    """Revoke an invitation of the bound tenant. Admins only."""
+    """Revoke an invitation of the bound tenant. Admins only. An
+    organization invite link is its organization's to revoke, recorded in
+    its audit log, so it is refused here (and not listed)."""
     _require_bound_tenant(tenant_id)
+    found = await session.get(Invitation, invitation_id)
+    if found is not None and found.organization_link:
+        raise HTTPException(status_code=409, detail=ORGANIZATION_LINK_ELSEWHERE)
     try:
         invitation = await invitation_store.revoke(session, invitation_id)
     except ValueError as exc:
@@ -1707,6 +2023,10 @@ async def accept_invitation(
         OrganizationDirectory, Depends(get_organization_directory)
     ],
     config: Annotated[SwitchConfig, Depends(get_config)],
+    background_tasks: BackgroundTasks,
+    link_join_notices: Annotated[
+        InviteLinkJoinNotices, Depends(get_invite_link_join_notices)
+    ],
 ) -> InvitationAcceptResponse:
     """Accept an invitation, joining its tenant, and switch the caller's
     session into it — someone who follows an invite link means to be there.
@@ -1737,6 +2057,10 @@ async def accept_invitation(
 
     Refused while whoever made the invitation no longer administers the
     workspace (`invitation_revocation.py`).
+
+    Someone who joins an organization with one of its invite links is
+    e-mailed to its admins once the join has committed
+    (`organization_invite_link_notices.py`).
     """
     token_hash = hashlib.sha256(req.token.encode()).hexdigest()
     tenant_id = await tenant_of_invitation_token(session_factory, token_hash)
@@ -1747,8 +2071,13 @@ async def accept_invitation(
         invitation = await invitation_store.get_by_token_hash(session, token_hash)
         if invitation is None:
             raise HTTPException(status_code=404, detail="Invitation not found")
-        _require_invitation_usable(invitation, caller.email)
+        _require_invitation_usable(config, invitation, caller)
 
+        organization_link = invitation.organization_link
+        maker_id = invitation.created_by
+        invitation_id = invitation.id
+        tenant = await session.get(Tenant, tenant_id)
+        organization_id = None if tenant is None else tenant.organization_id
         membership, user = await _join_through(
             session,
             invitation,
@@ -1758,6 +2087,21 @@ async def accept_invitation(
             organization_directory,
         )
 
+    if (
+        organization_link
+        and organization_id is not None
+        and not membership.already_member
+    ):
+        background_tasks.add_task(
+            link_join_notices.send,
+            LinkJoin(
+                organization_id=organization_id,
+                tenant_id=tenant_id,
+                invitation_id=invitation_id,
+                joiner_id=caller.id,
+                maker_id=maker_id,
+            ),
+        )
     set_session_cookie(
         response,
         user,
@@ -1778,6 +2122,10 @@ async def preview_invitation(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     invitation_store: Annotated[InvitationStore, Depends(get_invitation_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> InvitationPreviewResponse:
     """What an invitation is to — the workspace, its organization and the
     role — for the person about to accept it, refused exactly as accepting
@@ -1796,7 +2144,10 @@ async def preview_invitation(
         invitation = await invitation_store.get_by_token_hash(session, token_hash)
         if invitation is None:
             raise HTTPException(status_code=404, detail="Invitation not found")
-        _require_invitation_usable(invitation, caller.email)
+        _require_invitation_usable(config, invitation, caller)
+        await _refuse_unless_invitation_enters(
+            session, organization_directory, invitation
+        )
         if await is_archived(session, tenant_id):
             raise HTTPException(status_code=409, detail=WORKSPACE_ARCHIVED)
         await _require_maker_administers(session, user_store, invitation)
@@ -1811,6 +2162,7 @@ async def preview_invitation(
             workspace_name=tenant.name,
             organization_name=organization.name if organization is not None else None,
             role=invitation.role,
+            joins_organization=invitation.organization_link,
         )
 
 
@@ -1838,7 +2190,21 @@ async def _require_maker_administers(
 ) -> None:
     """Refuse, 403, an invitation whose maker no longer administers its
     workspace: one made before demotions and removals revoked what the person
-    made."""
+    made. An organization invite link's maker has to be its organization's
+    `org_admin` still, as Switch has it; redeeming one asks the directory
+    again (`OrganizationDirectory.join_by_link`)."""
+    if invitation.organization_link:
+        tenant = await session.get(Tenant, invitation.tenant_id)
+        member = (
+            None
+            if tenant is None or tenant.organization_id is None
+            else await session.get(
+                OrganizationMember, (tenant.organization_id, invitation.created_by)
+            )
+        )
+        if member is None or member.role != ORGANIZATION_ADMIN_ROLE:
+            raise HTTPException(status_code=403, detail=ORGANIZATION_LINK_MAKER_GONE)
+        return
     if not await _maker_administers(session, user_store, invitation):
         raise HTTPException(status_code=403, detail=INVITATION_MAKER_GONE)
 
@@ -1900,6 +2266,36 @@ async def _join_in_directory(
         raise directory_failed(error, NOTHING_CHANGED) from None
 
 
+async def _join_in_directory_by_link(
+    session: AsyncSession,
+    user_store: UserStore,
+    organization_directory: OrganizationDirectory,
+    organization: Organization | None,
+    invitation: Invitation,
+    user_id: str,
+) -> None:
+    """`_join_in_directory` for an organization invite link: the directory
+    is asked to add the person as a Member, with its maker named so it can
+    check they still administer the organization there."""
+    if organization is None:
+        return
+    issuer = organization_directory.identity_issuer
+    subject = (
+        None
+        if issuer is None
+        else await user_store.oidc_subject(session, user_id, issuer)
+    )
+    maker_subject = (
+        None
+        if issuer is None
+        else await user_store.oidc_subject(session, invitation.created_by, issuer)
+    )
+    try:
+        await organization_directory.join_by_link(organization, subject, maker_subject)
+    except DirectoryError as error:
+        raise directory_failed(error, NOTHING_CHANGED) from None
+
+
 async def _join_through(
     session: AsyncSession,
     invitation: Invitation,
@@ -1919,6 +2315,7 @@ async def _join_through(
     caller — end here, so they grant membership identically.
     """
     tenant_id = invitation.tenant_id
+    await _refuse_unless_invitation_enters(session, organization_directory, invitation)
     if await is_archived(session, tenant_id):
         raise HTTPException(status_code=409, detail=WORKSPACE_ARCHIVED)
     await _require_maker_administers(session, user_store, invitation)
@@ -1956,21 +2353,51 @@ async def _join_through(
         # was already a member has joined nothing — reporting it would count
         # re-clicking a link, or a promotion, as onboarding. Once it commits:
         # the directory below can still refuse the join and roll it back.
+        joined = await user_store.get(session, caller.id)
         emit_after_commit(
             session,
             current_telemetry(),
             "invitation_accepted",
-            {"age_hours": age_hours(invitation.created_at)},
+            {
+                "age_hours": age_hours(invitation.created_at),
+                "role": workspace_role(role),
+                "new_account": joined is not None and _made_lately(joined.created_at),
+            },
         )
-        await _record_organization_join(
+        report_workspace_join(
             session,
-            joining,
-            tenant_id,
-            caller.id,
-            OrganizationAuditAction.MEMBER_JOINED_BY_INVITATION,
-            {"role": role, "invited_by": invitation.created_by},
+            current_telemetry(),
+            via="invitation" if invitation.email else "invite_link",
+            role=role,
+            person=caller.id,
         )
-        await _join_in_directory(organization_directory, joining, caller.id)
+        if invitation.organization_link:
+            await _record_organization_join(
+                session,
+                joining,
+                tenant_id,
+                caller.id,
+                OrganizationAuditAction.MEMBER_JOINED_BY_LINK,
+                {"invitation": invitation.id, "invited_by": invitation.created_by},
+            )
+            await _join_in_directory_by_link(
+                session,
+                user_store,
+                organization_directory,
+                joining,
+                invitation,
+                caller.id,
+            )
+        else:
+            await _record_organization_join(
+                session,
+                joining,
+                tenant_id,
+                caller.id,
+                OrganizationAuditAction.MEMBER_JOINED_BY_INVITATION,
+                {"role": role, "invited_by": invitation.created_by},
+            )
+            await _join_in_directory(organization_directory, joining, caller.id)
     elif not already_member:
         await _consume(session, invitation_store, invitation)
         previous_role = existing.role
@@ -1992,6 +2419,13 @@ async def _join_through(
         ),
         user,
     )
+
+
+def _made_lately(created_at: object) -> bool:
+    """Whether an account was made in the last hour: an invitation that
+    brought a person into Switch, as against one using it already."""
+    hours = age_hours(created_at)
+    return hours is not None and hours < 1
 
 
 def _outranks(role: str, held: str) -> bool:
@@ -2055,6 +2489,7 @@ async def list_my_invitations(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     invitation_store: Annotated[InvitationStore, Depends(get_invitation_store)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> list[AddressedInvitation]:
     """The live invitations addressed to the caller's own e-mail, in
     workspaces they do not already belong to, or that would raise their role
@@ -2065,11 +2500,11 @@ async def list_my_invitations(
     hold is bound to them. `tenants_with_invitations_for` names the tenants;
     each is then read on its own bound session, one after another.
 
-    The address is the caller's, as their account holds it. An account's
-    address is either asserted verified by the identity provider or set by
-    the operator who created it (`gateway_oidc_require_email_verified`), so
-    an invitation addressed to it is theirs to see.
+    The address is the caller's, as their account holds it, and refused
+    until the account has proved it owns it (`require_verified_email`): an
+    invitation addressed to it is theirs to see only then.
     """
+    require_verified_email(config, caller.email_verified_at)
     found: list[AddressedInvitation] = []
     for tenant_id in await tenants_with_invitations_for(session_factory, caller.email):
         async with tenant_session(session_factory, tenant_id) as session:
@@ -2144,7 +2579,7 @@ async def accept_my_invitation(
             or invitation.email.lower() != caller.email.lower()
         ):
             raise HTTPException(status_code=404, detail="Invitation not found")
-        _require_invitation_usable(invitation, caller.email)
+        _require_invitation_usable(config, invitation, caller)
         membership, user = await _join_through(
             session,
             invitation,
@@ -2168,6 +2603,12 @@ async def accept_my_invitation(
 # ── Joining by e-mail domain ──────────────────────────────────────────────────
 
 
+UNCONFIRMED_DOMAIN_REFUSAL = (
+    "you haven't confirmed your email address yet, so it doesn't show the "
+    "domain is yours"
+)
+
+
 def _join_domain_detail(row: TenantJoinDomain) -> JoinDomainDetail:
     return JoinDomainDetail(
         domain=row.domain, created_by=row.created_by, created_at=str(row.created_at)
@@ -2189,7 +2630,11 @@ async def list_join_domains(
     return JoinDomainsResponse(
         domains=[_join_domain_detail(row) for row in rows],
         own_domain=own_domain,
-        own_domain_refusal=join_domain_refusal(own_domain),
+        own_domain_refusal=(
+            UNCONFIRMED_DOMAIN_REFUSAL
+            if user.email_verified_at is None
+            else join_domain_refusal(own_domain)
+        ),
     )
 
 
@@ -2199,18 +2644,26 @@ async def add_join_domain(
     req: JoinDomainCreateRequest,
     session: Annotated[AsyncSession, Depends(get_session)],
     join_domain_store: Annotated[JoinDomainStore, Depends(get_join_domain_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> JoinDomainDetail:
     """Let anyone signed in with an address at a domain join the bound tenant
     as a member, without an invitation. Admins only.
 
-    Only the domain of the admin's own address. That is the proof the domain
-    is theirs to open: their account's address is either asserted verified by
-    the identity provider or set by the operator who created the account. A
-    public e-mail provider's domain is refused even then, since nobody's
-    address there says anything about who else has one.
+    Only the domain of the admin's own address, once their account has
+    proved it owns it (`require_verified_email`). That is the proof the
+    domain is theirs to open. A public e-mail provider's domain is refused
+    even then, since nobody's address there says anything about who else has
+    one.
     """
     _require_bound_tenant(tenant_id)
+    await _refuse_in_bound_linked_organization(
+        session, organization_directory, tenant_id
+    )
+    require_verified_email(config, user.email_verified_at)
     domain = req.domain.strip().lower()
     own_domain = email_domain(user.email)
     if domain != own_domain:
@@ -2280,6 +2733,7 @@ async def list_joinable_tenants(
         async_sessionmaker[AsyncSession], Depends(get_session_factory)
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> list[JoinableTenant]:
     """The workspaces open to the domain of the caller's own address, that
     they do not already belong to and were not removed from
@@ -2288,8 +2742,10 @@ async def list_joinable_tenants(
     Authenticated without a tenant, like `list_my_invitations` and for the
     same reason: none of these is a workspace any session of theirs is bound
     to. `tenants_open_to` names the tenants; each is read on its own bound
-    session.
+    session. Refused until the caller's account has proved it owns its
+    address (`require_verified_email`).
     """
+    require_verified_email(config, caller.email_verified_at)
     domain = email_domain(caller.email)
     found: list[JoinableTenant] = []
     for tenant_id in await tenants_open_to(session_factory, domain):
@@ -2304,11 +2760,19 @@ async def list_joinable_tenants(
                 session, tenant_id=tenant_id, user_id=caller.id
             ):
                 continue
+            organization = (
+                await session.get(Organization, tenant.organization_id)
+                if tenant.organization_id is not None
+                else None
+            )
             found.append(
                 JoinableTenant(
                     tenant_id=tenant.id,
                     tenant_slug=tenant.slug,
                     tenant_name=tenant.name,
+                    organization_name=(
+                        organization.name if organization is not None else None
+                    ),
                     domain=domain,
                 )
             )
@@ -2339,11 +2803,17 @@ async def join_tenant_by_domain(
     already in returns your existing role and changes nothing. Someone an
     admin removed comes back only through an invitation, or an organization
     admin adding them: their e-mail domain is refused, 403, until then.
+    Refused, 403, until the caller's account has proved it owns its address
+    (`require_verified_email`).
     """
+    require_verified_email(config, caller.email_verified_at)
     domain = email_domain(caller.email)
     async with tenant_session(session_factory, tenant_id) as session:
         if not await join_domain_store.is_open_to(session, tenant_id, domain):
             raise HTTPException(status_code=404, detail="Workspace not found")
+        await _refuse_in_bound_linked_organization(
+            session, organization_directory, tenant_id
+        )
         if await is_archived(session, tenant_id):
             raise HTTPException(status_code=409, detail=WORKSPACE_ARCHIVED)
         role = await user_store.tenant_role(session, tenant_id, caller.id)
@@ -2367,6 +2837,9 @@ async def join_tenant_by_domain(
                 user_id=caller.id,
                 role=role,
                 organization_role="member",
+            )
+            report_workspace_join(
+                session, current_telemetry(), via="domain", role=role, person=caller.id
             )
             await record_audit_event(
                 session,
@@ -2408,13 +2881,17 @@ async def list_members(
     session: Annotated[AsyncSession, Depends(get_session)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[MemberDetail]:
     """Every member of the bound tenant, then every `org_admin` of its
     organization who is not one, as `admin` via the organization. Any member
     may list their own workspace's roster; changing or removing one is
-    admin-gated below."""
+    admin-gated below, and refused in an organization that takes its members
+    from a directory."""
     caller_id = user.id
     _require_bound_tenant(tenant_id)
     tenant = await session.get(Tenant, tenant_id)
@@ -2429,13 +2906,19 @@ async def list_members(
                 organization_admins.append((person, member))
     members = await user_store.list_tenant_members(session)
     admin_count = sum(1 for _, membership in members if membership.role == "admin")
+    changes_members = is_admin and not (
+        tenant is not None
+        and await in_linked_organization(
+            session, organization_directory, tenant.organization_id
+        )
+    )
     roster = [
         _member_detail(
             person,
             membership,
             organization_roles.get(person.id),
             caller_id=caller_id,
-            administers=is_admin,
+            administers=changes_members,
             admin_count=admin_count,
         )
         for person, membership in members
@@ -2472,6 +2955,9 @@ async def update_member_role(
     req: MemberUpdateRequest,
     session: Annotated[AsyncSession, Depends(get_session)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     admin: Annotated[User, Depends(require_tenant_admin)],
 ) -> MemberDetail:
     """Change a member's role. Admins only, their own included, so an admin
@@ -2481,6 +2967,9 @@ async def update_member_role(
     can manage it, and getting one back takes the server's operator.
     """
     _require_bound_tenant(tenant_id)
+    await _refuse_in_bound_linked_organization(
+        session, organization_directory, tenant_id
+    )
     user, membership = await change_member_role(
         session,
         user_store,
@@ -2616,6 +3105,9 @@ async def remove_member(
     admin: Annotated[User, Depends(require_tenant_admin)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
 ) -> dict | JSONResponse:
     """Remove a member from the bound tenant. Admins only, their own
     membership included, so an admin leaves while another remains; the
@@ -2632,15 +3124,19 @@ async def remove_member(
     here, and every service connection they hold here (their grants go with
     them), revoking what was issued on those once the removal has committed.
 
-    What the member owns here (rooms, packages, references, reference types,
-    library documents, templates) passes to the admin removing them, or to the
-    workspace's longest-standing other admin when the remover is not a member
-    of it (`organization_access.removal_heir`), so nothing is left owned by
-    someone who can no longer reach it. Chats and a room's own documents stay
-    as they are, as a transfer refuses them. The response names who received
-    them (`handed_over_to`, None when the workspace has no other admin) and
-    how many of each kind passed (`handed_over`); `GET …/removal` names the
-    recipient beforehand.
+    What the member owns here that the workspace may see (rooms, packages,
+    references, reference types, library documents, templates) passes to the
+    admin removing them, or to the workspace's longest-standing other admin
+    when the remover is not a member of it
+    (`organization_access.removal_heir`), so nothing is left owned by someone
+    who can no longer reach it. What they kept private is not shown to an
+    admin that way: a private room passes to someone in it, one of its room
+    admins first, and a private library item, or a private room nobody else
+    is in, stays theirs (`accounts.transfer.hand_over_everything`). Chats and
+    a room's own documents stay as they are, as a transfer refuses them. The
+    response names the heir (`handed_over_to`, None when the workspace has no
+    other admin) and how many of each kind passed (`handed_over`); `GET
+    …/removal` names the heir beforehand.
 
     It does **not** touch any agent the member owns — it refuses instead, 409,
     naming them. An agent is not that member's private property to lose along
@@ -2656,6 +3152,9 @@ async def remove_member(
     owner's own connections or machine).
     """
     _require_bound_tenant(tenant_id)
+    await _refuse_in_bound_linked_organization(
+        session, organization_directory, tenant_id
+    )
     revocation = AccessRevocation(
         agent_store=agent_store,
         api_key_store=api_key_store,
@@ -2676,6 +3175,21 @@ async def remove_member(
     return removed
 
 
+async def check_member_removable(
+    session: AsyncSession, user_store: UserStore, tenant_id: str, user_id: str
+) -> None:
+    """`remove_member_from_workspace`'s refusals besides owning agents, read
+    without its locks on a session bound to `tenant_id`, for a caller that
+    deletes what they own first and must not do so for a removal that would
+    then be refused. The removal checks again under its locks."""
+    membership = await session.get(TenantMember, (tenant_id, user_id))
+    if membership is None:
+        raise HTTPException(status_code=404, detail="Not a member of this workspace")
+    await _refuse_organization_admin(session, user_store, tenant_id, user_id)
+    if membership.role == "admin" and await user_store.count_admins(session) <= 1:
+        raise HTTPException(status_code=409, detail="Cannot remove the last admin")
+
+
 async def remove_member_from_workspace(
     session: AsyncSession,
     user_store: UserStore,
@@ -2691,18 +3205,8 @@ async def remove_member_from_workspace(
     workspace's own route and its organization's
     (`gateway/organization_workspaces.py`). Raises `ServiceError` when a
     revocation is refused."""
-    # The admins' rows first, then the member's: every removal takes them in
-    # that order, so two admins removing themselves at once queue on the
-    # first lock rather than each holding one the other waits on. The
-    # member's row is locked until the removal commits, as handing the member
-    # something locks it (`accounts/transfer.py`), so no agent reaches them
-    # after the check below finds none.
-    admins = await user_store.lock_admins(session)
-    membership = await session.get(
-        TenantMember,
-        (tenant_id, user_id),
-        with_for_update=True,
-        populate_existing=True,
+    admins, membership = await lock_membership_for_removal(
+        session, user_store, tenant_id, user_id
     )
     if membership is None:
         raise HTTPException(status_code=404, detail="Not a member of this workspace")
@@ -2729,6 +3233,13 @@ async def remove_member_from_workspace(
         actor_id=actor_id,
         details={},
         keep_agent_keys=False,
+        organization_heir=None,
+    )
+    report_workspace_leave(
+        session,
+        current_telemetry(),
+        removed_by="self" if actor_id == user_id else "admin",
+        person=user_id,
     )
     tenant = await session.get(Tenant, tenant_id)
     if tenant is not None and tenant.organization_id is not None:

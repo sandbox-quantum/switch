@@ -1,11 +1,5 @@
-import AddIcon from "@mui/icons-material/Add";
+import { Archive, ArchiveRestore, ArrowLeft, BellRing, Plus, Trash2, X } from "lucide-react";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import ArchiveOutlined from "@mui/icons-material/ArchiveOutlined";
-import ArrowBack from "@mui/icons-material/ArrowBack";
-import Close from "@mui/icons-material/Close";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import NotificationsActiveOutlined from "@mui/icons-material/NotificationsActiveOutlined";
-import UnarchiveOutlined from "@mui/icons-material/UnarchiveOutlined";
 import {
   Alert,
   Box,
@@ -70,7 +64,7 @@ import RoomResourcesSection from "./RoomResourcesSection";
 import RoomRoutingPanel from "./RoomRoutingPanel";
 import ExportRoomYamlDialog from "./ExportRoomYamlDialog";
 import { RoomAccessChip } from "./RoomAccessChip";
-import { useRoomsListPath } from "./roomsListPath";
+import { ROOMS_LIST_PATH } from "./roomsListPath";
 import {
   ROOM_STANDING_LABELS,
   type RoomViewer,
@@ -105,8 +99,7 @@ const OpenChatButton = lazy(() => import("../chats/OpenChatButton"));
 export default function RoomDetailPage() {
   const { roomId } = useParams<{ roomId: string }>();
   const navigate = useNavigate();
-  const { canAdminTenant, capabilities, session } = useAuth();
-  const roomsList = useRoomsListPath();
+  const { canAdminTenant, session } = useAuth();
   // Who is looking, to offer taking out their own agent and unlinking their
   // own resources: the server allows those by ownership alone.
   const viewerId = session?.user.id ?? null;
@@ -124,7 +117,7 @@ export default function RoomDetailPage() {
   if (error || !room) {
     return (
       <Box>
-        <Button startIcon={<ArrowBack />} onClick={() => navigate(roomsList)}>
+        <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate(ROOMS_LIST_PATH)}>
           Back to rooms
         </Button>
         <Alert severity="error" sx={{ mt: 2 }}>
@@ -145,8 +138,8 @@ export default function RoomDetailPage() {
   return (
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
-        <IconButton onClick={() => navigate(roomsList)} size="small" aria-label="Back to rooms">
-          <ArrowBack />
+        <IconButton onClick={() => navigate(ROOMS_LIST_PATH)} size="small" aria-label="Back to rooms">
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1, minWidth: 0, overflowWrap: "anywhere" }}>
           {room.name}
@@ -174,17 +167,7 @@ export default function RoomDetailPage() {
       </Stack>
 
       <Stack spacing={4}>
-        <RoomInfoSection
-          room={room}
-          viewer={{
-            id: viewerId,
-            administersOrganization: capabilities.administersOrganization,
-            isOperator: capabilities.isOperator,
-            adminMember:
-              session?.tenants.some((t) => t.id === session.tenant?.id && t.role === "admin") ??
-              false,
-          }}
-        />
+        <RoomInfoSection room={room} viewer={{ id: viewerId }} />
         <Divider />
         <RoomGroupSection
           room={room}
@@ -213,7 +196,6 @@ export default function RoomDetailPage() {
           room={room}
           canWrite={canWrite}
           viewerId={viewerId}
-          capabilities={capabilities}
           onChanged={refetch}
         />
         {showRoomAdmins(room) && (
@@ -266,7 +248,7 @@ export default function RoomDetailPage() {
               room={room}
               onDeleted={(notice) =>
                 navigate(
-                  roomsList,
+                  ROOMS_LIST_PATH,
                   notice ? { state: { notice } satisfies RoomsNotice } : undefined,
                 )
               }
@@ -451,7 +433,7 @@ function RolesSection({
         <Button
           size="small"
           variant="outlined"
-          startIcon={<AddIcon />}
+          startIcon={<Plus size="1em" />}
           onClick={() => setAdding(true)}
           sx={{ alignSelf: "flex-start" }}
         >
@@ -632,7 +614,7 @@ function RoleRow({
               onClick={() => setDeleting(true)}
               aria-label={`Delete role ${role.name}`}
             >
-              <DeleteOutline fontSize="small" />
+              <Trash2 size={18} />
             </IconButton>
           )}
         </Stack>
@@ -792,7 +774,7 @@ function EditableFieldsSection({
       />
       {canWrite && !canManage && (
         <Typography variant="caption" color="text.secondary">
-          Only the room's owner or a workspace admin can change who can see it.
+          Only the room's owner can change who can see it.
         </Typography>
       )}
       <Box>
@@ -812,10 +794,10 @@ function EditableFieldsSection({
 /** Who may change the settings, naming the owner as Switch Console does. */
 function settingsNotice(room: RoomDetail): string {
   if (room.owner_id === null) {
-    return "This room has no owner, so only its room admins and workspace admins can change these settings.";
+    return "This room has no owner, so only its room admins can change these settings.";
   }
   const owner = room.owner_name ?? "this room's owner";
-  return `Only ${owner}, a room admin or a workspace admin can change these settings.`;
+  return `Only ${owner} or a room admin can change these settings.`;
 }
 
 // ── Participants ─────────────────────────────────────────────────────────────
@@ -824,13 +806,11 @@ function ParticipantsSection({
   room,
   canWrite,
   viewerId,
-  capabilities,
   onChanged,
 }: {
   room: RoomDetail;
   canWrite: boolean;
   viewerId: string | null;
-  capabilities: import("../../data/capabilities").Capabilities;
   onChanged: () => void;
 }) {
   const { data: allAgents, loading: agentsLoading, error: agentsError } = useAgents();
@@ -987,7 +967,6 @@ function ParticipantsSection({
               name={agentNameById.get(id) ?? id}
               status={room.agent_statuses[id]}
               receivesJoinEvents={room.join_event_listeners.includes(id)}
-              capabilities={capabilities}
               onToggleJoinEvents={
                 // Whoever may change the room, or the agent's own owner.
                 !(canWrite || ownAgentIds.has(id)) || working
@@ -1010,7 +989,7 @@ function ParticipantsSection({
             <Button
               size="small"
               variant="outlined"
-              startIcon={<AddIcon />}
+              startIcon={<Plus size="1em" />}
               onClick={() => setAddAgentOpen(true)}
               sx={{ alignSelf: "flex-start" }}
             >
@@ -1079,7 +1058,7 @@ function ParticipantsSection({
               <Button
                 size="small"
                 variant="outlined"
-                startIcon={<AddIcon />}
+                startIcon={<Plus size="1em" />}
                 onClick={() => setAddUserOpen(true)}
                 sx={{ alignSelf: "flex-start" }}
               >
@@ -1175,7 +1154,6 @@ function AgentRow({
   name,
   status,
   receivesJoinEvents,
-  capabilities,
   onToggleJoinEvents,
   onRemove,
 }: {
@@ -1183,7 +1161,6 @@ function AgentRow({
   name: string;
   status: string | undefined;
   receivesJoinEvents: boolean;
-  capabilities: import("../../data/capabilities").Capabilities;
   // Absent while the switch cannot be changed; it still shows the setting.
   onToggleJoinEvents?: (next: boolean) => void;
   onRemove?: () => void;
@@ -1199,7 +1176,7 @@ function AgentRow({
       direction="row"
       alignItems="center"
       spacing={1.5}
-      onClick={() => navigate(agentPath(agentId, capabilities))}
+      onClick={() => navigate(agentPath(agentId))}
       sx={{
         px: 1.5,
         py: 0.75,
@@ -1242,9 +1219,7 @@ function AgentRow({
           }
           label={
             <Stack direction="row" spacing={0.5} alignItems="center">
-              <NotificationsActiveOutlined
-                sx={{ fontSize: 15, color: "text.secondary" }}
-              />
+              <BellRing size={15} style={{ color: "var(--mui-palette-text-secondary)" }} />
               <Typography variant="caption" color="text.secondary">
                 Notify on join &amp; leave
               </Typography>
@@ -1261,7 +1236,7 @@ function AgentRow({
           }}
           aria-label={`Remove ${name}`}
         >
-          <Close fontSize="small" />
+          <X size={18} />
         </IconButton>
       )}
     </Stack>
@@ -1339,7 +1314,7 @@ function ArchiveSection({
       <Box>
         <Button
           variant="outlined"
-          startIcon={room.archived ? <UnarchiveOutlined /> : <ArchiveOutlined />}
+          startIcon={room.archived ? <ArchiveRestore size="1em" /> : <Archive size="1em" />}
           onClick={room.archived ? unarchive : () => setConfirming(true)}
           disabled={saving}
         >
@@ -1405,7 +1380,7 @@ function DangerSection({
         <Button
           variant="outlined"
           color="error"
-          startIcon={<DeleteOutline />}
+          startIcon={<Trash2 size="1em" />}
           onClick={() => {
             setRetire(false);
             setOpen(true);

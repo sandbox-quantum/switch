@@ -26,6 +26,7 @@ import { isBuddy } from '@renderer/features/switch-buddy/buddy-identity';
 import { BuddySetupCards } from '@renderer/features/switch-buddy/buddy-setup-cards';
 import { EmbeddedRoom } from '@renderer/features/switch-rooms/view';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
+import { isYourRoom } from '@renderer/features/switch-servers/use-listed-rooms';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { showModal } from '@renderer/lib/modal/modal-provider';
@@ -43,6 +44,7 @@ import {
 import { shouldAutoStartChat } from './auto-start-chat';
 import { ManagedAgentPage } from './managed-agent-page';
 import { managedAgentLabel } from './managed-agent-state';
+import { useMachineRest } from './use-machine-rest';
 import { useRunsOnThisComputer } from './use-managed-agents';
 
 /**
@@ -88,11 +90,16 @@ function conversationsOf({ serverId, workspaceId, agentId }: ManagedAgentView) {
   return {
     agentRooms,
     archived,
-    ...agentConversations(agentChats, agentRooms ?? [], chatsStore.removed, (roomId) =>
-      roomActivityAt(
-        ownServer ? chatsStore.chat(roomId) : undefined,
-        switchRoomsStore.roomSummaryById(roomId)
-      )
+    // Only the rooms the person is in themselves, not every room the agent is in.
+    ...agentConversations(
+      agentChats,
+      (agentRooms ?? []).filter((room) => isYourRoom(room.roomId)),
+      chatsStore.removed,
+      (roomId) =>
+        roomActivityAt(
+          ownServer ? chatsStore.chat(roomId) : undefined,
+          switchRoomsStore.roomSummaryById(roomId)
+        )
     ),
   };
 }
@@ -147,6 +154,7 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
   const roomsError = switchRoomsStore.errorFor(workspaceId, agentId);
   const { sections, section } = useAgentSection(serverId, agent, params.section);
   const thisComputer = useRunsOnThisComputer(agent);
+  const machineRest = useMachineRest(agent);
   const setupCards = buddySetupCardsEnabled(useFeatureFlags(serverId));
   const shownRoom = openAgentRoom(agent, params.room, section);
   // The unsaved chat open before a reload is kept, but not in memory yet: it opens again.
@@ -199,13 +207,18 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
           name={managedAgentLabel(agent)}
           iconUrl={agent.iconUrl}
           serverId={serverId}
-          machine={managedAgentMachineLine(agent, thisComputer)}
+          machine={managedAgentMachineLine(agent, thisComputer, machineRest)}
           sections={sections}
           selected={section}
           onSelect={(chosen) => setParams({ section: chosen })}
           onOpenMachine={
             machine
-              ? () => navigate('machine', { serverId, machineId: machine.id, name: machine.name })
+              ? () =>
+                  navigate('machine', {
+                    serverId,
+                    machineId: machine.id,
+                    name: machine.name,
+                  })
               : null
           }
           actions={<AgentProfileActions agent={agent} />}

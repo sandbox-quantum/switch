@@ -82,7 +82,7 @@ services:
   # On CPU each decision takes several seconds (far over the one-second target
   # a GPU meets), hence the longer timeout; fine for trying auto-route out.
   decision-model-download:
-    image: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+    image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
     profiles: ["decision", "decision-gpu"]
     # The fresh named volume is root's.
     user: "0:0"

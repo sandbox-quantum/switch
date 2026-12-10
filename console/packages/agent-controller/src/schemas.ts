@@ -18,6 +18,17 @@ export const MEMINFO_MAX_BYTES = 2 ** 50;
 
 export const PROTOCOL_VERSION = 2;
 
+/**
+ * What this controller can do, listed in its status (`controller.features`)
+ * so Switch offers only what it accepts: every controller reports the same
+ * version. A controller older than the field lists nothing.
+ * `provider.login.browser`: it runs a `provider.login` with `method: "browser"`.
+ */
+export const CONTROLLER_FEATURES = ['provider.login.browser'] as const;
+/** How Switch bounds the list: at most 32 names, each of this form. */
+export const MAX_CONTROLLER_FEATURES = 32;
+export const CONTROLLER_FEATURE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
 export { PROVIDERS };
 /** A provider id this controller has both a plugin and a runtime for. */
 export type Provider = string;
@@ -153,8 +164,13 @@ export const sealedLoginResponseSchema = z.object({
   provider: z.string(),
   revision: z.number().int().positive(),
   sealed: sealedLoginSchema,
+  /** The user who gave it. Absent from servers older than it. */
+  sealed_by: z.string().min(1).optional(),
 });
 export type SealedLoginResponse = z.infer<typeof sealedLoginResponseSchema>;
+
+/** A sealed login Switch kept for this machine: its new revision. */
+export const keptLoginResponseSchema = z.object({ revision: z.number().int() });
 
 // §2 Assignment (v1 definition)
 
@@ -197,6 +213,8 @@ export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;
 
 export const agentAssignmentSchema = z.object({
   agent_id: id,
+  /** The agent's owner. Absent from servers older than it. */
+  owner_id: z.string().min(1).optional(),
   revision,
   desired_state: receivedEnum(['running', 'stopped']),
   definition: agentDefinitionSchema,
@@ -301,6 +319,11 @@ export const statusReportSchema = z.object({
     updated_by: updatedBySchema,
     /** When this controller process started; a new one tells Switch it restarted. */
     started_at: time.optional(),
+    /** What it can do (`CONTROLLER_FEATURES`). */
+    features: z
+      .array(z.string().regex(CONTROLLER_FEATURE_PATTERN))
+      .max(MAX_CONTROLLER_FEATURES)
+      .optional(),
   }),
   machine: z.object({
     platform: platformSchema,
@@ -391,7 +414,23 @@ export type Operation = z.infer<typeof operationSchema>;
 
 export const operationListSchema = z.object({ operations: z.array(operationSchema) });
 
-export const operationProgressSchema = z.object({ message: z.string() });
+export const operationProgressSchema = z.object({
+  message: z.string(),
+  /** A browser sign-in's page, a code to type there, and whether one is pasted back. */
+  sign_in: z
+    .object({
+      url: z.string(),
+      user_code: z.string().optional(),
+      needs_code: z.boolean(),
+    })
+    .optional(),
+});
+export type OperationProgress = z.infer<typeof operationProgressSchema>;
+
+/** What the owner sent the operation since its last progress, answered once (200; else 204). */
+export const operationProgressAnswerSchema = z.object({
+  input: z.object({ code: z.string().min(1) }),
+});
 
 export const operationResultSchema = z.discriminatedUnion('outcome', [
   z.object({
@@ -447,6 +486,11 @@ export const connectionStateSchema = z.object({
   controller_id: id,
   assignment_revision: revision,
   report_within_s: z.number().int().positive(),
+  /**
+   * How often to report while this socket is attached and nothing changed, once a report
+   * taken `report_within_s` after it attached went out; absent from a server from before it.
+   */
+  attached_report_within_s: z.number().int().positive().optional(),
   connection_id: id,
   generation: z.number().int(),
   heartbeat_interval_s: z.number().positive(),

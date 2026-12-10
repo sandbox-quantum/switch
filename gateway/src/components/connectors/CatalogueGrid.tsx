@@ -1,4 +1,4 @@
-import SearchOutlined from "@mui/icons-material/SearchOutlined";
+import { Search } from "lucide-react";
 import { Box, InputAdornment, Stack, TextField, Typography } from "@mui/material";
 import { Fragment, type ReactNode, useMemo } from "react";
 import { SCREEN_READER_ONLY } from "../screenReaderOnly";
@@ -58,7 +58,7 @@ export default function CatalogueGrid<T extends CatalogueConnector>({
             input: {
               startAdornment: (
                 <InputAdornment position="start">
-                  <SearchOutlined fontSize="small" />
+                  <Search size={18} />
                 </InputAdornment>
               ),
             },

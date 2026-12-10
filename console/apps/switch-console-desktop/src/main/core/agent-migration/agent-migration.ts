@@ -31,6 +31,7 @@ import { listStoppedControllerAgentIds } from '@main/core/switch-rooms/auto-sess
 import { autoSessionWatcher } from '@main/core/switch-rooms/auto-session-watcher';
 import { parseSwitchAgentCredentials } from '@main/core/switch-rooms/switch-credentials';
 import { postRoomMessage } from '@main/core/switch-rooms/switch-room-client';
+import { CLIENT_HEADERS } from '@main/core/switch-servers/client-header';
 import {
   AgentManagementUnavailableError,
   deleteManagedAgent,
@@ -646,7 +647,11 @@ function controllerProtocol(): Promise<string> {
 
 /** Why the server cannot take this Console's controller, or null when it can. */
 const controllerRefusal = createControllerRefusalProbe({
-  fetch: (input, init) => fetch(input, init),
+  fetch: (input, init) =>
+    fetch(input, {
+      ...init,
+      headers: { ...(init?.headers as Record<string, string>), ...CLIENT_HEADERS },
+    }),
   now: Date.now,
   protocol: controllerProtocol,
   server: getServer,

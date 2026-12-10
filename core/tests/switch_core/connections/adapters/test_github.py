@@ -157,7 +157,11 @@ class TestGrantChecks:
             "gho_user",
             _request("read", {"installation_id": 456, "repository_ids": [790, 789]}),
         )
-        assert checked == {"installation_id": 456, "repository_ids": [789, 790]}
+        assert checked == {
+            "installation_id": 456,
+            "repository_ids": [789, 790],
+            "repository_names": ["example-org/app", "example-org/docs"],
+        }
 
     @pytest.mark.parametrize(
         "resources",
@@ -230,7 +234,11 @@ class TestIssue:
             456, [789], {"contents": "read", "pull_requests": "read"}
         )
         assert issued.revocable
-        assert issued.resources == {"installation_id": 456, "repository_ids": [789]}
+        assert issued.resources == {
+            "installation_id": 456,
+            "repository_ids": [789],
+            "repository_names": ["example-org/app"],
+        }
         assert issued.token not in repr(issued)
 
     async def test_nothing_is_minted_when_the_person_lost_access(
@@ -251,6 +259,15 @@ class TestIssue:
         assert adapter.summary("Reader", "read", {"repository_ids": [1]}) == (
             "Reader can read 1 repository, acting as the GitHub App."
         )
+
+    def test_the_summary_names_what_it_reaches_where_it_knows(
+        self, adapter: GitHubAdapter
+    ) -> None:
+        assert adapter.summary(
+            "Build bot",
+            "write",
+            {"repository_ids": [1, 2], "repository_names": ["o/a", "o/b"]},
+        ) == ("Build bot can read and push to o/a, o/b, acting as the GitHub App.")
 
 
 _BASE = dict(

@@ -86,7 +86,8 @@ export const accountLifecycle: FastScenario = {
         newOwnerId: colleague.id,
       }),
     );
-    expect(notTheirs, "a member taking what isn't theirs").toBe(403);
+    // A private package the member never saw is not found to them, not refused.
+    expect(notTheirs, "a member taking what isn't theirs").toBe(404);
 
     const makerEmail = `${names.name("maker")}@e2e.invalid`;
     const { client: maker } = await switchClient.signUp({

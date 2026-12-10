@@ -82,7 +82,7 @@ def test_an_escaped_display_name_is_not_escaped_twice() -> None:
     label = adapter.escape_label_for_body("Reviewer <QA> & co")
 
     assert adapter.translate_outbound(f"*{label}* said hi") == (
-        "*Reviewer &lt;QA&gt; &amp; co* said hi"
+        "*Reviewer &lt;\u200bQA&gt; &amp; co* said hi"
     )
 
 

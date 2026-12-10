@@ -66,6 +66,16 @@ _ALLOWED_MODULES = {
     # and claim its due schedules under its own policy, the same shape as
     # session-activity upkeep above.
     "switch_core.room_schedules",
+    # Agent changes nobody answered in time are announced as expired from
+    # every tenant: enumerate the tenants with one due, then bind each and
+    # claim its requests under its own policy, the same shape as room
+    # schedules above.
+    "switch_core.bridges.agent.agent_change_requests",
+    # The hosted sweep's login-check upkeep expires stale checks and cuts the
+    # sealed login from finished ones on every controller: enumerate the
+    # tenants with one to sweep, then bind each and work under its own
+    # policy, the same shape as agent changes above.
+    "switch_core.management.service",
     # Service-token upkeep revokes tokens whose grant or owner is gone and
     # prunes issuance records past retention, in every tenant: enumerate,
     # then bind each tenant and work under its own policy, the same shape as
@@ -141,6 +151,11 @@ _ALLOWED_MODULES = {
     # holds no membership. Everything it then reads or deletes in a workspace
     # is bound to that workspace.
     "switch_core.accounts.organization_purge",
+    # The operator exporting an organization: which workspaces it has, asked
+    # with no tenant bound just before and just after its snapshot is taken,
+    # as the purge asks. Every read in the snapshot binds the workspace or
+    # organization it reads.
+    "switch_core.accounts.organization_export",
     # The operator taking an account out of every room of a workspace names
     # the workspace by id, holding no membership of it: whether that id is a
     # workspace is asked with nothing bound, and everything after is bound to
@@ -239,6 +254,14 @@ _ALLOWED_MODULES = {
     # that workspace bound (`tenant_session`). Reached only from the operator's
     # command, run where switch-core runs.
     "switch_core.visibility.hosted_migration",
+    # Making the first workspace asks whether the organization has any, before one is bound.
+    "switch_core.gateway.workspace_creation",
+    # An organization invite link stops when its maker stops being the
+    # organization's `org_admin`, whichever of its workspaces it sits in and
+    # whatever their membership there: enumerate the organization's
+    # workspaces, then revoke each one's links with it bound. The WorkOS
+    # mirror calls this with nothing bound at all.
+    "switch_core.invitation_revocation",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,
@@ -251,10 +274,18 @@ _RAW_SESSION_FACTORY_MODULES = {
     # it stands; these are not to-dos.
     "switch_core.gateway.auth",
     "switch_core.gateway.dependencies",
+    # Confirming an address: reached only from an authenticated request (and
+    # sign-up, once the account exists), and touches only the caller's own
+    # `users` row and the server's count of links in `auth_attempts`, neither
+    # of which carries a policy.
+    "switch_core.gateway.email_verification",
     "switch_core.bridges.agent.dependencies",
     "switch_core.bridges.agent.operations.context",
     "switch_core.bridges.agent.operations.definitions",
     "switch_core.bridges.agent.operations.agent_management",
+    # `request_agent_rule` and `suggest_agent_rule`: agent operations, run
+    # from an authenticated agent call like the two modules above.
+    "switch_core.bridges.agent.operations.rule_links",
     # An agent's risky change is held from its authenticated operation and
     # applied from the owner's `!agent-change` command, which `commands`
     # below runs with the room's tenant bound.
@@ -264,6 +295,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # Runs: reached from the gateway's run endpoints and from an agent's room
     # creation, both of which have bound the caller's tenant.
     "switch_core.agent_runs",
+    # The one-buddy-per-person lock: reached only from an authenticated
+    # template run (the gateway's rooms endpoint and an agent's run_template).
+    # Its session holds a Postgres advisory lock and reads no table.
+    "switch_core.template_runs",
     # ── Reached only from inside a unit of work that has already bound the
     # tenant of the row it is acting on — an inbound bridge event, a delivery,
     # a sweep row, an authenticated agent operation.
@@ -312,6 +347,9 @@ _RAW_SESSION_FACTORY_MODULES = {
     # Its own reads are the per-tenant fan-out above; this is the one global
     # read beside them, the deployment's user count.
     "switch_core.telemetry.snapshot",
+    # A person's milestones: a claim in `telemetry_milestones`, as above,
+    # and how old the person's account is, from `users`, which is global too.
+    "switch_core.telemetry.milestones",
     # This process's lease in `switch_core_processes`, a table with no tenant
     # and no policy (`rls_ddl.GLOBAL_TABLES`): a process serves every tenant,
     # so its lease belongs to none. It touches only that table.
@@ -349,6 +387,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # (`rls_ddl.GLOBAL_TABLES`); every workspace and organization it touches
     # is bound.
     "switch_core.accounts.organization_purge",
+    # The operator's organization export records itself in the server's
+    # audit log (`server_audit_events`, in `rls_ddl.GLOBAL_TABLES`); every
+    # workspace and organization it reads is bound on its snapshot.
+    "switch_core.accounts.organization_export",
     # Deleting an account counts the server's other platform operators, a
     # read of `users` alone (`rls_ddl.GLOBAL_TABLES`); every workspace and
     # organization the account leaves is bound.
@@ -371,6 +413,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # and reads `oidc_identities` to match people, both global
     # (`rls_ddl.GLOBAL_TABLES`); every organization it changes is bound.
     "switch_core.workos_mirror",
+    # The identity-provider sessions gateway sign-ins stand on
+    # (`identity_sessions`, in `rls_ddl.GLOBAL_TABLES`): one sign-in serves
+    # every workspace the person is in, so following it, and retention's pruning
+    # of it, binds no tenant. Neither touches any other table.
+    "switch_core.gateway.identity_sessions",
+    "switch_core.retention.service",
     #
     # ── The OAuth client Core registers for itself at a vendor that offers
     # no other (`service_oauth_clients`, in `rls_ddl.GLOBAL_TABLES`). The
@@ -412,6 +460,14 @@ _RAW_SESSION_FACTORY_MODULES = {
     # tables with no tenant and no policy. Each workspace's part goes through
     # the store's lookup and `tenant_session`.
     "switch_core.visibility.hosted_migration",
+    # The box update sweep: its unbound sessions touch only
+    # `box_update_records` (what Core did about each box's update),
+    # `server_audit_events` (who was told, what was stopped) and
+    # `cloud_machines` (the boxes behind, and stopping one), all tables with
+    # no tenant and no policy (`GLOBAL_TABLES`). A box's workspace comes from
+    # the store's `workspaces_on`; the owner notice reads the person and
+    # workspace in its own module.
+    "switch_core.visibility.box_updates",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare
@@ -438,6 +494,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # workspaces a box serves, and revoking a deleted box's controllers) runs
     # on `tenant_session`, with that workspace bound.
     "switch_core.gateway.hosted_sweep",
+    # Cloud controllers: the first-reply list's refresh opens one session
+    # under `no_tenant()` and reads only `cloud_machines` (the ready boxes'
+    # start marks), a table with no tenant and no policy. Each box's agents
+    # are read per workspace on `tenant_session`, and the reply itself on
+    # `tenant_session` with the agent's own workspace.
+    "switch_core.gateway.cloud_controllers",
     # The provisioner routes: its credential's session is opened under
     # `no_tenant()` and touches only `cloud_machines` and `server_audit_events`
     # (the claim and the result, through box_provision). The pause and

@@ -113,8 +113,8 @@ async def test_two_processes_sweeping_a_gone_box_close_its_turn_and_say_the_line
             desired_state="running",
             stop_reason=None,
             revision=1,
+            backend="box",
         )
-        machine.backend = "box"
         workspace = await db.scalar(
             select(MachineWorkspace).where(MachineWorkspace.machine_id == machine.id)
         )

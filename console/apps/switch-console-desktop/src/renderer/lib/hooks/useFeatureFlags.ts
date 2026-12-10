@@ -40,6 +40,11 @@ export async function preloadFeatureFlags(serverIds: string[], timeoutMs: number
   await Promise.race([reads, new Promise((resolve) => setTimeout(resolve, timeoutMs))]);
 }
 
+/** A server's flags as this window has read them, as `useFeatureFlags` first draws them; null before. */
+export function knownFeatureFlags(serverId: string): FeatureFlags | null {
+  return known.get(serverId) ?? null;
+}
+
 /**
  * A Switch server's feature flags, kept current: the hook re-renders when the
  * main process sees the server's flags change, so a redeploy that turns one on

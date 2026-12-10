@@ -82,6 +82,7 @@ export function ConnectorsCatalog({
         />
       )}
       {notices}
+      {cards && tab === 'discover' && <RequestConnector onRequest={host.requestConnector} />}
       {failure ? (
         failure
       ) : !cards ? (
@@ -99,7 +100,6 @@ export function ConnectorsCatalog({
           host={host}
         />
       )}
-      {cards && tab === 'discover' && <RequestConnector onRequest={host.requestConnector} />}
     </>
   );
 }

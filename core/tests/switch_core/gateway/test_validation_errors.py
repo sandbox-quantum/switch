@@ -44,14 +44,16 @@ async def _no_session() -> AsyncIterator[MagicMock]:
 
 @pytest.fixture
 async def client() -> AsyncIterator[httpx.AsyncClient]:
-    app: Any = _app()
+    app: Any = _app(gateway_public_url="http://test")
     admin = SimpleNamespace(id="admin-id", email="admin@example.invalid", role="admin")
     app.dependency_overrides[get_session] = _no_session
     app.dependency_overrides[get_system_session] = _no_session
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[require_admin] = lambda: admin
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"origin": "http://test"},
     ) as client:
         yield client
 

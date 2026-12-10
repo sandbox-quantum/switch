@@ -1,11 +1,13 @@
 /**
  * What a server answered when asked for an account's invitations or for the
- * workspaces open to its domain: rows, or `unsupported` for a server older
- * than the route, which cannot say whether there are any.
+ * workspaces open to its domain: rows, `unsupported` for a server older than
+ * the route, which cannot say whether there are any, or `email_unverified`
+ * while the account hasn't confirmed the address they are for.
  */
 type Listed<Key extends string, Row> =
   | ({ kind: 'listed' } & Record<Key, Row[]>)
-  | { kind: 'unsupported' };
+  | { kind: 'unsupported' }
+  | { kind: 'email_unverified'; message: string };
 
 const NONE: never[] = [];
 

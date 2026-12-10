@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from tests.switch_core.telemetry.test_bridge_connect_reporting import (
     _service_with_telemetry,
@@ -37,6 +38,7 @@ def _switched_off(telemetry: TelemetryService) -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
         session_factory=telemetry._session_factory,
         installed_at=INSTALLED,
     )

@@ -1,11 +1,12 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import ExpandMoreOutlined from "@mui/icons-material/ExpandMoreOutlined";
+import { Check, ChevronDown } from "lucide-react";
 import { Box, Popover, Stack, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { useRef, useState } from "react";
+import { useAuth } from "../data/AuthContext";
 
-/** Switch Trust's app, the address the server links Trust policies to. */
-const TRUST_URL = "https://app.switchagents.ai";
+/** Switch Trust's public app, for a server that doesn't say which Trust it
+ *  pairs with (`trust_url` in the session). */
+const DEFAULT_TRUST_URL = "https://app.switchagents.ai";
 
 const VIGILANT_FLAME = "oklch(0.752 0.155 40.3)";
 
@@ -64,8 +65,11 @@ function CardText({ title, description }: { title: string; description: string }
 }
 
 /** The product badge at the head of the top bar: says this is Switch Rooms,
- *  and opens a panel to go to Switch Trust, in a new tab. */
+ *  and opens a panel to go to Switch Trust, in a new tab: the Trust the
+ *  server pairs with. */
 export default function ProductSwitcher() {
+  const { session } = useAuth();
+  const trustUrl = session?.trust_url ?? DEFAULT_TRUST_URL;
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
@@ -103,7 +107,9 @@ export default function ProductSwitcher() {
           },
         }}
       >
-        <Mark src="/switch_badge_mark.svg" width={18} height={18} />
+        <Box sx={{ display: "flex", justifyContent: "center", width: 24 }}>
+          <Mark src="/switch_badge_mark.svg" width={18} height={18} />
+        </Box>
         <Box aria-hidden sx={{ width: "1px", height: 12, backgroundColor: "var(--sw-border)" }} />
         <Typography
           component="span"
@@ -111,7 +117,7 @@ export default function ProductSwitcher() {
         >
           Rooms
         </Typography>
-        <ExpandMoreOutlined aria-hidden sx={{ fontSize: 16, ml: "-4px" }} />
+        <ChevronDown aria-hidden size={16} style={{ marginLeft: "-4px" }} />
       </Box>
 
       <Popover
@@ -132,11 +138,7 @@ export default function ProductSwitcher() {
               display: "flex",
               flexDirection: "column",
               gap: 2,
-              borderRadius: "16px",
-              backgroundColor: "var(--sw-popover)",
               color: "text.primary",
-              backgroundImage: "none",
-              boxShadow: "0 1px 3px rgba(0,0,0,0.06), 0 1px 12px rgba(0,0,0,0.1)",
             },
           },
         }}
@@ -159,13 +161,13 @@ export default function ProductSwitcher() {
             }}
           >
             <CardText title="Rooms" description="Put your team and any agents in one shared room" />
-            <CheckOutlined aria-hidden sx={{ fontSize: 20 }} />
+            <Check aria-hidden size={20} />
           </Box>
           <Box
             component="a"
             role="menuitemradio"
             aria-checked={false}
-            href={TRUST_URL}
+            href={trustUrl}
             target="_blank"
             rel="noopener noreferrer"
             onClick={close}

@@ -21,8 +21,9 @@ from switch_core.bridges.agent.dependencies import (
     get_session_start_limiter,
     get_telemetry,
 )
-from switch_core.db.models import Agent
+from switch_core.db.models import TENANT_ZERO_ID, Agent
 from switch_core.telemetry.catalogue import CATALOGUE
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.session_start import (
     SessionStartLimiter,
@@ -57,6 +58,7 @@ def _telemetry(sink: _RecordingSink, *, enabled: bool) -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
 
 
@@ -78,7 +80,9 @@ def _app(
 
 def _agent(runtime: str = "codex") -> Agent:
     return Agent(
-        id=f"agent-{uuid.uuid4().hex[:8]}", metadata_={"known_agent_type": runtime}
+        id=f"agent-{uuid.uuid4().hex[:8]}",
+        tenant_id=TENANT_ZERO_ID,
+        metadata_={"known_agent_type": runtime},
     )
 
 
@@ -107,6 +111,7 @@ async def test_a_new_session_is_reported_with_how_it_started(session_factory) ->
             "start_source": "user",
             "known_agent_type": "claude-code",
             "agent_origin": "other",
+            "placement": "none",
         }
     ]
 

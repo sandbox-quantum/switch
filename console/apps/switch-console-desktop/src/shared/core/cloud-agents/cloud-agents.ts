@@ -43,5 +43,20 @@ export const cloudMachineSchema = z.object({
   controller_id: z.string().nullable(),
   /** `box` for a Switch Cloud box (v2); absent from servers without a box cluster. */
   backend: z.enum(['vm', 'box']).optional(),
+  /**
+   * A box still starting: `since` is when its start began (null when the
+   * server keeps no clock for it), `waiting_for_room` while it waits for room
+   * in Switch Cloud. Null when it is not starting; absent from servers without
+   * a box cluster.
+   */
+  start: z
+    .object({
+      kind: z.string(),
+      since: z.string().nullable(),
+      waiting_for_room: z.boolean(),
+      from_pool: z.boolean().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 export type CloudMachine = z.infer<typeof cloudMachineSchema>;

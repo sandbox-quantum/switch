@@ -140,7 +140,10 @@ async function githubToken(
  * the wrapper's directory, which they must not find `gh` in. Absent in the
  * cloud, which has no machine sign-in to fall back to.
  */
-const fallbackSchema = z.object({ helpers: z.array(z.string()), wrapper: z.string() });
+const fallbackSchema = z.object({
+  helpers: z.array(z.string().refine((s) => !/[\r\n\0]/.test(s))),
+  wrapper: z.string().refine((s) => !/[\r\n\0]/.test(s)),
+});
 type Fallback = z.infer<typeof fallbackSchema>;
 
 function fallbackOf(env: NodeJS.ProcessEnv): Fallback | null {
@@ -254,6 +257,50 @@ async function askMachineHelpers(
   return '';
 }
 
+function parseHelperArgs(helper: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let escaped = false;
+
+  for (let i = 0; i < helper.length; i++) {
+    const char = helper[i];
+    if (escaped) {
+      current += char;
+      escaped = false;
+      continue;
+    }
+    if (char === '\\' && !inSingleQuote) {
+      escaped = true;
+      continue;
+    }
+    if (char === "'" && !inDoubleQuote) {
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+    if (char === '"' && !inSingleQuote) {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (/\s/.test(char) && !inSingleQuote && !inDoubleQuote) {
+      if (current.length > 0) {
+        args.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += char;
+  }
+  if (escaped) {
+    current += '\\';
+  }
+  if (current.length > 0) {
+    args.push(current);
+  }
+  return args;
+}
+
 /** One helper as Git runs it: `!command`, an absolute path, or `git credential-<name>`. */
 function runMachineHelper(
   helper: string,
@@ -261,16 +308,37 @@ function runMachineHelper(
   request: string,
   env: NodeJS.ProcessEnv
 ): Promise<string> {
-  const command = helper.startsWith('!')
-    ? helper.slice(1)
-    : isAbsolute(helper)
-      ? helper
-      : `git credential-${helper}`;
+  if (!['get', 'store', 'erase'].includes(operation)) {
+    return Promise.resolve('');
+  }
   return new Promise((resolve) => {
-    const child = spawn('sh', ['-c', `${command} ${operation}`], {
-      env,
-      stdio: ['pipe', 'pipe', 'inherit'],
-    });
+    let child;
+    if (helper.startsWith('!')) {
+      const command = helper.slice(1).trim();
+      if (!command) {
+        resolve('');
+        return;
+      }
+      child = spawn('sh', ['-c', `${command} "$@"`, 'sh', operation], {
+        env,
+        stdio: ['pipe', 'pipe', 'inherit'],
+      });
+    } else {
+      const tokens = parseHelperArgs(helper);
+      if (tokens.length === 0) {
+        resolve('');
+        return;
+      }
+      const [cmd, ...helperArgs] = tokens;
+      const file = isAbsolute(cmd) ? cmd : 'git';
+      const args = isAbsolute(cmd)
+        ? [...helperArgs, operation]
+        : [`credential-${cmd}`, ...helperArgs, operation];
+      child = spawn(file, args, {
+        env,
+        stdio: ['pipe', 'pipe', 'inherit'],
+      });
+    }
     let output = '';
     child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
     child.once('error', () => resolve(''));
@@ -513,21 +581,29 @@ export async function machineGitHubHelpers(
   cwd: string
 ): Promise<string[]> {
   const output = await new Promise<string>((resolve) => {
-    const child = spawn('git', ['config', '--null', '--get-regexp', '^credential\\..*helper$'], {
-      cwd,
-      env: { ...process.env, ...env },
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    const child = spawn(
+      'git',
+      ['config', '--show-scope', '--null', '--get-regexp', '^credential\\..*helper$'],
+      {
+        cwd,
+        env: { ...process.env, ...env },
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }
+    );
     let text = '';
     child.stdout.on('data', (chunk: Buffer) => (text += chunk.toString()));
     child.once('error', () => resolve(''));
     child.once('close', () => resolve(text));
   });
   const helpers: string[] = [];
-  for (const entry of output.split('\0')) {
-    const newline = entry.indexOf('\n');
-    if (newline < 0 || !helperForGitHub(entry.slice(0, newline))) continue;
-    const value = entry.slice(newline + 1);
+  const entries = output.split('\0');
+  for (let i = 0; i + 1 < entries.length; i += 2) {
+    const scope = entries[i];
+    const keyVal = entries[i + 1];
+    if (scope !== 'system' && scope !== 'global' && scope !== 'command') continue;
+    const newline = keyVal.indexOf('\n');
+    if (newline < 0 || !helperForGitHub(keyVal.slice(0, newline))) continue;
+    const value = keyVal.slice(newline + 1);
     if (value === '') helpers.length = 0;
     else helpers.push(value);
   }

@@ -10,6 +10,7 @@ const mockMachines: MoveAgentMachine[] = [
     name: 'Desktop Machine',
     kind: 'console',
     state: 'online',
+    rest: null,
     thisComputer: false,
     selectable: true,
     selectabilityTone: 'ok',
@@ -21,6 +22,7 @@ const mockMachines: MoveAgentMachine[] = [
     name: 'Offline Machine',
     kind: 'console',
     state: 'offline',
+    rest: null,
     thisComputer: false,
     selectable: false,
     selectabilityTone: 'idle',
@@ -61,6 +63,27 @@ describe('MoveAgentModal', () => {
     const radioGroup = screen.getByRole('radiogroup');
     expect(within(radioGroup).getByText(/Desktop Machine/)).toBeInTheDocument();
     expect(within(radioGroup).getByText(/Offline Machine/)).toBeInTheDocument();
+  });
+
+  it('shows an offline machine in red and a sleeping Switch Cloud machine muted as Asleep', () => {
+    renderModal({
+      machines: [
+        ...mockMachines,
+        {
+          ...mockMachines[1]!,
+          id: 'cloud',
+          name: 'Switch Cloud',
+          kind: 'ec2',
+          rest: 'asleep',
+        },
+      ],
+    });
+    const radioGroup = screen.getByRole('radiogroup');
+    const offline = within(radioGroup).getByText('Offline');
+    expect(offline.className).toContain('text-red-700');
+    const asleep = within(radioGroup).getByText('Asleep');
+    expect(asleep.className).toContain('text-gray-700');
+    expect(within(radioGroup).getAllByText('Offline')).toHaveLength(1);
   });
 
   it('disables Move button when no machine selected', () => {

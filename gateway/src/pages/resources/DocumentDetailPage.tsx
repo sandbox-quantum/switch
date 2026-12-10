@@ -1,4 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import {
   Alert,
   Box,
@@ -65,7 +65,7 @@ export default function DocumentDetailPage() {
           size="small"
           aria-label="Back to resources"
         >
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           {doc.name || "Document"}
@@ -77,7 +77,7 @@ export default function DocumentDetailPage() {
           whose={
             doc.scope === "room"
               ? "This is a room's own document, so it is changed in its room, not here."
-              : ownerCanChange("document", doc.owner_id, doc.owner_name)
+              : ownerCanChange("document", doc.owner_id, doc.owner_name, doc.owner_in_workspace)
           }
         />
       )}

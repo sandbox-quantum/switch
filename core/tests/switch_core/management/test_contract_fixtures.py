@@ -27,7 +27,7 @@ from switch_core.bridges.agent.protocol.types import AgentEvent, MessagePayload
 from switch_core.config import ControllerRelease
 from switch_core.db.models import TENANT_ZERO_ID
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.management import controller_routes, socket_calls
+from switch_core.management import socket_calls
 from switch_core.management.schemas import (
     ControllerConnectionRequest,
     ControllerInfoRequest,
@@ -290,15 +290,13 @@ class TestTheControllerConnection:
             )
             stream = await open_stream(harness, controller, opened.json())
             await take(stream, 2)
-            pong = _fixture("controller_pong.json")
+            pong = {**_fixture("controller_pong.json"), "cursors": {agent_id: 0}}
             beaten = await beat(
                 harness,
                 controller,
                 connection_id=opened.json()["connection_id"],
                 generation=opened.json()["generation"],
-                cursors=controller_routes._cursors_of(
-                    {**pong, "cursors": {agent_id: 0}}
-                ),
+                cursors=pong["cursors"],
             )
             present = harness.protocol.connections.controllers.live_rooms(agent_id)
             await stream.aclose()

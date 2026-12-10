@@ -1,3 +1,4 @@
+import { AskBuddyMenuItem } from '@switch-console/chat-ui/components/ask-buddy-button';
 import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar';
 import { ServerPage } from '@switch-console/chat-ui/components/server-page';
 import { TemplateCard } from '@switch-console/chat-ui/components/template-card';
@@ -7,6 +8,7 @@ import {
   TemplateResults,
   TemplateScopeTabs,
 } from '@switch-console/chat-ui/components/template-catalogue';
+import { NEW_TEMPLATE_MESSAGE } from '@switch-console/chat-ui/model/ask-buddy-messages';
 import {
   matchesFilter,
   scopeCounts,
@@ -69,10 +71,12 @@ function hasFiles(e: React.DragEvent): boolean {
 }
 
 function ConsoleCreateTemplateMenu({
+  serverId,
   onImportFile,
   onPaste,
   onFromRoom,
 }: {
+  serverId: string;
   onImportFile: () => void;
   onPaste: () => void;
   /** Null when there is no workspace to read rooms from. */
@@ -80,6 +84,11 @@ function ConsoleCreateTemplateMenu({
 }) {
   return (
     <CreateTemplateMenu>
+      <AskBuddyMenuItem
+        serverId={serverId}
+        message={() => NEW_TEMPLATE_MESSAGE}
+        detail="Opens a chat to write it"
+      />
       <DropdownMenuItem onClick={onImportFile}>
         <FileUp className="size-4" />
         Import a file…
@@ -293,6 +302,7 @@ const TemplatesPanel = observer(function TemplatesPanel() {
       description="Templates create a complete room setup - agents, roles, documents - from a single configuration."
       action={
         <ConsoleCreateTemplateMenu
+          serverId={serverId}
           onImportFile={() => fileInput.current?.click()}
           onPaste={() => navigate('templateImport', { serverId })}
           onFromRoom={captureFromRoom}

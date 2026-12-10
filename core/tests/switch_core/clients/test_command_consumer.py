@@ -345,7 +345,7 @@ class TestAdminAbsentAgentWarning:
         await MentionWarnings._warn_absent_agents(
             client, _room(), event, "room-1", None
         )
-        assert "**Switch Dev (`switchdev`)**" in sent[0]["body"]
+        assert "**Switch Dev (AI agent) (`switchdev`)**" in sent[0]["body"]
 
     async def test_warning_without_a_display_name_names_it_once(self) -> None:
         agents = {
@@ -356,7 +356,7 @@ class TestAdminAbsentAgentWarning:
         await MentionWarnings._warn_absent_agents(
             client, _room(), event, "room-1", None
         )
-        assert "**switchdev**" in sent[0]["body"]
+        assert "**switchdev (AI agent)**" in sent[0]["body"]
         assert "(`switchdev`)" not in sent[0]["body"]
 
     async def test_warning_display_name_cannot_ping_the_channel(self) -> None:
@@ -405,7 +405,7 @@ def _command_host() -> tuple[SimpleNamespace, list[dict[str, object]]]:
     sent: list[dict[str, object]] = []
 
     async def _reply_command(  # type: ignore[no-untyped-def]
-        room_id, body, *, format="markdown", thread_root_id=None
+        room_id, body, *, format="markdown", thread_root_id=None, extra_content=None
     ):
         sent.append({"body": body, "thread_root_id": thread_root_id})
 

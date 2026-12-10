@@ -31,6 +31,7 @@ from switch_core.telemetry.deployment import (
     milestone_claimed,
     settle_superseded_milestones,
 )
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.session_start import (
     default_session_start_limiter,
@@ -64,6 +65,7 @@ def _service(
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
         session_factory=session_factory,
         installed_at=datetime.now(UTC) - timedelta(days=1),
     )
@@ -271,7 +273,7 @@ class TestComingOnline:
             connection = registry.get(connection_id)
             assert connection is not None
             await reporter.started(
-                SimpleNamespace(metadata_={"known_agent_type": "codex"}),  # type: ignore[arg-type]
+                SimpleNamespace(metadata_={"known_agent_type": "codex"}, owner_id=None),  # type: ignore[arg-type]
                 connection,
             )
         await service.aclose()

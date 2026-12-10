@@ -15,6 +15,7 @@ function template(overrides: Partial<StoredTemplateSummary>): StoredTemplateSumm
     kind: 'room',
     creator: 'Ada',
     ownerId: 'ada',
+    ownerInWorkspace: true,
     official: false,
     version: 1,
     readVisibility: 'public',

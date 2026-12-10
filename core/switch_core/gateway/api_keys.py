@@ -6,7 +6,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.authz import Principal, can_delete_api_key, owns
@@ -23,6 +23,7 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_tenant_admin,
@@ -36,12 +37,21 @@ from switch_core.gateway.dependencies import (
     get_session,
     get_user_store,
 )
+from switch_core.gateway.paging import (
+    LIST_PAGE_MAX,
+    Cursor,
+    Limit,
+    decode_cursor,
+    next_cursor,
+    say_next,
+)
 from switch_core.gateway.schemas import (
     ApiKeyDetail,
     CreateApiKeyRequest,
     CreateApiKeyResponse,
     RevealKeyResponse,
 )
+from switch_core.quotas import CreationQuotas, QuotaExceeded, require_api_key_room
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.ages import age_days
 
@@ -109,17 +119,22 @@ async def list_api_keys(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     user: Annotated[User, Depends(get_current_user)],
+    response: Response,
+    limit: Limit = LIST_PAGE_MAX,
+    cursor: Cursor = None,
 ) -> list[ApiKeyDetail]:
-    """The caller's own keys, whatever their role. Console reads this as the
-    person's keys and nobody else's; an admin's view of the workspace is
+    """The caller's own keys, whatever their role, oldest first, a page at a
+    time (`gateway/paging.py`). Console reads this as the person's keys and
+    nobody else's; an admin's view of the workspace is
     `GET /api-keys/workspace`."""
+    keys = await _page(api_key_store, session, response, user.id, limit, cursor)
     # What anyone may do with their own keys does not turn on their role.
     return await _details(
         session,
         user_store,
         agent_store,
-        await api_key_store.get_by_user(session, user.id),
-        Principal(user.id, False),
+        keys,
+        Principal(user.id, is_admin=False, is_operator=False),
     )
 
 
@@ -130,17 +145,43 @@ async def list_workspace_api_keys(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     user: Annotated[User, Depends(require_tenant_admin)],
+    response: Response,
+    limit: Limit = LIST_PAGE_MAX,
+    cursor: Cursor = None,
 ) -> list[ApiKeyDetail]:
     """Every key in the workspace, for its admins: each with its owner, and
-    nothing of the secret. Copying one is still its owner's alone
-    (`GET /api-keys/{id}/reveal`)."""
+    nothing of the secret, oldest first, a page at a time. Copying one is
+    still its owner's alone (`GET /api-keys/{id}/reveal`)."""
+    keys = await _page(api_key_store, session, response, None, limit, cursor)
     return await _details(
-        session,
-        user_store,
-        agent_store,
-        await api_key_store.list_for_tenant(session),
-        Principal(user.id, True),
+        session, user_store, agent_store, keys, caller_principal(user, True)
     )
+
+
+async def _page(
+    api_key_store: ApiKeyStore,
+    session: AsyncSession,
+    response: Response,
+    user_id: str | None,
+    limit: int,
+    cursor: str | None,
+) -> list[ApiKey]:
+    """One page of keys, `user_id`'s or the workspace's, with where the next
+    starts said in `response`."""
+    keys, next_page = next_cursor(
+        await api_key_store.page(
+            session,
+            user_id=user_id,
+            after=decode_cursor(cursor, by_time=True) if cursor else None,
+            limit=limit,
+        ),
+        limit,
+        lambda key: (key.created_at, key.id),
+        what="API keys",
+        cursor=cursor,
+    )
+    say_next(response, next_page)
+    return keys
 
 
 @router.post("")
@@ -151,6 +192,12 @@ async def create_api_key(
     user: Annotated[User, Depends(get_current_user)],
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> CreateApiKeyResponse:
+    try:
+        await require_api_key_room(
+            session, CreationQuotas.from_config(config), user.id, "registration"
+        )
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     plaintext = secrets.token_urlsafe(32)
     key_hash = hashlib.sha256(plaintext.encode()).hexdigest()
     expires_at = (
@@ -251,7 +298,7 @@ async def delete_api_key(
     ):
         raise HTTPException(status_code=404, detail="API key not found")
     if not can_delete_api_key(
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         key.user_id,
         key.type,
         an_agent_holds_it=False,

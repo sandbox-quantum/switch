@@ -165,11 +165,18 @@ export class LauncherLink {
    * launcher that stopped measuring, or never started, goes quiet then lost.
    */
   tick(): void {
-    if (this.state === 'waiting' || this.state === 'lost') return;
+    if (!this.socket) return;
     const since = this.lastMeasureAt ?? this.connectedAt ?? this.deps.now();
     const silent = this.deps.now() - since;
-    if (silent >= LOST_AFTER_MS) this.lose('silent');
-    else if (silent >= QUIET_AFTER_MS) this.setState('quiet');
+    if (silent >= LOST_AFTER_MS && (this.state === 'waiting' || this.state === 'lost')) {
+      // Connected but never said hello: no launcher was found, so none is lost.
+      // Free the slot for the real one and leave the state as it is.
+      const socket = this.socket;
+      this.socket = null;
+      this.deps.log('launcher_refused', { reason: 'no_hello' });
+      socket.destroy();
+    } else if (silent >= LOST_AFTER_MS) this.lose('silent');
+    else if (silent >= QUIET_AFTER_MS && this.state === 'live') this.setState('quiet');
   }
 
   /** Sends an order and waits for its reply; a lost link or no answer in time is a failed reply. */
@@ -288,7 +295,11 @@ export class LauncherLink {
       resolve({ kind: 'reply', id, ok: false, code: 'launcher_lost' });
     }
     this.pending.clear();
-    if (reason === 'silent') this.socket?.destroy();
+    if (reason === 'silent') {
+      const socket = this.socket;
+      this.socket = null;
+      socket?.destroy();
+    }
     this.setState('lost');
   }
 

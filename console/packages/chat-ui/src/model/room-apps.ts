@@ -6,3 +6,12 @@
 export function inAppRooms<T extends { bridgeType: string | null }>(rooms: readonly T[]): T[] {
   return rooms.filter((room) => room.bridgeType === null);
 }
+
+/** What a chats sidebar's room count counts, since it leaves out the rooms on
+ * a messaging app that every other room count includes. */
+export const IN_APP_ROOMS_COUNT_TITLE =
+  'Rooms on no messaging app. Rooms on Slack and other messaging apps are not counted here.';
+
+/** A chats sidebar's empty room list, saying where the other rooms went. */
+export const NO_IN_APP_ROOMS =
+  'No rooms here yet. Rooms on Slack and other messaging apps are not listed here.';

@@ -13,6 +13,7 @@ import { AgentActivities } from "@switch-console/chat-ui/stores/chat-activity-st
 import { ChatTitler } from "@switch-console/chat-ui/stores/chat-titler";
 import { type ChatsEvents, ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import type { DirectChatStarter } from "@switch-console/chat-ui/stores/direct-chat-starter";
+import { CLIENT_HEADER, CLIENT_NAME } from "../../data/gatewayFetch";
 import { ChatRequestError, callGateway, warn, webChatsClient } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
 
@@ -39,7 +40,11 @@ const isUnauthorized = (error: unknown) =>
 
 /** Opens a live feed; any answer but a sign-in refusal is the feed's to judge. */
 async function openFeed(path: string, signal: AbortSignal): Promise<Response> {
-  const response = await fetch(`/gateway${path}`, { credentials: "include", signal });
+  const response = await fetch(`/gateway${path}`, {
+    credentials: "include",
+    headers: { [CLIENT_HEADER]: CLIENT_NAME },
+    signal,
+  });
   if (response.status === 401)
     throw new ChatRequestError("unauthorized", "You are signed out.", 401, null);
   return response;
@@ -144,6 +149,7 @@ export function createWebChats(identity: { userId: string; tenantId: string }): 
             bytes: bytesOf(file.data),
           }),
         send: (roomId, input) => webChatsClient.sendChatMessage(roomId, input),
+        press: (roomId, input) => webChatsClient.pressChatCard(roomId, input),
         newId: () => crypto.randomUUID(),
       }),
       rename: (_server, roomId, name) => webChatsClient.renameChat(roomId, name),

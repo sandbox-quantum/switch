@@ -353,6 +353,32 @@ export async function leaveUnavailableActiveWorkspace(serverId: string): Promise
 }
 
 /**
+ * After the account left an organization on purpose: when the selection is a
+ * workspace that can no longer be opened, move it to one that can on any
+ * server, or drop it when there is none anywhere.
+ *
+ * Unlike {@link leaveUnavailableActiveWorkspace}, which leaves the selection
+ * where it is when its server holds nothing better, this does not keep it on
+ * the workspace just left: the person chose to go, the window opens the
+ * first-run picker for them, and a selection still naming the row would be
+ * where every way back out of it landed, refused on every read.
+ */
+export async function moveOffWorkspaceLeft(): Promise<void> {
+  const active = await getActiveWorkspaceId();
+  if (!active) return;
+  const all = await listWorkspaces();
+  const onSameServer = (serverId: string) => all.filter((w) => w.serverId === serverId).length;
+  const openable = (workspace: Workspace) =>
+    workspace.tenantId !== null &&
+    workspaceUnavailability(workspace, onSameServer(workspace.serverId)) === null;
+  const current = all.find((workspace) => workspace.id === active);
+  if (current && openable(current)) return;
+  const elsewhere = all.find(openable);
+  if (elsewhere) await setActiveWorkspaceId(elsewhere.id);
+  else await db.delete(kv).where(eq(kv.key, ACTIVE_WORKSPACE_KV_KEY));
+}
+
+/**
  * Drop the active selection if it names one of a server's workspaces.
  *
  * Removing a server takes its workspaces with it (the foreign key cascades),

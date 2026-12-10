@@ -62,11 +62,12 @@ from typing import TYPE_CHECKING
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AUTO_REPLY_FLAG,
+    CARD_ANSWER_MARKER,
     PLATFORM_MARKER,
     SENDER_IS_APP_MARKER,
 )
 from switch_core.clients.mentions import mention_tokens
-from switch_core.decision.routing import RoutingMode
+from switch_core.decision.routing import ResolvedRouting, RoutingMode
 from switch_core.delivery.addressing import IncomingMessage
 
 if TYPE_CHECKING:
@@ -147,6 +148,46 @@ class ConversationRoute(StrEnum):
     ONE_TO_ONE = "one_to_one"
 
 
+class UntaggedReach(StrEnum):
+    """Whether a person's message that tags nobody reaches an agent, as the
+    room stands now (`untagged_reach`): what its join greeting tells people."""
+
+    # The room's one agent, in a One agent room: every such message.
+    EVERY_MESSAGE = "every_message"
+    # The room's only agent, in an Auto-route or Follow-ups room with at most
+    # one person present: that person's messages, until someone else joins.
+    WHILE_ONE_TO_ONE = "while_one_to_one"
+    # Otherwise: a message reaches it by tagging it (or as a follow-up, or by
+    # auto-route's pick, which the agent cannot promise).
+    WHEN_TAGGED = "when_tagged"
+
+
+async def untagged_reach(
+    session: AsyncSession,
+    room_store: RoomStore,
+    *,
+    room_id: str,
+    routing: ResolvedRouting,
+    agent_id: str,
+) -> UntaggedReach:
+    """How a message that tags nobody reaches `agent_id` in a shared room
+    now, by the One agent and one-to-one rules (`RoomConversation.decide`).
+    A direct room is not asked: everything in it is for its agent."""
+    if routing.mode is RoutingMode.ONE_AGENT:
+        return (
+            UntaggedReach.EVERY_MESSAGE
+            if routing.agent_id == agent_id
+            else UntaggedReach.WHEN_TAGGED
+        )
+    if routing.mode is RoutingMode.MENTIONS_ONLY:
+        return UntaggedReach.WHEN_TAGGED
+    if await room_store.get_agent_ids(session, room_id) == [agent_id] and (
+        len(await room_store.people_present(session, room_id)) <= 1
+    ):
+        return UntaggedReach.WHILE_ONE_TO_ONE
+    return UntaggedReach.WHEN_TAGGED
+
+
 @dataclass(frozen=True)
 class ConversationDecision:
     """Which rule, if any, delivers the message to the agent, and why."""
@@ -161,14 +202,12 @@ class ConversationSettings:
     `default_routing` is the server's default routing mode, for a room whose
     workspace has none (`SwitchConfig.default_routing`)."""
 
-    enabled: bool
     window_seconds: int
     default_routing: RoutingMode
 
     @classmethod
     def from_config(cls, config: SwitchConfig) -> ConversationSettings:
         return cls(
-            enabled=config.follow_the_conversation_enabled,
             window_seconds=config.follow_the_conversation_window_seconds,
             default_routing=config.default_routing,
         )
@@ -202,8 +241,6 @@ def may_follow(
 
     Most room chatter is settled here, before a pool slot is taken.
     """
-    if not settings.enabled:
-        return False
     if channel_type == "direct":
         return False
     if mentions_anyone(message.body):
@@ -214,6 +251,7 @@ def may_follow(
         for marker in (
             ADMIN_MARKER,
             AUTO_REPLY_FLAG,
+            CARD_ANSWER_MARKER,
             PLATFORM_MARKER,
             SENDER_IS_APP_MARKER,
         )

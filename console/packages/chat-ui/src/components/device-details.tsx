@@ -121,7 +121,9 @@ export function DeviceDetails({
               title={
                 machine.state === 'online'
                   ? undefined
-                  : 'It can take a new agent once it is online.'
+                  : machine.rest
+                    ? 'It can take a new agent once it is awake.'
+                    : 'It can take a new agent once it is online.'
               }
               onClick={() => host.newAgent?.(machine)}
             >

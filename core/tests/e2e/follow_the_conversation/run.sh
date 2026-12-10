@@ -62,7 +62,6 @@ cleanup() {
 trap cleanup EXIT
 
 start_server() {  # $1 = follow-up window in seconds
-  FEATURE_FLAGS_ENABLED=follow_the_conversation,decision_routing \
   DECISION_DEFAULT_ROUTING=follow_ups \
   DECISION_ENDPOINT_URL="${DECISION_URL:-http://127.0.0.1:8091/decide}" \
   FOLLOW_THE_CONVERSATION_WINDOW_SECONDS="$1" \

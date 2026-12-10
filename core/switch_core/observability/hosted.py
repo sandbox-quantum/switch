@@ -60,6 +60,7 @@ from switch_core.observability.catalogue import (
     HOSTED_BOX_START_STEP_SECONDS,
     HOSTED_BOXES,
     HOSTED_BOXES_BY_AGENTS,
+    HOSTED_BOXES_BY_IMAGE,
     HOSTED_BOXES_EXPECTED,
     HOSTED_BOXES_REPORTING,
     HOSTED_BOXES_VALVE_MEMORY,
@@ -82,6 +83,10 @@ from switch_core.observability.catalogue import (
     HOSTED_PROVIDER_LOGIN_PROBLEMS,
     HOSTED_PROVISION_SECONDS,
     HOSTED_RECONCILER_SILENCE,
+    HOSTED_ROLLOUT_BLOCKED,
+    HOSTED_ROLLOUT_BOXES,
+    HOSTED_ROLLOUT_STAGE,
+    HOSTED_ROLLOUT_TARGET,
     HOSTED_ROUTE_REFUSALS,
     HOSTED_SESSIONS,
     HOSTED_START_SECONDS,
@@ -187,9 +192,15 @@ MACHINE_EVENTS: dict[str, frozenset[str]] = {
             "box_missing",
         }
     ),
-    "woken": frozenset({"message", "agent_placed", "owner"}),
+    # `returned`: its owner came back to an app (`POST /hosted-machines/wake`).
+    # `update`: put to sleep for a box image update, woken on the new image.
+    # `provider_setup`: its owner signed a provider in or checked one.
+    "woken": frozenset(
+        {"message", "agent_placed", "owner", "returned", "update", "provider_setup"}
+    ),
     # `admin`: an operator holds it stopped (`switch-cloud-machine stop`).
-    "stopped": frozenset({"idle", "owner", "retained", "admin", "gave_up"}),
+    # `update`: put to sleep for a box image update (`visibility/box_updates`).
+    "stopped": frozenset({"idle", "owner", "retained", "admin", "gave_up", "update"}),
 }
 
 # A report older than this counts as gone, so a silent machine's agents drop
@@ -366,27 +377,42 @@ def record_evictions(evictions: int | None) -> None:
 
 # A box start's cases (the requirement's A and B; a new agent
 # or a resumed session on an awake box isn't a box start) and its stages, in
-# the order they happen: the one place these words are defined, which the
-# dashboard and the monitor read (`test_datadog_artifacts`).
+# the order they happen: the one place these words are defined, so the
+# dashboards and monitors that filter on them must use exactly these.
 START_CASES = ("first_start", "wake")
 START_STAGES = (
     "box_requested",  # the click to the box request (0 when asked for earlier)
     "box_claimed",  # to the operator claiming the request (first start)
     "box_provisioned",  # to the operator's result (first start)
-    "box_running",  # to the scaler seeing the box running
+    "code_issued",  # to Core giving the box its enrolment code
+    "box_running",  # to the scaler seeing the box running: the pod seeing the code
     "controller_enrolled",  # to the box's controller enrolling (first start)
     "controller_reported",  # to the box's controller reporting
     "ready",  # to Core marking the box ready
     "total",  # the click to ready: the stages above, added up
     "since_box_request",  # a first start's box request to ready
+    "first_reply",  # the click to the agent's first message, after ready
+    "reply_after_ready",  # ready to the agent's first message, typing included
+    "reply_after_message",  # the first message to the agent, or ready if later
 )
+# Whether a first start's box came from the warm pool: `yes`, `no` (made from
+# scratch), or `none` for a wake, or a start the claim didn't record.
+START_POOL = ("yes", "no", "none")
 
 
-def record_start_stage(case: str, stage: str, seconds: float) -> None:
+def record_start_stage(case: str, stage: str, seconds: float, from_pool: str) -> None:
     """One stage of a box start. Only the fixed words are ever recorded; a
     negative or absurd figure (a clock change) is not."""
     if case in START_CASES and stage in START_STAGES and 0 <= seconds <= 86_400:
-        metrics().observe(HOSTED_START_SECONDS, {"case": case, "stage": stage}, seconds)
+        metrics().observe(
+            HOSTED_START_SECONDS,
+            {
+                "case": case,
+                "stage": stage,
+                "from_pool": from_pool if from_pool in START_POOL else "none",
+            },
+            seconds,
+        )
 
 
 # The cluster's own steps inside a box start's `box_running` stage, in order,
@@ -605,6 +631,23 @@ BOX_STATES = ("in_use", "awake_idle", "asleep", "retained", "starting", "error")
 AGENT_BUCKETS = ("0", "1", "2", "3-4", "5-8", "9+")
 
 
+# The box operator's image update, as its claim report summarises it: the
+# stages it moves boxes in (then `done` or `idle`), the states it counts moved
+# boxes in, and what can hold it up. Fixed words: the report is refused
+# unless it uses only these.
+# A critical update moves boxes in one `critical` batch; the others go
+# `dropped`, `canary`, then `rest`.
+ROLLOUT_MOVING_STAGES = ("dropped", "canary", "rest", "critical")
+ROLLOUT_STAGES = (*ROLLOUT_MOVING_STAGES, "done", "idle")
+ROLLOUT_BOX_STATES = ("moved", "waiting_to_wake", "ready")
+ROLLOUT_BLOCKED = (
+    "paused",
+    "stopped_box_not_ready",
+    "no_boxes_asleep",
+    "waiting_on_canaries",
+)
+
+
 @dataclass
 class HostedSnapshot:
     """The gauges' values, as of one sample. The ones both kinds of machine
@@ -624,6 +667,9 @@ class HostedSnapshot:
     # The box operator's last report: its live boxes and its ceiling.
     operator_boxes_live: int | None = None
     operator_ceiling: int | None = None
+    # Its update rollout summary (`ROLLOUT_*`), None from an operator that
+    # doesn't send one. Checked on the way in, and again when read.
+    operator_rollout: Mapping[str, Any] | None = None
     login_problems: dict[tuple[str, str, str], int] = field(default_factory=dict)
     restarts_10m: int = 0
     waiting_for_room: int = 0
@@ -638,6 +684,23 @@ class HostedSnapshot:
         default_factory=lambda: dict.fromkeys(AGENT_BUCKETS, 0)
     )
     agents_per_box_max: int = 0
+    # Owned boxes by short image digest (`short_image`), `unknown` if unreported.
+    boxes_by_image: dict[str, int] = field(default_factory=dict)
+
+
+#: How many distinct images the gauge names before folding the rest into
+#: `other`, so a bad report can't grow its series without bound.
+MAX_IMAGES = 20
+
+
+def short_image(digest: object) -> str:
+    """A box's image as the gauge names it: the digest's first 12 hex
+    characters, or `unknown`."""
+    if isinstance(digest, str) and digest.startswith("sha256:"):
+        hexpart = digest[len("sha256:") :]
+        if len(hexpart) == 64 and all(c in "0123456789abcdef" for c in hexpart):
+            return hexpart[:12]
+    return "unknown"
 
 
 def agent_bucket(agents: int) -> str:
@@ -726,6 +789,11 @@ def _count_box(
     if state is None:
         return
     snap.boxes[state] += 1
+    facts = (row.heartbeat or {}).get("box")
+    image = short_image(facts.get("image") if isinstance(facts, Mapping) else None)
+    if image not in snap.boxes_by_image and len(snap.boxes_by_image) >= MAX_IMAGES:
+        image = "other"
+    snap.boxes_by_image[image] = snap.boxes_by_image.get(image, 0) + 1
     if agents is not None:
         snap.boxes_by_agents[agent_bucket(agents)] += 1
         snap.agents_per_box_max = max(snap.agents_per_box_max, agents)
@@ -845,6 +913,7 @@ def snapshot_readings(snap: HostedSnapshot) -> Iterator[GaugeReading]:
         )
     if snap.operator_ceiling is not None:
         yield GaugeReading(HOSTED_OPERATOR_CEILING, float(snap.operator_ceiling), {})
+    yield from rollout_readings(snap.operator_rollout)
     for state in POOL_STATES:
         yield GaugeReading(
             HOSTED_POOL_BOXES, float(snap.pool_boxes.get(state, 0)), {"state": state}
@@ -867,7 +936,48 @@ def snapshot_readings(snap: HostedSnapshot) -> Iterator[GaugeReading]:
             float(snap.boxes_by_agents[bucket]),
             {"agents": bucket},
         )
+    for image, count in sorted(snap.boxes_by_image.items()):
+        yield GaugeReading(HOSTED_BOXES_BY_IMAGE, float(count), {"image": image})
     yield GaugeReading(HOSTED_AGENTS_PER_BOX_MAX, float(snap.agents_per_box_max), {})
+
+
+def rollout_readings(summary: object) -> Iterator[GaugeReading]:
+    """The operator's update rollout gauges from its stored summary: nothing
+    without one. Only the fixed words are read back, so a stored value that
+    is off never reaches a tag."""
+    if not isinstance(summary, Mapping):
+        return
+    image = summary.get("image")
+    if (
+        isinstance(image, str)
+        and len(image) == 12
+        and all(c in "0123456789abcdef" for c in image)
+    ):
+        yield GaugeReading(HOSTED_ROLLOUT_TARGET, 1.0, {"image": image})
+    at = summary.get("stage")
+    for stage in ROLLOUT_STAGES:
+        yield GaugeReading(
+            HOSTED_ROLLOUT_STAGE, 1.0 if stage == at else 0.0, {"stage": stage}
+        )
+    boxes = summary.get("boxes")
+    boxes = boxes if isinstance(boxes, Mapping) else {}
+    for stage in ROLLOUT_MOVING_STAGES:
+        counts = boxes.get(stage)
+        counts = counts if isinstance(counts, Mapping) else {}
+        for state in ROLLOUT_BOX_STATES:
+            yield GaugeReading(
+                HOSTED_ROLLOUT_BOXES,
+                float(_count(counts.get(state))),
+                {"stage": stage, "state": state},
+            )
+    blocked = summary.get("blocked")
+    blocked = blocked if isinstance(blocked, list) else []
+    for reason in ROLLOUT_BLOCKED:
+        yield GaugeReading(
+            HOSTED_ROLLOUT_BLOCKED,
+            1.0 if reason in blocked else 0.0,
+            {"reason": reason},
+        )
 
 
 def _rise(previous: int | None, current: int | None) -> int:
@@ -883,7 +993,9 @@ _MACHINES = text(
     "box_generation FROM cloud_machines WHERE state <> 'deleted'"
 )
 _POOL = text("SELECT state, count(*) AS boxes FROM hosted_pool_boxes GROUP BY state")
-_OPERATOR = text("SELECT boxes_live, box_ceiling FROM hosted_operator_reports LIMIT 1")
+_OPERATOR = text(
+    "SELECT boxes_live, box_ceiling, rollout FROM hosted_operator_reports LIMIT 1"
+)
 _TRY_LOCK = text("SELECT pg_try_advisory_lock(hashtext(:name))")
 
 
@@ -909,6 +1021,7 @@ class HostedSampler:
         self._pool_size = pool_size
         self._pool_boxes: dict[str, int] = {}
         self._operator: tuple[int | None, int | None] = (None, None)
+        self._operator_rollout: Mapping[str, Any] | None = None
         self._interval = interval_seconds
         self._timeout = timeout_seconds
         self._clock = clock
@@ -957,6 +1070,7 @@ class HostedSampler:
         snap.pool_size = self._pool_size
         snap.pool_boxes = dict(self._pool_boxes)
         snap.operator_boxes_live, snap.operator_ceiling = self._operator
+        snap.operator_rollout = self._operator_rollout
         self._record_rises(snap.box_counts)
         self._latest = snap
         return snap
@@ -999,6 +1113,8 @@ class HostedSampler:
         self._operator = (
             (None, None) if operator is None else (operator[0], operator[1])
         )
+        rollout = None if operator is None else operator[2]
+        self._operator_rollout = rollout if isinstance(rollout, Mapping) else None
         result = await conn.execute(_MACHINES)
         return [
             MachineRow(
@@ -1055,7 +1171,7 @@ class HostedSampler:
 
 
 # Why a cloud machine claim was refused at a limit: fixed words only.
-CLAIM_REFUSALS = ("workspace_full",)
+CLAIM_REFUSALS = ("workspace_full", "person_full")
 
 
 POOL_PATHS = ("pool", "fallback")
@@ -1171,6 +1287,10 @@ ROUTE_REFUSALS = (
     "admin_stopped",
     "migrating",
     "not_in_error",
+    # Retry on a box still starting (`hosted_machines._refuse_unless_stalled`).
+    "not_stalled",
+    "waiting_for_room",
+    "being_made",
     "unavailable",
     "conflict",
     "not_found",
@@ -1178,6 +1298,7 @@ ROUTE_REFUSALS = (
     "owner_left",
     "enrollment_unavailable",
     "stale_claim",
+    "person_boxes_full",
     "other",
 )
 

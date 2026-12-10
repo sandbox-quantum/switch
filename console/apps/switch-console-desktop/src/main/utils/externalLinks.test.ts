@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const emit = vi.hoisted(() => vi.fn());
 const getMainWindow = vi.hoisted(() => vi.fn());
 const handleDeeplinkUrl = vi.hoisted(() => vi.fn());
+const openExternal = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('electron', () => ({ shell: { openExternal: vi.fn(async () => {}) } }));
 vi.mock('@main/app/deeplinks', () => ({ DEEPLINK_SCHEME: 'switchdash', handleDeeplinkUrl }));
@@ -10,6 +11,7 @@ vi.mock('@main/app/protocol', () => ({
   isAppRendererUrl: (url: string) => url.startsWith('app://switchdash/'),
 }));
 vi.mock('@main/app/window', () => ({ getMainWindow }));
+vi.mock('@main/core/app/service', () => ({ appService: { openExternal } }));
 vi.mock('@main/lib/events', () => ({ events: { emit } }));
 vi.mock('@main/lib/logger', () => ({ log: { warn: vi.fn() } }));
 
@@ -143,6 +145,30 @@ describe('registerExternalLinkHandlers', () => {
     expect(page.refused('will-navigate', 'app://switchdash/index.html#/rooms')).toBe(false);
     expect(page.refused('will-navigate', 'https://example.com')).toBe(true);
     expect(page.refused('will-navigate', 'switchdash://open/rooms/r1')).toBe(true);
+    expect(page.refused('will-navigate', 'file:///etc/passwd')).toBe(true);
+    expect(page.refused('will-navigate', 'data:text/html,<script>alert(1)</script>')).toBe(true);
+    expect(page.refused('will-navigate', 'some-app://run')).toBe(true);
     expect(handleDeeplinkUrl).toHaveBeenCalledOnce();
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'slack://channel?team=T1&id=C1',
+    'mattermost://chat.example.com/team/channels/room',
+    'discord://-/channels/1/2',
+  ])('opens a link to a messaging app in that app: %s', (url) => {
+    const page = appWindow();
+    expect(page.refused('will-navigate', url)).toBe(true);
+    page.open(url);
+    expect(openExternal).toHaveBeenCalledTimes(2);
+    expect(openExternal).toHaveBeenCalledWith(url);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('drops other custom schemes without asking the OS', () => {
+    const page = appWindow();
+    page.refused('will-navigate', 'some-app://run');
+    page.open('mailto:someone@example.com');
+    expect(openExternal).not.toHaveBeenCalled();
   });
 });

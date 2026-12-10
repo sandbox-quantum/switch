@@ -59,12 +59,14 @@ from switch_core.connections.adapters.github import (
 )
 from switch_core.connections.adapters.oauth import OAuthClientCredentials
 from switch_core.connections.loader import (
+    ChoicesError,
     Connection,
     ConnectionDefinition,
     RedirectMode,
 )
 from switch_core.connections.registry import (
     ClientRegistration,
+    ServiceSetupError,
     build_adapter,
     client_settings_variable,
     load_client_settings,
@@ -342,10 +344,22 @@ def load_saved_app(
         )
     if "client_secret" not in opened:
         raise AppLoadError("The saved client has no client secret.")
+    pins = settings.get("choices", {})
+    if not isinstance(pins, dict):
+        raise AppLoadError("The saved client's settings are malformed.")
+    try:
+        pinned = definition.checked_pins(pins)
+    except ChoicesError as error:
+        raise AppLoadError(str(error)) from None
     return LoadedApp(
         values,
         None,
-        OAuthClientCredentials(client_id, opened["client_secret"], authentication=None),
+        OAuthClientCredentials(
+            client_id,
+            opened["client_secret"],
+            authentication=None,
+            pinned_choices=pinned,
+        ),
     )
 
 
@@ -528,12 +542,24 @@ class ConnectorApps:
             settings = load_client_settings(oauth.client_settings, self._environ)
             if settings is None:
                 return None
+            definition = self._catalog[spec.service].definition
+            try:
+                pinned = definition.checked_pins(settings.choices)
+            except ChoicesError as error:
+                raise ServiceSetupError(
+                    f"{client_settings_variable(oauth.client_settings)}: {error}"
+                ) from None
             client = OAuthClientCredentials(
-                settings.client_id, settings.client_secret, authentication=None
+                settings.client_id,
+                settings.client_secret,
+                authentication=None,
+                pinned_choices=pinned,
             )
             return _Configured(
                 values=AppValues(
-                    settings.client_id, {}, {"client_secret": settings.client_secret}
+                    settings.client_id,
+                    {"choices": pinned} if pinned else {},
+                    {"client_secret": settings.client_secret},
                 ),
                 github_app=None,
                 oauth_client=client,

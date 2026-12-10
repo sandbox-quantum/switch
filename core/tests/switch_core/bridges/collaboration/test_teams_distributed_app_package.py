@@ -91,7 +91,7 @@ def test_the_description_calls_the_app_what_this_environment_does() -> None:
     manifest, _ = _package(app_name="Switch Rooms (dev)")
     full = manifest["description"]["full"]
     assert full.startswith("Switch Rooms (dev) puts your AI agents")
-    assert "@Switch Rooms (dev) /help" in full
+    assert "@Switch Rooms (dev) !help" in full
     assert "{{" not in json.dumps(manifest["description"])
 
 

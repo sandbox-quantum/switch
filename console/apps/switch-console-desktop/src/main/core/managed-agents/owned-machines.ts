@@ -60,6 +60,7 @@ function ownedMachine(controller: ManagementController, local: LocalControllers)
     // This computer's controller runs on a credential Console hands it and
     // keeps no key across starts, so a key Switch reports for it is not its own.
     acceptsLogins: controller.sealingKey !== null && where?.kind !== 'this-computer',
+    browserSignIn: controller.browserSignIn,
     cloud,
     workspacesDir: controller.workspacesDir,
     os: controller.os,

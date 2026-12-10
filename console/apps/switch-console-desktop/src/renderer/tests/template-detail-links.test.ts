@@ -64,6 +64,7 @@ const TEMPLATE = {
     kind: 'agent',
     creator: 'Someone',
     ownerId: 'u-2',
+    ownerInWorkspace: true,
     official: false,
     version: 1,
     readVisibility: 'public',
@@ -118,4 +119,26 @@ it.each([
     'confirmExternalLinkModal',
     expect.objectContaining({ url })
   );
+});
+
+async function shows(text: string): Promise<void> {
+  await act(async () => root.render(createElement(templateDetailView.MainPanel)));
+  const deadline = Date.now() + 3_000;
+  while (!container.textContent?.includes(text)) {
+    if (Date.now() > deadline) throw new Error(`No "${text}" in: ${container.textContent}`);
+    await act(async () => await new Promise((resolve) => setTimeout(resolve, 10)));
+  }
+}
+
+it('names who uploaded it, and calls them a former member once they have left', async () => {
+  await shows('Uploaded by Someone');
+  expect(container.textContent).not.toContain('former member');
+
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  loadTemplateById.mockResolvedValue({
+    ...TEMPLATE,
+    server: { ...TEMPLATE.server, creator: 'Carol', ownerInWorkspace: false },
+  });
+  await shows('Uploaded by Carol, a former member');
 });

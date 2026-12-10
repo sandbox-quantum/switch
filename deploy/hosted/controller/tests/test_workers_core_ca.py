@@ -85,8 +85,24 @@ class _Core(BaseHTTPRequestHandler):
         pass
 
 
-def _serve(cert: tuple[Path, Path], seen: list[str | None]) -> Iterator[str]:
-    handler = type("Core", (_Core,), {"seen": seen})
+class _KeptAliveCore(_Core):
+    """Core on HTTP/1.1, which keeps a connection open between requests: it records the client port of each
+    request, so one port across several requests is one connection."""
+
+    protocol_version = "HTTP/1.1"
+
+    def _answer(self) -> None:
+        super()._answer()
+        self.seen[-1] = str(self.client_address[1])
+
+    do_GET = _answer
+    do_POST = _answer
+
+
+def _serve(
+    cert: tuple[Path, Path], seen: list[str | None], base: type[_Core] = _Core
+) -> Iterator[str]:
+    handler = type("Core", (base,), {"seen": seen})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(cert[1]), str(cert[0]))
@@ -181,3 +197,15 @@ def test_fresh_core_passes_the_context_to_both_clients(
         FreshCore(bad_url, token_file, RestartCoreApi, context).open_actions()
     assert len(good_seen) == 2
     assert bad_seen == []
+
+
+def test_calls_to_core_share_one_kept_connection(pki) -> None:
+    """A full round calls Core once per box it reports and more: each on the connection the last one left open,
+    even through a new client per call (`FreshCore` makes one per call, to read the token fresh)."""
+    ports: list[str | None] = []
+    context = _context(pki)
+    for url in _serve(pki["signed_by_core"], ports, _KeptAliveCore):
+        for _ in range(3):
+            assert CoreApi(url, TOKEN, context=context).machines() == []
+    assert len(ports) == 3
+    assert len(set(ports)) == 1

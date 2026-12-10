@@ -299,9 +299,10 @@ def test_notification_no_self_mention_token_for_human_mention() -> None:
     assert captured[0].self_mention_token is None
 
 
-def test_graph_message_attachment_is_disclosed() -> None:
-    # A captured channel message carrying an attachment / inline image must
-    # bridge its text and disclose the media rather than dropping it silently.
+def test_a_shared_file_in_a_captured_message_is_told_not_dropped() -> None:
+    # Teams gives no app a file shared in a channel, so the core tells its
+    # sender and notes it in the room. A hosted content that no `<img>` in the
+    # body shows is not an image pasted into the message.
     key_pem, cert_pem, cert = _make_key_and_cert()
     adapter = _adapter(key_pem, cert_pem)
     captured = _capture(adapter)
@@ -325,10 +326,11 @@ def test_graph_message_attachment_is_disclosed() -> None:
     _run(adapter.receive_notification(item))
 
     assert len(captured) == 1
-    content = captured[0].content
-    assert content.startswith("see attached")
-    assert "report.pdf" in content
-    assert "not relayed" in content
+    assert captured[0].content == "see attached"
+    assert captured[0].pending_files == []
+    [failure] = captured[0].attachment_failures
+    assert failure.filename == "report.pdf"
+    assert "doesn't give apps the files shared in channels" in failure.reason
 
 
 def test_notification_rejects_bad_client_state() -> None:

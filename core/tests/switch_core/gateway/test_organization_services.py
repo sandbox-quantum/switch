@@ -364,7 +364,7 @@ class TestClearing:
             admin,
             "PUT",
             f"{ORGANIZATION}/github",
-            {"enabled": True, "locked": True},
+            {"enabled": False, "locked": True},
         )
         cleared = await _call(harness, admin, "DELETE", f"{ORGANIZATION}/github")
         again = await _call(harness, admin, "DELETE", f"{ORGANIZATION}/github")
@@ -373,9 +373,8 @@ class TestClearing:
 
         assert cleared.status_code == 200, cleared.text
         assert again.status_code == 404
-        # Back to the workspace's default: off, in a workspace made since
-        # services started off.
-        assert listed["github"]["enabled"] is False
+        # Back to the workspace's default: on.
+        assert listed["github"]["enabled"] is True
         assert listed["github"]["organization_locked"] is False
         assert organization["github"]["setting"] is None
         events = await _events(session_factory)
@@ -385,7 +384,7 @@ class TestClearing:
         ]
         assert events[-1].details == {
             "service": "github",
-            "previous": {"enabled": True, "locked": True},
+            "previous": {"enabled": False, "locked": True},
         }
 
 

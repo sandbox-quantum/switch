@@ -4,7 +4,9 @@ const getSessionCookie = vi.hoisted(() => vi.fn());
 const managedServerHostBlocked = vi.hoisted(() => vi.fn((): unknown => null));
 const managedServerStoppedPhase = vi.hoisted(() => vi.fn((): unknown => null));
 const warn = vi.hoisted(() => vi.fn());
+const openExternal = vi.hoisted(() => vi.fn(async (_url: string) => {}));
 
+vi.mock('electron', () => ({ shell: { openExternal } }));
 vi.mock('./servers-store', () => ({ getSessionCookie }));
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) }));
 vi.mock('@main/core/managed-switch-server/managed-server-status', () => ({
@@ -83,6 +85,65 @@ describe('signing out on the server', () => {
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(/not reachable/),
       expect.objectContaining({ serverId: 'srv' })
+    );
+  });
+
+  it('ends the identity provider’s session in the browser Console signed in through', async () => {
+    getSessionCookie.mockResolvedValue('jwt-held');
+    const endAt =
+      'https://auth.example.invalid/user_management/sessions/logout?session_id=s&return_to=x';
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, end_session_url: endAt }), { status: 200 })
+    );
+
+    await signOutOnServer(server);
+
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(endAt);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing for a server with no identity provider session to end', async () => {
+    getSessionCookie.mockResolvedValue('jwt-held');
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, end_session_url: null }), { status: 200 })
+    );
+    await signOutOnServer(server);
+    // An older server answers without the field at all.
+    fetchMock.mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
+    await signOutOnServer(server);
+
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing but a web page', async () => {
+    getSessionCookie.mockResolvedValue('jwt-held');
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, end_session_url: 'file:///etc/passwd' }), {
+        status: 200,
+      })
+    );
+    await signOutOnServer(server);
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/other than a web page/),
+      expect.objectContaining({ serverId: 'srv' })
+    );
+  });
+
+  it('still signs out here when the browser cannot be opened', async () => {
+    getSessionCookie.mockResolvedValue('jwt-held');
+    openExternal.mockRejectedValueOnce(new Error('no browser'));
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({ ok: true, end_session_url: 'https://auth.example.invalid/logout' }),
+        { status: 200 }
+      )
+    );
+    await expect(signOutOnServer(server)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Could not open the browser/),
+      expect.objectContaining({ serverId: 'srv', error: 'no browser' })
     );
   });
 });

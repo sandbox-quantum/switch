@@ -137,8 +137,8 @@ export function RoomConfiguration({
           )}
           {!permissions.canWrite && (
             <Notice icon={<Lock className="size-3.5" />}>
-              Only {room.ownerName ?? 'the room’s owner'}, a room admin or a workspace admin can
-              change this room’s settings.
+              Only {room.ownerName ?? 'the room’s owner'} or a room admin can change this room’s
+              settings.
             </Notice>
           )}
           {/* Keyed on the room so the drafts below belong to the room on screen:
@@ -163,7 +163,7 @@ export function RoomConfiguration({
               routing={room.routing}
               agents={roomAgents}
               canWrite={permissions.canWrite}
-              // Its owner's or an admin's on a server that predates room admins.
+              // Its owner's (or the operator's) on a server that predates room admins.
               canChooseTriage={permissions.canManage || room.viewerIsRoomAdmin}
               host={host}
             />

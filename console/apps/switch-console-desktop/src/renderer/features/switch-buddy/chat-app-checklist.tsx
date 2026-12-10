@@ -35,7 +35,6 @@ const MAX_CANDIDATES = 3;
  * done once Switch can tell it is, and the next one is the one to do.
  */
 export function ChatAppChecklist({
-  serverId,
   workspaceId,
   bridge,
   label,
@@ -44,7 +43,6 @@ export function ChatAppChecklist({
   identities,
   onIdentitiesChanged,
 }: {
-  serverId: string;
   workspaceId: string;
   bridge: RemoteBridge;
   label: string;
@@ -54,11 +52,12 @@ export function ChatAppChecklist({
   onIdentitiesChanged: () => void;
 }) {
   const showClaimIdentity = useShowModal('claimIdentityModal');
-  const showConnect = useShowModal('connectMessagingAppModal');
+  const showConnectChat = useShowModal('connectChatModal');
   const linked = identities.find((identity) => identity.bridgeId === bridge.id) ?? null;
   // The shared Switch app hears nothing from its private chat (no workspace
   // owns it), so there the steps start from a group connected to Switch, where
-  // it is seen and its link code is heard.
+  // it is seen and its link code is heard. With the app connected, a group is a
+  // room, which a member may connect as well as an admin.
   const groupFirst = Boolean(bridge.channelIdsRefused);
   const peopleQuery = useQuery({
     queryKey: ['bridge-people', workspaceId, bridge.id],
@@ -89,6 +88,7 @@ export function ChatAppChecklist({
         onIdentitiesChanged();
         showClaimIdentity({
           workspaceId,
+          offerBuddy: false,
           bridgeId: bridge.id,
           confirm: {
             identityId: result.pending.id,
@@ -163,7 +163,11 @@ export function ChatAppChecklist({
               <Button
                 size="sm"
                 onClick={() =>
-                  showConnect({ serverId, platform: bridge.type, onClosed: onIdentitiesChanged })
+                  showConnectChat({
+                    workspaceId,
+                    platform: bridge.type,
+                    onClosed: onIdentitiesChanged,
+                  })
                 }
               >
                 Connect a group
@@ -231,6 +235,7 @@ export function ChatAppChecklist({
                 onClick={() =>
                   showClaimIdentity({
                     workspaceId,
+                    offerBuddy: false,
                     bridgeId: bridge.id,
                     onSuccess: onIdentitiesChanged,
                     onClose: onIdentitiesChanged,
@@ -250,6 +255,7 @@ export function ChatAppChecklist({
               onClick={() =>
                 showClaimIdentity({
                   workspaceId,
+                  offerBuddy: false,
                   bridgeId: bridge.id,
                   confirm: {
                     identityId: linked.id,

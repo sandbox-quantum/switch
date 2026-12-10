@@ -1,15 +1,20 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { format } from 'date-fns';
-import { Check, Copy, ExternalLink } from 'lucide-react';
+import { Check, CircleCheck, Copy, ExternalLink } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { BuddyInAppButton, useBuddyInApp } from '@renderer/features/switch-buddy/buddy-in-app';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useModalContext } from '@renderer/lib/modal/modal-provider';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import { log } from '@renderer/utils/logger';
-import type { LinkCode, LinkedIdentity } from '@shared/core/switch-servers/switch-servers';
+import type {
+  LinkCode,
+  LinkedIdentity,
+  RemoteBridge,
+} from '@shared/core/switch-servers/switch-servers';
 import { accountHandle, commandToPost, linkRequestFailureText } from './link-accounts-prose';
 import { useMyIdentities, useMyPendingIdentities } from './use-my-identities';
 
@@ -18,10 +23,6 @@ import { useMyIdentities, useMyPendingIdentities } from './use-my-identities';
  * expired or not: the expiry is read off this machine's clock, and one running
  * fast must not stop the app noticing a code that was posted in time. */
 export const LINK_CONFIRMATION_POLL_MS = 3000;
-
-/** How long "Linked" stays on screen before the caller moves on, so the
- * confirmation is seen rather than inferred from the dialog vanishing. */
-const CONFIRMED_HOLD_MS = 1200;
 
 /**
  * The link being confirmed.
@@ -60,6 +61,13 @@ export type AccountLinkTarget = {
  * screen notices rather than waiting forever. An unverified link is watched in
  * the linked list instead, since the pending list leaves out requests for links
  * that already exist: "Not me" removes it, and its leaving the list is the sign.
+ *
+ * Once the link counts the screen says so and stays, until `doneLabel` is
+ * pressed: the person confirmed it in the messaging app, and on coming back
+ * needs to see that it worked rather than find the screen gone. Where the
+ * person's switch-buddy can go to that app (`offerBuddyOn`), chatting with it
+ * there takes the place of `doneLabel`, and the frame's own close is the way
+ * out.
  */
 export const AccountLinkConfirmation = observer(function AccountLinkConfirmation({
   workspaceId,
@@ -67,7 +75,10 @@ export const AccountLinkConfirmation = observer(function AccountLinkConfirmation
   bridgeDisplayName,
   target,
   initialCode,
+  doneLabel,
+  offerBuddyOn,
   onConfirmed,
+  onDone,
   onCancelled,
   onStartAgain,
 }: {
@@ -77,7 +88,15 @@ export const AccountLinkConfirmation = observer(function AccountLinkConfirmation
   target: AccountLinkTarget;
   /** The code a claim came back with. Null asks for a fresh one on open. */
   initialCode: LinkCode | null;
+  /** The button that leaves the confirmed screen. */
+  doneLabel: string;
+  /** The app to offer chatting with switch-buddy on once linked, or null to
+   * offer nothing (where the next step is that hand-off itself). */
+  offerBuddyOn: RemoteBridge | null;
+  /** The moment the link counts, while the screen stays up saying so. */
   onConfirmed: (identity: LinkedIdentity) => void;
+  /** `doneLabel` pressed on the confirmed screen. */
+  onDone: (identity: LinkedIdentity) => void;
   /** After the confirmation is withdrawn: a pending link is gone, an
    * unverified one stays as it was. Either way the code screen is done. */
   onCancelled: () => void;
@@ -105,6 +124,7 @@ export const AccountLinkConfirmation = observer(function AccountLinkConfirmation
     pollMs
   );
   const confirmed = identities?.find((i) => i.id === target.identityId && i.verified) ?? null;
+  const buddy = useBuddyInApp(workspaceId, offerBuddyOn);
 
   const issueCode = useCallback(async () => {
     setIssuing(true);
@@ -210,8 +230,8 @@ export const AccountLinkConfirmation = observer(function AccountLinkConfirmation
       .catch((error: unknown) => log.warn('Could not report a confirmed link', { error }));
   }, [identities, confirmed, workspaceId, bridgeId, target.identityId, target.kind]);
 
-  // Read through a ref so a caller's inline callback does not restart the hold
-  // on every render.
+  // Read through a ref so a caller's inline callback is not heard again on
+  // every render.
   const onConfirmedRef = useRef(onConfirmed);
   useEffect(() => {
     onConfirmedRef.current = onConfirmed;
@@ -219,11 +239,8 @@ export const AccountLinkConfirmation = observer(function AccountLinkConfirmation
   const reported = useRef(false);
   useEffect(() => {
     if (confirmed === null || reported.current) return;
-    const timer = setTimeout(() => {
-      reported.current = true;
-      onConfirmedRef.current(confirmed);
-    }, CONFIRMED_HOLD_MS);
-    return () => clearTimeout(timer);
+    reported.current = true;
+    onConfirmedRef.current(confirmed);
   }, [confirmed]);
 
   const cancel = async () => {
@@ -266,10 +283,34 @@ export const AccountLinkConfirmation = observer(function AccountLinkConfirmation
 
   if (confirmed !== null) {
     return (
-      <p className="flex items-center gap-2 text-sm text-green-600 dark:text-green-500">
-        <Check className="size-4 shrink-0" />
-        {target.kind === 'pending' ? `Linked to ${handle}.` : `${handle} is confirmed.`}
-      </p>
+      <div
+        className="flex w-full flex-col items-center gap-3 py-2 text-center"
+        data-testid="account-link-confirmed"
+      >
+        <span className="flex size-12 items-center justify-center rounded-full bg-green-500/15 text-green-600 dark:text-green-500">
+          <CircleCheck className="size-7" aria-hidden />
+        </span>
+        <p className="text-sm font-medium text-foreground">
+          {target.kind === 'pending'
+            ? `Linked ${handle} to your Switch account.`
+            : `${handle} is confirmed as yours.`}
+        </p>
+        <p className="text-xs text-foreground-muted">
+          Your agents now recognise you when you write from {handle} in {bridgeDisplayName}.
+        </p>
+        {buddy !== null && offerBuddyOn !== null ? (
+          <BuddyInAppButton
+            workspaceId={workspaceId}
+            buddy={buddy}
+            bridge={offerBuddyOn}
+            externalUserId={confirmed.externalUserId}
+          />
+        ) : (
+          <Button size="sm" autoFocus onClick={() => onDone(confirmed)}>
+            {doneLabel}
+          </Button>
+        )}
+      </div>
     );
   }
 

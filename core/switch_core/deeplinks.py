@@ -3,10 +3,10 @@ from __future__ import annotations
 import logging
 import re
 import socket
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from ipaddress import IPv4Address, IPv6Address, ip_address
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +166,12 @@ def gateway_query_to_switchdash(query: str) -> str:
 # the https form a chat platform can make clickable.
 CONSOLE_LINK_REDIRECT_PATH = "/deeplink/open"
 
+# The web dashboard's page for a Console link, `/open/<page>?…`, which opens
+# the page on the web that does the same job (`gateway/src/routes/
+# OpenConsoleLink.tsx`). `CONSOLE_LINK_REDIRECT_PATH` sends a browser there on
+# a server with a dashboard.
+DASHBOARD_CONSOLE_LINK_PATH = "/open"
+
 # Where someone without Switch Console is sent to get it.
 GET_SWITCH_CONSOLE_URL = (
     "https://docs.switchagents.ai/flintai/switch/getting-started/install-switch-console"
@@ -176,6 +182,18 @@ _CONSOLE_LINK_HOST = "open"
 # The same rule Switch Console applies to the id a page names.
 _CONSOLE_LINK_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 
+# What an `agent-rule` link may suggest letting talk to the agent, and where:
+# chat accounts by id or by username and agents by id, or anyone at all
+# (`allow_anyone=1`), in the rooms or the room groups the rule is for (neither
+# for every room). Switch Console reads them by the same rules
+# (`parseRuleSuggestion`).
+_RULE_SUBJECTS = ("allow_user", "allow_username", "allow_agent")
+_RULE_ROOM = "in_room"
+_RULE_GROUP = "in_group"
+_RULE_ANYONE = "allow_anyone"
+_RULE_MAX_PER_KEY = 20
+_RULE_USERNAME_MAX = 200
+
 
 @dataclass(frozen=True)
 class ConsolePage:
@@ -185,13 +203,15 @@ class ConsolePage:
     through; `tabs` maps each tab the page has to its own name.
     `former_tabs` maps tabs the page had before to the tab each became, so a
     link an agent wrote from older instructions still reads (`formerTabs` in
-    Switch Console's catalogue).
+    Switch Console's catalogue). `suggests_rule` marks the page whose query
+    carries a suggested addressing rule (`_RULE_SUBJECTS`).
     """
 
     name: str
     has_id: bool = False
     tabs: Mapping[str, str] = field(default_factory=dict)
     former_tabs: Mapping[str, str] = field(default_factory=dict)
+    suggests_rule: bool = False
 
 
 # Switch Console's link catalogue (`CONSOLE_PAGES` in
@@ -210,6 +230,11 @@ CONSOLE_PAGES: Mapping[str, ConsolePage] = {
             "connections": "your agent's connectors",
             "settings": "your agent's settings",
         },
+    ),
+    "agent-rule": ConsolePage(
+        "your agent's settings, with a suggested change to who can talk to it",
+        has_id=True,
+        suggests_rule=True,
     ),
     "rooms": ConsolePage("the list of rooms"),
     "room": ConsolePage("the room's page", has_id=True),
@@ -233,6 +258,7 @@ CONSOLE_PAGES: Mapping[str, ConsolePage] = {
     "template": ConsolePage("the template's page", has_id=True),
     "messaging-apps/connect": ConsolePage("the page to connect a messaging app"),
     "connections": ConsolePage("your connectors"),
+    "connector": ConsolePage("the connector's page", has_id=True),
     "invite": ConsolePage("the page to invite people to the workspace"),
     "admin": ConsolePage(
         "the admin pages in Switch Console's settings",
@@ -299,11 +325,93 @@ class ConsoleLink:
         base = gateway_public_url.rstrip("/")
         return f"{base}{CONSOLE_LINK_REDIRECT_PATH}/{self.path}{suffix}"
 
+    def dashboard_url(self, dashboard_base_url: str) -> str:
+        suffix = f"?{self.query}" if self.query else ""
+        base = dashboard_base_url.rstrip("/")
+        return f"{base}{DASHBOARD_CONSOLE_LINK_PATH}/{self.path}{suffix}"
+
+
+def rule_suggestion_problem(params: Mapping[str, list[str]]) -> str | None:
+    """Why an `agent-rule` query is not a rule Switch reads, in a sentence a
+    person can act on; None when it says who to let in, in well-formed terms."""
+    named = any(params.get(key) for key in _RULE_SUBJECTS)
+    anyone = params.get(_RULE_ANYONE, [])
+    rooms, groups = params.get(_RULE_ROOM, []), params.get(_RULE_GROUP, [])
+    if anyone:
+        if anyone != ["1"]:
+            return f"{_RULE_ANYONE} is 1 or left out."
+        if named:
+            return "The rule lets anyone in, so it cannot also name people or agents."
+        if not rooms and not groups:
+            return (
+                "A rule for anyone needs the rooms or room groups it is for: "
+                "anyone in every room is the agent's Anyone setting, not a rule."
+            )
+    elif not named:
+        return (
+            "The rule names nobody: name at least one person or agent to let "
+            "in, or say anyone and the rooms or room groups it is for."
+        )
+    if rooms and groups:
+        return "The rule is for rooms or for room groups, not both: make one link for each."
+    for key in (*_RULE_SUBJECTS, _RULE_ROOM, _RULE_GROUP):
+        values = params.get(key, [])
+        if len(values) > _RULE_MAX_PER_KEY:
+            return f"The rule names more than {_RULE_MAX_PER_KEY} under {key}."
+        for value in values:
+            if key == "allow_username":
+                if not value.strip() or len(value) > _RULE_USERNAME_MAX:
+                    return f"{value!r} is not a chat username."
+            elif not _CONSOLE_LINK_ID.fullmatch(value):
+                return f"{value!r} is not an id Switch gives out."
+    return None
+
+
+def agent_rule_link(
+    agent_id: str,
+    *,
+    users: Sequence[str],
+    usernames: Sequence[str],
+    agents: Sequence[str],
+    anyone: bool,
+    rooms: Sequence[str],
+    room_groups: Sequence[str],
+) -> ConsoleLink:
+    """The `agent-rule` link suggesting that these people and agents, or
+    `anyone`, may talk to `agent_id` in `rooms` or in the rooms of
+    `room_groups` (neither for every room).
+
+    Raises ValueError, with the reason, for a rule Switch would not read.
+    """
+    if not _CONSOLE_LINK_ID.fullmatch(agent_id):
+        raise ValueError(f"{agent_id!r} is not an agent's id.")
+    pairs = [
+        *(("allow_user", value) for value in users),
+        *(("allow_username", value) for value in usernames),
+        *(("allow_agent", value) for value in agents),
+        *([(_RULE_ANYONE, "1")] if anyone else []),
+        *((_RULE_ROOM, value) for value in rooms),
+        *((_RULE_GROUP, value) for value in room_groups),
+    ]
+    params: dict[str, list[str]] = {}
+    for key, value in pairs:
+        params.setdefault(key, []).append(value)
+    problem = rule_suggestion_problem(params)
+    if problem is not None:
+        raise ValueError(problem)
+    return ConsoleLink(
+        page="agent-rule",
+        id=agent_id,
+        tab=None,
+        query=urlencode(pairs, quote_via=quote),
+    )
+
 
 def parse_console_link_path(path: str, query: str) -> ConsoleLink | None:
     """The Console page `path` and `query` name, or None when Switch Console
-    has no such page, the page's id is missing or malformed, or it has no
-    such tab — the same rules Switch Console reads a link by."""
+    has no such page, the page's id is missing or malformed, it has no such
+    tab, or the rule it suggests names nobody or is malformed — the same
+    rules Switch Console reads a link by."""
     segments = [segment for segment in path.split("/") if segment]
     joined = "/".join(segments)
     page: str | None = None
@@ -318,10 +426,13 @@ def parse_console_link_path(path: str, query: str) -> ConsoleLink | None:
         return None
     if page_id is not None and not _CONSOLE_LINK_ID.fullmatch(page_id):
         return None
-    tabs = parse_qs(query, keep_blank_values=True).get("tab")
+    params = parse_qs(query, keep_blank_values=True)
+    tabs = params.get("tab")
     tab = tabs[0] if tabs else None
     spec = CONSOLE_PAGES[page]
     if tab is not None and tab not in spec.tabs and tab not in spec.former_tabs:
+        return None
+    if spec.suggests_rule and rule_suggestion_problem(params) is not None:
         return None
     return ConsoleLink(page=page, id=page_id, tab=tab, query=query)
 
@@ -335,42 +446,73 @@ def parse_console_link(url: str) -> ConsoleLink | None:
     return parse_console_link_path(parts.path, parts.query)
 
 
-# A Markdown link to a Console page, and the code spans no link is read inside.
-_CONSOLE_MARKDOWN_LINK = re.compile(
+# A link to a Console page, and the code spans no link is read inside: a
+# Markdown link, an autolink (`<switchdash://open/…>`) or a bare URL. A bare
+# URL is not read inside another URL (`?next=switchdash://…`), and stops at
+# whitespace and at the brackets and quotes text puts around a link.
+_CONSOLE_LINK_IN_TEXT = re.compile(
     r"```.*?```|~~~.*?~~~|`[^`\n]*`"
-    r"|\[(?P<label>[^\[\]\n]*)\]\((?P<url>switchdash://open/[^)\s]*)\)",
+    r"|\[(?P<label>[^\[\]\n]*)\]\((?P<url>switchdash://open/[^)\s]*)\)"
+    r"|<(?P<auto>switchdash://open/[^>\s]*)>"
+    r"|(?<![\w/=?&%.:#+-])(?P<bare>switchdash://open/[^\s<>()\[\]{}`'\"]*)",
     re.DOTALL,
 )
+
+# What ends a sentence after a bare URL rather than belonging to it, as GFM
+# reads an autolink's end.
+_TRAILING_PUNCTUATION = ".,:;!?*_~"
+
+# How a link is named in words when it is to a page this server's Console
+# catalogue lacks.
+_UNKNOWN_PAGE = "a Switch Console page"
+_NOT_AVAILABLE = "(link not available here)"
 
 
 _CONSOLE_LINK_MARKER = f"{_DEEPLINK_SCHEME}://{_CONSOLE_LINK_HOST}/"
 
 
 def rewrite_console_links(text: str, gateway_public_url: str | None) -> str:
-    """Rewrite Markdown links to Console pages for a platform that cannot open
-    the `switchdash://` scheme.
+    """Rewrite links to Console pages for a platform that cannot open the
+    `switchdash://` scheme: Markdown links, autolinks and bare URLs alike,
+    outside code.
 
-    With a public address each becomes the https handoff route for the same
-    page, keeping its label. Without one there is nothing to link to, so the
-    link becomes its label followed by the page's name in words: a reader can
-    still find it, and no link that goes nowhere is posted. A link to a page
-    Switch Console does not have is left as written, and logged.
+    With a public address each becomes a Markdown link to the https handoff
+    route for the same page: a Markdown link keeps its label, and a bare one
+    is labelled with the page's name. Without one there is nothing to link
+    to, so the page is named in words: a reader can still find it, and no
+    link that goes nowhere is posted. A link to a page this server's Switch
+    Console does not have (an agent's instructions newer than the server, or
+    a mistake) is never posted raw, where it would read as a dead link: its
+    label, or "a Switch Console page", is followed by "(link not available
+    here)", and the link is logged.
     """
 
     def _replace(match: re.Match[str]) -> str:
-        url = match.group("url")
-        if url is None:
+        if match.group("url") is not None:
+            label: str | None = match.group("label")
+            url = match.group("url")
+            trailing = ""
+        elif match.group("auto") is not None:
+            label, url, trailing = None, match.group("auto"), ""
+        elif match.group("bare") is not None:
+            label = None
+            whole = match.group("bare")
+            url = whole.rstrip(_TRAILING_PUNCTUATION)
+            trailing = whole[len(url) :]
+        else:
             return match.group(0)
-        label = match.group("label")
         link = parse_console_link(url)
         if link is None:
-            logger.warning("Not rewriting a link to an unknown Console page: %s", url)
-            return match.group(0)
+            logger.warning("Naming a link to an unknown Console page in words: %s", url)
+            return f"{label or _UNKNOWN_PAGE} {_NOT_AVAILABLE}{trailing}"
         if gateway_public_url:
-            return f"[{label}]({link.gateway_url(gateway_public_url)})"
+            shown = label if label is not None else link.page_name
+            return f"[{shown}]({link.gateway_url(gateway_public_url)}){trailing}"
+        if label is None:
+            return f"{link.page_name} in Switch Console{trailing}"
         where = f"in Switch Console: {link.page_name}"
         return f"{label} ({where})" if label else f"({where})"
 
     if _CONSOLE_LINK_MARKER not in text:
         return text
-    return _CONSOLE_MARKDOWN_LINK.sub(_replace, text)
+    return _CONSOLE_LINK_IN_TEXT.sub(_replace, text)

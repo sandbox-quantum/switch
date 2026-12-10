@@ -21,6 +21,8 @@ import logging
 import time
 from datetime import UTC, datetime
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from switch_core.bridges.agent.protocol.agent_connections import (
     HEARTBEAT_TTL_SECONDS,
     UNRECORDED,
@@ -29,8 +31,14 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     Closure,
 )
 from switch_core.db.models import Agent
-from switch_core.telemetry import TelemetryService, emit_safely
-from switch_core.telemetry.service import emit_safely_at
+from switch_core.telemetry import TelemetryService
+from switch_core.telemetry.agents import describe_agent
+from switch_core.telemetry.attribution import (
+    Attribution,
+    attributed,
+    current_attribution,
+)
+from switch_core.telemetry.service import emit_safely_as, emit_safely_at
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 
 logger = logging.getLogger(__name__)
@@ -63,11 +71,16 @@ def end_reason(closure: Closure | None) -> str:
 
 
 class _Session:
-    __slots__ = ("started_at", "runtime", "ending")
+    __slots__ = ("started_at", "runtime", "attribution", "ending")
 
-    def __init__(self, started_at: float, runtime: str) -> None:
+    def __init__(
+        self, started_at: float, runtime: str, attribution: Attribution
+    ) -> None:
         self.started_at = started_at
         self.runtime = runtime
+        # Whose the session is, for its end as for its start: the end is
+        # reported from the grace task, which no request is bound to.
+        self.attribution = attribution
         # The task waiting out the grace period, if the agent currently holds
         # no connection. Cancelled by a reconnect.
         self.ending: asyncio.Task[None] | None = None
@@ -81,9 +94,13 @@ class SessionReporter:
         self,
         telemetry: TelemetryService | None,
         connections: AgentConnectionRegistry | None = None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
     ) -> None:
         self._telemetry = telemetry
         self._connections = connections
+        # Where `agent_connected` reads which device the agent runs on; without
+        # one (a test's reporter), it says `unknown`.
+        self._session_factory = session_factory
         # AgentConnection ids whose stream was actually handed back. A connection
         # closed before that — a rejected room claim — is not part of any
         # session and must not end one.
@@ -104,8 +121,26 @@ class SessionReporter:
             return
 
         runtime = normalise_known_agent_type(agent.metadata_)
-        self._sessions[conn.agent_id] = _Session(time.monotonic(), runtime)
-        emit_safely(self._telemetry, "agent_connected", {"known_agent_type": runtime})
+        # The agent's owner's: their agent coming online is them using Switch
+        # through it, whoever started it.
+        attribution = Attribution(
+            source=current_attribution().source,
+            person=getattr(agent, "owner_id", None),
+        )
+        self._sessions[conn.agent_id] = _Session(time.monotonic(), runtime, attribution)
+        placement = (
+            await describe_agent(self._session_factory, agent)
+            if self._session_factory is not None
+            and self._telemetry is not None
+            and self._telemetry.enabled
+            else "unknown"
+        )
+        emit_safely_as(
+            self._telemetry,
+            "agent_connected",
+            attribution,
+            {"known_agent_type": runtime, "placement": placement},
+        )
         if self._telemetry is not None:
             await self._telemetry.emit_milestone(
                 "first_agent_connected", known_agent_type=runtime
@@ -159,15 +194,16 @@ class SessionReporter:
         session = self._sessions.pop(agent_id, None)
         if session is None:
             return
-        emit_safely_at(
-            self._telemetry,
-            "agent_disconnected",
-            closed_at,
-            {
-                "duration_seconds": max(closed - session.started_at, 0.0),
-                "reason": reason,
-            },
-        )
+        with attributed(session.attribution.source, person=session.attribution.person):
+            emit_safely_at(
+                self._telemetry,
+                "agent_disconnected",
+                closed_at,
+                {
+                    "duration_seconds": max(closed - session.started_at, 0.0),
+                    "reason": reason,
+                },
+            )
 
     async def aclose(self) -> None:
         """Cancel any pending ends at shutdown, without reporting them: every

@@ -66,7 +66,7 @@ from switch_core.accounts.workspace_deletion import (
     delete_workspace,
 )
 from switch_core.accounts.workspace_deletion import refusal as workspace_refusal
-from switch_core.authz import ORGANIZATION_ADMIN_ROLE
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE, Principal
 from switch_core.bridges.resource.service import ReferenceTypeInUseError
 from switch_core.connections.broker import ServiceError
 from switch_core.db.audit import (
@@ -160,6 +160,7 @@ Handling = Literal[
 USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("tenant_members", "user_id"): "deleted",
     ("oidc_identities", "user_id"): "deleted",
+    ("identity_sessions", "user_id"): "database cascades",
     ("api_keys", "user_id"): "deleted",
     # Torn down first (`tear_down_machines`), then deleted with the account.
     ("cloud_machines", "owner_id"): "deleted",
@@ -204,6 +205,10 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("browser_handoffs", "user_id"): "database cascades",
     # A schedule speaks for its author, so it goes with them.
     ("room_schedules", "author_id"): "database cascades",
+    # Kept only to count what someone sent support, so nothing to hand over.
+    ("support_requests", "user_id"): "database cascades",
+    # The card stays answered, by a former member.
+    ("card_answers", "answered_by_user_id"): "database clears",
     ("clients", "user_id"): "cleared",
     ("organization_app_credentials", "updated_by"): "database clears",
     ("organization_service_settings", "updated_by"): "database clears",
@@ -415,7 +420,12 @@ class ChatArchive(Protocol):
     """Archives the person's chats in a workspace. The room service's."""
 
     async def set_rooms_archived(
-        self, tenant_id: str, room_ids: Collection[str], archived: bool
+        self,
+        tenant_id: str,
+        room_ids: Collection[str],
+        archived: bool,
+        *,
+        acting_user_id: str | None,
     ) -> list[str]: ...
 
 
@@ -476,11 +486,13 @@ class MachineTeardown(Protocol):
 
 @dataclass(frozen=True)
 class MachineNotice:
-    """What a confirm dialog tells the person about their cloud machine:
-    which kind they have, if any (`box`, or `vm` for a v1 machine), and
-    whether a copy from before a move to a box is still kept."""
+    """What a confirm dialog tells the person about their cloud machines:
+    which kind they have, if any (`box`, or `vm` for a v1 machine), how many
+    are live (`boxes`: a box per workspace they use; a v1 machine counts one), and whether
+    a copy from before a move to a box is still kept."""
 
     kind: Literal["box", "vm"] | None
+    boxes: int
     pre_move_copy: bool
 
 
@@ -597,21 +609,24 @@ class AccountDeletion:
     async def machine_notice(self, user_id: str) -> MachineNotice:
         """The cloud machine facts a confirm dialog words its warning by."""
         async with self.session_factory() as session:
-            kind = await session.scalar(
-                select(CloudMachine.backend)
-                .where(
-                    CloudMachine.owner_id == user_id,
-                    CloudMachine.state != "deleted",
+            backends = list(
+                await session.scalars(
+                    select(CloudMachine.backend)
+                    .where(
+                        CloudMachine.owner_id == user_id,
+                        CloudMachine.state != "deleted",
+                    )
+                    .order_by(CloudMachine.created_at.desc())
                 )
-                .order_by(CloudMachine.created_at.desc())
-                .limit(1)
             )
             move = await session.get(HostedMigration, user_id)
+        kind = backends[0] if backends else None
         machine_kind: Literal["box", "vm"] | None = (
             "box" if kind == "box" else "vm" if kind == "vm" else None
         )
         return MachineNotice(
             kind=machine_kind,
+            boxes=len(backends),
             # What the hand-over hands over, so the two can't disagree.
             pre_move_copy=move is not None and any(leftovers_of(move).values()),
         )
@@ -813,7 +828,8 @@ class AccountDeletion:
             return None
         return (
             f"You're the only organization admin of {organization.name}, which "
-            "has other users. Make one of them an organization admin first."
+            "has other users. Make one of them an organization admin, or remove "
+            "them from it, first."
         )
 
     async def delete(
@@ -908,9 +924,9 @@ class AccountDeletion:
         write that could leave an organization without an `org_admin` takes
         (`OrganizationStore.lock_admins`), so `refusal` holds against another
         admin stepping down at the same moment. Every check runs before any
-        row goes. Only Switch's rows go: a membership in a directory kept
-        outside Switch (`organization_directory.py`) is the person's beyond
-        Switch, and stays there. Returns the organizations, by id.
+        row goes. Only Switch's rows go here; the person's memberships at
+        WorkOS are removed once the account is gone
+        (`own_organizations.py`). Returns the organizations, by id.
 
         The audit log is written later, by `delete`: what it says depends on
         whether the rest of the deletion succeeds."""
@@ -1124,7 +1140,9 @@ class AccountDeletion:
                     # A sub-agent goes with its parent.
                     logger.info("Agent %s was already gone", agent_id)
             if chat_ids:
-                await self.rooms.set_rooms_archived(tenant_id, chat_ids, True)
+                await self.rooms.set_rooms_archived(
+                    tenant_id, chat_ids, True, acting_user_id=None
+                )
 
         if controller_ids:
             await self._revoke_controllers(tenant_id, user_id, controller_ids)
@@ -1278,7 +1296,9 @@ class AccountDeletion:
             members = await self.users.list_tenant_members(session)
             if members:
                 return
-            reason = await workspace_refusal(session, tenant_id, user_id)
+            reason = await workspace_refusal(
+                session, tenant_id, user_id, members_block_deletion=True
+            )
             if reason is not None:
                 logger.info(
                     "Workspace %s is left empty, not deleted, with user %s: %s",
@@ -1289,7 +1309,7 @@ class AccountDeletion:
                 return
             try:
                 key_hashes = await delete_workspace(
-                    session, tenant_id, user_id, actor_id
+                    session, tenant_id, user_id, actor_id, members_block_deletion=True
                 )
             except WorkspaceDeletionRefused as refused:
                 # Something arrived since the check above.
@@ -1374,19 +1394,25 @@ class AccountDeletion:
             select(Package.id).where(Package.owner_id == user_id)
         ):
             await self.resources.delete_package(
-                session, package_id, user_id=user_id, is_admin=False
+                session,
+                package_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for document_id in await session.scalars(
             select(Document.id).where(Document.owner_id == user_id)
         ):
             await self.resources.delete_document(
-                session, document_id, user_id=user_id, is_admin=False
+                session,
+                document_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for reference_id in await session.scalars(
             select(Reference.id).where(Reference.owner_id == user_id)
         ):
             await self.resources.delete_reference(
-                session, reference_id, user_id=user_id, is_admin=False
+                session,
+                reference_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for slug in list(
             await session.scalars(
@@ -1395,7 +1421,9 @@ class AccountDeletion:
         ):
             try:
                 await self.resources.delete_reference_type(
-                    session, slug, user_id=user_id, is_admin=False
+                    session,
+                    slug,
+                    principal=Principal(user_id, is_admin=False, is_operator=False),
                 )
             except ReferenceTypeInUseError:
                 # Other people's references are of this type: it passes to one
@@ -1451,9 +1479,6 @@ class AccountDeletion:
         await session.execute(
             delete(ServiceGrant).where(ServiceGrant.created_by == user_id)
         )
-        await session.execute(
-            delete(MachineWorkspace).where(MachineWorkspace.owner_id == user_id)
-        )
 
     async def _delete_controllers(
         self, session: AsyncSession, user_id: str, controller_ids: list[str]
@@ -1473,6 +1498,10 @@ class AccountDeletion:
                     AgentControllerEnrollmentCode.controller_id.in_(controller_ids),
                 )
             )
+        )
+        # After the codes: a code minted for one of these names it.
+        await session.execute(
+            delete(MachineWorkspace).where(MachineWorkspace.owner_id == user_id)
         )
         await session.execute(
             delete(SealedProviderLogin).where(

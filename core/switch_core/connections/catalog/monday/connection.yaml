@@ -1,7 +1,74 @@
 slug: monday
 name: monday.com
 category: Project management
-description: Read and update monday.com boards and items.
-enabled: false
+description: Read and update monday.com boards, items and updates, as you.
+enabled: true
+publisher: monday.com
+links:
+  documentation: https://developer.monday.com/api-reference/docs/integrate-with-monday-mcp
+  support: https://support.monday.com/hc/en-us
+  privacy: https://monday.com/l/privacy/privacy-policy/
+adapter: oauth
 auth:
   type: oauth
+  # Each refresh hands out a new refresh token (measured). monday.com
+  # documents the refresh token as single use: reusing an old one after a
+  # short retry window revokes the whole sign-in, so only the broker, under
+  # the connection's lock, refreshes.
+  refresh: rotating
+  oauth:
+    # monday.com's MCP server offers dynamic registration and PKCE S256. It
+    # registers Switch as a confidential client whatever is asked
+    # (client_secret_post, a secret that never expires), and answers with its
+    # full scope list; a token carries only the scopes asked at sign-in
+    # (measured). Switch is not one of monday.com's pre-approved clients, so a
+    # monday.com account admin approves Switch and its exact callback URLs
+    # once, under Administration > Connectors > Dynamic connectors. An admin
+    # who signs in approves it with the same click. Loopback callbacks also
+    # need "Allow locally hosted connectors" on that page.
+    registration: dynamic
+    # Back through Core where the server has a public address, else straight
+    # to Switch Console. The admin approves exact callback URLs, so the
+    # loopback ports are fixed.
+    redirect: [core, loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Revoking the refresh token ends the whole sign-in: three seconds later
+    # the access token was refused (401) by the MCP server and the GraphQL
+    # API, and the refresh token answered invalid_grant (measured). An admin
+    # who revokes Switch's approval instead stops it only at the next refresh,
+    # up to 24 hours later, as monday.com documents. Switch learns that a
+    # sign-in was ended at monday.com only at its next refresh.
+    revocation_discovered: true
+    # A disconnect also ended the access token agents hold: 5 s later it got
+    # 401 from the MCP server and the GraphQL API (measured).
+    revocation_ends_tokens: true
+  # The token also works with monday.com's GraphQL API, but that is a POST.
+  # get_user_context is read-only, takes no arguments, and returns the
+  # signed-in user; its user.id equals the GraphQL `me` id (measured). It
+  # returns no email, so the connection is labeled with the user's name.
+  identity:
+    mcp_tool: get_user_context
+    account_id: user.id
+    label: user.name
+# Access tokens live 86400 s, the first one and each refreshed one (measured
+# expires_in and JWT exp - iat). An agent's copy may outlive its grant by up
+# to that long.
+token: { kind: pass_through, max_lifetime: 86400 }
+mcp:
+  servers:
+    - { name: monday, url: "https://mcp.monday.com/mcp" }
+access:
+  # Switch asks for the write level on every connect, and a grant is on or
+  # off, so a connection can read and write. monday.com's consent screen
+  # says the client "can do anything you can do in monday.com" whatever is
+  # asked, but its API enforces the scopes: a `me:read boards:read` token
+  # still lists every tool (123), and a mutation through all_api_write or
+  # straight to GraphQL is refused with "missing required scopes"
+  # (measured). boards:write also deletes boards (measured), so the skill
+  # asks before any delete. Not asked for: account, user, team and webhook
+  # scopes, which an agent has no reason to use.
+  read:
+    scopes: [me:read, boards:read]
+  write:
+    scopes: [me:read, boards:read, boards:write]
+tools: { mode: pass_through }

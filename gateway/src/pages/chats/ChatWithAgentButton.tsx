@@ -1,4 +1,4 @@
-import ForumOutlined from "@mui/icons-material/ForumOutlined";
+import { MessagesSquare } from "lucide-react";
 import { Button } from "@mui/material";
 import { useOptionalChatHost } from "@switch-console/chat-ui/host";
 import { useNavigate } from "react-router";
@@ -12,7 +12,7 @@ export default function ChatWithAgentButton({ agentId }: { agentId: string }) {
     <Button
       size="small"
       variant="outlined"
-      startIcon={<ForumOutlined />}
+      startIcon={<MessagesSquare size="1em" />}
       onClick={() => navigate(`/chats/agents/${encodeURIComponent(agentId)}`)}
     >
       Chat

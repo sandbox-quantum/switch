@@ -18,6 +18,7 @@ import './intro/fonts/intro-fonts.css';
 import { introScale } from './intro/intro-scale';
 import { IntroSequence } from './intro/IntroSequence';
 import { STAGE, THEMES } from './intro/timeline';
+import { reportOnboardingAction } from './onboarding-telemetry';
 
 /** How long the last frame holds before the intro gives way to Welcome. */
 const HOLD_S = 0.5;
@@ -41,9 +42,20 @@ const OUTRO_RISE = 48;
  * between the user and the app.
  */
 export function OnboardingIntro({ onDone }: { onDone: () => void }) {
+  // How it ended, once: played to its end, skipped, or failed to draw.
+  const ended = useRef(false);
+  const end = useCallback(
+    (how: 'intro_played' | 'intro_skipped' | 'intro_failed') => {
+      if (ended.current) return;
+      ended.current = true;
+      reportOnboardingAction(how, null, how === 'intro_failed' ? 'failure' : 'success');
+      onDone();
+    },
+    [onDone]
+  );
   return (
-    <IntroBoundary onFailed={onDone}>
-      <IntroPlayer onDone={onDone} />
+    <IntroBoundary onFailed={() => end('intro_failed')}>
+      <IntroPlayer onDone={(skipped) => end(skipped ? 'intro_skipped' : 'intro_played')} />
     </IntroBoundary>
   );
 }
@@ -72,7 +84,7 @@ class IntroBoundary extends Component<
   }
 }
 
-function IntroPlayer({ onDone }: { onDone: () => void }) {
+function IntroPlayer({ onDone }: { onDone: (skipped: boolean) => void }) {
   const { effectiveTheme } = useTheme();
   const frame = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -90,6 +102,8 @@ function IntroPlayer({ onDone }: { onDone: () => void }) {
     return () => observer.disconnect();
   }, []);
 
+  // Whether the person left before the last frame, rather than it playing out.
+  const skipped = useRef(true);
   const leave = useCallback(() => setLeaving(true), []);
 
   useEffect(() => {
@@ -108,6 +122,7 @@ function IntroPlayer({ onDone }: { onDone: () => void }) {
     []
   );
   const finished = useCallback(() => {
+    skipped.current = false;
     hold.current = setTimeout(leave, HOLD_S * 1000);
   }, [leave]);
 
@@ -171,7 +186,7 @@ function IntroPlayer({ onDone }: { onDone: () => void }) {
             animate={leaving ? { opacity: 0, y: -OUTRO_RISE } : { opacity: 1, y: 0 }}
             transition={OUTRO}
             onAnimationComplete={() => {
-              if (leaving) doneRef.current();
+              if (leaving) doneRef.current(skipped.current);
             }}
           >
             <IntroSequence onComplete={finished} />

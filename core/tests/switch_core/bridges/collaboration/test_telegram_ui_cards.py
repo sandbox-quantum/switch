@@ -110,7 +110,7 @@ async def test_every_component_draws_as_telegram_html() -> None:
     assert sent["parse_mode"] == "HTML"
     assert sent["text"] == "\n".join(
         [
-            f"{SCOUT_MARK} <b>scout</b>",
+            f"{SCOUT_MARK} <b>scout (AI agent)</b>",
             "<b>Status</b>",
             "<i>nightly</i>",
             '<a href="https://example.com/logo.png">Image</a>',

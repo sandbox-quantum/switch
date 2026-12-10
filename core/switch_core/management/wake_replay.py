@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.db.models import AgentController, CloudMachine, MachineWorkspace
+from switch_core.db.stores.hosted_machine_store import serves_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +137,11 @@ async def _machine_of(
     if workspace is None:
         return None
     machine = await session.get(CloudMachine, workspace.machine_id)
-    if machine is None or machine.state == "deleted":
+    if (
+        machine is None
+        or machine.state == "deleted"
+        or not serves_workspace(machine, tenant_id)
+    ):
         return None
     return machine, workspace
 

@@ -103,6 +103,11 @@ function message(seq: number, second: number, body: string, agentId: string | nu
     threadReplyCount: 0,
     threadLastReplySeq: null,
     kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
   };
 }
 
@@ -153,6 +158,7 @@ it('shows the question form after the text the turn posted, in reading order', a
             activities={[activity]}
             onReply={() => {}}
             entrance={NO_ENTRANCE}
+            direct={false}
           />
         </ChatHostProvider>
       </QueryClientProvider>

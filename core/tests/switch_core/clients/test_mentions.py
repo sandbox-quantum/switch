@@ -138,6 +138,17 @@ class TestInlineCodeMentions:
         )
         assert out == "Hi <@alice>, try `@pr-tracker what's next?` or `@bob`"
 
+    def test_sub_outside_inline_code_leaves_fenced_blocks_alone(self) -> None:
+        """A name in a fence is code on every platform, never a mention."""
+        out = sub_outside_inline_code(
+            r"@([a-z0-9-]+)",
+            lambda m: f"<@{m.group(1)}>",
+            "@alice:\n```sh\nssh @alice\n```\nthen @bob `@carol`\n~~~\n@dave",
+        )
+        assert out == (
+            "<@alice>:\n```sh\nssh @alice\n```\nthen <@bob> `@carol`\n~~~\n@dave"
+        )
+
 
 class TestConversationMentions:
     def test_mentioned_names_without_punctuation(self) -> None:

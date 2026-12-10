@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -334,6 +335,24 @@ def test_a_stream_that_fails_closes_the_socket_as_an_error(
 
     assert closed.value.code == 1011
     assert "delivery failed" in caplog.text
+
+
+def test_a_stream_that_gave_up_on_the_database_closes_as_a_restart(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1012, which the client meets with its spread-out restart pace, rather
+    than every agent whose stream gave up together opening again together."""
+
+    async def failing(**kwargs: Any) -> AsyncGenerator[Any]:
+        raise PoolTimeoutError("QueuePool limit reached, connection timed out")
+        yield
+
+    monkeypatch.setattr(handlers, "event_frames", failing)
+    with _socket(client, _url()) as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            _next(ws, "connection_state")
+
+    assert closed.value.code == 1012
 
 
 async def test_a_cancelled_pump_closes_its_stream() -> None:

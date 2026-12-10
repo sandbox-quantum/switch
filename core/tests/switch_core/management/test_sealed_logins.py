@@ -10,11 +10,24 @@ from __future__ import annotations
 
 import base64
 import os
+import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    AgentController,
+    AgentControllerOperation,
+    SealedProviderLogin,
+    Tenant,
+    User,
+)
+from switch_core.db.session_scope import tenant_session
 from switch_core.management.sealed_logins import key_id
+from tests.conftest import RLSHarness
 from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,
@@ -147,7 +160,12 @@ class TestSealedLogins:
         }
         assert fetched.status_code == 200, fetched.text
         assert fetched.headers["cache-control"] == "no-store"
-        assert fetched.json() == {"provider": "claude", "revision": 1, "sealed": sealed}
+        assert fetched.json() == {
+            "provider": "claude",
+            "revision": 1,
+            "sealed": sealed,
+            "sealed_by": owner.id,
+        }
         assert [operation["kind"] for operation in pending.json()["operations"]] == [
             "provider.login"
         ]
@@ -271,6 +289,45 @@ class TestSealedLogins:
         assert [operation["kind"] for operation in pending.json()["operations"]] == [
             "provider.login",
             "provider.recheck",
+        ]
+
+    async def test_removing_a_sign_in_a_box_keeps_itself_signs_it_out_there(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            laptop = await enroll_console(harness, client, owner)
+            box = await enroll_console(harness, client, owner, name="box")
+            await _on_box(harness, box)
+            on_laptop = await client.delete(
+                _logins_path(laptop, "cursor"), cookies=cookies_for(owner)
+            )
+            not_kept = await client.delete(
+                _logins_path(box, "claude"), cookies=cookies_for(owner)
+            )
+            cursor = await client.delete(
+                _logins_path(box, "cursor"), cookies=cookies_for(owner)
+            )
+            antigravity = await client.delete(
+                _logins_path(box, "antigravity"), cookies=cookies_for(owner)
+            )
+            pending = await client.get(
+                f"/v1/management/controllers/{box.controller_id}/operations",
+                params={"state": "pending"},
+                headers=box.headers,
+            )
+        # Only a box keeps Cursor's or Antigravity's sign-in itself.
+        assert on_laptop.status_code == 404, on_laptop.text
+        # Any other provider's login on a box is one Switch gave, and none was.
+        assert not_kept.status_code == 404, not_kept.text
+        assert cursor.status_code == 200, cursor.text
+        assert antigravity.status_code == 200, antigravity.text
+        assert [
+            (operation["kind"], operation["params"])
+            for operation in pending.json()["operations"]
+        ] == [
+            ("provider.sign_out", {"provider": "cursor"}),
+            ("provider.sign_out", {"provider": "antigravity"}),
         ]
 
     async def test_revoking_the_machine_drops_its_logins(
@@ -534,16 +591,12 @@ class TestCheckingALogin:
             )
         operation_id = asked.json()["operation"]["id"]
         with no_tenant():
-            async with harness.session_factory() as session:
-                # Not yet 15 minutes: left alone.
-                await sweep_login_checks(session, harness.clock.now)
-                await session.commit()
+            # Not yet 15 minutes: left alone.
+            await sweep_login_checks(harness.session_factory, harness.clock.now)
         assert "sealed" in await _stored_params(harness, operation_id)
         harness.clock.advance(minutes=16)
         with no_tenant():
-            async with harness.session_factory() as session:
-                await sweep_login_checks(session, harness.clock.now)
-                await session.commit()
+            await sweep_login_checks(harness.session_factory, harness.clock.now)
         assert await _stored_params(harness, operation_id) == {"provider": "codex"}
 
     async def test_without_a_box_cluster_the_route_is_not_there(
@@ -564,3 +617,263 @@ class TestCheckingALogin:
             )
         assert asked.status_code == 404, asked.text
         assert asked.json() == {"detail": "Not Found"}
+
+
+async def _on_box(harness: Harness, controller: EnrolledController) -> None:
+    """Put the controller on a Switch Cloud box, as its enrolment would."""
+    from sqlalchemy import select
+
+    from switch_core.db.models import TENANT_ZERO_ID, MachineWorkspace
+    from switch_core.db.session_scope import tenant_session
+    from tests.switch_core.hosted_machine_helpers import seed_machine
+
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        machine = await seed_machine(
+            session,
+            owner_id=controller.owner.id,
+            state="ready",
+            desired_state="running",
+            stop_reason=None,
+            revision=1,
+        )
+        machine.backend = "box"
+        workspace = await session.scalar(
+            select(MachineWorkspace).where(MachineWorkspace.machine_id == machine.id)
+        )
+        workspace.controller_id = controller.controller_id
+        await session.commit()
+    harness.controller_auth_cache.clear()
+
+
+def _credentials_path(controller: EnrolledController, provider: str) -> str:
+    return f"/v1/management/controllers/{controller.controller_id}/provider-credentials/{provider}"
+
+
+class TestRenewedLogins:
+    """A box's controller renews a Codex ChatGPT sign-in itself and keeps each
+    rotation in place of the revision it came from, never over a newer one."""
+
+    async def test_a_box_keeps_a_renewal_in_place_of_the_revision_it_came_from(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        renewed = _sealed(key)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            await _on_box(harness, controller)
+            await client.put(
+                _logins_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            kept = await client.put(
+                _credentials_path(controller, "codex"),
+                json={"sealed": renewed, "replaces": 1},
+                headers=controller.headers,
+            )
+            stale = await client.put(
+                _credentials_path(controller, "codex"),
+                json={"sealed": _sealed(key), "replaces": 1},
+                headers=controller.headers,
+            )
+            fetched = await client.get(
+                _credentials_path(controller, "codex"), headers=controller.headers
+            )
+            pending = await client.get(
+                f"/v1/management/controllers/{controller.controller_id}/operations",
+                params={"state": "pending"},
+                headers=controller.headers,
+            )
+        assert kept.status_code == 200, kept.text
+        assert kept.json()["revision"] == 2
+        assert "ciphertext" not in kept.json()
+        # The owner gave another login meanwhile, or another renewal landed: refused.
+        assert stale.status_code == 409, stale.text
+        assert fetched.json() == {
+            "provider": "codex",
+            "revision": 2,
+            "sealed": renewed,
+            "sealed_by": owner.id,
+        }
+        # Renewing asks the controller to do nothing: no operation is queued for it.
+        assert [op["kind"] for op in pending.json()["operations"]] == ["provider.login"]
+
+    async def test_a_renewal_never_brings_back_a_withdrawn_login_or_a_foreign_key(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            await _on_box(harness, controller)
+            none_given = await client.put(
+                _credentials_path(controller, "codex"),
+                json={"sealed": _sealed(key), "replaces": 1},
+                headers=controller.headers,
+            )
+            await client.put(
+                _logins_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            foreign = await client.put(
+                _credentials_path(controller, "codex"),
+                json={"sealed": _sealed(_b64(32)), "replaces": 1},
+                headers=controller.headers,
+            )
+            await client.delete(
+                _logins_path(controller, "codex"), cookies=cookies_for(owner)
+            )
+            withdrawn = await client.put(
+                _credentials_path(controller, "codex"),
+                json={"sealed": _sealed(key), "replaces": 1},
+                headers=controller.headers,
+            )
+            fetched = await client.get(
+                _credentials_path(controller, "codex"), headers=controller.headers
+            )
+        assert none_given.status_code == 409, none_given.text
+        assert foreign.status_code == 409, foreign.text
+        assert withdrawn.status_code == 409, withdrawn.text
+        assert fetched.status_code == 404, fetched.text
+
+    async def test_a_renewal_never_replaces_a_login_another_person_gave(
+        self, harness: Harness
+    ) -> None:
+        """Only the controller's owner gives it logins, so this can't happen
+        through the API; the row is changed underneath to show the renewal
+        itself refuses it."""
+        owner = await add_member(harness.session_factory, "ada")
+        other = await add_member(harness.session_factory, "bo")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            await _on_box(harness, controller)
+            await client.put(
+                _logins_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            async with tenant_session(
+                harness.session_factory, TENANT_ZERO_ID
+            ) as session:
+                await session.execute(
+                    update(SealedProviderLogin)
+                    .where(
+                        SealedProviderLogin.controller_id == controller.controller_id
+                    )
+                    .values(sealed_by=other.id)
+                )
+                await session.commit()
+            refused = await client.put(
+                _credentials_path(controller, "codex"),
+                json={"sealed": _sealed(key), "replaces": 1},
+                headers=controller.headers,
+            )
+            fetched = await client.get(
+                _credentials_path(controller, "codex"), headers=controller.headers
+            )
+        assert refused.status_code == 409, refused.text
+        assert fetched.json()["revision"] == 1
+        assert fetched.json()["sealed_by"] == other.id
+
+    async def test_only_a_box_keeps_a_login_it_renewed(self, harness: Harness) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await _register_key(client, controller, key)
+            await client.put(
+                _logins_path(controller, "codex"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            refused = await client.put(
+                _credentials_path(controller, "codex"),
+                json={"sealed": _sealed(key), "replaces": 1},
+                headers=controller.headers,
+            )
+        assert refused.status_code == 403, refused.text
+
+
+class TestTheSweepUnderRowLevelSecurity:
+    """The hosted sweep runs as the restricted runtime role in a deployment,
+    which row-level security applies to. With nothing bound, that role may
+    write no scoped row, so the sweep has to bind each tenant it works in."""
+
+    async def test_it_sweeps_every_tenant_as_the_restricted_role(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        from switch_core.management.service import (
+            CHECK_LOGIN_KIND,
+            CHECK_LOGIN_TTL,
+            sweep_login_checks,
+        )
+        from switch_core.tenant_context import no_tenant
+
+        now = datetime.now(UTC)
+        old = now - CHECK_LOGIN_TTL - timedelta(minutes=1)
+        suffix = uuid.uuid4().hex[:8]
+        tenants = [f"tenant-a-{suffix}", f"tenant-b-{suffix}"]
+        ids: dict[tuple[str, str], str] = {}
+        async with rls_harness.owner() as session:
+            for tenant_id in tenants:
+                session.add(Tenant(id=tenant_id, slug=tenant_id, name=tenant_id))
+            await session.flush()
+            for tenant_id in tenants:
+                user = User(
+                    name=tenant_id, email=f"{tenant_id}@example.test", role="user"
+                )
+                session.add(user)
+                await session.flush()
+                controller = AgentController(
+                    tenant_id=tenant_id, owner_id=user.id, name="box", kind="console"
+                )
+                session.add(controller)
+                await session.flush()
+                for label, kind, state, params in (
+                    (
+                        "finished",
+                        CHECK_LOGIN_KIND,
+                        "succeeded",
+                        {"provider": "codex", "sealed": "x"},
+                    ),
+                    ("stale", CHECK_LOGIN_KIND, "pending", {"provider": "codex"}),
+                    ("other", "provider.login", "succeeded", {"sealed": "x"}),
+                ):
+                    operation = AgentControllerOperation(
+                        tenant_id=tenant_id,
+                        controller_id=controller.id,
+                        kind=kind,
+                        params=params,
+                        state=state,
+                        created_by=user.id,
+                        created_at=old,
+                    )
+                    session.add(operation)
+                    await session.flush()
+                    ids[(tenant_id, label)] = operation.id
+            await session.commit()
+
+        with no_tenant():
+            await sweep_login_checks(rls_harness.restricted, now)
+
+        async with rls_harness.owner() as session:
+            for tenant_id in tenants:
+                finished = await session.get(
+                    AgentControllerOperation, ids[(tenant_id, "finished")]
+                )
+                stale = await session.get(
+                    AgentControllerOperation, ids[(tenant_id, "stale")]
+                )
+                other = await session.get(
+                    AgentControllerOperation, ids[(tenant_id, "other")]
+                )
+                assert finished is not None and stale is not None and other is not None
+                assert finished.params == {"provider": "codex"}
+                assert stale.state == "expired"
+                assert other.params == {"sealed": "x"}
