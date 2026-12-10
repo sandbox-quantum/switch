@@ -1,0 +1,56 @@
+/**
+ * A person's own secrets and their grants to that person's agents, as
+ * Switch's `/agent-secrets` routes answer them. Never a value: the owner's
+ * Console seals it to the agent's machine, and Switch keeps only ciphertext.
+ */
+
+/** How a grant reaches the agent's sessions: a variable, a file, or a hidden MCP server. */
+export type SecretDelivery = 'env' | 'file' | 'hidden';
+
+export type AgentSecretGrant = {
+  grant_id: string;
+  agent_id: string;
+  controller_id: string;
+  delivery: SecretDelivery;
+  revision: number;
+  /** The scope the value was sealed for; `url` only for a hidden secret. */
+  scope: { sessionMaxSeconds: number; url?: string };
+  created_at: string;
+  updated_at: string;
+};
+
+export type AgentSecret = {
+  id: string;
+  name: string;
+  note: string;
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+  grants: AgentSecretGrant[];
+};
+
+/** A machine delivering one of the owner's secrets into an agent session. */
+export type AgentSecretDelivery = {
+  id: string;
+  agent_id: string;
+  controller_id: string;
+  secret_id: string;
+  secret_name: string;
+  grant_revision: number;
+  session_id: string;
+  delivered_at: string;
+};
+
+/**
+ * A secret to give an agent, from the owner's form. `note` and `expiresAt`
+ * name a new secret; one the owner already has by `name` keeps its own.
+ */
+export type GiveAgentSecretInput = {
+  name: string;
+  value: string;
+  note: string;
+  expiresAt: string | null;
+  delivery: SecretDelivery;
+  sessionMaxSeconds: number;
+  hidden: { url: string; headerName: string; headerTemplate: string } | null;
+};

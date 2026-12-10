@@ -1,4 +1,4 @@
-import type { SealedLogin } from '@switch-console/agent-providers';
+import type { SealedLogin, SecretScope } from '@switch-console/agent-providers';
 import {
   decisionSettingsBody,
   decisionSettingsFromJson,
@@ -15,6 +15,12 @@ import {
   roomRoutingState,
   roomTriageState,
 } from '@switch-console/chat-ui/client/room-settings-client';
+import type {
+  AgentSecret,
+  AgentSecretDelivery,
+  AgentSecretGrant,
+  SecretDelivery,
+} from '@switch-console/chat-ui/contracts/agent-secrets';
 import type {
   DecisionSettings,
   DecisionSettingsInput,
@@ -5554,6 +5560,96 @@ export async function removeServiceGrant(
   );
   return serviceGrantWarningSchema.parse(await response.json()).warning;
 }
+
+/**
+ * The signed-in person's own secrets, each with its grants, never a value;
+ * null when the server keeps no agent secrets (a 404: it predates them).
+ */
+export async function fetchAgentSecrets(server: SwitchServer): Promise<AgentSecret[] | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/agent-secrets', { authenticated: true });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 404) return null;
+    throw cause;
+  }
+  return ((await response.json()) as { secrets: AgentSecret[] }).secrets;
+}
+
+/** The newest deliveries of the signed-in person's secrets into agent sessions, newest first. */
+export async function fetchAgentSecretDeliveries(
+  server: SwitchServer
+): Promise<AgentSecretDelivery[]> {
+  const response = await gatewayFetch(server, '/agent-secrets/deliveries?limit=200', {
+    authenticated: true,
+  });
+  return ((await response.json()) as { deliveries: AgentSecretDelivery[] }).deliveries;
+}
+
+/** Names a new secret; its value goes with each grant, sealed. */
+export async function createAgentSecret(
+  server: SwitchServer,
+  secret: { name: string; note: string; expires_at: string | null }
+): Promise<AgentSecret> {
+  const response = await gatewayFetch(server, '/agent-secrets', {
+    authenticated: true,
+    method: 'POST',
+    body: secret,
+  });
+  return ((await response.json()) as { secret: AgentSecret }).secret;
+}
+
+/** Gives a secret to an agent, sealed to its machine's key for `scope`; replaces any grant of it the agent has. */
+export async function putAgentSecretGrant(
+  server: SwitchServer,
+  secretId: string,
+  agentId: string,
+  grant: { delivery: SecretDelivery; scope: SecretScope; sealed: SealedLogin }
+): Promise<AgentSecretGrant> {
+  // The value is sealed, but the key it was sealed to came from this server.
+  if (!isHttpsOrLoopback(new URL(server.url)))
+    throw new Error('Giving an agent a secret requires HTTPS.');
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
+    { authenticated: true, method: 'PUT', body: grant }
+  );
+  return ((await response.json()) as { grant: AgentSecretGrant }).grant;
+}
+
+/** Takes a secret back from an agent. */
+export async function deleteAgentSecretGrant(
+  server: SwitchServer,
+  secretId: string,
+  agentId: string
+): Promise<void> {
+  await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
+    { authenticated: true, method: 'DELETE' }
+  );
+}
+
+export async function setAgentSecretNote(
+  server: SwitchServer,
+  secretId: string,
+  note: string
+): Promise<void> {
+  await gatewayFetch(server, `/agent-secrets/${encodeURIComponent(secretId)}/note`, {
+    authenticated: true,
+    method: 'PUT',
+    body: { note },
+  });
+}
+
+/** Deletes a secret and every grant of it. */
+export async function deleteAgentSecret(server: SwitchServer, secretId: string): Promise<void> {
+  await gatewayFetch(server, `/agent-secrets/${encodeURIComponent(secretId)}`, {
+    authenticated: true,
+    method: 'DELETE',
+  });
+}
+
 /**
  * Check an agent's GitHub grant with GitHub again: which of the repositories
  * it chose the App reaches now. Switch asks GitHub at most every 30 seconds.

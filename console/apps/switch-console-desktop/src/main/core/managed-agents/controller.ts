@@ -1,11 +1,21 @@
 import {
+  MAX_SECRET_VALUE_BYTES,
   parseGoogleCredentials,
   type ProviderLogin,
+  sealAgentSecret,
   sealProviderLogin,
+  type SecretScope,
+  secretNameProblem,
   signsInThroughVertex,
+  validateSecretScope,
   VERTEX_PROVIDERS_ONLY,
   vertexLoginCredential,
 } from '@switch-console/agent-providers';
+import type {
+  AgentSecret,
+  AgentSecretDelivery,
+  GiveAgentSecretInput,
+} from '@switch-console/chat-ui/contracts/agent-secrets';
 import type {
   BrowserSignInState,
   MachineLoginInput,
@@ -16,7 +26,12 @@ import { embeddedControllerService } from '@main/core/embedded-controller/embedd
 import { hostControllerService } from '@main/core/host-controllers/host-controllers';
 import {
   AgentManagementUnavailableError,
+  createAgentSecret,
   deleteAgent,
+  deleteAgentSecret,
+  deleteAgentSecretGrant,
+  fetchAgentSecretDeliveries,
+  fetchAgentSecrets,
   fetchAdvancedConfigSchema,
   fetchMachineBrowserSignIn,
   fetchMachineGivenLogins,
@@ -30,8 +45,10 @@ import {
   recheckMachineProvider,
   type ManagementController,
   managementErrorMessage,
+  putAgentSecretGrant,
   revokeManagementController,
   sendMachineSignInCode,
+  setAgentSecretNote,
   setManagedAgentDesiredState,
   startMachineBrowserSignIn,
   updateManagedAgent,
@@ -344,6 +361,109 @@ export const managedAgentsController = createRPCController({
       );
       return { operationId };
     }),
+
+  /** The owner's secrets with their grants, never a value; null when the server keeps none. */
+  agentSecrets: (serverId: string): Promise<AgentSecret[] | null> =>
+    withReachableServerWorkspaceSession(serverId, fetchAgentSecrets),
+
+  /** The newest deliveries of the owner's secrets into agent sessions, newest first. */
+  agentSecretDeliveries: (serverId: string): Promise<AgentSecretDelivery[]> =>
+    withReachableServerWorkspaceSession(serverId, fetchAgentSecretDeliveries),
+
+  /** Why `name` cannot carry a secret, or null when it can. */
+  secretNameProblem: async (name: string): Promise<string | null> => secretNameProblem(name),
+
+  /**
+   * Gives one of the owner's agents a secret, sealed here to its machine's
+   * key exactly as `giveMachineLogin` seals a login, for a scope naming the
+   * machine, agent, secret and delivery and the expiry as Switch stored it.
+   * A secret the owner already has by name is reused; any other is created
+   * first. The value is not kept once sealed.
+   */
+  giveAgentSecret: (params: {
+    serverId: string;
+    agentId: string;
+    machineId: string;
+    fingerprint: string;
+    secret: GiveAgentSecretInput;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) => {
+      const given = params.secret;
+      const { controller, key } = await sealingKeyFor(server, params.machineId);
+      const publicKey = keyToSealTo(controller.name, key, params.fingerprint);
+      if (!given.value || Buffer.byteLength(given.value, 'utf8') > MAX_SECRET_VALUE_BYTES)
+        throw new Error(`A secret's value must be 1 to ${MAX_SECRET_VALUE_BYTES} bytes.`);
+      const scopeFor = (secretId: string, expiresAt: string | null): SecretScope => {
+        const base = {
+          controllerId: controller.id,
+          agentId: params.agentId,
+          secretId,
+          name: given.name,
+          expiresAt,
+          sessionMaxSeconds: given.sessionMaxSeconds,
+        };
+        if (given.delivery !== 'hidden') return { ...base, delivery: given.delivery };
+        if (!given.hidden) throw new Error('A hidden secret needs its MCP server and header.');
+        let url: string;
+        try {
+          url = new URL(given.hidden.url.trim()).href;
+        } catch {
+          throw new Error(`The MCP server address '${given.hidden.url}' is not a URL.`);
+        }
+        return {
+          ...base,
+          delivery: 'hidden',
+          url,
+          headerName: given.hidden.headerName.trim(),
+          headerTemplate: given.hidden.headerTemplate,
+        };
+      };
+      // Checked before a new secret is created, so a refused grant leaves none behind.
+      validateSecretScope(scopeFor('new', given.expiresAt));
+      const secrets = await fetchAgentSecrets(server);
+      if (secrets === null) throw new Error(`${server.name} keeps no agent secrets; update it.`);
+      const secret =
+        secrets.find((candidate) => candidate.name === given.name) ??
+        (await createAgentSecret(server, {
+          name: given.name,
+          note: given.note,
+          expires_at: given.expiresAt,
+        }));
+      // Switch compares the sealed expiry with the one it stored, so it is sealed as Switch wrote it.
+      const scope = scopeFor(secret.id, secret.expires_at);
+      const sealed = sealAgentSecret({ publicKey, scope, value: given.value });
+      if (key.state === 'first-use') await sealingKeyPins.set(server.id, controller.id, publicKey);
+      await putAgentSecretGrant(server, secret.id, params.agentId, {
+        delivery: given.delivery,
+        scope,
+        sealed,
+      });
+    }),
+
+  /** Takes a secret back from an agent; its running sessions holding it are ended. */
+  revokeAgentSecret: (params: {
+    serverId: string;
+    secretId: string;
+    agentId: string;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      deleteAgentSecretGrant(server, params.secretId, params.agentId)
+    ),
+
+  setAgentSecretNote: (params: {
+    serverId: string;
+    secretId: string;
+    note: string;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      setAgentSecretNote(server, params.secretId, params.note)
+    ),
+
+  /** Deletes a secret, revoking it from every agent it was given to. */
+  deleteAgentSecret: (params: { serverId: string; secretId: string }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      deleteAgentSecret(server, params.secretId)
+    ),
 
   /**
    * A one-time code to enroll a new machine with, and the address it enrolls
