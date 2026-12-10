@@ -69,6 +69,12 @@ version of their own to them without also giving them a release of their own.
   asking an owner to approve an agent change has Approve and Drop buttons
   there too, with its expiry (on Mattermost, where the bridge has a callback
   address).
+- **A new Discord or Microsoft Teams channel Switch is in connects it.** On
+  Discord, a text channel the Switch bot can post in from its creation, or a
+  private channel opened up to it, gets a room and the welcome with its
+  Invite buttons, without waiting for a first message. On Teams, so does a
+  new standard channel in a team Switch is in; a private channel still waits
+  for Switch to be added there.
 - **Adding Switch to a Mattermost channel connects it.** Adding the Switch bot
   (switch-admin) to a channel now does what adding the Switch app does on
   other platforms: the channel gets a room, owned by whoever added the bot,

@@ -5995,6 +5995,20 @@ class TeamsAdapter(PlatformAdapter):
         members_removed = activity.get("membersRemoved") or []
         if members_removed:
             await self._dispatch_members_removed(activity, channel_id, members_removed)
+        if channel_data.get("eventType") == "channelCreated":
+            # A standard channel shares its team's apps, so Switch is in a new
+            # one from the start, as it would be once added. A private or
+            # shared channel has an app only once someone adds it there, which
+            # Teams reports as the bot joining it.
+            channel_type = await self._inbound_channel_type(channel_id, chat_type)
+            if channel_type == "channel_public":
+                await self._switch_added(
+                    activity,
+                    channel_id,
+                    channel_type,
+                    await self._resolve_channel_name(activity, channel_id),
+                )
+            return
         members_added = activity.get("membersAdded") or []
         if not members_added:
             # Deletions and renames don't need the type; skip the read.
@@ -6007,28 +6021,9 @@ class TeamsAdapter(PlatformAdapter):
         for member in members_added:
             member_id = str(member.get("id", ""))
             if member_id == bot_id:
-                # The bot was added to a channel/team → start capturing all of
-                # its messages via a Graph subscription (channels only; chats are
-                # captured through the Bot Framework path).
-                self._not_in_channel.discard(channel_id)
-                team_id = self._team_of_channel.get(channel_id)
-                if self._me.shared and team_id:
-                    await self._switch_joined_team(team_id)
-                if channel_type in ("channel_public", "channel_private"):
-                    await self._ensure_channel_subscription(channel_id)
-                if self._on_app_joined is not None:
-                    # Who added the bot, keyed as Teams people are elsewhere
-                    # (their Entra object id).
-                    actor = activity.get("from") or {}
-                    added_by = str(actor.get("aadObjectId") or "") or None
-                    await self._on_app_joined(
-                        InboundAppJoin(
-                            channel_id=channel_id,
-                            channel_type=channel_type,
-                            channel_name=channel_name,
-                            added_by_external_user_id=added_by,
-                        )
-                    )
+                await self._switch_added(
+                    activity, channel_id, channel_type, channel_name
+                )
             elif self._on_user_joined is not None:
                 joiner_id = str(member.get("aadObjectId") or member_id)
                 await self._on_user_joined(
@@ -6042,6 +6037,36 @@ class TeamsAdapter(PlatformAdapter):
                         channel_name=channel_name,
                     )
                 )
+
+    async def _switch_added(
+        self,
+        activity: dict[str, Any],
+        channel_id: str,
+        channel_type: ChannelType,
+        channel_name: str | None,
+    ) -> None:
+        """Switch is in a channel, chat or team it was not in: capture every
+        message posted in a channel through a Graph subscription (a chat's
+        come through the Bot Framework path), and tell the bridge, naming
+        whoever brought it in as Teams people are named elsewhere (their Entra
+        object id)."""
+        self._not_in_channel.discard(channel_id)
+        team_id = self._team_of_channel.get(channel_id)
+        if self._me.shared and team_id:
+            await self._switch_joined_team(team_id)
+        if channel_type in ("channel_public", "channel_private"):
+            await self._ensure_channel_subscription(channel_id)
+        if self._on_app_joined is not None:
+            actor = activity.get("from") or {}
+            await self._on_app_joined(
+                InboundAppJoin(
+                    channel_id=channel_id,
+                    channel_type=channel_type,
+                    channel_name=channel_name,
+                    added_by_external_user_id=str(actor.get("aadObjectId") or "")
+                    or None,
+                )
+            )
 
     async def _report_rename(
         self, activity: dict[str, Any], channel_id: str, chat_type: ChannelType | None
