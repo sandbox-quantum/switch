@@ -71,8 +71,7 @@ export default function AgentConnectorsTab({
   // Until GitHub is set up here the server has no connection to answer with.
   const githubReady =
     services.data !== undefined &&
-    services.data.find((service) => service.slug === "github")
-      ?.server_setup_needed !== true;
+    services.data.find((service) => service.slug === "github")?.server_setup_needed !== true;
   const github = useQuery({
     queryKey: ["github-connection"],
     queryFn: fetchGitHubConnection,
@@ -83,77 +82,61 @@ export default function AgentConnectorsTab({
   // The grant being fixed, by its service: the dialog reads it from the
   // grants as they stand, which it reads again as it checks.
   const [fixing, setFixing] = useState<string | null>(null);
-  const fixingGrant =
-    grants.data?.grants.find((grant) => grant.service === fixing) ?? null;
+  const fixingGrant = grants.data?.grants.find((grant) => grant.service === fixing) ?? null;
 
   return (
     <>
-      <AgentConnectionsTab
-        agentId={agentId}
-        agentName={agentName}
-        cloud={false}
-        Icon={ConnectorIcon}
-        grants={grants}
-        services={{ ...services, data: services.data?.map(grantable) }}
-        github={github.data}
-        setGrant={async (service, access, resources) => {
-          const { warning } = await setServiceGrant(agentId, service, {
-            access,
-            resources,
-          });
-          await reread();
-          return warning;
-        }}
-        removeGrant={async (service) => {
-          const { warning } = await removeServiceGrant(agentId, service);
-          await reread();
-          return warning;
-        }}
-        makeOwnerOnly={async () => {
-          await updateAgentAddressingPolicy(agentId, OWNER_ONLY_POLICY);
-          onAgentUpdated();
-          await reread();
-        }}
-        openConnectors={() => navigate("/connectors")}
-        openConnector={(slug) =>
-          navigate(`/connectors/${encodeURIComponent(slug)}`, {
-            state: {
-              back: {
-                label: agentName,
-                to: `${location.pathname}${location.search}`,
-              },
-            },
-          })
-        }
-        readToolLevels={fetchToolLevels}
-        renderGitHubForm={(form) => (
-          <GitHubGrantForm
-            backLabel={agentName}
-            agentName={agentName}
-            github={github.data ?? null}
-            githubError={
-              github.isError
-                ? failureText(
-                    github.error,
-                    "Could not load your GitHub repositories.",
-                  )
-                : null
-            }
-            {...form}
-          />
-        )}
-        fixAccess={(grant) => setFixing(grant.service)}
-      />
-      {fixingGrant && (
-        <FixAccessDialog
-          agentId={agentId}
+    <AgentConnectionsTab
+      agentId={agentId}
+      agentName={agentName}
+      cloud={false}
+      Icon={ConnectorIcon}
+      grants={grants}
+      services={{ ...services, data: services.data?.map(grantable) }}
+      github={github.data}
+      setGrant={async (service, access, resources) => {
+        const { warning } = await setServiceGrant(agentId, service, { access, resources });
+        await reread();
+        return warning;
+      }}
+      removeGrant={async (service) => {
+        const { warning } = await removeServiceGrant(agentId, service);
+        await reread();
+        return warning;
+      }}
+      makeOwnerOnly={async () => {
+        await updateAgentAddressingPolicy(agentId, OWNER_ONLY_POLICY);
+        onAgentUpdated();
+        await reread();
+      }}
+      openConnectors={() => navigate("/connectors")}
+      openConnector={(slug) =>
+        navigate(`/connectors/${encodeURIComponent(slug)}`, {
+          state: { back: { label: agentName, to: `${location.pathname}${location.search}` } },
+        })
+      }
+      readToolLevels={fetchToolLevels}
+      renderGitHubForm={(form) => (
+        <GitHubGrantForm
+          backLabel={agentName}
           agentName={agentName}
-          grant={fixingGrant}
-          onReconnect={null}
-          onClose={() => setFixing(null)}
-          onChanged={() => void reread()}
+          github={github.data ?? null}
+          githubError={github.isError ? failureText(github.error, "Could not load your GitHub repositories.") : null}
+          {...form}
         />
       )}
+      fixAccess={(grant) => setFixing(grant.service)}
+    />
+    {fixingGrant && (
+      <FixAccessDialog
+        agentId={agentId}
+        agentName={agentName}
+        grant={fixingGrant}
+        onReconnect={null}
+        onClose={() => setFixing(null)}
+        onChanged={() => void reread()}
+      />
+    )}
     </>
   );
 }

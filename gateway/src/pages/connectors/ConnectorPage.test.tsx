@@ -15,13 +15,7 @@ import { SWITCH_TO_TOKEN_NOTE } from "./PasteDialog";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
-function signedIn({
-  admin = false,
-  orgAdmin = false,
-  operator = false,
-  connectorApps = false,
-  inOrganization = false,
-} = {}) {
+function signedIn({ admin = false, orgAdmin = false, operator = false, connectorApps = false, inOrganization = false } = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
       user: { id: "me", name: "Ada", email: "ada@example.test", is_operator: false },
