@@ -816,7 +816,7 @@ class TestGoogleChatAgentIconOnCards:
             )
 
         adapter.set_agent_presentation_resolver(resolver)
-        card = await adapter._card_of("scout", _approval("ls"))
+        card = await adapter._card_of("spaces/S1", "scout", _approval("ls"))
 
         assert card["card"]["header"]["imageUrl"] == "https://icons.test/scout.png"
         assert card["card"]["header"]["imageType"] == "CIRCLE"

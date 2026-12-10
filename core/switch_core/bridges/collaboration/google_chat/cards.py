@@ -106,8 +106,14 @@ def render_request_card(
     agent_label: str,
     *,
     avatar_url: str | None = None,
+    responder_name: str | None = None,
 ) -> dict[str, Any]:
-    """Render a RequestCard (Approval or Questions) into a Google Chat Card v2 structure."""
+    """Render a RequestCard (Approval or Questions) into a Google Chat Card v2 structure.
+
+    `responder_name` is the name Chat shows whoever answered by. A card
+    resolves no mention and their `users/…` id tells a reader nothing, so
+    without a name the outcome names nobody.
+    """
     req = card.request
     token = card.reference.token
     content = req.content
@@ -173,8 +179,8 @@ def render_request_card(
                         break
             elif req.state in ("resolved", "closed"):
                 outcome_text = "Decision recorded"
-            if card.responder_external_id:
-                outcome_text += f" by {card.responder_external_id}"
+            if responder_name:
+                outcome_text += f" by {responder_name}"
             widgets.append(
                 {"textParagraph": {"text": f"<b>{_shown_as_written(outcome_text)}</b>"}}
             )

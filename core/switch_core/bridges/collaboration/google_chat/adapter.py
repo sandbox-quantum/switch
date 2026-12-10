@@ -42,6 +42,7 @@ from switch_core.bridges.collaboration.google_chat.client import (
     GoogleChatRefused,
 )
 from switch_core.bridges.collaboration.google_chat.consumer import (
+    UNSAID_SPACE_TYPE,
     InboundConsumer,
     channel_type_of_space,
 )
@@ -834,10 +835,10 @@ class GoogleChatAdapter(PlatformAdapter):
 
     async def channel_deeplink(self, external_channel_id: str) -> str | None:
         """Google Chat's web address for a space, which its desktop and
-        mobile apps open too: `/dm/` for a direct chat, `/room/` for any
-        other space."""
+        mobile apps open too: `/dm/` for a direct chat or a group chat,
+        `/room/` for a named space."""
         space = self.client._normalize_space_name(external_channel_id)
-        kind = "dm" if await self._is_direct(external_channel_id) else "room"
+        kind = "dm" if await self._is_unnamed_chat(external_channel_id) else "room"
         return f"https://chat.google.com/{kind}/{space.removeprefix('spaces/')}"
 
     async def home_deeplink(self) -> str | None:
@@ -850,14 +851,18 @@ class GoogleChatAdapter(PlatformAdapter):
 
     # ── What a space lets Switch hear ────────────────────────────────────────
 
+    async def _known_type(self, channel_id: str) -> ChannelType | None:
+        """What kind of space this is, or None when Google would not say."""
+        try:
+            return await self.get_channel_type(channel_id)
+        except (BridgeOperationError, httpx.HTTPError):
+            return None
+
     async def _is_direct(self, channel_id: str) -> bool:
-        known = self._channel_types.get(channel_id)
-        if known is None:
-            try:
-                known = await self.get_channel_type(channel_id)
-            except (BridgeOperationError, httpx.HTTPError):
-                return False
-        return known == "direct"
+        return await self._known_type(channel_id) == "direct"
+
+    async def _is_unnamed_chat(self, channel_id: str) -> bool:
+        return await self._known_type(channel_id) in ("direct", "group")
 
     async def sees_only_replies_and_commands(self, channel_id: str) -> bool:
         """Chat hands an app only the messages that mention it, its commands
@@ -995,13 +1000,26 @@ class GoogleChatAdapter(PlatformAdapter):
         # Google Chat REST API does not support bot typing indicators; no-op
         pass
 
-    async def _card_of(self, agent_name: str, content: RichContent) -> dict[str, Any]:
+    async def _card_of(
+        self, channel_id: str, agent_name: str, content: RichContent
+    ) -> dict[str, Any]:
         rendering = await self.agent_rendering(agent_name)
         label, icon = rendering.field_label, rendering.icon_url
         if isinstance(content, TurnActivity):
             return render_turn_activity_card(content, label, avatar_url=icon)
         if isinstance(content, RequestCard):
-            return render_request_card(content, label, avatar_url=icon)
+            # A card draws no mention, so whoever answered is named in words.
+            responder = content.responder_external_id
+            return render_request_card(
+                content,
+                label,
+                avatar_url=icon,
+                responder_name=(
+                    await self.consumer.person_name(responder, channel_id)
+                    if responder
+                    else None
+                ),
+            )
         raise ValueError(f"Unknown RichContent type: {type(content)}")
 
     def _rich_failure(
@@ -1044,7 +1062,7 @@ class GoogleChatAdapter(PlatformAdapter):
         here: where the thread is gone this raises `ThreadUnavailable`, and
         the caller, which knows where the request was asked, decides.
         """
-        card = await self._card_of(agent_name, content)
+        card = await self._card_of(channel_id, agent_name, content)
         what = f"Google Chat refused the card in space {channel_id}"
         try:
             thread = await self._thread_for(thread_root_id)
@@ -1082,7 +1100,7 @@ class GoogleChatAdapter(PlatformAdapter):
         content: RichContent,
         thread_root_id: str | None,
     ) -> None:
-        card = await self._card_of(agent_name, content)
+        card = await self._card_of(channel_id, agent_name, content)
         try:
             await self.client.patch_message(
                 message_name=message_ref,
@@ -1116,10 +1134,33 @@ class GoogleChatAdapter(PlatformAdapter):
         known = self._channel_types.get(channel_id)
         if known is not None:
             return known
+        return await self._read_channel_type(channel_id)
+
+    async def _read_channel_type(self, channel_id: str) -> ChannelType:
+        """Ask Google what kind of space this is, remember it, and report it
+        so a room saved with another privacy follows."""
         space = await self.client.get_space(channel_id)
-        channel_type = channel_type_of_space(space) or "channel_public"
+        channel_type = channel_type_of_space(space) or UNSAID_SPACE_TYPE
         self._channel_types[channel_id] = channel_type
+        if self._on_channel_type_learned is not None:
+            await self._on_channel_type_learned(channel_id, channel_type)
         return channel_type
+
+    async def refresh_channel_types(self, channel_ids: list[str]) -> None:
+        """Re-read each space's kind: a space can be made discoverable or
+        private after its room was saved, and rooms saved before spaces were
+        told apart were all filed as public."""
+        for channel_id in channel_ids:
+            try:
+                await self._read_channel_type(channel_id)
+            except Exception:
+                logger.warning(
+                    "Could not read whether Google Chat space %s is private; "
+                    "its room keeps the type it was saved with until a read "
+                    "succeeds",
+                    channel_id,
+                    exc_info=True,
+                )
 
     async def add_agents_to_channel(
         self, channel_id: str, agent_names: list[str]

@@ -66,6 +66,10 @@ FAILING_EVENTS_REMEMBERED = 10_000
 # have stopped. Well past the ack deadline a working consumer keeps extending.
 CLAIM_TAKEOVER_SECONDS = 180
 
+# What a named space is filed as when Google does not say who can find it:
+# never as one the whole organisation can see.
+UNSAID_SPACE_TYPE: ChannelType = "channel_private"
+
 _CHAT_EVENT_PREFIX = "google.workspace.chat."
 # An RFC 3339 time's fraction beyond microseconds, which `datetime` cannot read.
 _BEYOND_MICROSECONDS = re.compile(r"(\.\d{6})\d+")
@@ -113,15 +117,28 @@ def _update_time(message: dict[str, Any]) -> datetime | None:
 
 def channel_type_of_space(space: dict[str, Any]) -> ChannelType | None:
     """The bridge's channel type for a Chat API space, or None when the payload
-    does not say what kind of space it is."""
+    does not say: it names no kind of space, or it is a named space and
+    carries no access settings.
+
+    A direct chat is `direct` and an unnamed chat between several people is
+    `group`. A named space anyone in the organisation can find and join is
+    `channel_public`; one only its members can see is `channel_private`.
+    """
     if space.get("singleUserBotDm"):
         return "direct"
     kind = space.get("spaceType") or space.get("type")
-    if kind is None:
-        return None
     if kind in ("DIRECT_MESSAGE", "DM"):
         return "direct"
-    return "channel_public"
+    if kind == "GROUP_CHAT":
+        return "group"
+    if kind not in ("SPACE", "ROOM"):
+        return None
+    access = (space.get("accessSettings") or {}).get("accessState")
+    if access == "DISCOVERABLE":
+        return "channel_public"
+    if access == "PRIVATE":
+        return "channel_private"
+    return None
 
 
 class InboundConsumer:
@@ -310,9 +327,35 @@ class InboundConsumer:
         if known is not None:
             return known
         space = await self.client.get_space(space_name)
-        kind = self._learn_space(space) or "channel_public"
+        kind = self._learn_space(space) or UNSAID_SPACE_TYPE
         self.channel_types[space_name] = kind
         return kind
+
+    async def _kind_of_event_space(
+        self, space: dict[str, Any], space_name: str
+    ) -> ChannelType:
+        """What kind of space an event came from: what the event says, else
+        what Google says when asked. A lookup that fails is warned about and
+        never costs the event, which is then filed as coming from a space only
+        its members see, and asked about again next time."""
+        kind = self._learn_space(space)
+        if kind is not None:
+            return kind
+        try:
+            return await self._channel_type_of(space_name)
+        except Exception as exc:
+            logger.warning(
+                "Could not read what kind of space %s is, so what happened "
+                "there is filed as in a private space: %s",
+                space_name,
+                exc,
+            )
+            return UNSAID_SPACE_TYPE
+
+    async def person_name(self, user_name: str, space_name: str) -> str | None:
+        """The name Chat shows `user_name` by in `space_name`, or None when
+        nothing says."""
+        return await self._name_of({"name": user_name}, space_name)
 
     def start(self) -> None:
         """Start the background pull loop and ack extension."""
@@ -639,8 +682,17 @@ class InboundConsumer:
         if not space_name:
             return True
 
-        channel_type = self._learn_space(space) or "channel_public"
         space_display_name = space.get("displayName")
+
+        if event_type == "REMOVED_FROM_SPACE":
+            logger.info("Chat app removed from space: %s", space_name)
+            return True
+
+        if event_type == "CARD_CLICKED":
+            self._learn_space(space)
+            return await self._handle_card_clicked(payload, space_name, event_id)
+
+        channel_type = await self._kind_of_event_space(space, space_name)
 
         if event_type == "ADDED_TO_SPACE":
             return await self._handle_claimed(
@@ -652,13 +704,6 @@ class InboundConsumer:
                     payload.get("user", {}).get("name") or None,
                 ),
             )
-
-        if event_type == "REMOVED_FROM_SPACE":
-            logger.info("Chat app removed from space: %s", space_name)
-            return True
-
-        if event_type == "CARD_CLICKED":
-            return await self._handle_card_clicked(payload, space_name, event_id)
 
         if event_type == "MESSAGE":
             return await self._handle_chat_message_event(
@@ -1014,9 +1059,7 @@ class InboundConsumer:
         if not space_name:
             return True
 
-        resolved_type = self._learn_space(space) or await self._channel_type_of(
-            space_name
-        )
+        resolved_type = await self._kind_of_event_space(space, space_name)
         space_display_name = space.get("displayName") or self._space_display_names.get(
             space_name
         )
@@ -1137,11 +1180,11 @@ class InboundConsumer:
         except Exception as exc:
             logger.warning(
                 "Could not read what kind of space %s is, so a join there is "
-                "reported as one to an ordinary space: %s",
+                "reported as one to a private space: %s",
                 space_name,
                 exc,
             )
-            channel_type = "channel_public"
+            channel_type = UNSAID_SPACE_TYPE
         channel_name = self._space_display_names.get(space_name)
         if member.get("name") == "users/app":
             if self.on_app_joined:

@@ -108,6 +108,14 @@ version of their own to them without also giving them a release of their own.
   only an ID with a message, and the sender was then called "User". Switch
   now reads the name from the space's members, and corrects the people
   already recorded as "User" the next time they write.
+- **A Google Chat card names who answered it.** An answered approval said
+  "Decided: Allow once by users/1085…". It now gives the person's name, read
+  from the space's members, and names nobody when Google will not say.
+- **Private Google Chat spaces and group chats are no longer filed as
+  public.** A named space is public only when anyone in the organization can
+  find it, a group chat is a group, and a space Google does not describe is
+  private. Rooms saved as public for a private space are corrected when the
+  server starts. A group chat already saved as a public space stays one.
 - **Markdown reads right in Google Chat.** `*italic*` showed as bold,
   headings showed their `#` and tables their pipes. Switch now sends an
   agent's Markdown as written and tells Google Chat, on every message and
