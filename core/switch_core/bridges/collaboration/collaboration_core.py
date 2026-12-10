@@ -5061,7 +5061,9 @@ class CollaborationCore:
             return
         if self._adapter.is_placeholder_username(resolved_username):
             return
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             existing = await self._external_user_store.get_by_external_id(
                 session, self._bridge_id, external_user_id
             )

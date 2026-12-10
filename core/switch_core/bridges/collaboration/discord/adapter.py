@@ -480,6 +480,29 @@ def prompt_guild(custom_id: str) -> int | None:
     return None if prompt is None else prompt[0]
 
 
+def edit_author_id(payload: discord.RawMessageUpdateEvent) -> int | None:
+    """The author id of a raw message update, from its updated message, cached
+    message, or raw gateway payload, or None when the update carries none."""
+    for candidate in (
+        getattr(payload, "message", None),
+        getattr(payload, "cached_message", None),
+    ):
+        author = getattr(candidate, "author", None)
+        author_id = getattr(author, "id", None)
+        if isinstance(author_id, int):
+            return author_id
+    data = getattr(payload, "data", None)
+    if isinstance(data, Mapping):
+        raw_author = data.get("author")
+        if isinstance(raw_author, Mapping):
+            raw_id = raw_author.get("id")
+            if isinstance(raw_id, int):
+                return raw_id
+            if isinstance(raw_id, str) and raw_id.isdigit():
+                return int(raw_id)
+    return None
+
+
 def _interrupt_id(turn_id: str) -> str:
     return f"{_INTERRUPT_PREFIX}:{turn_id}"
 
@@ -1422,19 +1445,34 @@ class DiscordAdapter(PlatformAdapter):
         edit that drops the mention would read as the author erasing them."""
         if self._not_this_guild(payload.guild_id):
             return
-        message = payload.message
-        if message.author.id == self._require_connection().bot_user_id:
+        if edit_author_id(payload) == self._require_connection().bot_user_id:
             return
-        webhook_id = getattr(message, "webhook_id", None)
+        message = getattr(payload, "message", None)
+        cached = getattr(payload, "cached_message", None)
+        data = getattr(payload, "data", None)
+        raw_data = data if isinstance(data, Mapping) else {}
+        webhook_id = getattr(message, "webhook_id", None) or getattr(
+            cached, "webhook_id", None
+        )
+        if webhook_id is None:
+            raw_webhook = raw_data.get("webhook_id")
+            if isinstance(raw_webhook, int):
+                webhook_id = raw_webhook
+            elif isinstance(raw_webhook, str) and raw_webhook.isdigit():
+                webhook_id = int(raw_webhook)
         if webhook_id and webhook_id in self._webhook_ids:
             return
-        if message.edited_at is None:
+        edited_at = getattr(message, "edited_at", None) or raw_data.get(
+            "edited_timestamp"
+        )
+        if edited_at is None:
             return
-        content = str(message.content or "")
+        content = str(
+            getattr(message, "content", None) or raw_data.get("content") or ""
+        )
         if not content:
             return
-        cached = payload.cached_message
-        if cached is not None and cached.content == content:
+        if cached is not None and getattr(cached, "content", None) == content:
             return
         await self.report_message_edited(
             await self._room_channel_id(payload.channel_id),
