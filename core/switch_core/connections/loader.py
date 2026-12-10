@@ -1951,15 +1951,26 @@ def with_access_profiles(
     catalog: dict[str, Connection], chosen: dict[str, str]
 ) -> dict[str, Connection]:
     """`catalog` as a server offers it: each entry in `chosen` reaching what
-    the access profile it names does, with that profile's skill. A service or
-    profile the catalog does not have stops the server."""
-    offered = dict(catalog)
-    for slug, name in chosen.items():
-        entry = catalog.get(slug)
-        if entry is None:
+    the access profile it names does, with that profile's skill. An entry
+    that signs in through another's app (`shares_app`) and is not named takes
+    the profile chosen for that app's entry, where it has one of that name:
+    the operator's limit on what the app asks Google for holds for all of
+    them. A service or profile the catalog does not have stops the server."""
+    for slug in chosen:
+        if slug not in catalog:
             raise CatalogError(
                 f"SERVICE_ACCESS_PROFILES names a service not in the catalog: {slug}"
             )
+    inherited = {
+        slug: chosen[app_owner(entry.definition)]
+        for slug, entry in catalog.items()
+        if slug not in chosen
+        and app_owner(entry.definition) in chosen
+        and chosen[app_owner(entry.definition)] in entry.definition.access_profiles
+    }
+    offered = dict(catalog)
+    for slug, name in {**chosen, **inherited}.items():
+        entry = catalog[slug]
         profile = entry.definition.access_profiles.get(name)
         if profile is None:
             known = ", ".join(sorted(entry.definition.access_profiles)) or "none"

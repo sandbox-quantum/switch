@@ -1142,11 +1142,27 @@ def test_a_server_choosing_a_profile_offers_its_levels_and_skill():
         == CATALOG["google-workspace"].skill_files["drive-file/SKILL.md"]
     )
     assert entry.definition.cli == CATALOG["google-workspace"].definition.cli
-    # Every other entry, and the shipped catalog, are as they were.
+    # Google Drive signs in through Google Workspace's app, so it takes the
+    # same profile; every other entry, and the shipped catalog, are as they
+    # were.
+    drive = CATALOG["google-drive"].definition.access_profiles["drive-file"]
+    assert offered["google-drive"].definition.access == drive.access
     assert all(
-        offered[slug] is CATALOG[slug] for slug in CATALOG if slug != "google-workspace"
+        offered[slug] is CATALOG[slug]
+        for slug in CATALOG
+        if slug not in ("google-workspace", "google-drive")
     )
     assert CATALOG["google-workspace"].skill_files["SKILL.md"].count("Find files") == 1
+
+
+def test_an_entry_sharing_an_app_keeps_a_profile_of_its_own():
+    offered = with_access_profiles(
+        CATALOG, {"google-workspace": "drive-file", "google-drive": "drive-file"}
+    )
+    drive = CATALOG["google-drive"].definition.access_profiles["drive-file"]
+    assert offered["google-drive"].definition.access == drive.access
+    # One without a profile of that name is left as shipped.
+    assert offered["google-docs"] is CATALOG["google-docs"]
 
 
 def test_a_server_choosing_no_profile_offers_the_catalog_as_shipped():

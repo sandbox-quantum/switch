@@ -1659,10 +1659,7 @@ class TestTheSharedGoogleApp:
             "Google Sheets",
             "Google Slides",
         ]
-        assert (
-            "https://www.googleapis.com/auth/calendar.readonly"
-            in (google["scopes"])
-        )
+        assert "https://www.googleapis.com/auth/calendar.readonly" in (google["scopes"])
         assert len(google["scopes"]) == len(set(google["scopes"]))
         assert google["connected_members"] == 1
         assert impact.json()["connected_members"] == 1
