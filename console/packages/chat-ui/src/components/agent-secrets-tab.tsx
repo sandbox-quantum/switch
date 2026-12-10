@@ -164,7 +164,7 @@ export function AgentSecretsTab({
   };
   const secretDetails = (secret: AgentSecret) => (
     <>
-      <code className="font-mono">{secret.name}</code>
+      <code className="block font-mono">{secret.name}</code>
       <NoteText
         note={secret.note}
         onCommit={(note) => act(() => setNote(secret.id, note), 'Could not change the note.')}
@@ -453,7 +453,7 @@ function NoteText({ note, onCommit }: { note: string; onCommit: (note: string) =
       placeholder="Add a note"
       mutedPlaceholder
       label="Note"
-      className="text-xs"
+      className="text-xs text-foreground-muted"
       onChange={setDraft}
       onCommit={(value) => {
         if (value !== note) onCommit(value);

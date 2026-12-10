@@ -91,7 +91,11 @@ const submit = () => screen.getByRole('button', { name: 'Give secret' });
 describe("an agent's Secrets section", () => {
   it('lists what is given to the agent, and revokes only after asking', async () => {
     const { revoke } = renderTab({ secrets: [OWNED] });
-    expect(screen.getByText('EXAMPLE_API_KEY')).toBeInTheDocument();
+    expect(screen.getByText('EXAMPLE_API_KEY')).toHaveClass('block');
+    expect(screen.getByRole('button', { name: 'Edit note' })).toHaveTextContent(
+      'for the example API'
+    );
+    expect(screen.getByRole('button', { name: 'Edit note' })).toHaveClass('text-foreground-muted');
     expect(screen.getByText(/Hidden: https:\/\/mcp\.example\.com\/mcp/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     expect(revoke).not.toHaveBeenCalled();
