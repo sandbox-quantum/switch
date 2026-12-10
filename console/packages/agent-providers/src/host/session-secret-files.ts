@@ -7,21 +7,32 @@ import { sharedSessionsBase } from './launch';
 /**
  * The secrets a session is given as files, each session's in a private
  * directory of its own beside the session state roots and outside any
- * project folder. The directory goes when the session ends, and a host
- * sweeps those left behind when it starts.
+ * project folder, under a directory for the controller that delivered them:
+ * two controllers run as one user share the state folder, and one's sweep
+ * must not reach the other's live sessions. The directory goes when the
+ * session ends, and its controller sweeps those left behind when it starts.
  */
-export function sessionSecretsBase(): string {
+function sessionSecretsRoot(): string {
   return join(dirname(sharedSessionsBase()), 'session-secrets');
 }
 
-export function sessionSecretsDir(sessionId: string): string {
-  return join(sessionSecretsBase(), sessionDirName(sessionId));
+/** Where the session secrets of the controller `controllerId` are kept. */
+export function sessionSecretsBase(controllerId: string): string {
+  return join(sessionSecretsRoot(), hashed(controllerId));
+}
+
+export function sessionSecretsDir(controllerId: string, sessionId: string): string {
+  return join(sessionSecretsBase(controllerId), hashed(sessionId));
 }
 
 /** Makes the session's secrets directory afresh, removing whatever an earlier run left in it. */
-export async function createSessionSecretsDir(sessionId: string): Promise<string> {
-  const dir = sessionSecretsDir(sessionId);
-  await ensureOwnedPrivateDirectory(sessionSecretsBase());
+export async function createSessionSecretsDir(
+  controllerId: string,
+  sessionId: string
+): Promise<string> {
+  const dir = sessionSecretsDir(controllerId, sessionId);
+  await ensureOwnedPrivateDirectory(sessionSecretsRoot());
+  await ensureOwnedPrivateDirectory(sessionSecretsBase(controllerId));
   await rm(dir, { recursive: true, force: true });
   await ensureOwnedPrivateDirectory(dir);
   return dir;
@@ -58,7 +69,12 @@ async function assertOwnedPrivateDirectory(path: string): Promise<void> {
 }
 
 function assertSessionDirectoryPath(dir: string): void {
-  if (dirname(dir) !== sessionSecretsBase() || !/^[0-9a-f]{64}$/.test(basename(dir)))
+  const base = dirname(dir);
+  if (
+    dirname(base) !== sessionSecretsRoot() ||
+    !HASH.test(basename(base)) ||
+    !HASH.test(basename(dir))
+  )
     throw new Error(`The path '${dir}' is not a session secrets directory.`);
 }
 
@@ -70,7 +86,8 @@ export async function writeSessionSecretFile(
 ): Promise<string> {
   const path = join(dir, secretFileName(name));
   assertSessionDirectoryPath(dir);
-  await assertOwnedPrivateDirectory(sessionSecretsBase());
+  await assertOwnedPrivateDirectory(sessionSecretsRoot());
+  await assertOwnedPrivateDirectory(dirname(dir));
   await assertOwnedPrivateDirectory(dir);
   // `wx` is O_CREAT|O_EXCL: it fails on any existing entry, a symlink included, and never follows one.
   await writeFile(path, value, { flag: 'wx', mode: 0o600 });
@@ -80,7 +97,7 @@ export async function writeSessionSecretFile(
 export async function removeSessionSecretFile(dir: string, name: string): Promise<void> {
   const path = join(dir, secretFileName(name));
   assertSessionDirectoryPath(dir);
-  if (!(await baseExists())) return;
+  if (!(await baseExists(dirname(dir)))) return;
   try {
     await assertOwnedPrivateDirectory(dir);
   } catch (error) {
@@ -90,9 +107,14 @@ export async function removeSessionSecretFile(dir: string, name: string): Promis
   await rm(path, { force: true });
 }
 
-export async function removeSessionSecrets(sessionId: string): Promise<void> {
-  if (!(await baseExists())) return;
-  const dir = sessionSecretsDir(sessionId);
+export async function removeSessionSecrets(controllerId: string, sessionId: string): Promise<void> {
+  await removeSessionSecretsAt(sessionSecretsDir(controllerId, sessionId));
+}
+
+/** Removes the session secrets directory `dir` (`createSessionSecretsDir`'s), if it is there. */
+export async function removeSessionSecretsAt(dir: string): Promise<void> {
+  assertSessionDirectoryPath(dir);
+  if (!(await baseExists(dirname(dir)))) return;
   let info;
   try {
     info = await lstat(dir);
@@ -105,23 +127,29 @@ export async function removeSessionSecrets(sessionId: string): Promise<void> {
 }
 
 /**
- * Removes every session's secrets directory but the live sessions', as a host
- * starts. Leaves anything that is not a session's directory, and never
- * follows a symlink out of the base.
+ * Removes every one of the controller's session secrets directories but the
+ * live sessions', as it starts. Leaves anything that is not a session's
+ * directory, another controller's included, and never follows a symlink out
+ * of the base.
  */
-export async function sweepSessionSecrets(liveSessionIds: Iterable<string>): Promise<void> {
-  if (!(await baseExists())) return;
-  const base = sessionSecretsBase();
+export async function sweepSessionSecrets(
+  controllerId: string,
+  liveSessionIds: Iterable<string>
+): Promise<void> {
+  const base = sessionSecretsBase(controllerId);
+  if (!(await baseExists(base))) return;
   const entries = await readdir(base, { withFileTypes: true });
-  const live = new Set([...liveSessionIds].map(sessionDirName));
+  const live = new Set([...liveSessionIds].map(hashed));
   for (const entry of entries)
-    if (entry.isDirectory() && /^[0-9a-f]{64}$/.test(entry.name) && !live.has(entry.name))
+    if (entry.isDirectory() && HASH.test(entry.name) && !live.has(entry.name))
       await rm(join(base, entry.name), { recursive: true, force: true });
 }
 
-async function baseExists(): Promise<boolean> {
+/** Whether a controller's base exists, refusing one (or a root) that is not a private directory of this user's. */
+async function baseExists(base: string): Promise<boolean> {
   try {
-    await assertOwnedPrivateDirectory(sessionSecretsBase());
+    await assertOwnedPrivateDirectory(sessionSecretsRoot());
+    await assertOwnedPrivateDirectory(base);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -129,8 +157,10 @@ async function baseExists(): Promise<boolean> {
   }
 }
 
-function sessionDirName(sessionId: string): string {
-  return createHash('sha256').update(sessionId).digest('hex');
+const HASH = /^[0-9a-f]{64}$/;
+
+function hashed(id: string): string {
+  return createHash('sha256').update(id).digest('hex');
 }
 
 function secretFileName(name: string): string {

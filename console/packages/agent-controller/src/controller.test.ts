@@ -238,6 +238,8 @@ describe('runController', () => {
       sealed: sealAgentSecret({ publicKey, scope: sealedScope, value }),
     });
     expect(openSecret(sealedFor(scope))).toBe(value);
+    // Its sessions' secret files are kept under this controller's own id.
+    expect(openSecret.controllerId).toBe(core.controllerId);
     // Switch naming another agent or machine is refused before anything is opened.
     expect(() => openSecret(sealedFor({ ...scope, agentId: 'agent-2' }))).toThrow(
       /another agent \(agent-2\)/

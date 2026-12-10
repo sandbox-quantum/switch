@@ -1492,6 +1492,8 @@ export async function runAgentHost(
         });
       });
     const secretLeases = new SecretLeases();
+    /** The controller whose folder this agent's sessions keep secret files in; null where none can be opened. */
+    const secretsController = openStream.openSecret?.controllerId ?? null;
     // Before any session is started below: a host asks for its tools as soon
     // as its provider comes up.
     unbind.push(
@@ -1574,7 +1576,8 @@ export async function runAgentHost(
         if (!exited || exited.agentId !== agentId) return;
         // A host killed before its own cleanup leaves its secret files behind.
         void (async () => {
-          if (!links.live().includes(exitedRoot)) await removeSessionSecrets(exited.sessionId);
+          if (secretsController !== null && !links.live().includes(exitedRoot))
+            await removeSessionSecrets(secretsController, exited.sessionId);
         })().catch((error: unknown) =>
           console.warn(
             `Could not remove the secret files of session ${exited.sessionId}: ${error instanceof Error ? error.message : String(error)}`
@@ -3092,7 +3095,7 @@ export async function runAgentHost(
           );
       }
       await supervision.stop(sessionRoot);
-      await removeSessionSecrets(sessionId);
+      if (secretsController !== null) await removeSessionSecrets(secretsController, sessionId);
     };
     const recheckSecrets = async () => {
       const ended = await secretLeases.recheck({

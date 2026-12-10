@@ -64,7 +64,11 @@ afterEach(async () => {
 
 /** The opener the controller binds: its own controller and agent, never what Switch names. */
 function opener(expected = { controllerId: 'controller-1', agentId: 'agent-1' }): SecretOpener {
-  return ({ scope, sealed }) => openAgentSecret({ keys, expected, scope, sealed, now: NOW });
+  return Object.assign(
+    ({ scope, sealed }: Parameters<SecretOpener>[0]) =>
+      openAgentSecret({ keys, expected, scope, sealed, now: NOW }),
+    { controllerId: expected.controllerId }
+  );
 }
 
 function grant(id: string, scope: SecretScope, value = VALUE, revision = 1) {
@@ -302,7 +306,7 @@ describe('a session host receiving its secrets', () => {
       notices: [],
     });
     const secrets = await received;
-    const dir = sessionSecretsDir('session-1');
+    const dir = sessionSecretsDir('controller-1', 'session-1');
     expect(secrets.filesDir).toBe(dir);
     expect(secrets.env).toEqual({ EXAMPLE_API_KEY: VALUE });
     expect(secrets.hidden.map((secret) => secret.grantId)).toEqual(['grant-hidden']);

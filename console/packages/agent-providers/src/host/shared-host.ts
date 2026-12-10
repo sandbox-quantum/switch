@@ -49,7 +49,7 @@ import {
 } from './session-channel';
 import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
-import { removeSessionSecrets } from './session-secret-files';
+import { removeSessionSecretsAt } from './session-secret-files';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
 import {
   needsGitHubHelpers,
@@ -1399,6 +1399,7 @@ export async function hostSessionProcess(input: {
   let vendors: VendorServers | null = null;
   let clis: VendorServers | null = null;
   let secretServers: VendorServers | null = null;
+  let secretsDir: string | null = null;
   let thrown = false;
   try {
     // The parent answers only a host that has said which session it runs.
@@ -1424,6 +1425,7 @@ export async function hostSessionProcess(input: {
       notices: serviceNotices,
       now: new Date(),
     });
+    secretsDir = secrets.filesDir;
     const { grants, unavailable } = input.services;
     vendors = await startVendorServers({
       grants,
@@ -1541,7 +1543,7 @@ export async function hostSessionProcess(input: {
   } finally {
     const failures: unknown[] = [];
     for (const cleanup of [
-      () => removeSessionSecrets(config.session.sessionId),
+      () => (secretsDir === null ? undefined : removeSessionSecretsAt(secretsDir)),
       () => secretServers?.close(),
       () => clis?.close(),
       () => vendors?.close(),

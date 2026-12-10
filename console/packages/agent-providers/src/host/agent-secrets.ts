@@ -14,7 +14,11 @@ import type { Redactions } from './redaction';
 import type { ServiceEndpoint } from './service-access';
 import type { ServiceNotices } from './service-notices';
 import type { HostAsk } from './session-channel';
-import { createSessionSecretsDir, writeSessionSecretFile } from './session-secret-files';
+import {
+  createSessionSecretsDir,
+  removeSessionSecretsAt,
+  writeSessionSecretFile,
+} from './session-secret-files';
 
 /**
  * A person's own secrets, delivered into an agent's session as it starts
@@ -32,9 +36,12 @@ import { createSessionSecretsDir, writeSessionSecretFile } from './session-secre
 /**
  * Opens one sealed secret with this machine's key, for the controller and
  * agent the controller itself runs, never for ones Switch names. Throws,
- * saying why without the value, when it does not open.
+ * saying why without the value, when it does not open. `controllerId` is
+ * that controller's own id, which its secret files are kept under.
  */
-export type SecretOpener = (grant: { scope: SecretScope; sealed: SealedLogin }) => string;
+export type SecretOpener = ((grant: { scope: SecretScope; sealed: SealedLogin }) => string) & {
+  readonly controllerId: string;
+};
 
 const grantsResponseSchema = z.object({
   grants: z.array(
@@ -490,15 +497,22 @@ export async function receiveSessionSecrets(input: {
   const hidden: HiddenSecret[] = [];
   const files: string[] = [];
   let filesDir: string | null = null;
-  for (const secret of answer.secrets) {
-    const { scope } = secret;
-    if (scope.delivery === 'hidden') hidden.push({ ...secret, scope });
-    else if (scope.delivery === 'env') env[scope.name] = secret.value;
-    else {
-      filesDir ??= await createSessionSecretsDir(input.sessionId);
-      await writeSessionSecretFile(filesDir, scope.name, secret.value);
-      files.push(scope.name);
+  try {
+    for (const secret of answer.secrets) {
+      const { scope } = secret;
+      if (scope.delivery === 'hidden') hidden.push({ ...secret, scope });
+      else if (scope.delivery === 'env') env[scope.name] = secret.value;
+      else {
+        // The watcher opened it only for its own controller, so this is that controller's id, not one Switch named.
+        filesDir ??= await createSessionSecretsDir(scope.controllerId, input.sessionId);
+        await writeSessionSecretFile(filesDir, scope.name, secret.value);
+        files.push(scope.name);
+      }
     }
+  } catch (error) {
+    // The caller learns of the folder only from what this returns.
+    if (filesDir !== null) await removeSessionSecretsAt(filesDir);
+    throw error;
   }
   if (answer.secrets.length > 0)
     await keepDeliveredAt(

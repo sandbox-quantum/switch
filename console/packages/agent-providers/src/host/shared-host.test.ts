@@ -48,9 +48,9 @@ vi.mock('./session-secret-files', async (original) => {
   const actual = await original<typeof sessionSecretFiles>();
   return {
     ...actual,
-    removeSessionSecrets: async (...args: Parameters<typeof actual.removeSessionSecrets>) => {
+    removeSessionSecretsAt: async (...args: Parameters<typeof actual.removeSessionSecretsAt>) => {
       if (secretFiles.removal) throw secretFiles.removal;
-      return actual.removeSessionSecrets(...args);
+      return actual.removeSessionSecretsAt(...args);
     },
   };
 });
@@ -2126,7 +2126,9 @@ it('removes the session’s secret files when its launch fails after they were w
   expect(JSON.parse(await readFile(join(root, 'secrets.json'), 'utf8'))).toMatchObject({
     deliveredAt: { 'grant-file': expect.any(String) },
   });
-  await expect(access(sessionSecretsDir('session'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(access(sessionSecretsDir('controller-1', 'session'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
 });
 
 it('closes every server even when its secret files cannot be removed, and says so', async () => {

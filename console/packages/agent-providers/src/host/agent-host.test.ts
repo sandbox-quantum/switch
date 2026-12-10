@@ -2130,7 +2130,7 @@ it('stops a session holding a secret its owner revoked at the next grants check,
   const openStream: OpenAgentStream = Object.assign(
     (deps: AgentStreamDeps) => openSwitchStream(deps),
     {
-      openSecret: () => 'example-secret-value',
+      openSecret: Object.assign(() => 'example-secret-value', { controllerId: 'controller-1' }),
     }
   );
 
@@ -2154,7 +2154,7 @@ it('stops a session holding a secret its owner revoked at the next grants check,
       { type: 'agent-secrets' }
     );
     expect(answer).toMatchObject({ ok: true, value: { secrets: [{ grantId: 'grant-1' }] } });
-    await createSessionSecretsDir(session.sessionId);
+    await createSessionSecretsDir('controller-1', session.sessionId);
     switchGrants.now = [];
     await eventually(() => stop.mock.calls.length === 1);
     expect(stop.mock.calls[0]![0]).toBe(session.sessionRoot);
@@ -2164,7 +2164,7 @@ it('stops a session holding a secret its owner revoked at the next grants check,
     });
     await eventually(async () => {
       try {
-        await stat(sessionSecretsDir(session.sessionId));
+        await stat(sessionSecretsDir('controller-1', session.sessionId));
         return false;
       } catch {
         return true;

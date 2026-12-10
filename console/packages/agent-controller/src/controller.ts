@@ -499,18 +499,21 @@ export async function runController(
         (agentId) =>
           Object.assign((streamDeps: AgentStreamDeps) => hub.open(agentId, streamDeps), {
             // Bound to this controller and agent as the controller runs them, never as Switch names them.
-            openSecret: (grant: { scope: SecretScope; sealed: SealedLogin }) => {
-              if (!keys)
-                throw new Error(
-                  'This machine keeps no sealing key across starts, so it cannot open secrets'
-                );
-              return openAgentSecret({
-                keys,
-                expected: { controllerId: identity.controllerId, agentId },
-                ...grant,
-                now: new Date(deps.now()),
-              });
-            },
+            openSecret: Object.assign(
+              (grant: { scope: SecretScope; sealed: SealedLogin }) => {
+                if (!keys)
+                  throw new Error(
+                    'This machine keeps no sealing key across starts, so it cannot open secrets'
+                  );
+                return openAgentSecret({
+                  keys,
+                  expected: { controllerId: identity.controllerId, agentId },
+                  ...grant,
+                  now: new Date(deps.now()),
+                });
+              },
+              { controllerId: identity.controllerId }
+            ),
           }),
         workspaces
       );

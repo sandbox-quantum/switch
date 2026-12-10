@@ -840,11 +840,13 @@ export class InProcessRuntime implements AgentRuntime {
     await this.writeFlags(root, { enabled: true, spawn: true });
     this.crashes.delete(agentId);
     // Its sessions are this process's children, so none of them is live yet.
-    this.swept ??= sweepSessionSecrets([]).catch((error: unknown) =>
-      this.deps.log.error('Could not remove the secret files of earlier sessions', {
-        error: errorMessage(error),
-      })
-    );
+    const controllerId = this.deps.openStream(agentId).openSecret?.controllerId;
+    if (controllerId !== undefined)
+      this.swept ??= sweepSessionSecrets(controllerId, []).catch((error: unknown) =>
+        this.deps.log.error('Could not remove the secret files of earlier sessions', {
+          error: errorMessage(error),
+        })
+      );
     await this.swept;
     await this.ensure(agentId, root, template);
   }

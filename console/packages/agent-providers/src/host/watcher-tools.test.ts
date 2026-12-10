@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateSealingKeyPair } from '../sealed-login';
 import { openAgentSecret, sealAgentSecret } from '../sealed-secret';
-import { SecretLeases } from './agent-secrets';
+import { SecretLeases, type SecretOpener } from './agent-secrets';
 import { SessionPlacements } from './placements';
 import { Redactions } from './redaction';
 import type { Caller } from './session-channel';
@@ -158,14 +158,17 @@ it('scrubs a delivered secret from messages, cards and captions it sends to Swit
       publish: async () => {},
       placementsNameCallRooms: () => false,
       redactions: new Redactions(),
-      openSecret: ({ scope: sealedFor, sealed }) =>
-        openAgentSecret({
-          keys,
-          expected: { controllerId: 'controller-1', agentId: 'agent' },
-          scope: sealedFor,
-          sealed,
-          now: new Date(),
-        }),
+      openSecret: Object.assign(
+        ({ scope: sealedFor, sealed }: Parameters<SecretOpener>[0]) =>
+          openAgentSecret({
+            keys,
+            expected: { controllerId: 'controller-1', agentId: 'agent' },
+            scope: sealedFor,
+            sealed,
+            now: new Date(),
+          }),
+        { controllerId: 'controller-1' }
+      ),
       secretLeases: new SecretLeases(),
     });
     const session = await caller(base, 'session');
