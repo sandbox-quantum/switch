@@ -814,6 +814,7 @@ class AgentCore:
                 "agent_registered",
                 as_owners(buddy.owner) if buddy is not None else current_attribution(),
                 {
+                    "agent_ref": agent_id,
                     "agent_type": agent_type,
                     "known_agent_type": runtime,
                     "registration_path": registration_path,
@@ -1711,6 +1712,7 @@ class AgentCore:
         # describe what was removed, and "an agent was deleted" without its
         # runtime or its age says almost nothing.
         removed: dict[str, str | int | float | bool | None] = {
+            "agent_ref": resolved_id,
             "known_agent_type": normalise_known_agent_type(agent.metadata_),
             "age_days": age_days(agent.created_at),
             "had_parent": agent.parent_agent_id is not None,
