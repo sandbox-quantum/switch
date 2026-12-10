@@ -429,6 +429,24 @@ class TestGrants:
         assert too_large.status_code == 422, too_large.text
         assert f"at most {MAX_SECRET_CIPHERTEXT_BYTES} bytes" in too_large.text
 
+    async def test_an_agent_is_not_given_two_names_that_differ_only_in_case(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        setup = await _setup(harness, client)
+        await _granted(client, setup)
+        lower = await _create_secret(client, setup.owner, name=NAME.lower())
+        assert lower.status_code == 201, lower.text
+        other = Setup(
+            setup.owner,
+            setup.controller,
+            setup.public_key,
+            setup.agent_id,
+            lower.json()["secret"],
+        )
+        response = await _grant(client, other, other.body())
+        assert response.status_code == 409, response.text
+        assert "differs from it only in case" in response.text
+
     async def test_a_value_sealed_to_another_key_is_refused(
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:

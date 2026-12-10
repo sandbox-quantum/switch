@@ -345,7 +345,8 @@ async def put_secret_grant(
             status_code=409,
             detail=(
                 f"{agent.display_name or agent.name} already has another secret named "
-                f"{secret.name}."
+                f"{secret.name}, or one that differs from it only in case. Rename one "
+                "of them: an agent's secrets need names that differ by more than case."
             ),
         ) from None
     await _audit(

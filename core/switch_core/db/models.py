@@ -6420,7 +6420,8 @@ class AgentSecretGrant(TenantScoped, Base):
     `scope` is kept exactly as the owner's client sent it: the machine
     rebuilds the AAD from its strings, so a changed byte would not open.
     `name` repeats the secret's, so one agent is never given two values for
-    one variable. `revision` comes from `agent_secret_grant_revision` and
+    one variable, nor two names that differ only in case (one MCP server
+    name, and one variable on Windows). `revision` comes from `agent_secret_grant_revision` and
     moves on every change.
     """
 
@@ -6429,9 +6430,6 @@ class AgentSecretGrant(TenantScoped, Base):
         PrimaryKeyConstraint("tenant_id", "id"),
         UniqueConstraint(
             "tenant_id", "agent_id", "secret_id", name="uq_agent_secret_grants_agent"
-        ),
-        UniqueConstraint(
-            "tenant_id", "agent_id", "name", name="uq_agent_secret_grants_agent_name"
         ),
         ForeignKeyConstraint(
             ["tenant_id", "secret_id"],
@@ -6453,6 +6451,13 @@ class AgentSecretGrant(TenantScoped, Base):
         ),
         Index("ix_agent_secret_grants_secret", "tenant_id", "secret_id"),
         Index("ix_agent_secret_grants_controller", "tenant_id", "controller_id"),
+        Index(
+            "uq_agent_secret_grants_agent_name",
+            "tenant_id",
+            "agent_id",
+            text("lower(name)"),
+            unique=True,
+        ),
         CheckConstraint(
             "delivery IN ('env', 'file', 'hidden')",
             name="ck_agent_secret_grants_delivery",

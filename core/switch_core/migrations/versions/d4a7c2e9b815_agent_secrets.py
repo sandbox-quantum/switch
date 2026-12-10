@@ -125,9 +125,6 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "tenant_id", "agent_id", "secret_id", name="uq_agent_secret_grants_agent"
         ),
-        sa.UniqueConstraint(
-            "tenant_id", "agent_id", "name", name="uq_agent_secret_grants_agent_name"
-        ),
         sa.ForeignKeyConstraint(
             ["tenant_id", "secret_id"],
             ["agent_secrets.tenant_id", "agent_secrets.id"],
@@ -160,6 +157,12 @@ def upgrade() -> None:
         "ix_agent_secret_grants_controller",
         "agent_secret_grants",
         ["tenant_id", "controller_id"],
+    )
+    op.create_index(
+        "uq_agent_secret_grants_agent_name",
+        "agent_secret_grants",
+        ["tenant_id", "agent_id", sa.text("lower(name)")],
+        unique=True,
     )
     op.create_table(
         "agent_secret_deliveries",
