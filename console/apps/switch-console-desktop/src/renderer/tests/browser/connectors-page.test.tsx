@@ -930,9 +930,9 @@ it('points a connection others replace at them, offering only to disconnect it',
   );
   const page = await render();
   await vi.waitFor(() => expect(button(/^Atlassian/, grid(page)!)).toBeDefined());
-  expect(button(/^Atlassian/, grid(page)!)!.closest('li, article, div')?.textContent).toContain(
-    'Replaced'
-  );
+  const card = button(/^Atlassian/, grid(page)!)!.closest('li, article, div')?.textContent;
+  expect(card).toContain('Legacy');
+  expect(card).toContain('Now separate connectors. Yours keeps working.');
   await act(async () => button(/^Atlassian/, grid(page)!)!.click());
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Atlassian'));
 

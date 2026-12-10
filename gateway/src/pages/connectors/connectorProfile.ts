@@ -457,8 +457,8 @@ export function connectorCardView(
   if ((connection.replaced_by ?? []).length > 0)
     return {
       ...base,
-      badge: { label: "Replaced", tone: "muted" },
-      detail: null,
+      badge: { label: "Legacy", tone: "muted" },
+      detail: "Now separate connectors. Yours keeps working.",
       quick: connection.status === "active" ? "connected" : null,
     };
   if (connection.status === "needs_reauthorization")

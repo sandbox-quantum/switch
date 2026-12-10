@@ -265,11 +265,11 @@ export function connectorCardView(
     comingSoon: state.kind === 'coming_soon',
     blocked: BLOCKED.has(state.kind),
     badge: replaced
-      ? { label: 'Replaced', tone: 'muted' }
+      ? { label: 'Legacy', tone: 'muted' }
       : state.kind !== 'connect' && state.kind !== 'connected'
         ? { label: state.label, tone: state.tone }
         : null,
-    detail: replaced ? null : state.detail,
+    detail: replaced ? 'Now separate connectors. Yours keeps working.' : state.detail,
     quick: cardQuickAction(entry, state),
     busy,
   };
