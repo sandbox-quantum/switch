@@ -205,3 +205,37 @@ async def test_request_link_requires_and_scopes_bound_tenant() -> None:
     assert "external_user_link_requests.external_user_id = 'ext-123'" in compiled
     assert "external_user_link_requests.user_id = 'usr-123'" in compiled
     assert "external_user_link_requests.tenant_id = 'tenant-abc'" in compiled
+
+
+@pytest.mark.asyncio
+async def test_confirm_link_request_uses_request_tenant_id() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+    request = ExternalUserLinkRequest(
+        tenant_id="tenant-abc",
+        external_user_id="ext-123",
+        user_id="usr-123",
+        requested_by_user_id="usr-123",
+    )
+
+    with no_tenant():
+        await store.confirm_link_request(mock_session, request)
+
+    assert mock_session.execute.call_count == 1
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "'tenant-abc'" in compiled
+    assert "'ext-123'" in compiled
+    assert "'usr-123'" in compiled
+    mock_session.delete.assert_awaited_once_with(request)
+    mock_session.flush.assert_awaited_once()
+
+    mock_session.reset_mock()
+    with tenant_scope("tenant-other"):
+        await store.confirm_link_request(mock_session, request)
+
+    assert mock_session.execute.call_count == 1
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "'tenant-abc'" in compiled
+    assert "'tenant-other'" not in compiled

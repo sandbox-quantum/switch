@@ -36,6 +36,7 @@ from switch_core.db.stores.external_user_store import (
     NoSuchLink,
 )
 from switch_core.db.stores.user_store import UserStore
+from switch_core.tenant_context import no_tenant
 
 _STORE = ExternalUserStore()
 
@@ -377,6 +378,26 @@ class TestLinkRequests:
             assert claim is not None
             assert claim.verified_at is not None
             assert await _STORE.get_link_request(session, account.id, user_id) is None
+
+    async def test_confirming_uses_the_requests_tenant_id(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            bridge_id = await _make_bridge(session)
+            account = await _make_external_user(session, bridge_id=bridge_id)
+            user_id = await _make_user(session, name="asker")
+            request = await _STORE.request_link(
+                session, account, user_id, requested_by_user_id=user_id
+            )
+            with no_tenant():
+                await _STORE.confirm_link_request(session, request)
+            await session.commit()
+
+        async with session_factory() as session:
+            claim = await _STORE.get_claim(session, account.id, user_id)
+            assert claim is not None
+            assert claim.tenant_id == request.tenant_id
+            assert claim.verified_at is not None
 
     async def test_a_code_is_single_use(
         self, session_factory: async_sessionmaker[AsyncSession]
