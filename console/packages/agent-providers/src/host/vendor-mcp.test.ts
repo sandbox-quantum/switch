@@ -697,6 +697,31 @@ describe('a hidden secret’s MCP server', () => {
       });
   });
 
+  it.each(['$&', '$$', '$`', "$'"])(
+    'sends a value holding %s exactly as it was given',
+    async (sequence) => {
+      const value = `example${sequence}value`;
+      const sent: (string | null)[] = [];
+      const secrets = await startSecretServers({
+        secrets: [hidden(value)],
+        redactions: new Redactions(),
+        listTimeoutMs: 5_000,
+        callTimeoutMs: 5_000,
+        fetch: async (_url, init) => {
+          sent.push(new Headers(init?.headers).get('authorization'));
+          throw new Error('not reached in this test');
+        },
+        describe: (tools) => tools,
+      });
+      servers.push(secrets);
+      await expect(
+        (await client(secrets.specs['secret-example_mcp_key']!)).listTools()
+      ).rejects.toThrow();
+      expect(sent.length).toBeGreaterThan(0);
+      expect(new Set(sent)).toEqual(new Set([`Bearer ${value}`]));
+    }
+  );
+
   it('does not send the secret again to a server that refused it', async () => {
     const { server } = await vendor();
     let sent = 0;

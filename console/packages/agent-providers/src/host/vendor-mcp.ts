@@ -168,7 +168,7 @@ export async function startSecretServers(input: {
               throw new Error(`The MCP server at ${scope.url} refused the secret ${scope.name}.`);
             return {
               token: value,
-              render: (template) => template.replaceAll(placeholder, value),
+              render: (template) => template.split(placeholder).join(value),
             };
           },
           // `secretOrigin`, which this module cannot import: sealed-secret imports it.
