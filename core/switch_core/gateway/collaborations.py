@@ -1543,6 +1543,7 @@ async def verify_identity_with_session(
     # it was linked into the person's account.
     with as_person(
         caller_id,
+        on_behalf=False,
         chat_account=chat_account_key(bridge_id, external_user.external_user_id),
     ):
         emit_after_commit(

@@ -721,7 +721,7 @@ async def _sign_in_and_link(
     except ServiceError as error:
         await _settled(flows, checking, "failed", error=error.message)
         return service_refusal(error)
-    with as_person(user_id):
+    with as_person(user_id, on_behalf=False):
         report_service_connected(current_telemetry(), "github", "oauth")
     await _settled(
         flows,
