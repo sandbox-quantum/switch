@@ -133,6 +133,16 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/agents/{agent_id}/service-grants/{service}/check"),
     ("gateway", "POST", "/agents/{agent_id}/service-grants/{service}/drop"),
     ("gateway", "GET", "/service-connections/{service}/tool-levels"),
+    ("gateway", "GET", "/agent-secrets"),
+    ("gateway", "POST", "/agent-secrets"),
+    ("gateway", "GET", "/agent-secrets/deliveries"),
+    ("gateway", "PUT", "/agent-secrets/{secret_id}/note"),
+    ("gateway", "PUT", "/agent-secrets/{secret_id}/expiry"),
+    ("gateway", "DELETE", "/agent-secrets/{secret_id}"),
+    ("gateway", "PUT", "/agent-secrets/{secret_id}/grants/{agent_id}"),
+    ("gateway", "DELETE", "/agent-secrets/{secret_id}/grants/{agent_id}"),
+    ("agent_bridge", "GET", "/agents/{agent_id}/secret-grants"),
+    ("agent_bridge", "POST", "/agents/{agent_id}/secret-deliveries"),
 }
 
 

@@ -28,6 +28,8 @@ from switch_core.connections.flows import KIND as SERVICE_FLOW
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
+    AgentSecret,
+    AgentSecretGrant,
     ApiKey,
     Client,
     CollaborationBridge,
@@ -990,6 +992,47 @@ class World:
             return agent_id
 
         return str(await self._once("managed_agent", make))
+
+    async def agent_secret(self) -> str:
+        """A secret of the owner's, given to no agent."""
+
+        async def make(session: AsyncSession) -> str:
+            secret = AgentSecret(
+                owner_user_id=self.owner_id,
+                name=self.name("secret"),
+                note="",
+                expires_at=None,
+            )
+            session.add(secret)
+            await session.flush()
+            return secret.id
+
+        return str(await self._once("agent_secret", make))
+
+    async def granted_secret(self) -> str:
+        """The owner's secret, given to their managed agent on its machine.
+        The sealed value is a stand-in: Core never opens one."""
+        secret_id = await self.agent_secret()
+        agent_id = await self.managed_agent()
+        controller_id = await self.controller()
+
+        async def make(session: AsyncSession) -> str:
+            session.add(
+                AgentSecretGrant(
+                    secret_id=secret_id,
+                    agent_id=agent_id,
+                    controller_id=controller_id,
+                    name=self.name("secret"),
+                    delivery="env",
+                    scope={},
+                    sealed={},
+                    granted_by=self.owner_id,
+                )
+            )
+            await session.flush()
+            return secret_id
+
+        return str(await self._once("granted_secret", make))
 
     async def connection(self) -> str:
         """The owner's GitHub connection, the one every world shares: a person

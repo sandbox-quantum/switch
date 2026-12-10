@@ -79,6 +79,15 @@ G = "/gateway"
 FLOW = {"port": 39231, "state": "{flow_state}", "completion_secret": "{flow_secret}"}
 W = f"{G}/tenants/{{tenant}}"
 
+# A sealed envelope of the right shape, which no machine could open.
+SEALED_STAND_IN = {
+    "alg": "X25519-HKDF-SHA256-A256GCM",
+    "key_id": "0000000000000000",
+    "ephemeral_key": "A" * 43 + "=",
+    "nonce": "A" * 16,
+    "ciphertext": "A" * 44,
+}
+
 # Each persona acting on its own account or its own things.
 SELF = anyone()
 
@@ -176,6 +185,36 @@ ROUTES: dict[str, Case] = {
     ),
     "DELETE /gateway/agents/{agent_id}/service-grants/{service}": delete(
         f"{G}/agents/{{granted_agent}}/service-grants/github", owner()
+    ),
+    # ── Agent secrets ────────────────────────────────────────────────────
+    "GET /gateway/agent-secrets": get(f"{G}/agent-secrets", SELF),
+    "GET /gateway/agent-secrets/deliveries": get(f"{G}/agent-secrets/deliveries", SELF),
+    "POST /gateway/agent-secrets": post(
+        f"{G}/agent-secrets",
+        SELF,
+        json={"name": "MATRIX_KEY", "note": "", "expires_at": None},
+    ),
+    "PUT /gateway/agent-secrets/{secret_id}/note": put(
+        f"{G}/agent-secrets/{{agent_secret}}/note", owner(), json={"note": "changed"}
+    ),
+    "PUT /gateway/agent-secrets/{secret_id}/expiry": put(
+        f"{G}/agent-secrets/{{agent_secret}}/expiry",
+        owner(),
+        json={"expires_at": None},
+    ),
+    "DELETE /gateway/agent-secrets/{secret_id}": delete(
+        f"{G}/agent-secrets/{{agent_secret}}", owner()
+    ),
+    "PUT /gateway/agent-secrets/{secret_id}/grants/{agent_id}": put(
+        f"{G}/agent-secrets/{{agent_secret}}/grants/{{agent}}",
+        # The owner passes every check of whose it is, and is refused only
+        # because the agent runs on no machine to seal to.
+        owner(ok=409),
+        json={"delivery": "env", "scope": {}, "sealed": SEALED_STAND_IN},
+        why="The owner's secret, to the owner's agent; anyone else is told it isn't there.",
+    ),
+    "DELETE /gateway/agent-secrets/{secret_id}/grants/{agent_id}": delete(
+        f"{G}/agent-secrets/{{granted_secret}}/grants/{{managed_agent}}", owner()
     ),
     "POST /gateway/agents/register": post(
         f"{G}/agents/register",

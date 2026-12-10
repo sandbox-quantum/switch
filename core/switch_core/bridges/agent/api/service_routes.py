@@ -1,4 +1,5 @@
-"""Service grants and tokens, on the agent routes (contract §5).
+"""Service grants and tokens, and agent secret grants, on the agent routes
+(contract §5).
 
 The agent's own key, or a controller access token acting as an agent bound to
 it: the bearer middleware has checked the binding, refused a bound agent's own
@@ -28,8 +29,11 @@ from switch_core.connections.broker import (
     get_service_broker,
 )
 from switch_core.db.models import Agent
+from switch_core.db.stores.agent_secret_store import AgentSecretStore
+from switch_core.management.agent_secrets import SecretDeliveriesRequest
 
 NO_STORE = {"Cache-Control": "no-store"}
+SECRETS = AgentSecretStore()
 
 
 class ServiceRoute(APIRoute):
@@ -127,3 +131,100 @@ async def service_token(
         "grant_revision": token.grant_revision,
         "missing_repositories": token.missing_repositories,
     }
+
+
+async def _secret_machine(
+    session: AsyncSession, agent: Agent, request: Request
+) -> str | None:
+    """The machine whose sealed secrets the caller may read for the agent:
+    the one that runs it now. A controller may read them only as that
+    machine, and only for its owner's agent."""
+    controller_id = await SECRETS.current_machine(session, agent.id)
+    controller = request.scope.get("controller")
+    if isinstance(controller, ControllerPrincipal) and (
+        controller.owner_id != agent.owner_id
+        or controller.controller_id != controller_id
+    ):
+        raise ServiceError(
+            403,
+            FORBIDDEN,
+            "Only the agent's owner's machine that runs it now reads its secrets.",
+            retryable=False,
+        )
+    return controller_id
+
+
+@router.get("/{agent_id}/secret-grants")
+async def secret_grants(
+    agent_id: str,
+    request: Request,
+    response: Response,
+    agent: Annotated[Agent, Depends(get_agent_from_scope)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """The secrets granted to the agent on the machine that runs it now and
+    not expired, each sealed to that machine's key, with the scope sealed
+    with it. Read when a session starts, and again while it runs."""
+    response.headers.update(NO_STORE)
+    _require_path_agent(agent, agent_id)
+    controller_id = await _secret_machine(session, agent, request)
+    if controller_id is None or agent.owner_id is None:
+        return {"grants": []}
+    grants = await SECRETS.live_grants(
+        session,
+        agent_id=agent.id,
+        owner_user_id=agent.owner_id,
+        controller_id=controller_id,
+    )
+    return {
+        "grants": [
+            {
+                "grant_id": grant.id,
+                "revision": grant.revision,
+                "delivery": grant.delivery,
+                "scope": grant.scope,
+                "sealed": grant.sealed,
+            }
+            for grant, _ in grants
+        ]
+    }
+
+
+@router.post("/{agent_id}/secret-deliveries")
+async def secret_deliveries(
+    agent_id: str,
+    body: SecretDeliveriesRequest,
+    request: Request,
+    agent: Annotated[Agent, Depends(get_agent_from_scope)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """Record that these grants' secrets were delivered into `session_id`.
+    Refused whole when any is not a grant to this agent."""
+    _require_path_agent(agent, agent_id)
+    await _secret_machine(session, agent, request)
+    if agent.owner_id is None:
+        raise ServiceError(
+            403,
+            FORBIDDEN,
+            f"Agent {agent.id} has no owner to hold secrets.",
+            retryable=False,
+        )
+    wanted = set(body.grant_ids)
+    grants = await SECRETS.agent_grants(session, agent.id, sorted(wanted))
+    foreign = wanted - {grant.id for grant in grants}
+    if foreign:
+        raise ServiceError(
+            403,
+            FORBIDDEN,
+            f"Not grants to agent {agent.id}: {', '.join(sorted(foreign))}.",
+            retryable=False,
+        )
+    for grant in grants:
+        await SECRETS.record_delivery(
+            session,
+            owner_user_id=agent.owner_id,
+            grant=grant,
+            session_id=body.session_id,
+        )
+    await session.commit()
+    return {"recorded": len(grants)}

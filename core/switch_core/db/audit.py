@@ -97,6 +97,12 @@ class AuditAction(StrEnum):
     SERVICE_GRANT_PLACED = "service_grant.placed"
     # Its owner dropped repositories a grant no longer reached.
     SERVICE_GRANT_REPOSITORIES_DROPPED = "service_grant.repositories_dropped"
+    # A person's own secret, and its grants to their agents; never a value.
+    AGENT_SECRET_CREATED = "agent_secret.created"
+    AGENT_SECRET_UPDATED = "agent_secret.updated"
+    AGENT_SECRET_DELETED = "agent_secret.deleted"
+    AGENT_SECRET_GRANTED = "agent_secret.granted"
+    AGENT_SECRET_REVOKED = "agent_secret.revoked"
     AGENT_DELETION_REQUESTED = "agent.deletion_requested"
     # An agent changed another of its owner's agents, or created one, with
     # nobody confirming (`bridges/agent/agent_change_requests.py`).

@@ -72,6 +72,16 @@
   ],
   "gatewayRoutes": [
     {
+      "route": "DELETE /gateway/agent-secrets/{secret_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "DELETE /gateway/agents/by-name/{agent_name}",
       "auth": "session",
       "flags": []
@@ -353,6 +363,16 @@
     },
     {
       "route": "DELETE /gateway/workspace/services/{service}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agent-secrets",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agent-secrets/deliveries",
       "auth": "session",
       "flags": []
     },
@@ -1253,6 +1273,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/agent-secrets",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer",
       "auth": "session",
       "flags": []
@@ -2025,6 +2050,21 @@
     },
     {
       "route": "POST /gateway/users/{user_id}/unsuspend",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/expiry",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/note",
       "auth": "session",
       "flags": []
     },
