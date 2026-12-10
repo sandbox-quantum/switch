@@ -78,6 +78,7 @@ function renderTab() {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
 describe("AgentConnectorsTab", () => {

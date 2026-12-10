@@ -42,9 +42,19 @@ const DRAWER_WIDTH = 480;
 /**
  * The service whose chip was followed to Connectors, and from which agent's
  * tab: back on that tab, its drawer opens if the service is now connected,
- * so turning it on is the next step. Each app opens one tab at a time.
+ * so turning it on is the next step. Kept for the browser tab, since a web
+ * sign-in leaves the page and loads it again.
  */
-let followedChip: { agent: string; slug: string } | null = null;
+const FOLLOWED_CHIP = 'switch.agent-connections.followed-chip';
+
+function takeFollowedChip(agent: string): string | null {
+  const raw = sessionStorage.getItem(FOLLOWED_CHIP);
+  if (raw === null) return null;
+  const followed = JSON.parse(raw) as { agent: string; slug: string };
+  if (followed.agent !== agent) return null;
+  sessionStorage.removeItem(FOLLOWED_CHIP);
+  return followed.slug;
+}
 
 /** A read the page waits on, as the app's query gives it. */
 export type AgentConnectionsRead<T> = {
@@ -140,14 +150,13 @@ export function AgentConnectionsTab({
     setOpenSlug(slug);
   };
   const follow = (slug: string) => {
-    followedChip = { agent: label, slug };
+    sessionStorage.setItem(FOLLOWED_CHIP, JSON.stringify({ agent: label, slug }));
     openConnector(slug);
   };
   useEffect(() => {
-    if (followedChip === null || followedChip.agent !== label) return;
     if (!grants.data || services.isPending || services.isError) return;
-    const { slug } = followedChip;
-    followedChip = null;
+    const slug = takeFollowedChip(label);
+    if (slug === null) return;
     const { cards } = agentConnectionCards(services.data ?? [], grants.data.grants);
     if (cards.some((card) => card.slug === slug)) setOpenSlug(slug);
   }, [label, grants.data, services.data, services.isPending, services.isError]);
