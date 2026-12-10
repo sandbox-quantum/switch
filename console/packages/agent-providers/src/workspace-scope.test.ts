@@ -125,4 +125,29 @@ describe('pathScope', () => {
       real: join(home, '.zshrc'),
     });
   });
+
+  it('places Windows root-relative and drive-relative escapes outside the workspace', () => {
+    const winWork = 'C:\\workspace';
+    const winEnv = { USERPROFILE: 'C:\\Users\\victim' };
+    expect(pathScope('\\Windows\\win.ini', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'outside',
+      real: 'C:\\Windows\\win.ini',
+    });
+    expect(pathScope('/Users/victim/.ssh/id_rsa', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'outside',
+      real: 'C:\\Users\\victim\\.ssh\\id_rsa',
+    });
+    expect(pathScope('C:..\\Windows\\win.ini', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'outside',
+      real: 'C:\\Windows\\win.ini',
+    });
+    expect(pathScope('src\\a.ts', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'workspace',
+      real: 'C:\\workspace\\src\\a.ts',
+    });
+    expect(pathScope('.git\\hooks\\pre-commit', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'protected',
+      real: 'C:\\workspace\\.git\\hooks\\pre-commit',
+    });
+  });
 });
