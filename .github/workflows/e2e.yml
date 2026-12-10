@@ -190,7 +190,11 @@ jobs:
 
       - name: Install the provider's CLI at its pinned version
         if: ${{ inputs.lane == 'provider' && inputs.agent_type != 'claude-code' }}
-        run: console/packages/agent-providers/scripts/install-pinned-cli.sh "${{ inputs.agent_type }}"
+        # Through the environment, never expanded into the script: a caller's
+        # agent_type is a string the shell must not parse.
+        env:
+          AGENT_TYPE: ${{ inputs.agent_type }}
+        run: console/packages/agent-providers/scripts/install-pinned-cli.sh "$AGENT_TYPE"
 
       # Into the controller's environment through --env-file; never into $OUT.
       - name: Write the provider key file
