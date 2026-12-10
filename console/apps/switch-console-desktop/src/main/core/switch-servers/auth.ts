@@ -24,12 +24,13 @@ import { authKitViewPage, type SignInPage } from './authkit-view';
 import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
 import { describeNetworkFailure } from './network-failure';
-import { keepSeparateDashboard } from './server-address';
+import { keepSeparateDashboard, onTheSameDomain } from './server-address';
 import { getSessionCookie, setSessionCookie } from './servers-store';
 
 const SWITCH_AUTH_COOKIE = 'switch_auth';
 /** Where switch-core's identity provider returns a browser sign-in. */
 const OIDC_CALLBACK_PATH = '/auth/oidc/callback';
+const GATEWAY_OIDC_CALLBACK_PATH = `/gateway${OIDC_CALLBACK_PATH}`;
 const OIDC_LOGIN_TIMEOUT_MS = 300_000;
 /**
  * How long a sign-in in the system browser is waited for: long enough for a
@@ -87,9 +88,10 @@ function webGatewayUrl(server: SwitchServer, path: string): string {
  * the dashboard returns somewhere else, and is left to run.
  */
 export function callbackHostHop(startUrl: string, redirectUrl: string): string | null {
-  const start = new URL(startUrl);
+  let start: URL;
   let callback: URL;
   try {
+    start = new URL(startUrl);
     const redirectUri = new URL(redirectUrl).searchParams.get('redirect_uri');
     if (redirectUri === null) return null;
     callback = new URL(redirectUri);
@@ -97,8 +99,11 @@ export function callbackHostHop(startUrl: string, redirectUrl: string): string |
     return null;
   }
   if (callback.protocol !== 'https:' && callback.protocol !== 'http:') return null;
-  if (!callback.pathname.endsWith(OIDC_CALLBACK_PATH)) return null;
-  return callback.hostname === start.hostname ? null : callback.origin;
+  if (callback.pathname !== GATEWAY_OIDC_CALLBACK_PATH && callback.pathname !== OIDC_CALLBACK_PATH)
+    return null;
+  if (callback.hostname === start.hostname || !onTheSameDomain(start.origin, callback.origin))
+    return null;
+  return callback.origin;
 }
 
 /** Pull the `switch_auth` value out of the response's Set-Cookie headers. */
@@ -873,6 +878,17 @@ function originOf(url: string): string | null {
   }
 }
 
+function isServerCookie(
+  cookie: { domain?: string; hostOnly?: boolean },
+  serverUrl: string
+): boolean {
+  if (!cookie.domain) return true;
+  const host = new URL(serverUrl).hostname.toLowerCase();
+  const domain = cookie.domain.toLowerCase().replace(/^\./, '');
+  if (!domain) return false;
+  return cookie.hostOnly ? host === domain : host === domain || host.endsWith(`.${domain}`);
+}
+
 /** Keep the host a sign-in was followed to as the server's dashboard address.
  * Signed in either way, so a failure to record it is only noted. */
 async function keepCallbackHost(server: SwitchServer, callbackOrigin: string): Promise<void> {
@@ -948,9 +964,11 @@ async function oidcWindowLogin(
     // itself, failure included, rather than leaving the window to time out.
     const tryCapture = async () => {
       if (settled) return;
+      const url = callbackOrigin ?? startUrl;
       let jwt: string | undefined;
       try {
-        jwt = (await ses.cookies.get({ name: SWITCH_AUTH_COOKIE }))[0]?.value;
+        const cookies = await ses.cookies.get({ url, name: SWITCH_AUTH_COOKIE });
+        jwt = cookies.find((cookie) => isServerCookie(cookie, url))?.value;
       } catch (cause) {
         finish(
           err({
