@@ -5,6 +5,7 @@ import { ArrowLeft, Bot, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
+import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
 
@@ -26,24 +27,28 @@ function slugify(text: string): string {
  * single-file skills (`SKILL.md`). Multi-file and sharing come after the MVP.
  */
 export function SkillsPanel({
+  serverId,
   workspaceId,
+  skillId,
   createNonce,
 }: {
+  serverId: string;
   workspaceId: string | null;
+  skillId: string | null;
   /** Incremented by the Resources page header's "New skill" button. */
   createNonce: number;
 }) {
   const queryClient = useQueryClient();
+  const { navigate } = useNavigate();
   const [query, setQuery] = useState('');
-  const [mode, setMode] = useState<'list' | 'create' | 'detail'>('list');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     if (createNonce > 0) {
-      setSelectedId(null);
-      setMode('create');
+      setCreating(true);
+      if (skillId) navigate('library', { serverId, kind: 'skills' });
     }
-  }, [createNonce]);
+  }, [createNonce, navigate, serverId, skillId]);
 
   const list = useQuery({
     queryKey: skillsListKey(workspaceId ?? ''),
@@ -62,31 +67,28 @@ export function SkillsPanel({
 
   if (workspaceId === null) return null;
 
-  if (mode === 'create') {
+  if (creating) {
     return (
       <SkillEditor
         heading="New skill"
         submitLabel="Create skill"
-        onBack={() => setMode('list')}
+        onBack={() => setCreating(false)}
         onSubmit={async (values) => {
           const created = await rpc.workspaces.createSkill({ workspaceId, input: values });
           await invalidateAll();
-          setSelectedId(created.id);
-          setMode('detail');
+          setCreating(false);
+          navigate('library', { serverId, kind: 'skills', skillId: created.id });
         }}
       />
     );
   }
 
-  if (mode === 'detail' && selectedId) {
+  if (skillId) {
     return (
       <SkillDetailView
         workspaceId={workspaceId}
-        skillId={selectedId}
-        onBack={() => {
-          setSelectedId(null);
-          setMode('list');
-        }}
+        skillId={skillId}
+        onBack={() => navigate('library', { serverId, kind: 'skills' })}
         onChanged={invalidateAll}
       />
     );
@@ -144,10 +146,7 @@ export function SkillsPanel({
               {shown.map((skill: LibrarySkillSummary) => (
                 <tr
                   key={skill.id}
-                  onClick={() => {
-                    setSelectedId(skill.id);
-                    setMode('detail');
-                  }}
+                  onClick={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
                   className="cursor-pointer transition-colors hover:bg-muted/40"
                 >
                   <td className="px-4 py-3 align-top">
@@ -220,7 +219,7 @@ function SkillDetailView({
   return (
     <div className="flex flex-col gap-6">
       <SkillEditor
-        key={skill.id + skill.updatedAt}
+        key={skill.id}
         heading={skill.title}
         submitLabel="Save changes"
         initial={{
@@ -329,10 +328,18 @@ function SkillEditor({
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
 
   const handleTitleChange = (next: string) => {
     setTitle(next);
+    setDirty(true);
+    setSaved(false);
     if (!slugTouched) setSlug(slugify(next));
+  };
+
+  const handleBack = () => {
+    if (dirty && !window.confirm('Discard unsaved changes to this skill?')) return;
+    onBack();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -347,6 +354,7 @@ function SkillEditor({
         description: description.trim(),
         content,
       });
+      setDirty(false);
       setSaved(true);
     } catch (err) {
       setError(failureText(err, 'Could not save skill.'));
@@ -358,7 +366,7 @@ function SkillEditor({
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={onBack}>
+        <Button type="button" variant="ghost" size="sm" onClick={handleBack}>
           <ArrowLeft className="size-4" />
           Back to skills
         </Button>
@@ -407,9 +415,14 @@ function SkillEditor({
           <input
             type="text"
             value={description}
-            onChange={(e) => setDescription(e.target.value)}
+            onChange={(e) => {
+              setDescription(e.target.value);
+              setDirty(true);
+              setSaved(false);
+            }}
             placeholder="Steps to verify, tag, and announce a release."
             className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+            required
           />
         </label>
 
@@ -417,7 +430,11 @@ function SkillEditor({
           SKILL.md
           <textarea
             value={content}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => {
+              setContent(e.target.value);
+              setDirty(true);
+              setSaved(false);
+            }}
             rows={14}
             placeholder="# Release checklist&#10;&#10;1. Check CI is green on main..."
             className="rounded-md border border-input bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
@@ -430,7 +447,11 @@ function SkillEditor({
         <div>{footerLeft}</div>
         <div className="flex items-center gap-2">
           {saved && <span className="text-xs text-muted-foreground">Saved</span>}
-          <Button type="submit" size="sm" disabled={saving || !slug.trim() || !content.trim()}>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={saving || !slug.trim() || !description.trim() || !content.trim()}
+          >
             {saving ? 'Saving…' : submitLabel}
           </Button>
         </div>

@@ -18,6 +18,7 @@ import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { SearchInput } from '@renderer/lib/ui/search-input';
+import { serverSupportsSkills } from '@shared/core/switch-servers/gateway-compatibility';
 import type { LibraryItem, LibraryKind } from '@shared/core/switch-servers/library';
 import { LibraryCard } from './library-card';
 import {
@@ -65,19 +66,25 @@ const SCOPES = [
  * attach it to more.
  */
 const LibraryPanel = observer(function LibraryPanel() {
-  const { serverId, kind: initialKind } = useViewParams();
+  const { serverId, kind: initialKind, skillId } = useViewParams();
   const { navigate } = useNavigate();
   const showNew = useShowModal('newLibraryItemModal');
   const showDelete = useShowModal('deleteLibraryItemModal');
   const showType = useShowModal('referenceTypeModal');
-  const [tab, setTab] = useState<LibraryTab>(initialKind ?? 'references');
+  const skillsSupported = serverSupportsSkills(switchServersStore.statusFor(serverId)?.user?.server);
+  const offeredKinds = skillsSupported ? KINDS : KINDS.filter((k) => k.value !== 'skills');
+  const [tab, setTab] = useState<LibraryTab>(
+    initialKind === 'skills' && !skillsSupported ? 'references' : (initialKind ?? 'references')
+  );
   const [skillCreateNonce, setSkillCreateNonce] = useState(0);
   // Coming back from an item's page lands on that item's kind.
   useEffect(() => {
-    if (initialKind) setTab(initialKind);
-  }, [initialKind]);
+    if (initialKind) {
+      setTab(initialKind === 'skills' && !skillsSupported ? 'references' : initialKind);
+    }
+  }, [initialKind, skillsSupported]);
   const onTypes = tab === 'types';
-  const onSkills = tab === 'skills';
+  const onSkills = tab === 'skills' && skillsSupported;
   // The items query and its words follow the tab; types and skills read their own.
   const kind: LibraryKind = onTypes || onSkills ? 'references' : tab;
   const [filter, setFilter] = useState(NO_LIBRARY_FILTER);
@@ -132,8 +139,11 @@ const LibraryPanel = observer(function LibraryPanel() {
           <SegmentedControl
             ariaLabel="References, documents, skills, packages or reference types"
             value={tab}
-            onChange={setTab}
-            options={KINDS}
+            onChange={(next) => {
+              setTab(next);
+              if (skillId) navigate('library', { serverId, kind: next });
+            }}
+            options={offeredKinds}
             className="w-max"
           />
           {!onSkills && (
@@ -181,7 +191,12 @@ const LibraryPanel = observer(function LibraryPanel() {
             </p>
           )}
           {onSkills ? (
-            <SkillsPanel workspaceId={workspaceId} createNonce={skillCreateNonce} />
+            <SkillsPanel
+              serverId={serverId}
+              workspaceId={workspaceId}
+              skillId={skillId ?? null}
+              createNonce={skillCreateNonce}
+            />
           ) : onTypes ? (
             <ReferenceTypesPanel workspaceId={workspaceId} viewerId={viewer.id} filter={filter} />
           ) : items.isPending ? (
@@ -241,9 +256,14 @@ const LibraryPanel = observer(function LibraryPanel() {
 });
 
 export const libraryView = {
-  WrapView: ({ children }: { children: React.ReactNode; serverId: string; kind?: LibraryTab }) => (
-    <>{children}</>
-  ),
+  WrapView: ({
+    children,
+  }: {
+    children: React.ReactNode;
+    serverId: string;
+    kind?: LibraryTab;
+    skillId?: string;
+  }) => <>{children}</>,
   TitlebarSlot: LibraryTitlebar,
   MainPanel: LibraryPanel,
   canActivate: (params: unknown): GuardResult => {
@@ -254,4 +274,4 @@ export const libraryView = {
     if (typeof serverId !== 'string') return homeRedirect();
     return { ok: true };
   },
-} satisfies ViewDefinition<{ serverId: string; kind?: LibraryTab }>;
+} satisfies ViewDefinition<{ serverId: string; kind?: LibraryTab; skillId?: string }>;

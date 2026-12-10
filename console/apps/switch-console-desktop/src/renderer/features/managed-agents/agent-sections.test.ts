@@ -13,12 +13,17 @@ describe("a managed agent's sections", () => {
     expect(agentSections(true, undefined)).toEqual(['connections', 'skills', 'settings']);
   });
 
-  it("hides Connections for an agent you don't own: the server answers its grants with null", () => {
-    expect(agentSections(true, null)).toEqual(['skills', 'settings']);
+  it("hides Connections and Skills for an agent you don't own: the server answers its grants with null", () => {
+    expect(agentSections(true, null)).toEqual(['settings']);
   });
 
   it('hides Connections when the server has service connections off', () => {
     expect(agentSections(false, GRANTS)).toEqual(['skills', 'settings']);
+  });
+
+  it('hides Skills when the server does not support skills yet', () => {
+    expect(agentSections(true, GRANTS, false)).toEqual(['connections', 'settings']);
+    expect(agentSections(false, GRANTS, false)).toEqual(['settings']);
   });
 
   it('shows the chosen section, or the chat when Connections was chosen and is no longer offered', () => {

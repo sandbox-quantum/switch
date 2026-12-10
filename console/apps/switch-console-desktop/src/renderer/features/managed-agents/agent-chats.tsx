@@ -31,6 +31,7 @@ import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider
 import { showModal } from '@renderer/lib/modal/modal-provider';
 import { EmptyState } from '@renderer/lib/ui/empty-state';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
+import { serverSupportsSkills } from '@shared/core/switch-servers/gateway-compatibility';
 import { AgentConnectionsTab, useAgentServiceGrants } from './agent-connections-tab';
 import { AgentSkillsTab } from './agent-skills-tab';
 import { AgentProfile, managedAgentMachineLine } from './agent-profile';
@@ -62,7 +63,8 @@ export function useAgentSection(
     agent?.workspaceId ?? null,
     agent?.agentId ?? ''
   );
-  const sections = agentSections(flags.service_connections, grants.data);
+  const skillsSupported = serverSupportsSkills(switchServersStore.statusFor(serverId)?.user?.server);
+  const sections = agentSections(flags.service_connections, grants.data, skillsSupported);
   return { sections, section: shownAgentSection(chosen, sections) };
 }
 

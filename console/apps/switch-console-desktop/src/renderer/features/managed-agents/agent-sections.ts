@@ -18,11 +18,15 @@ export function isAgentSection(value: unknown): value is AgentSection {
  */
 export function agentSections(
   serviceConnections: boolean,
-  grants: ServiceGrants | null | undefined
+  grants: ServiceGrants | null | undefined,
+  skillsSupported = true
 ): readonly AgentSection[] {
-  return serviceConnections && grants !== null
-    ? ['connections', 'skills', 'settings']
-    : ['skills', 'settings'];
+  const isOwner = grants !== null;
+  const sections: AgentSection[] = [];
+  if (serviceConnections && isOwner) sections.push('connections');
+  if (skillsSupported && isOwner) sections.push('skills');
+  sections.push('settings');
+  return sections;
 }
 
 /** The section to show: the one chosen, or none (a chat) when it is not offered. */
