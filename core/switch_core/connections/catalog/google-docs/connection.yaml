@@ -27,6 +27,12 @@ auth:
     # client missing Switch's passes the check and fails the first sign-in.
     unchecked: >-
       Switch can't check the redirect URI. Connect once to confirm.
+    # Google's consent page lists each permission with its own box, and a
+    # person can leave one unticked; Switch then refuses the connection
+    # (measured on Google Docs).
+    short_grant: >-
+      tick every box on Google's page, or "Select all", before you press
+      Continue.
     authorization_url: https://accounts.google.com/o/oauth2/v2/auth
     token_url: https://oauth2.googleapis.com/token
     revocation_url: https://oauth2.googleapis.com/revoke

@@ -3724,6 +3724,22 @@ def test_rejects_an_app_shared_with_other_authorization_params(catalog_copy):
         load_catalog(catalog_copy)
 
 
+def test_the_google_entries_say_to_tick_every_box_on_googles_page():
+    for slug in ["google-workspace", *sorted(GOOGLE_PRODUCTS)]:
+        oauth = CATALOG[slug].definition.auth.oauth
+        assert oauth is not None
+        assert oauth.short_grant is not None
+        assert "tick every box" in oauth.short_grant
+        assert '"Select all"' in oauth.short_grant
+
+
+def test_rejects_an_app_shared_with_another_short_grant(catalog_copy):
+    path = catalog_copy / "google-docs" / "connection.yaml"
+    path.write_text(path.read_text().replace("tick every box", "tick the Docs box"))
+    with pytest.raises(CatalogError, match="differs from it in short_grant"):
+        load_catalog(catalog_copy)
+
+
 def test_rejects_an_app_shared_with_an_entry_that_shares_another(catalog_copy):
     path = catalog_copy / "google-sheets" / "connection.yaml"
     path.write_text(
