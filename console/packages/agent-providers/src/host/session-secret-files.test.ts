@@ -1,6 +1,16 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SDK_SESSIONS_DIR_ENV } from './launch';
 import {
@@ -49,6 +59,70 @@ describe('session secret files', () => {
       expect(await readFile(path, 'utf8')).toBe(VALUE);
     }
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps 0700 and 0600 even when the host shares a group',
+    async () => {
+      const previous = process.env.SWITCH_HOST_SHARED_GROUP;
+      process.env.SWITCH_HOST_SHARED_GROUP = '1';
+      try {
+        const dir = await createSessionSecretsDir('session-1');
+        const path = await writeSessionSecretFile(dir, 'EXAMPLE_API_KEY', VALUE);
+        expect(await modeOf(dir)).toBe(0o700);
+        expect(await modeOf(path)).toBe(0o600);
+      } finally {
+        if (previous === undefined) delete process.env.SWITCH_HOST_SHARED_GROUP;
+        else process.env.SWITCH_HOST_SHARED_GROUP = previous;
+      }
+    }
+  );
+
+  describe.skipIf(process.platform === 'win32')('redirected roots', () => {
+    let outside: string;
+    beforeEach(async () => {
+      outside = join(root, 'outside');
+      await mkdir(outside);
+      await mkdir(join(outside, sessionDirNameOf('session-1')));
+      await writeFile(join(outside, sessionDirNameOf('session-1'), 'keep'), 'untouched');
+    });
+    const sessionDirNameOf = (id: string) => basename(sessionSecretsDir(id));
+    const untouched = async () =>
+      readFile(join(outside, sessionDirNameOf('session-1'), 'keep'), 'utf8');
+
+    it('refuses a symlinked base on create, sweep and remove', async () => {
+      await mkdir(join(root, 'sdk-sessions'), { recursive: true });
+      await symlink(outside, sessionSecretsBase());
+      await expect(createSessionSecretsDir('session-1')).rejects.toThrow(/not a real directory/);
+      await expect(sweepSessionSecrets([])).rejects.toThrow(/not a real directory/);
+      await expect(removeSessionSecrets('session-1')).rejects.toThrow(/not a real directory/);
+      expect(await untouched()).toBe('untouched');
+    });
+
+    it('replaces a symlinked session folder without touching its target', async () => {
+      await mkdir(sessionSecretsBase(), { recursive: true });
+      await symlink(outside, sessionSecretsDir('session-1'));
+      const dir = await createSessionSecretsDir('session-1');
+      expect((await lstat(dir)).isDirectory()).toBe(true);
+      expect(await readdir(dir)).toEqual([]);
+      expect(await untouched()).toBe('untouched');
+    });
+
+    it('removes a symlinked session folder as a link only', async () => {
+      await mkdir(sessionSecretsBase(), { recursive: true });
+      await symlink(outside, sessionSecretsDir('session-1'));
+      await removeSessionSecrets('session-1');
+      expect(await untouched()).toBe('untouched');
+    });
+
+    it('refuses to write into a symlinked directory', async () => {
+      const link = join(root, 'link');
+      await symlink(outside, link);
+      await expect(writeSessionSecretFile(link, 'EXAMPLE_API_KEY', VALUE)).rejects.toThrow(
+        /not a real directory/
+      );
+      expect(await readdir(outside)).toEqual([sessionDirNameOf('session-1')]);
+    });
+  });
 
   it('makes the directory afresh, dropping what an earlier run left', async () => {
     const dir = await createSessionSecretsDir('session-1');

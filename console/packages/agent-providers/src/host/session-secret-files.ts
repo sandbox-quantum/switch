@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
-import { readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { secretNameProblem } from '../sealed-secret';
-import { ensurePrivateDirectory, fileMode } from './host-permissions';
 import { sharedSessionsBase } from './launch';
 
 /**
@@ -22,10 +21,31 @@ export function sessionSecretsDir(sessionId: string): string {
 /** Makes the session's secrets directory afresh, removing whatever an earlier run left in it. */
 export async function createSessionSecretsDir(sessionId: string): Promise<string> {
   const dir = sessionSecretsDir(sessionId);
+  await ensureOwnedPrivateDirectory(sessionSecretsBase());
   await rm(dir, { recursive: true, force: true });
-  await ensurePrivateDirectory(sessionSecretsBase());
-  await ensurePrivateDirectory(dir);
+  await ensureOwnedPrivateDirectory(dir);
   return dir;
+}
+
+async function assertRealDirectory(path: string) {
+  const info = await lstat(path);
+  if (info.isSymbolicLink() || !info.isDirectory())
+    throw new Error(`The secrets path '${path}' is not a real directory.`);
+  return info;
+}
+
+async function ensureOwnedPrivateDirectory(path: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  try {
+    await mkdir(path, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  const info = await assertRealDirectory(path);
+  if (process.platform === 'win32') return;
+  if (info.uid !== process.getuid!())
+    throw new Error(`The secrets directory '${path}' is not owned by this user.`);
+  if (info.mode & 0o077) await chmod(path, 0o700);
 }
 
 /** Writes a secret file into `dir`, refusing one that exists or is a symlink. */
@@ -35,8 +55,9 @@ export async function writeSessionSecretFile(
   value: string
 ): Promise<string> {
   const path = join(dir, secretFileName(name));
+  await assertRealDirectory(dir);
   // `wx` is O_CREAT|O_EXCL: it fails on any existing entry, a symlink included, and never follows one.
-  await writeFile(path, value, { flag: 'wx', mode: fileMode(0o600) });
+  await writeFile(path, value, { flag: 'wx', mode: 0o600 });
   return path;
 }
 
@@ -45,6 +66,7 @@ export async function removeSessionSecretFile(dir: string, name: string): Promis
 }
 
 export async function removeSessionSecrets(sessionId: string): Promise<void> {
+  if (!(await baseExists())) return;
   await rm(sessionSecretsDir(sessionId), { recursive: true, force: true });
 }
 
@@ -54,18 +76,23 @@ export async function removeSessionSecrets(sessionId: string): Promise<void> {
  * follows a symlink out of the base.
  */
 export async function sweepSessionSecrets(liveSessionIds: Iterable<string>): Promise<void> {
+  if (!(await baseExists())) return;
   const base = sessionSecretsBase();
-  let entries;
-  try {
-    entries = await readdir(base, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw error;
-  }
+  const entries = await readdir(base, { withFileTypes: true });
   const live = new Set([...liveSessionIds].map(sessionDirName));
   for (const entry of entries)
     if (entry.isDirectory() && /^[0-9a-f]{64}$/.test(entry.name) && !live.has(entry.name))
       await rm(join(base, entry.name), { recursive: true, force: true });
+}
+
+async function baseExists(): Promise<boolean> {
+  try {
+    await assertRealDirectory(sessionSecretsBase());
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 function sessionDirName(sessionId: string): string {
