@@ -36,13 +36,18 @@ from switch_core.db.models import (
     ApiKey,
     ApprovalRequest,
     BridgeMessageMap,
+    Document,
     Invitation,
     Message,
     MessagingInstallState,
     PendingAttachmentGroup,
     PendingDecision,
+    Room,
+    Task,
     TenantRetentionPolicy,
+    package_documents,
     require_tenant_id,
+    room_documents,
 )
 from switch_core.db.stores.agent_controller_operation_store import OPEN_STATES
 
@@ -174,6 +179,58 @@ class RetentionStore:
             .where(Message.tenant_id == require_tenant_id(), Message.sent_at < cutoff)
         )
         return int(result.scalar_one())
+
+    async def delete_tasks_before(self, session: AsyncSession, cutoff: datetime) -> int:
+        """Delete finalized tasks of the bound tenant finalised before `cutoff`.
+        Open/in-progress tasks are never deleted by the message retention window."""
+        result = await session.execute(
+            delete(Task).where(
+                Task.tenant_id == require_tenant_id(),
+                Task.finalised_at.is_not(None),
+                Task.finalised_at < cutoff,
+            )
+        )
+        return _rowcount(result)
+
+    async def delete_documents_before(
+        self, session: AsyncSession, cutoff: datetime
+    ) -> int:
+        """Delete room-scoped documents of the bound tenant created before
+        `cutoff`, detaching their room and package join rows first. Workspace
+        library documents (`room_id IS NULL`) are left untouched."""
+        tenant_id = require_tenant_id()
+        doc_ids = list(
+            (
+                await session.execute(
+                    select(Document.id).where(
+                        Document.tenant_id == tenant_id,
+                        Document.room_id.is_not(None),
+                        Document.created_at < cutoff,
+                    )
+                )
+            ).scalars()
+        )
+        if not doc_ids:
+            return 0
+        await session.execute(
+            delete(room_documents).where(
+                room_documents.c.tenant_id == tenant_id,
+                room_documents.c.document_id.in_(doc_ids),
+            )
+        )
+        await session.execute(
+            delete(package_documents).where(
+                package_documents.c.tenant_id == tenant_id,
+                package_documents.c.document_id.in_(doc_ids),
+            )
+        )
+        result = await session.execute(
+            delete(Document).where(
+                Document.tenant_id == tenant_id,
+                Document.id.in_(doc_ids),
+            )
+        )
+        return _rowcount(result)
 
     async def delete_bridge_mappings(
         self, session: AsyncSession, transport_event_ids: Collection[str]
@@ -458,3 +515,74 @@ class RetentionStore:
             )
         )
         return _rowcount(result)
+
+    async def rooms_due_for_disconnect_purge(
+        self, session: AsyncSession, now: datetime
+    ) -> list[tuple[str, datetime | None]]:
+        """Rooms whose messaging app was uninstalled/disconnected and whose
+        grace period (`messages_purge_after`) has elapsed, with each room's
+        `bridge_disconnected_at` timestamp."""
+        result = await session.execute(
+            select(Room.id, Room.bridge_disconnected_at).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.messages_purge_after.is_not(None),
+                Room.messages_purge_after <= now,
+            )
+        )
+        return [(row[0], row[1]) for row in result.all()]
+
+    async def clear_room_disconnect_purge(
+        self, session: AsyncSession, room_id: str
+    ) -> None:
+        """Mark a flagged disconnected room's scheduled purge as complete."""
+        await session.execute(
+            update(Room)
+            .where(Room.tenant_id == require_tenant_id(), Room.id == room_id)
+            .values(messages_purge_after=None)
+        )
+
+    async def delete_room_artifacts(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        created_before: datetime | None = None,
+    ) -> tuple[int, int]:
+        """Delete room-scoped tasks and documents belonging to `room_id`.
+        When `created_before` is given, only artifacts created before that
+        timestamp are deleted (preserving work created after disconnect)."""
+        tenant_id = require_tenant_id()
+        task_cond = (Task.tenant_id == tenant_id) & (Task.room_id == room_id)
+        if created_before is not None:
+            task_cond = task_cond & (Task.created_at < created_before)
+        tasks = _rowcount(await session.execute(delete(Task).where(task_cond)))
+
+        doc_cond = (Document.tenant_id == tenant_id) & (Document.room_id == room_id)
+        if created_before is not None:
+            doc_cond = doc_cond & (Document.created_at < created_before)
+        doc_ids = list(
+            (await session.execute(select(Document.id).where(doc_cond))).scalars()
+        )
+        docs = 0
+        if doc_ids:
+            await session.execute(
+                delete(room_documents).where(
+                    room_documents.c.tenant_id == tenant_id,
+                    room_documents.c.document_id.in_(doc_ids),
+                )
+            )
+            await session.execute(
+                delete(package_documents).where(
+                    package_documents.c.tenant_id == tenant_id,
+                    package_documents.c.document_id.in_(doc_ids),
+                )
+            )
+            docs = _rowcount(
+                await session.execute(
+                    delete(Document).where(
+                        Document.tenant_id == tenant_id,
+                        Document.id.in_(doc_ids),
+                    )
+                )
+            )
+        return tasks, docs

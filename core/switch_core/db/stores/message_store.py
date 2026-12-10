@@ -293,13 +293,20 @@ class MessageStore:
         )
 
     async def delete_room_messages(
-        self, session: AsyncSession, room_id: str, *, limit: int
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        limit: int,
+        sent_before: datetime | None = None,
     ) -> DeletedMessages:
         """Delete up to `limit` of the oldest messages in `room_id`, with their
-        attachments, leaving the room itself. See `_delete_where`."""
-        return await self._delete_where(
-            session, Message.room_id == room_id, limit=limit
-        )
+        attachments, leaving the room itself. When `sent_before` is given, only
+        messages sent before that timestamp are deleted. See `_delete_where`."""
+        condition = Message.room_id == room_id
+        if sent_before is not None:
+            condition = condition & (Message.sent_at < sent_before)
+        return await self._delete_where(session, condition, limit=limit)
 
     async def replace_body(
         self, session: AsyncSession, message: Message, body: str, *, edited_at_ms: int

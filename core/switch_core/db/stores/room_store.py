@@ -699,6 +699,8 @@ class RoomStore:
         room.bridge_id = bridge_id
         room.channel_type = channel_type
         room.external_channel_id = external_channel_id
+        room.bridge_disconnected_at = None
+        room.messages_purge_after = None
         await session.flush()
 
     async def correct_channel_type(
@@ -724,13 +726,24 @@ class RoomStore:
         )
         return list(result.scalars().all())
 
-    async def clear_bridge(self, session: AsyncSession, room_id: str) -> None:
+    async def clear_bridge(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        disconnected_at: datetime | None = None,
+        purge_after: datetime | None = None,
+    ) -> None:
         room = await session.get(Room, room_id)
         if room is None:
             return
         room.bridge_id = None
         room.channel_type = None
         room.external_channel_id = None
+        if disconnected_at is not None:
+            room.bridge_disconnected_at = disconnected_at
+        if purge_after is not None:
+            room.messages_purge_after = purge_after
         await session.flush()
 
     async def add_agents(

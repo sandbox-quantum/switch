@@ -872,6 +872,7 @@ class TestPass:
 
         assert health.passes == {
             "messages": True,
+            "disconnected_rooms": False,
             "uploads": False,
             "media": False,
             "leftovers": False,
@@ -892,6 +893,7 @@ class TestPass:
 
         assert health.passes == {
             "messages": True,
+            "disconnected_rooms": True,
             "uploads": True,
             "media": True,
             "leftovers": True,

@@ -63,6 +63,11 @@ from switch_core.accounts.deletion import (
     WorkspacePreview,
 )
 from switch_core.accounts.organization_purge import OrganizationPurge
+from switch_core.accounts.user_export import (
+    UserExport,
+    UserExportPlan,
+    UserExportRefused,
+)
 from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.clients.client_signals import CLIENT_CHANGED_SIGNAL
@@ -102,7 +107,7 @@ from switch_core.main import (
 from switch_core.names import hidden_character_refusal
 from switch_core.operator_commands import (
     CommandRefused,
-    account_by_email,
+    account_by_email_or_id,
     admin_notices,
     database,
     print_refusal,
@@ -537,9 +542,9 @@ async def plan_deletion(
     session_factory: async_sessionmaker[AsyncSession],
     email: str,
 ) -> DeletionPlan:
-    """What deleting the account with `email` would do, and what stops it,
-    as the account deletion itself finds them."""
-    user = await account_by_email(session_factory, email)
+    """What deleting the account matching `email` (email or user ID) would do,
+    and what stops it, as the account deletion itself finds them."""
+    user = await account_by_email_or_id(session_factory, email)
     user_store = UserStore()
     memberships = [
         Workspace(id=m.id, name=m.name, role=m.role)
@@ -667,6 +672,8 @@ async def delete_account(
     session_factory: async_sessionmaker[AsyncSession],
     identity_sessions: IdentitySessions,
     shown: DeletionPlan,
+    *,
+    delete_messages: bool = False,
 ) -> None:
     """Delete the account `shown` describes, recorded in the server's audit
     log as the operator's deletion from the dashboard was: deleted, refused,
@@ -724,12 +731,17 @@ async def delete_account(
                 details={
                     "outcome": "deleted",
                     "workspaces": len(plan.workspaces),
+                    **({"delete_messages": True} if delete_messages else {}),
                     **_by_command(),
                 },
             )
             try:
                 changes = await deletion.delete(
-                    session, user, plan.workspaces, actor_id=None
+                    session,
+                    user,
+                    plan.workspaces,
+                    actor_id=None,
+                    delete_messages=delete_messages,
                 )
             except AccountDeletionWaiting as waiting:
                 await session.rollback()
@@ -781,6 +793,7 @@ async def run_delete(
     *,
     execute: bool,
     yes: bool,
+    delete_messages: bool = False,
 ) -> int:
     """`switch-accounts delete`: show what is connected to the account and
     anything that blocks deleting it, then, with `execute`, delete it once
@@ -789,6 +802,10 @@ async def run_delete(
     refused or not confirmed raises `CommandRefused`."""
     plan = await plan_deletion(deletion, session_factory, email)
     print_plan(plan)
+    if delete_messages:
+        print(
+            "\nMode: --delete-messages enabled (will erase everything the person sent)."
+        )
     reason = plan.blocked
     if reason is not None:
         if not execute:
@@ -803,8 +820,66 @@ async def run_delete(
         return 0
     if not yes:
         confirm(plan.user.email)
-    await delete_account(deletion, session_factory, identity_sessions, plan)
+    await delete_account(
+        deletion,
+        session_factory,
+        identity_sessions,
+        plan,
+        delete_messages=delete_messages,
+    )
     print(f"\nDeleted the account {plan.user.email}.")
+    return 0
+
+
+def print_export_plan(plan: UserExportPlan) -> None:
+    print(f"Account: {plan.email} ({plan.user_id}) — {plan.name}")
+    print(
+        f"Totals: {len(plan.workspaces)} workspace(s), "
+        f"{plan.total_messages} message(s), "
+        f"{plan.total_attachments} attachment(s), "
+        f"{plan.total_documents} document(s), "
+        f"{plan.total_references} reference(s), "
+        f"{plan.total_packages} package(s)"
+    )
+    for ws in plan.workspaces:
+        role = ws.role or "former member"
+        print(
+            f"  - {ws.tenant_name} ({ws.tenant_id}, {role}): "
+            f"{ws.messages} msg, {ws.attachments} att, "
+            f"{ws.documents} doc, {ws.references} ref, {ws.packages} pkg, "
+            f"{ws.external_identities} ext id(s)"
+        )
+
+
+async def run_export(
+    session_factory: async_sessionmaker[AsyncSession],
+    identifier: str,
+    *,
+    execute: bool,
+    output: Path | None,
+    request: str | None,
+) -> int:
+    """`switch-accounts export`: dry-run by default; with `--execute`, write
+    the user's data zip to `output` and record `request` in the audit log."""
+    user = await account_by_email_or_id(session_factory, identifier)
+    exporter = UserExport(session_factory)
+    if not execute:
+        plan = await exporter.plan(user)
+        print_export_plan(plan)
+        print(
+            "\nDry run: no archive written. Add --execute --output PATH --request REF to export."
+        )
+        return 0
+    if output is None or not request:
+        raise CommandRefused(
+            "--execute requires both --output PATH and --request REFERENCE."
+        )
+    try:
+        receipt = await exporter.export(user, output, request=request)
+    except UserExportRefused as refused:
+        raise CommandRefused(str(refused)) from None
+    print_export_plan(receipt.plan)
+    print(f"\nExported user data to {receipt.path}.")
     return 0
 
 
@@ -957,7 +1032,7 @@ def _parser() -> argparse.ArgumentParser:
             "changed since it was shown."
         ),
     )
-    delete.add_argument("email")
+    delete.add_argument("email", help="account e-mail address or user ID")
     delete.add_argument(
         "--execute",
         action="store_true",
@@ -968,6 +1043,36 @@ def _parser() -> argparse.ArgumentParser:
         "--yes",
         action="store_true",
         help="with --execute, delete without asking to confirm, for scripts",
+    )
+    delete.add_argument(
+        "--delete-messages",
+        action="store_true",
+        help="also erase all messages and attachments the person sent instead of keeping them as Former member",
+    )
+    export_command = commands.add_parser(
+        "export",
+        help="export a user's data by email or ID (dry run unless --execute)",
+        description=(
+            "Export everything Switch holds for a user (account profile, "
+            "messages, attachments, owned documents/references/packages, and "
+            "claimed external identities) by email or user ID. Without "
+            "--execute, prints a dry-run summary without writing any file."
+        ),
+    )
+    export_command.add_argument("identifier", help="account e-mail address or user ID")
+    export_command.add_argument(
+        "--execute",
+        action="store_true",
+        help="write the zip archive (without this, performs a dry run)",
+    )
+    export_command.add_argument(
+        "--output",
+        type=Path,
+        help="destination zip path (required with --execute)",
+    )
+    export_command.add_argument(
+        "--request",
+        help="ticket or request reference recorded in the server audit log (required with --execute)",
     )
     sign_out_command = commands.add_parser(
         "sign-out",
@@ -1032,7 +1137,19 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     try:
         if command == "delete":
             return await _delete(
-                config, arguments.email, execute=arguments.execute, yes=arguments.yes
+                config,
+                arguments.email,
+                execute=arguments.execute,
+                yes=arguments.yes,
+                delete_messages=arguments.delete_messages,
+            )
+        if command == "export":
+            return await _export(
+                config,
+                arguments.identifier,
+                execute=arguments.execute,
+                output=arguments.output,
+                request=arguments.request,
             )
         async with database(config, restricted=False) as session_factory:
             if command == "list":
@@ -1082,7 +1199,14 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     return 0
 
 
-async def _delete(config: SwitchConfig, email: str, *, execute: bool, yes: bool) -> int:
+async def _delete(
+    config: SwitchConfig,
+    email: str,
+    *,
+    execute: bool,
+    yes: bool,
+    delete_messages: bool,
+) -> int:
     try:
         async with (
             database(config, restricted=True) as session_factory,
@@ -1090,11 +1214,39 @@ async def _delete(config: SwitchConfig, email: str, *, execute: bool, yes: bool)
             identity_sessions(config, session_factory) as followed,
         ):
             return await run_delete(
-                deletion, session_factory, followed, email, execute=execute, yes=yes
+                deletion,
+                session_factory,
+                followed,
+                email,
+                execute=execute,
+                yes=yes,
+                delete_messages=delete_messages,
             )
     except RuntimeRoleError as error:
         # The broker finds a workspace's sign-ins through the tenant policies
         # alone; on a connection they don't bind it would revoke every one.
+        print(f"Refused: {error}", file=sys.stderr)
+        return 1
+
+
+async def _export(
+    config: SwitchConfig,
+    identifier: str,
+    *,
+    execute: bool,
+    output: Path | None,
+    request: str | None,
+) -> int:
+    try:
+        async with database(config, restricted=True) as session_factory:
+            return await run_export(
+                session_factory,
+                identifier,
+                execute=execute,
+                output=output,
+                request=request,
+            )
+    except RuntimeRoleError as error:
         print(f"Refused: {error}", file=sys.stderr)
         return 1
 

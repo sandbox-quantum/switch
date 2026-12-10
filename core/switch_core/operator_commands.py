@@ -134,6 +134,21 @@ async def account_by_email(
     return user
 
 
+async def account_by_email_or_id(
+    session_factory: async_sessionmaker[AsyncSession], identifier: str
+) -> User:
+    """The account matching `identifier` by exact user ID or case-insensitive email."""
+    with no_tenant():
+        async with session_factory() as session:
+            store = UserStore()
+            user = await store.get(session, identifier)
+            if user is None:
+                user = await store.get_by_email(session, identifier)
+    if user is None:
+        raise CommandRefused(f"No account matches id or email {identifier}.")
+    return user
+
+
 def run(
     parser: argparse.ArgumentParser,
     command: Callable[[SwitchConfig, argparse.Namespace], Coroutine[Any, Any, int]],

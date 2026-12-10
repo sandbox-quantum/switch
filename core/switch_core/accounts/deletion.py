@@ -87,6 +87,8 @@ from switch_core.db.models import (
     Client,
     CloudMachine,
     Document,
+    ExternalUser,
+    ExternalUserClaim,
     HostedMigration,
     Invitation,
     MachineWorkspace,
@@ -116,6 +118,8 @@ from switch_core.db.rls_ddl import GLOBAL_TABLES
 from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.erasure_store import FORMER_MEMBER_NAME, ErasureStore
 from switch_core.db.stores.hosted_machine_store import lock_claims
+from switch_core.db.stores.message_store import MessageStore
+from switch_core.db.stores.retention_store import RetentionStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_admin_notices import (
@@ -838,6 +842,8 @@ class AccountDeletion:
         user: User,
         workspaces: list[Workspace],
         actor_id: str | None,
+        *,
+        delete_messages: bool = False,
     ) -> list[AdminChange]:
         """Delete the account. `session` is the caller's, and carries the
         deletion of the rows that belong to no workspace; the caller has
@@ -874,7 +880,9 @@ class AccountDeletion:
         completed: list[Workspace] = []
         try:
             for workspace in workspaces:
-                await self._leave_workspace(user, workspace, actor_id)
+                await self._leave_workspace(
+                    user, workspace, actor_id, delete_messages=delete_messages
+                )
                 completed.append(workspace)
             await delete_account_rows(
                 self.session_factory, session, user, self.admin_email
@@ -1116,7 +1124,12 @@ class AccountDeletion:
         )
 
     async def _leave_workspace(
-        self, user: User, workspace: Workspace, actor_id: str | None
+        self,
+        user: User,
+        workspace: Workspace,
+        actor_id: str | None,
+        *,
+        delete_messages: bool,
     ) -> None:
         user_id = user.id
         tenant_id = workspace.id
@@ -1147,7 +1160,14 @@ class AccountDeletion:
         if controller_ids:
             await self._revoke_controllers(tenant_id, user_id, controller_ids)
 
-        member = await self._rename_messages(user_id, tenant_id)
+        erased_messages = 0
+        erased_sender_ids: list[str] = []
+        if delete_messages:
+            member, erased_sender_ids, erased_messages = await self._erase_messages(
+                user_id, tenant_id
+            )
+        else:
+            member = await self._rename_messages(user_id, tenant_id)
 
         async with tenant_session(self.session_factory, tenant_id) as session:
             await self._still_not_the_last_admin(
@@ -1155,9 +1175,13 @@ class AccountDeletion:
                 user_id,
                 workspace,
                 "Their agents there are already deleted, their chats archived "
-                "and their messages renamed",
+                "and their messages " + ("deleted" if delete_messages else "renamed"),
             )
-            if member is not None:
+            if delete_messages:
+                erased_messages += await self._finish_erase_messages(
+                    session, member, erased_sender_ids, user.name
+                )
+            elif member is not None:
                 await self._retire_member(session, member, user.name)
             successor = await self._successor(session, user_id)
             try:
@@ -1205,6 +1229,7 @@ class AccountDeletion:
                     ),
                     "agents_deleted": len(agent_ids),
                     "machines_deleted": len(controller_ids),
+                    "messages_deleted": erased_messages,
                     "handed_to": successor,
                     **_by_command(actor_id),
                 },
@@ -1284,6 +1309,135 @@ class AccountDeletion:
             name=FORMER_MEMBER_NAME,
         )
         await erasures.retire_member_client(session, member.id, FORMER_MEMBER_NAME)
+
+    async def _sender_identities_in_workspace(
+        self, session: AsyncSession, user_id: str, tenant_id: str
+    ) -> tuple[Client | None, list[str]]:
+        """Find the Console member client and all transport_user_ids belonging
+        exclusively to `user_id` in `tenant_id` (Console + solely-claimed
+        external platform accounts)."""
+        erasures = ErasureStore()
+        member = await erasures.member_client_of(session, user_id)
+        sender_ids: list[str] = []
+        if member is not None:
+            sender_ids.append(member.transport_user_id)
+        claimed_ext_ids = list(
+            (
+                await session.execute(
+                    select(ExternalUserClaim.external_user_id).where(
+                        ExternalUserClaim.tenant_id == tenant_id,
+                        ExternalUserClaim.user_id == user_id,
+                        ExternalUserClaim.verified_at.is_not(None),
+                    )
+                )
+            ).scalars()
+        )
+        if claimed_ext_ids:
+            # Only include external accounts not claimed by another user.
+            other_claimed = set(
+                (
+                    await session.execute(
+                        select(ExternalUserClaim.external_user_id).where(
+                            ExternalUserClaim.tenant_id == tenant_id,
+                            ExternalUserClaim.external_user_id.in_(claimed_ext_ids),
+                            ExternalUserClaim.user_id != user_id,
+                        )
+                    )
+                ).scalars()
+            )
+            sole_ext_ids = [eid for eid in claimed_ext_ids if eid not in other_claimed]
+            if sole_ext_ids:
+                ext_senders = list(
+                    (
+                        await session.execute(
+                            select(Client.transport_user_id)
+                            .join(
+                                ExternalUser,
+                                (ExternalUser.tenant_id == Client.tenant_id)
+                                & (ExternalUser.client_id == Client.id),
+                            )
+                            .where(
+                                ExternalUser.tenant_id == tenant_id,
+                                ExternalUser.id.in_(sole_ext_ids),
+                            )
+                        )
+                    ).scalars()
+                )
+                for sid in ext_senders:
+                    if sid not in sender_ids:
+                        sender_ids.append(sid)
+        return member, sender_ids
+
+    async def _erase_messages(
+        self, user_id: str, tenant_id: str
+    ) -> tuple[Client | None, list[str], int]:
+        """Delete everything the person sent in the workspace, in batches."""
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            member, sender_ids = await self._sender_identities_in_workspace(
+                session, user_id, tenant_id
+            )
+        if not sender_ids:
+            return member, [], 0
+        messages = MessageStore()
+        retention = RetentionStore()
+        erasures = ErasureStore()
+        total = 0
+        for sender_id in sender_ids:
+            while True:
+                async with (
+                    tenant_session(self.session_factory, tenant_id) as session,
+                    session.begin(),
+                ):
+                    deleted = await messages.delete_sent_by(
+                        session, transport_user_id=sender_id, limit=RENAME_BATCH
+                    )
+                    await retention.delete_bridge_mappings(session, deleted.event_ids)
+                    await retention.delete_agent_copies(session, deleted.message_keys)
+                    await retention.delete_unreferenced_files(session, deleted.uris)
+                total += len(deleted.event_ids)
+                if len(deleted.event_ids) < RENAME_BATCH:
+                    break
+            async with (
+                tenant_session(self.session_factory, tenant_id) as session,
+                session.begin(),
+            ):
+                await erasures.scrub_approval_answers(session, sender_id)
+        return member, sender_ids, total
+
+    async def _finish_erase_messages(
+        self,
+        session: AsyncSession,
+        member: Client | None,
+        sender_ids: list[str],
+        user_name: str,
+    ) -> int:
+        """Final in-transaction sweep of any messages sent during batching,
+        plus retiring the member client and renaming Console chat descriptions."""
+        messages = MessageStore()
+        retention = RetentionStore()
+        erasures = ErasureStore()
+        total = 0
+        for sender_id in sender_ids:
+            while True:
+                deleted = await messages.delete_sent_by(
+                    session, transport_user_id=sender_id, limit=RENAME_BATCH
+                )
+                await retention.delete_bridge_mappings(session, deleted.event_ids)
+                await retention.delete_agent_copies(session, deleted.message_keys)
+                await retention.delete_unreferenced_files(session, deleted.uris)
+                total += len(deleted.event_ids)
+                if len(deleted.event_ids) < RENAME_BATCH:
+                    break
+            await erasures.scrub_approval_answers(session, sender_id)
+        if member is not None:
+            await erasures.rename_in_console_chats(
+                session,
+                client_id=member.id,
+                old_names={user_name, member.display_name},
+                name=FORMER_MEMBER_NAME,
+            )
+            await erasures.retire_member_client(session, member.id, FORMER_MEMBER_NAME)
+        return total
 
     async def _close_if_empty(
         self, user_id: str, tenant_id: str, actor_id: str | None

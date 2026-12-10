@@ -1267,6 +1267,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         cursor_writer=cursor_writer,
         telemetry=telemetry,
         trust_client=trust_client,
+        mailer=(
+            SmtpInviteMailer.from_config(config)
+            if config.invite_email_enabled
+            else None
+        ),
     )
     # Bridges registered, edited or removed in another process are applied to
     # this process's copies too (`bridges/collaboration/bridge_signals.py`),

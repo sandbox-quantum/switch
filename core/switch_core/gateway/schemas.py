@@ -1444,6 +1444,9 @@ class DeleteAccountRequest(BaseModel):
     # (`accounts/own_organizations.py`). Older clients don't send it, and
     # keep those organizations as before.
     delete_organizations: bool = False
+    # Also erase all messages and attachments the person sent across their
+    # workspaces instead of keeping them under "Former member".
+    delete_messages: bool = False
 
 
 class DeleteAccountProgress(BaseModel):
