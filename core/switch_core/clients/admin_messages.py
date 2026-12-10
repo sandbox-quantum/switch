@@ -70,6 +70,11 @@ CARD_ANSWER_MARKER = "com.switch.card_answer"
 # told that the people it is talking to did not see what it said.
 RELAY_FAILED_ABOUT_KEY = "com.switch.relay_failed_about"
 
+# On an `AGENT_SECRET_REQUEST` notice that answers an agent's request for a
+# secret: the id of the agent that asked. That agent alone is addressed, as by
+# `RELAY_FAILED_ABOUT_KEY` (`notice_addressed_to`).
+SECRET_REQUEST_FOR_KEY = "com.switch.secret_request_for"
+
 
 # On the notice asking an owner to confirm a change an agent asked for
 # (`agent_change_requests`): {"agent": <name>, "nonce": <request nonce>,
@@ -187,6 +192,9 @@ class AdminMessageType(StrEnum):
     # in the room's channel, such as adding the app to a Teams private channel
     # Switch has just made.
     CHANNEL_SETUP = "channel_setup"
+    # An agent asked its owner for a secret, or the owner answered it
+    # (`management/agent_secret_requests.py`). Names no secret and no purpose.
+    AGENT_SECRET_REQUEST = "agent_secret_request"
 
 
 def relay_failure_about(content: Mapping[str, object]) -> str | None:
@@ -201,6 +209,24 @@ def relay_failure_about(content: Mapping[str, object]) -> str | None:
         return None
     about = content.get(RELAY_FAILED_ABOUT_KEY)
     return about if isinstance(about, str) and about else None
+
+
+def notice_addressed_to(content: Mapping[str, object]) -> str | None:
+    """The one agent an admin notice addresses, by id, or None: a
+    `RELAY_FAILED` notice's agent, or the agent an `AGENT_SECRET_REQUEST`
+    answer is for. Only Switch writes the admin marker, so only Switch can
+    address an agent this way."""
+    about = relay_failure_about(content)
+    if about is not None:
+        return about
+    marker = content.get(ADMIN_MARKER)
+    if (
+        not isinstance(marker, dict)
+        or marker.get("type") != AdminMessageType.AGENT_SECRET_REQUEST.value
+    ):
+        return None
+    asked = content.get(SECRET_REQUEST_FOR_KEY)
+    return asked if isinstance(asked, str) and asked else None
 
 
 def admin_extra_content(message_type: AdminMessageType | None) -> dict[str, object]:

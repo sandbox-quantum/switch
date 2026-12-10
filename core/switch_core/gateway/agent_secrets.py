@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Agent,
@@ -30,10 +31,18 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_secret_store import AgentSecretStore
 from switch_core.gateway.auth import get_current_user
-from switch_core.gateway.dependencies import get_session
+from switch_core.gateway.dependencies import get_client_lifecycle, get_session
+from switch_core.management.agent_secret_requests import (
+    owner_requests,
+    take_request,
+    take_request_for,
+    tell_answer,
+)
 from switch_core.management.agent_secrets import (
     CreateSecretRequest,
+    Delivery,
     PutSecretGrantRequest,
+    SealedSecret,
     SecretExpiryRequest,
     SecretNoteRequest,
     SecretScopeError,
@@ -47,6 +56,7 @@ STORE = AgentSecretStore()
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 Session = Annotated[AsyncSession, Depends(get_session)]
+ClientLifecycle = Annotated[ClientLifecycleService, Depends(get_client_lifecycle)]
 
 
 def _grant_view(grant: AgentSecretGrant) -> dict[str, Any]:
@@ -138,6 +148,46 @@ async def list_secrets(user: CurrentUser, session: Session) -> dict[str, Any]:
             _secret_view(secret, [g for g in grants if g.secret_id == secret.id])
             for secret in secrets
         ]
+    }
+
+
+@router.get("/agent-secrets/requests")
+async def list_secret_requests(user: CurrentUser, session: Session) -> dict[str, Any]:
+    """The secrets the caller's agents asked for that wait for an answer,
+    oldest first. Giving one (`put_secret_grant`) answers it."""
+    return {
+        "requests": [
+            request.view(agent)
+            for request, agent in await owner_requests(session, user.id)
+        ]
+    }
+
+
+@router.post("/agent-secrets/requests/{request_id}/decline")
+async def decline_secret_request(
+    request_id: str,
+    user: CurrentUser,
+    session: Session,
+    client_lifecycle: ClientLifecycle,
+) -> dict[str, Any]:
+    """Decline a secret one of the caller's agents asked for, and tell it so."""
+    request = await take_request(session, request_id, user.id)
+    if request is None:
+        raise HTTPException(status_code=404, detail="Request not found.")
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.AGENT_SECRET_DECLINED,
+        target_type="agent",
+        target_id=request.agent_id,
+        details={"request_id": request.request_id, "name": request.name},
+    )
+    await session.commit()
+    return {
+        "agent_told": await tell_answer(
+            session, client_lifecycle, request, granted=False
+        )
     }
 
 
@@ -274,12 +324,33 @@ async def put_secret_grant(
     body: PutSecretGrantRequest,
     user: CurrentUser,
     session: Session,
+    client_lifecycle: ClientLifecycle,
 ) -> dict[str, Any]:
     """Give the secret to one of the caller's agents on the machine that runs
     it now, sealed by the caller's client to that machine's key for the scope
-    sent with it. Replaces any grant of it the agent has."""
+    sent with it. Replaces any grant of it the agent has, and answers the
+    agent's waiting request for it."""
     secret = await _owned_secret(session, secret_id, user)
     agent = await _owned_agent(session, agent_id, user)
+    controller = await sealing_machine(session, agent, user)
+    return await give_secret(
+        session,
+        client_lifecycle,
+        user=user,
+        secret=secret,
+        agent=agent,
+        controller=controller,
+        delivery=body.delivery,
+        scope=body.scope,
+        sealed=body.sealed,
+    )
+
+
+async def sealing_machine(
+    session: AsyncSession, agent: Agent, user: User
+) -> AgentController:
+    """The caller's machine that runs `agent` now, whose key a secret for it
+    is sealed to; refused with the reason when there is none to seal to."""
     controller_id = await STORE.current_machine(session, agent.id)
     if controller_id is None:
         raise HTTPException(
@@ -308,7 +379,27 @@ async def put_secret_grant(
                 "controller, which registers one when it next runs."
             ),
         )
-    if body.sealed.key_id != key_id(controller.public_key["key"]):
+    return controller
+
+
+async def give_secret(
+    session: AsyncSession,
+    client_lifecycle: ClientLifecycleService,
+    *,
+    user: User,
+    secret: AgentSecret,
+    agent: Agent,
+    controller: AgentController,
+    delivery: Delivery,
+    scope: dict[str, Any],
+    sealed: SealedSecret,
+) -> dict[str, Any]:
+    """Keep the grant of `secret` to `agent`, sealed to `controller`'s key
+    for `scope`, and commit; then tell the agent, when it asked for it, that
+    its request was granted. Refused with the reason when the envelope or the
+    scope does not fit."""
+    assert controller.public_key is not None
+    if sealed.key_id != key_id(controller.public_key["key"]):
         raise HTTPException(
             status_code=409,
             detail=(
@@ -317,15 +408,15 @@ async def put_secret_grant(
             ),
         )
     try:
-        scope = validate_scope(body.scope)
+        checked = validate_scope(scope)
     except SecretScopeError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
     mismatch = _scope_mismatch(
-        scope_values=scope.model_dump(),
+        scope_values=checked.model_dump(),
         secret=secret,
         agent=agent,
-        controller_id=controller_id,
-        delivery=body.delivery,
+        controller_id=controller.id,
+        delivery=delivery,
     )
     if mismatch:
         raise HTTPException(status_code=422, detail=mismatch)
@@ -334,10 +425,10 @@ async def put_secret_grant(
             session,
             secret=secret,
             agent_id=agent.id,
-            controller_id=controller_id,
-            delivery=body.delivery,
-            scope=body.scope,
-            sealed=body.sealed.model_dump(),
+            controller_id=controller.id,
+            delivery=delivery,
+            scope=scope,
+            sealed=sealed.model_dump(),
             granted_by=user.id,
         )
     except IntegrityError:
@@ -349,6 +440,7 @@ async def put_secret_grant(
                 "of them: an agent's secrets need names that differ by more than case."
             ),
         ) from None
+    request = await take_request_for(session, agent.id, secret.name)
     await _audit(
         session,
         user,
@@ -356,13 +448,22 @@ async def put_secret_grant(
         secret,
         {
             "agent_id": agent.id,
-            "controller_id": controller_id,
-            "delivery": body.delivery,
+            "controller_id": controller.id,
+            "delivery": delivery,
             "revision": grant.revision,
+            "request_id": None if request is None else request.request_id,
         },
     )
     await session.commit()
-    return {"grant": _grant_view(grant)}
+    answered = None
+    if request is not None:
+        answered = {
+            "request_id": request.request_id,
+            "agent_told": await tell_answer(
+                session, client_lifecycle, request, granted=True
+            ),
+        }
+    return {"grant": _grant_view(grant), "answered_request": answered}
 
 
 def _scope_mismatch(

@@ -58,6 +58,7 @@
     "remove_users_from_room",
     "request_agent_deletion",
     "request_agent_rule",
+    "request_secret",
     "run_template",
     "save_template",
     "send_targeted_message",
@@ -374,6 +375,11 @@
     },
     {
       "route": "GET /gateway/agent-secrets/deliveries",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agent-secrets/requests",
       "auth": "session",
       "flags": []
     },
@@ -1275,6 +1281,11 @@
     },
     {
       "route": "POST /gateway/agent-secrets",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agent-secrets/requests/{request_id}/decline",
       "auth": "session",
       "flags": []
     },

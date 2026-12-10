@@ -136,6 +136,8 @@ NOT_BOX_ROUTES = {
     ("gateway", "GET", "/agent-secrets"),
     ("gateway", "POST", "/agent-secrets"),
     ("gateway", "GET", "/agent-secrets/deliveries"),
+    ("gateway", "GET", "/agent-secrets/requests"),
+    ("gateway", "POST", "/agent-secrets/requests/{request_id}/decline"),
     ("gateway", "PUT", "/agent-secrets/{secret_id}/note"),
     ("gateway", "PUT", "/agent-secrets/{secret_id}/expiry"),
     ("gateway", "DELETE", "/agent-secrets/{secret_id}"),

@@ -189,6 +189,13 @@ ROUTES: dict[str, Case] = {
     # ── Agent secrets ────────────────────────────────────────────────────
     "GET /gateway/agent-secrets": get(f"{G}/agent-secrets", SELF),
     "GET /gateway/agent-secrets/deliveries": get(f"{G}/agent-secrets/deliveries", SELF),
+    "GET /gateway/agent-secrets/requests": get(f"{G}/agent-secrets/requests", SELF),
+    "POST /gateway/agent-secrets/requests/{request_id}/decline": post(
+        f"{G}/agent-secrets/requests/no-such-request/decline",
+        # Only a request from one of the caller's own agents is found; none is.
+        anyone(ok=404),
+        why="A request is found only among the caller's own agents' requests.",
+    ),
     "POST /gateway/agent-secrets": post(
         f"{G}/agent-secrets",
         SELF,

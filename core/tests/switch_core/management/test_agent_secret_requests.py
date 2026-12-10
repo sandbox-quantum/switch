@@ -1,0 +1,420 @@
+"""An agent asks its owner for a secret, and the owner answers, against Postgres.
+
+The room is told only that the agent asked; the name and purpose reach the
+owner alone. The answer reaches the agent as a notice addressed to it,
+naming the request id only. Core seals a value typed outside Console
+(`grant_from_value`) and keeps none of it.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.bridges.agent.operations import agent_secrets as secret_ops
+from switch_core.bridges.agent.operations import context as op_context
+from switch_core.clients.actor import SystemActor
+from switch_core.clients.admin_messages import (
+    SECRET_REQUEST_FOR_KEY,
+    AdminMessageType,
+    admin_extra_content,
+    notice_addressed_to,
+)
+from switch_core.db.audit import AuditAction
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    Agent,
+    AgentSecret,
+    AgentSecretGrant,
+    AuditEvent,
+    PendingAgentRequest,
+    Room,
+    User,
+)
+from switch_core.db.session_scope import tenant_session
+from switch_core.gateway.agent_secrets import router as agent_secrets_router
+from switch_core.management.agent_secret_sealing import grant_from_value
+from tests.switch_core.connections.fake_vendor import FakeVendor
+from tests.switch_core.connections.service_harness import build_service_harness
+from tests.switch_core.management.harness import (
+    EnrolledController,
+    Harness,
+    add_member,
+    add_room,
+    cookies_for,
+    enroll_console,
+    place_agent,
+)
+from tests.switch_core.management.test_agent_secret_sealing import _open
+
+NAME = "EXAMPLE_API_KEY"
+PURPOSE = "to call the example API for the weekly report"
+VALUE = "example-secret-value"
+ASKED = "asked its owner for a secret. Only ada can answer, in Switch Console."
+
+
+@dataclass
+class Notice:
+    transport_room_id: str
+    body: str
+    message_type: AdminMessageType
+    extra: dict[str, object]
+
+    @property
+    def content(self) -> dict[str, object]:
+        return {**self.extra, **admin_extra_content(self.message_type)}
+
+
+@dataclass
+class World:
+    harness: Harness
+    client: httpx.AsyncClient
+    owner: User
+    controller: EnrolledController
+    keys: dict[str, str]
+    agent_id: str
+    room_id: str
+    transport_room_id: str
+    notices: list[Notice] = field(default_factory=list)
+
+    async def ask(self, **overrides: Any) -> httpx.Response:
+        return await self.client.post(
+            f"/agents/{self.agent_id}/ops/request_secret",
+            json={"name": NAME, "purpose": PURPOSE, "delivery": "visible", **overrides},
+            headers=self.controller.headers,
+        )
+
+    async def requests(self, user: User) -> list[dict[str, Any]]:
+        response = await self.client.get(
+            "/gateway/agent-secrets/requests", cookies=cookies_for(user)
+        )
+        assert response.status_code == 200, response.text
+        return list(response.json()["requests"])
+
+    async def secret(self, name: str = NAME) -> dict[str, Any]:
+        created = await self.client.post(
+            "/gateway/agent-secrets",
+            json={"name": name, "note": "", "expires_at": "2030-01-01T00:00:00Z"},
+            cookies=cookies_for(self.owner),
+        )
+        assert created.status_code == 201, created.text
+        return dict(created.json()["secret"])
+
+
+def _keypair() -> dict[str, str]:
+    private = X25519PrivateKey.generate()
+    return {
+        "publicKey": base64.b64encode(
+            private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        ).decode(),
+        "privateKey": base64.b64encode(
+            private.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+        ).decode(),
+    }
+
+
+@pytest.fixture
+def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harness]:
+    harness = build_service_harness(
+        session_factory, FakeVendor(), workspace_gate=False
+    )[0]
+    harness.gateway_app.include_router(agent_secrets_router)
+    previous = op_context._protocol
+    op_context.init_operations_protocol(harness.protocol)
+    try:
+        yield harness
+    finally:
+        op_context._protocol = previous
+
+
+@pytest.fixture
+async def world(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[World]:
+    async with harness.client() as client:
+        owner = await add_member(harness.session_factory, "ada")
+        controller = await enroll_console(harness, client, owner, name="laptop")
+        keys = _keypair()
+        registered = await client.patch(
+            f"/v1/management/controllers/{controller.controller_id}",
+            json={"public_key": {"alg": "X25519", "key": keys["publicKey"]}},
+            headers=controller.headers,
+        )
+        assert registered.status_code == 200, registered.text
+        agent_id = await place_agent(client, controller, name="builder")
+        room_id = await add_room(harness.session_factory, agent_id, name="desk")
+        async with harness.session_factory() as session:
+            room = await session.get(Room, room_id)
+            assert room is not None
+            transport_room_id = room.transport_room_id
+        world = World(
+            harness,
+            client,
+            owner,
+            controller,
+            keys,
+            agent_id,
+            room_id,
+            transport_room_id,
+        )
+
+        async def connected() -> str:
+            return room_id
+
+        monkeypatch.setattr(secret_ops, "require_connected_room", connected)
+        admin = object.__new__(SystemActor)
+
+        async def send_admin(
+            transport_room_id: str,
+            body: str,
+            *,
+            message_type: AdminMessageType,
+            thread_root_id: str | None,
+            extra_content: dict[str, object],
+        ) -> str:
+            world.notices.append(
+                Notice(transport_room_id, body, message_type, extra_content)
+            )
+            return "$posted"
+
+        admin.send_admin = send_admin  # type: ignore[method-assign]
+        harness.protocol.client_lifecycle.get_by_type = (  # type: ignore[attr-defined]
+            lambda client_type, _tenant: [admin] if client_type == "admin" else []
+        )
+        yield world
+
+
+async def _audit(harness: Harness, action: AuditAction) -> list[AuditEvent]:
+    async with harness.session_factory() as session:
+        return list(
+            await session.scalars(
+                select(AuditEvent).where(AuditEvent.action == action.value)
+            )
+        )
+
+
+async def _waiting(harness: Harness) -> list[PendingAgentRequest]:
+    async with harness.session_factory() as session:
+        return list(
+            await session.scalars(
+                select(PendingAgentRequest).where(PendingAgentRequest.kind == "secret")
+            )
+        )
+
+
+class TestRequestSecret:
+    async def test_the_room_is_told_only_that_the_agent_asked(
+        self, world: World
+    ) -> None:
+        response = await world.ask()
+
+        assert response.status_code == 200, response.text
+        result = response.json()["result"]
+        assert result["status"] == "pending" and result["request_id"]
+        [notice] = world.notices
+        assert notice.transport_room_id == world.transport_room_id
+        assert notice.body.endswith(ASKED) and "builder" in notice.body
+        assert NAME not in notice.body and "weekly report" not in notice.body
+        assert notice_addressed_to(notice.content) is None
+        [event] = await _audit(world.harness, AuditAction.AGENT_SECRET_REQUESTED)
+        assert event.details is not None
+        assert event.details["name"] == NAME
+        assert event.details["purpose"] == PURPOSE
+        assert event.details["request_id"] == result["request_id"]
+
+    async def test_asking_again_returns_the_waiting_request(self, world: World) -> None:
+        first = (await world.ask()).json()["result"]
+        again = (await world.ask(name=NAME.lower(), delivery="hidden")).json()["result"]
+
+        assert again == first
+        assert len(world.notices) == 1
+        assert len(await _waiting(world.harness)) == 1
+
+    async def test_a_secret_already_held_is_reported_granted(
+        self, world: World
+    ) -> None:
+        secret = await world.secret()
+        async with tenant_session(world.harness.session_factory, TENANT_ZERO_ID) as s:
+            await grant_from_value(
+                s,
+                world.harness.protocol.client_lifecycle,
+                owner=world.owner,
+                agent=await _agent(s, world.agent_id),
+                secret=await _secret(s, secret["id"]),
+                delivery="file",
+                hidden_settings=None,
+                value=VALUE,
+            )
+
+        response = await world.ask()
+
+        assert response.json()["result"] == {
+            "status": "granted",
+            "name": NAME,
+            "delivery": "file",
+        }
+        assert world.notices == []
+
+    @pytest.mark.parametrize(
+        ("overrides", "problem"),
+        [
+            ({"name": "SWITCH_TOKEN"}, "reserved for Switch"),
+            ({"name": "1BAD"}, "not a variable name"),
+            ({"delivery": "env"}, "'visible' or 'hidden'"),
+            ({"purpose": "  "}, "purpose"),
+        ],
+    )
+    async def test_a_bad_request_asks_nothing(
+        self, world: World, overrides: dict[str, str], problem: str
+    ) -> None:
+        response = await world.ask(**overrides)
+
+        assert response.status_code == 400
+        assert problem in response.json()["detail"]
+        assert world.notices == []
+        assert await _waiting(world.harness) == []
+
+
+class TestOwnerAnswers:
+    async def test_only_the_owner_sees_and_declines_a_request(
+        self, world: World
+    ) -> None:
+        request_id = (await world.ask()).json()["result"]["request_id"]
+        other = await add_member(world.harness.session_factory, "bob")
+
+        [listed] = await world.requests(world.owner)
+        assert listed["request_id"] == request_id
+        assert listed["agent_id"] == world.agent_id
+        assert (listed["name"], listed["purpose"], listed["delivery"]) == (
+            NAME,
+            PURPOSE,
+            "visible",
+        )
+        assert listed["requested_at"]
+        assert await world.requests(other) == []
+        refused = await world.client.post(
+            f"/gateway/agent-secrets/requests/{request_id}/decline",
+            cookies=cookies_for(other),
+        )
+        assert refused.status_code == 404
+
+        declined = await world.client.post(
+            f"/gateway/agent-secrets/requests/{request_id}/decline",
+            cookies=cookies_for(world.owner),
+        )
+
+        assert declined.status_code == 200, declined.text
+        assert declined.json() == {"agent_told": True}
+        assert await world.requests(world.owner) == []
+        told = world.notices[-1]
+        assert told.body == (
+            f"Your secret request {request_id} was declined; call list_my_secrets."
+        )
+        assert notice_addressed_to(told.content) == world.agent_id
+        assert told.extra[SECRET_REQUEST_FOR_KEY] == world.agent_id
+        [event] = await _audit(world.harness, AuditAction.AGENT_SECRET_DECLINED)
+        assert event.actor_user_id == world.owner.id
+
+    async def test_a_grant_answers_the_request_and_tells_the_agent(
+        self, world: World
+    ) -> None:
+        request_id = (await world.ask()).json()["result"]["request_id"]
+        secret = await world.secret()
+        sealed = None
+        async with tenant_session(world.harness.session_factory, TENANT_ZERO_ID) as s:
+            answered = await grant_from_value(
+                s,
+                world.harness.protocol.client_lifecycle,
+                owner=world.owner,
+                agent=await _agent(s, world.agent_id),
+                secret=await _secret(s, secret["id"]),
+                delivery="env",
+                hidden_settings=None,
+                value=VALUE,
+            )
+            grant = await s.scalar(select(AgentSecretGrant))
+            assert grant is not None
+            sealed = grant.sealed
+            scope = grant.scope
+
+        assert answered["answered_request"] == {
+            "request_id": request_id,
+            "agent_told": True,
+        }
+        assert await world.requests(world.owner) == []
+        told = world.notices[-1]
+        assert told.body == (
+            f"Your secret request {request_id} was granted; call list_my_secrets."
+        )
+        assert notice_addressed_to(told.content) == world.agent_id
+        assert scope["controllerId"] == world.controller.controller_id
+        assert scope["expiresAt"] == secret["expires_at"]
+        assert _open(world.keys, scope, sealed) == VALUE
+
+    async def test_a_value_sealed_on_core_is_never_logged_or_stored(
+        self, world: World, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        await world.ask()
+        secret = await world.secret()
+        async with tenant_session(world.harness.session_factory, TENANT_ZERO_ID) as s:
+            await grant_from_value(
+                s,
+                world.harness.protocol.client_lifecycle,
+                owner=world.owner,
+                agent=await _agent(s, world.agent_id),
+                secret=await _secret(s, secret["id"]),
+                delivery="env",
+                hidden_settings=None,
+                value=VALUE,
+            )
+
+        assert VALUE not in caplog.text
+        async with world.harness.session_factory() as session:
+            rows: list[Any] = [
+                *await session.scalars(select(AgentSecretGrant)),
+                *await session.scalars(select(AgentSecret)),
+                *await session.scalars(select(AuditEvent)),
+                *await session.scalars(select(PendingAgentRequest)),
+            ]
+        stored = json.dumps(
+            [
+                {
+                    column: str(getattr(row, column))
+                    for column in row.__mapper__.c.keys()
+                }
+                for row in rows
+            ]
+        )
+        assert VALUE not in stored
+        assert all(VALUE not in notice.body for notice in world.notices)
+
+
+async def _agent(session: AsyncSession, agent_id: str) -> Agent:
+    agent = await session.get(Agent, agent_id)
+    assert agent is not None
+    return agent
+
+
+async def _secret(session: AsyncSession, secret_id: str) -> AgentSecret:
+    secret = await session.scalar(
+        select(AgentSecret).where(AgentSecret.id == secret_id)
+    )
+    assert secret is not None
+    return secret

@@ -24,8 +24,18 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.management.agent_secrets import validate_scope
+from switch_core.clients.client_lifecycle_service import ClientLifecycleService
+from switch_core.db.models import Agent, AgentSecret, User
+from switch_core.gateway.agent_secrets import give_secret, sealing_machine
+from switch_core.management.agent_secrets import (
+    Delivery,
+    SealedSecret,
+    validate_scope,
+)
 from switch_core.management.sealed_logins import SEALED_LOGIN_ALG, _decoded, key_id
 
 INFO = b"switch agent secret v1"
@@ -42,8 +52,20 @@ AAD_FIELDS = (
     "headerName",
     "headerTemplate",
 )
-# Must match MAX_SECRET_VALUE_BYTES in sealed-secret.ts.
+# Must match MAX_SECRET_VALUE_BYTES and DEFAULT_SECRET_SESSION_MAX_SECONDS in sealed-secret.ts.
 MAX_SECRET_VALUE_BYTES = 16384
+DEFAULT_SESSION_MAX_SECONDS = 24 * 60 * 60
+
+
+class HiddenSettings(BaseModel):
+    """Where a hidden secret goes: as `url`, `headerName` and `headerTemplate`
+    in `sealed-secret.ts`'s scope."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    header_name: str
+    header_template: str
 
 
 def _aad(scope: dict[str, Any]) -> bytes:
@@ -87,3 +109,64 @@ def seal_agent_secret(
         "nonce": base64.b64encode(nonce).decode(),
         "ciphertext": base64.b64encode(ciphertext).decode(),
     }
+
+
+async def grant_from_value(
+    session: AsyncSession,
+    client_lifecycle: ClientLifecycleService,
+    *,
+    owner: User,
+    agent: Agent,
+    secret: AgentSecret,
+    delivery: Delivery,
+    hidden_settings: HiddenSettings | None,
+    value: str,
+) -> dict[str, Any]:
+    """Give `owner`'s `secret` to their `agent` from its value, sealed here
+    to the key of the machine that runs the agent now, for the scope Console
+    would build: that machine, the stored expiry as Core writes it, and
+    Console's default session limit. Commits, answers the agent's waiting
+    request for it, and returns what `put_secret_grant` does. Raises
+    `HTTPException` with the reason the grant is refused, as that route does.
+    The caller has checked that `owner` owns `agent` and `secret`."""
+    controller = await sealing_machine(session, agent, owner)
+    assert controller.public_key is not None
+    scope: dict[str, Any] = {
+        "controllerId": controller.id,
+        "agentId": agent.id,
+        "secretId": secret.id,
+        "name": secret.name,
+        "delivery": delivery,
+        "expiresAt": None
+        if secret.expires_at is None
+        else secret.expires_at.isoformat(),
+        "sessionMaxSeconds": DEFAULT_SESSION_MAX_SECONDS,
+    }
+    if delivery == "hidden":
+        if hidden_settings is None:
+            raise HTTPException(
+                status_code=422,
+                detail="A hidden secret needs its MCP server and header.",
+            )
+        scope |= {
+            "url": hidden_settings.url,
+            "headerName": hidden_settings.header_name,
+            "headerTemplate": hidden_settings.header_template,
+        }
+    try:
+        sealed = SealedSecret.model_validate(
+            seal_agent_secret(controller.public_key["key"], scope, value)
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    return await give_secret(
+        session,
+        client_lifecycle,
+        user=owner,
+        secret=secret,
+        agent=agent,
+        controller=controller,
+        delivery=delivery,
+        scope=scope,
+        sealed=sealed,
+    )

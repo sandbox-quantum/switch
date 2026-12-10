@@ -319,6 +319,9 @@ def build_harness(
         OrganizationStore()
     )
     gateway_app.dependency_overrides[gw_deps.get_protocol] = lambda: protocol
+    gateway_app.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: (
+        protocol.client_lifecycle
+    )
     gateway_app.dependency_overrides[gw_deps.get_template_store] = lambda: (
         TemplateStore()
     )
