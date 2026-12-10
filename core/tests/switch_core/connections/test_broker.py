@@ -2989,8 +2989,8 @@ class TestSharedGrant:
         assert vendors["example"].connections_revoked == []
         assert warning is not None
         assert (
-            "Switch did not revoke the Example sign-in, because that would also "
-            "end the Other connection to the same account" in warning
+            "Your Example sign-in stays active, because Other still uses it. It "
+            "ends when you disconnect it too." in warning
         )
         # Nothing ended the tokens already handed out, so they are named.
         assert (

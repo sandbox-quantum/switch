@@ -4200,25 +4200,24 @@ class ServiceBroker:
                     service,
                     ", ".join(kept),
                 )
+                vendor = (
+                    name
+                    if entry is None
+                    else (entry.definition.publisher or entry.definition.name)
+                )
+                # "Google Docs" reads as "Docs" beside "Your Google sign-in".
                 kept_names = _and_list(
                     [
                         slug
                         if (e := self._catalog.get(slug)) is None
-                        else e.definition.name
+                        else e.definition.name.removeprefix(f"{vendor} ")
                         for slug in kept
                     ]
                 )
-                connections = "connection" if len(kept) == 1 else "connections"
-                last = (
-                    f"{kept_names} is disconnected too"
-                    if len(kept) == 1
-                    else f"{kept_names} are all disconnected too"
-                )
+                uses, them = ("uses", "it") if len(kept) == 1 else ("use", "them")
                 to_do.append(
-                    f"Switch did not revoke the {name} sign-in, because that "
-                    f"would also end the {kept_names} {connections} to the same "
-                    f"account: the vendor revokes them together. It ends when "
-                    f"{last}."
+                    f"Your {vendor} sign-in stays active, because {kept_names} "
+                    f"still {uses} it. It ends when you disconnect {them} too."
                 )
                 continue
             try:
