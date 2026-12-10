@@ -165,15 +165,16 @@ describe("an agent's connection cards", () => {
       [grant('github', { access: 'write' }), grant('atlassian')]
     ).cards;
     expect(connectionCardStatus(github)).toBe('Read and push');
-    expect(connectionCardStatus(atlassian)).toBe('Read');
+    // A connection at no level Switch knows, such as a pasted key, is just on.
+    expect(connectionCardStatus(atlassian)).toBe('On');
     expect(connectionCardStatus(datadog)).toBe('Off');
     const [writes] = agentConnectionCards(
-      [service('atlassian')],
+      [service('atlassian', { consent: 'write' })],
       [grant('atlassian', { access: 'write' })]
     ).cards;
     expect(connectionCardStatus(writes)).toBe('Read and write');
     const [readOnly] = agentConnectionCards(
-      [service('atlassian', { read_only_reason: 'Agents may only read here.' })],
+      [service('atlassian', { consent: 'write', read_only_reason: 'Agents may only read here.' })],
       [grant('atlassian', { access: 'write' })]
     ).cards;
     expect(connectionCardStatus(readOnly)).toBe('Read');
@@ -182,6 +183,14 @@ describe("an agent's connection cards", () => {
       [grant('atlassian', { access: 'write' })]
     ).cards;
     expect(connectionCardStatus(connectedAtRead)).toBe('Read');
+  });
+
+  it('shows an on/off grant at the level its connection was raised to', () => {
+    const [raised] = agentConnectionCards(
+      [service('google-docs', { consent: 'write' })],
+      [grant('google-docs', { access: 'read' })]
+    ).cards;
+    expect(connectionCardStatus(raised)).toBe('Read and write');
   });
 
   it('shows a leveled on/off grant by its level', () => {
@@ -283,7 +292,7 @@ describe("an agent's connection cards", () => {
     expect(connectionCardDetail(off)).toBe(
       'Atlassian is not enabled in this workspace. Ask a workspace admin; they switch it on under Connectors.'
     );
-    expect(connectionCardStatus(stopped)).toBe('Read');
+    expect(connectionCardStatus(stopped)).toBe('On');
     expect(connectionCardDetail(stopped)).toBe('Maintenance');
   });
 

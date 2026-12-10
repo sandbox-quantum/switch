@@ -1750,6 +1750,12 @@ describe("a connector's page", () => {
       screen.queryByRole("button", { name: /^(Connect Workspace|Reconnect)/ }),
     ).toBeNull();
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+
+    // The product's page starts afresh: nothing of Workspace's, such as its
+    // Disconnect, stays on it while it loads.
+    fireEvent.click(within(notice).getByRole("link", { name: "Docs" }));
+    expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Docs" })).toBeTruthy();
   });
 
   it("says what a limited connector leaves out", async () => {

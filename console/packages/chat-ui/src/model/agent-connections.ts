@@ -117,14 +117,16 @@ export function connectionCardTrouble(
 /** The card's badge: what the agent has of the service now. */
 export function connectionCardStatus(card: AgentConnectionCard): string {
   if (card.grant === null || !grantStands(card.grant)) return 'Off';
-  // What the agent's token reaches: a write grant gets a read-only one where
-  // the server lets agents read only, or the owner connected at Read.
-  if (card.kind === 'on-off')
-    return levelLabel(
-      card.service?.read_only_reason || card.service?.consent === 'read'
-        ? 'read'
-        : card.grant.access
-    );
+  // What the agent's token reaches. A leveled grant reaches its own level; any
+  // other hands the agent the connection's own token, at the level the owner
+  // connected at, or at no level Switch knows (a pasted key). Either is Read
+  // where the server lets agents read only, or the owner connected at Read.
+  if (card.kind === 'on-off') {
+    const service = card.service;
+    const level = service?.grant_levels ? card.grant.access : (service?.consent ?? null);
+    if (level === null) return 'On';
+    return levelLabel(service?.read_only_reason || service?.consent === 'read' ? 'read' : level);
+  }
   return card.grant.access === 'write' ? 'Read and push' : 'Read';
 }
 

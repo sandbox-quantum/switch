@@ -296,6 +296,12 @@ describe("AgentConnectorsTab", () => {
         '/connectors/example with {"back":{"label":"helper","to":"/agents/a1?tab=connectors"},"raise":true}',
       ),
     ).toBeTruthy();
+    expect(
+      JSON.parse(
+        sessionStorage.getItem("switch.agent-connections.followed-chip") ??
+          "{}",
+      ),
+    ).toMatchObject({ agent: "a1", slug: "example" });
   });
 
   it("opens no drawer for a service followed from the tab long ago", async () => {
@@ -305,7 +311,7 @@ describe("AgentConnectorsTab", () => {
     sessionStorage.setItem(
       "switch.agent-connections.followed-chip",
       JSON.stringify({
-        agent: "helper",
+        agent: "a1",
         slug: "example",
         at: Date.now() - 11 * 60 * 1000,
       }),
@@ -314,6 +320,56 @@ describe("AgentConnectorsTab", () => {
 
     await screen.findByRole("button", { name: /Example/ });
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      sessionStorage.getItem("switch.agent-connections.followed-chip"),
+    ).toBeNull();
+  });
+
+  it("keeps a followed service until it is a card, then opens its drawer", async () => {
+    let connected = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        const json = (body: unknown) => new Response(JSON.stringify(body));
+        if (path === "/gateway/agents/a1/service-grants")
+          return json({ grants: [], addressing_open: false });
+        if (path === "/gateway/service-connections")
+          return json({
+            connections: [
+              serviceConnection({
+                status: "active",
+                slug: "linear",
+                name: "Linear",
+              }),
+              serviceConnection({
+                status: connected ? "active" : "not_connected",
+              }),
+            ],
+          });
+        return new Response(JSON.stringify({ detail: "Not Found" }), {
+          status: 404,
+        });
+      }),
+    );
+    sessionStorage.setItem(
+      "switch.agent-connections.followed-chip",
+      JSON.stringify({ agent: "a1", slug: "example", at: Date.now() }),
+    );
+    // The list read before connecting it leaves it kept.
+    renderTab();
+    await screen.findByRole("list", { name: "Not connected" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      sessionStorage.getItem("switch.agent-connections.followed-chip"),
+    ).not.toBeNull();
+    cleanup();
+
+    connected = true;
+    renderTab();
+    expect(
+      (await screen.findByRole("dialog", { name: "Example" })).textContent,
+    ).toContain("Example");
     expect(
       sessionStorage.getItem("switch.agent-connections.followed-chip"),
     ).toBeNull();

@@ -315,11 +315,27 @@ it('offers to reconnect a connection made at Read with Read and write, opening t
     'connectServiceModal',
     expect.objectContaining({ connection: docs, startAt: 'raise' })
   );
+  // The dialog opens over the tab, so nothing is kept to open a drawer later.
+  expect(sessionStorage.getItem('switch.agent-connections.followed-chip')).toBeNull();
   setModal.mockRestore();
 });
 
 it('offers no reconnect where the connection already allows writing', async () => {
   const docs = entry('docs', { consent: 'write', connect_levels: ['read', 'write'] });
+  const el = await render(
+    [docs],
+    [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
+  );
+  const drawer = await openDrawer(el, 'Docs');
+  expect(button(drawer, 'Reconnect with Read and write')).toBeUndefined();
+});
+
+it('offers no reconnect on a connection others replace', async () => {
+  const docs = entry('docs', {
+    consent: 'read',
+    connect_levels: ['read', 'write'],
+    replaced_by: ['docs-2'],
+  });
   const el = await render(
     [docs],
     [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]

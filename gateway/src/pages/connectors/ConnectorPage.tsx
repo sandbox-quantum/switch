@@ -300,6 +300,12 @@ function ConnectedPeople({
  */
 export default function ConnectorPage() {
   const { connectorId = "" } = useParams();
+  // One connector's page starts afresh on another's: nothing read for the
+  // first, such as its agents or its Disconnect, stays on the second.
+  return <ConnectorProfile key={connectorId} connectorId={connectorId} />;
+}
+
+function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { session, capabilities } = useAuth();

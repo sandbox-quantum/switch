@@ -235,7 +235,7 @@ async def list_service_connections(
                 "app_in_review": standing.source == "server"
                 and unavailable is None
                 and standing.sign_in_unavailable is None
-                and flows.app_in_review(definition.slug),
+                and flows.app_in_review(app_owner(definition)),
                 # The GitHub App it signs in through, as its URL names it
                 # (github.com/apps/<slug>), so a person can tell which; null
                 # for any other service, or with no App.

@@ -574,6 +574,26 @@ class TestTheCatalog:
             assert offered[service]["connect_levels"] == ["read", "write"]
             assert offered[service]["replaced_by"] == []
 
+    async def test_each_product_says_the_google_app_awaits_review(
+        self, session_factory
+    ) -> None:
+        harness, _ = _world(session_factory, CATALOG)
+        harness.gateway_app.state.service_flows = ServiceFlows(
+            PUBLIC,
+            {},
+            SignInFlows(harness.session_factory, TEST_KEYRING),
+            "auto",
+            frozenset({"google-workspace"}),
+        )
+        ada = await add_member(session_factory, "ada")
+        async with harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        offered = {entry["slug"]: entry for entry in listed.json()["connections"]}
+        for service in PRODUCTS:
+            assert offered[service]["app_in_review"] is True
+
     async def test_a_server_no_longer_offering_one_still_revokes_its_sign_in(
         self, session_factory
     ) -> None:

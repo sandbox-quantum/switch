@@ -1,4 +1,7 @@
-import { AgentConnectionsTab } from "@switch-console/chat-ui/components/agent-connections-tab";
+import {
+  AgentConnectionsTab,
+  keepFollowedConnector,
+} from "@switch-console/chat-ui/components/agent-connections-tab";
 import type { GrantableService } from "@switch-console/chat-ui/contracts/service-grants";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -89,6 +92,7 @@ export default function AgentConnectorsTab({
   return (
     <>
       <AgentConnectionsTab
+        agentId={agentId}
         agentName={agentName}
         cloud={false}
         Icon={ConnectorIcon}
@@ -124,7 +128,8 @@ export default function AgentConnectorsTab({
             },
           })
         }
-        reconnectForWrite={(slug) =>
+        reconnectForWrite={(slug) => {
+          keepFollowedConnector(agentId, slug);
           navigate(`/connectors/${encodeURIComponent(slug)}`, {
             state: {
               back: {
@@ -133,8 +138,8 @@ export default function AgentConnectorsTab({
               },
               raise: true,
             },
-          })
-        }
+          });
+        }}
         readToolLevels={fetchToolLevels}
         renderGitHubForm={(form) => (
           <GitHubGrantForm

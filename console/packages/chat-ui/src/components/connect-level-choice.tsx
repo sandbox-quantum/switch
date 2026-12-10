@@ -44,7 +44,8 @@ export function ConnectLevelChoice({
 
 /**
  * Whether a working connection made at Read could be connected again at Read
- * and write: the service offers it and the server lets agents write. Agents
+ * and write: the service offers it, is not replaced by others (which takes no
+ * new sign-in), and the server lets agents write. Agents
  * with an on/off service get what its connection allows, so this raises them
  * too.
  */
@@ -53,9 +54,11 @@ export function canReconnectForWrite(connection: {
   consent: ConnectLevel | null;
   connect_levels?: readonly ConnectLevel[];
   read_only_reason: string | null;
+  replaced_by?: readonly string[];
 }): boolean {
   return (
     (connection.status === 'connected' || connection.status === 'active') &&
+    (connection.replaced_by ?? []).length === 0 &&
     connection.consent === 'read' &&
     connection.read_only_reason === null &&
     (connection.connect_levels ?? []).includes('write')

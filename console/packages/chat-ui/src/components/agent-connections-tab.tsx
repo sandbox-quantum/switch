@@ -41,30 +41,36 @@ type Access = 'read' | 'write';
 const DRAWER_WIDTH = 480;
 
 /**
- * The service whose chip or reconnect button was followed, and from which
- * agent's tab: back on that tab, its drawer opens if the service is now
- * connected, so turning it on is the next step. Kept for the browser tab,
- * since a web sign-in leaves the page and loads it again; taken once, and
- * forgotten after `FOLLOWED_FOR_MS` so a visit long after does not open it.
+ * The service followed out of an agent's tab, by its chip or, on the web,
+ * its reconnect button: back on that tab, its drawer opens once the service
+ * is a card there, so turning it on is the next step. Kept for the browser
+ * tab, since a web sign-in leaves the page and loads it again. It is taken
+ * when it opens the drawer, and forgotten after `FOLLOWED_FOR_MS`, so a visit
+ * long after opens nothing.
  */
 const FOLLOWED_CHIP = 'switch.agent-connections.followed-chip';
 const FOLLOWED_FOR_MS = 10 * 60 * 1000;
 
-function keepFollowed(agent: string, slug: string): void {
-  sessionStorage.setItem(FOLLOWED_CHIP, JSON.stringify({ agent, slug, at: Date.now() }));
+type Followed = { agent: string; slug: string; at: number };
+
+/** Notes that `slug` was followed out of the tab of the agent `agentId`. */
+export function keepFollowedConnector(agentId: string, slug: string): void {
+  const followed: Followed = { agent: agentId, slug, at: Date.now() };
+  sessionStorage.setItem(FOLLOWED_CHIP, JSON.stringify(followed));
 }
 
-function takeFollowedChip(agent: string): string | null {
+function readFollowed(): Followed | null {
   const raw = sessionStorage.getItem(FOLLOWED_CHIP);
   if (raw === null) return null;
-  const followed = JSON.parse(raw) as { agent: string; slug: string; at: number };
-  if (Date.now() - followed.at > FOLLOWED_FOR_MS) {
-    sessionStorage.removeItem(FOLLOWED_CHIP);
-    return null;
+  try {
+    const followed = JSON.parse(raw) as Followed;
+    if (typeof followed.at === 'number' && Date.now() - followed.at <= FOLLOWED_FOR_MS)
+      return followed;
+  } catch {
+    // Not one this page wrote: dropped below.
   }
-  if (followed.agent !== agent) return null;
   sessionStorage.removeItem(FOLLOWED_CHIP);
-  return followed.slug;
+  return null;
 }
 
 /** A read the page waits on, as the app's query gives it. */
@@ -99,6 +105,7 @@ export type GitHubGrantFormProps = {
  * where the app has no way to).
  */
 export function AgentConnectionsTab({
+  agentId,
   agentName: label,
   cloud,
   Icon,
@@ -115,6 +122,8 @@ export function AgentConnectionsTab({
   fixAccess,
   readToolLevels,
 }: {
+  /** The agent's id in Switch. */
+  agentId: string;
   agentName: string;
   cloud: boolean;
   Icon: ConnectorIcon;
@@ -132,7 +141,11 @@ export function AgentConnectionsTab({
   openConnectors: () => void;
   /** Opens one service's page in Connectors, to connect it. */
   openConnector: (slug: string) => void;
-  /** Signs in to one service again at Read and write, from its connection at Read. */
+  /**
+   * Signs in to one service again at Read and write, from its connection at
+   * Read. An app that leaves the tab for it notes it with
+   * `keepFollowedConnector`, so the drawer opens again on the way back.
+   */
   reconnectForWrite: (slug: string) => void;
   renderGitHubForm: (form: GitHubGrantFormProps) => ReactNode;
   fixAccess: ((grant: ServiceGrant) => void) | null;
@@ -164,20 +177,20 @@ export function AgentConnectionsTab({
     setOpenSlug(slug);
   };
   const follow = (slug: string) => {
-    keepFollowed(label, slug);
+    keepFollowedConnector(agentId, slug);
     openConnector(slug);
   };
-  const raise = (slug: string) => {
-    keepFollowed(label, slug);
-    reconnectForWrite(slug);
-  };
+  // Taken only once it is a card: a list read before it was connected leaves
+  // it for the list read after.
   useEffect(() => {
     if (!grants.data || services.isPending || services.isError) return;
-    const slug = takeFollowedChip(label);
-    if (slug === null) return;
+    const followed = readFollowed();
+    if (followed === null || followed.agent !== agentId) return;
     const { cards } = agentConnectionCards(services.data ?? [], grants.data.grants);
-    if (cards.some((card) => card.slug === slug)) setOpenSlug(slug);
-  }, [label, grants.data, services.data, services.isPending, services.isError]);
+    if (!cards.some((card) => card.slug === followed.slug)) return;
+    sessionStorage.removeItem(FOLLOWED_CHIP);
+    setOpenSlug(followed.slug);
+  }, [agentId, grants.data, services.data, services.isPending, services.isError]);
 
   const page = (children: ReactNode) => (
     <ServerPage
@@ -322,7 +335,10 @@ export function AgentConnectionsTab({
             />
           )}
           {opened.kind === 'on-off' && opened.service && canReconnectForWrite(opened.service) && (
-            <ReadOnlyConnection name={opened.name} onReconnect={() => raise(opened.slug)} />
+            <ReadOnlyConnection
+              name={opened.name}
+              onReconnect={() => reconnectForWrite(opened.slug)}
+            />
           )}
           {opened.kind === 'github' && (
             <>

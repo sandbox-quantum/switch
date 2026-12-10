@@ -82,6 +82,7 @@ export function AgentConnectionsTab({
 
   return (
     <AgentConnectionsPage
+      agentId={agentId}
       agentName={agentName}
       cloud={cloud}
       Icon={ConnectionIcon}
