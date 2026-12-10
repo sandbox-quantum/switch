@@ -1256,6 +1256,13 @@ export async function deleteBridge(bridgeId: string): Promise<{ ok: boolean }> {
   return jsonRequest<{ ok: boolean }>(`/collaborations/${bridgeId}`, "DELETE");
 }
 
+// Stops and starts the app in every server process. What it learned about its
+// platform at start is learned again: a Slack workspace that has since allowed
+// user groups gets one per agent.
+export async function restartBridge(bridgeId: string): Promise<BridgeDetail> {
+  return jsonRequest<BridgeDetail>(`/collaborations/${bridgeId}/restart`, "POST");
+}
+
 export interface BridgeUpdateInput {
   agent_greetings_enabled?: boolean;
   channel_creation_enabled?: boolean;

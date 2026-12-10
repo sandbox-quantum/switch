@@ -72,6 +72,7 @@ class AuditAction(StrEnum):
     BRIDGE_CREATED = "collaboration_bridge.created"
     BRIDGE_UPDATED = "collaboration_bridge.updated"
     BRIDGE_DEFAULT_SET = "collaboration_bridge.default_set"
+    BRIDGE_RESTARTED = "collaboration_bridge.restarted"
     BRIDGE_DELETED = "collaboration_bridge.deleted"
     # A claim took effect. Once links needed confirming from the account
     # (CHOO-3881), that is when the account confirmed one, not when someone

@@ -476,6 +476,51 @@ async def set_default_bridge(
     )
 
 
+@router.post("/{bridge_id}/restart")
+async def restart_bridge(
+    bridge_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+    user: Annotated[User, Depends(require_tenant_admin)],
+) -> BridgeDetail:
+    """Stop and start a messaging app in every process.
+
+    What an adapter decided about its platform at start stays decided until it
+    is rebuilt: a Slack workspace that refused agent user groups is not asked
+    again, even once its admin allows them. This is how an admin asks again
+    without changing a setting or waiting for a deploy."""
+    bridge = await bridge_store.get(session, bridge_id)
+    if bridge is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
+    await record_audit_event(
+        session,
+        tenant_id=bridge.tenant_id,
+        actor_user_id=user.id,
+        action=AuditAction.BRIDGE_RESTARTED,
+        target_type="collaboration_bridge",
+        target_id=bridge_id,
+        details=None,
+    )
+    await session.commit()
+
+    try:
+        await collab_lifecycle.restart(bridge_id)
+    except BridgeStartRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (BridgeClaimConflict, BridgeCredentialError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await _detail(
+        bridge,
+        room_count=await room_store.count_by_bridge(session, bridge_id),
+        collab_lifecycle=collab_lifecycle,
+        administers=True,
+    )
+
+
 @router.get("")
 async def list_bridges(
     session: Annotated[AsyncSession, Depends(get_session)],

@@ -2963,6 +2963,21 @@ export async function updateBridge(
 }
 
 /**
+ * Stop and start a collaboration bridge on `server` (admin-only
+ * `POST /collaborations/{id}/restart`), in every server process. What the
+ * bridge learned about its platform at start is learned again: a Slack
+ * workspace that has since allowed user groups gets one per agent.
+ */
+export async function restartBridge(server: SwitchServer, bridgeId: string): Promise<RemoteBridge> {
+  const res = await gatewayFetch(
+    server,
+    `/collaborations/${encodeURIComponent(bridgeId)}/restart`,
+    { authenticated: true, method: 'POST' }
+  );
+  return mapBridge((await res.json()) as BridgeJson);
+}
+
+/**
  * Disconnect a collaboration bridge from `server` (admin-only
  * `DELETE /collaborations/{id}`).
  *
