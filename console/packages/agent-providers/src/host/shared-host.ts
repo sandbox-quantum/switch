@@ -7,7 +7,7 @@ import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/
 import { z } from 'zod';
 import type { ProviderAdapter, ProviderSessionStartInput } from '../adapter';
 import { ActivityReporter, type Report } from './activity-reporter';
-import { receiveSessionSecrets } from './agent-secrets';
+import { readSecretGrants, receiveSessionSecrets } from './agent-secrets';
 import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
@@ -54,6 +54,7 @@ import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './s
 import {
   needsGitHubHelpers,
   prepareSharedConfig,
+  readSharedCredentials,
   type SessionServices,
   type SharedHostConfig,
 } from './shared-config';
@@ -1410,6 +1411,14 @@ export async function hostSessionProcess(input: {
       root: input.root,
       sessionId: config.session.sessionId,
       ask: parent.ask,
+      readGrants: async () => {
+        const credentials = await readSharedCredentials(config);
+        return readSecretGrants({
+          endpoint: credentials.SWITCH_API_ENDPOINT,
+          token: credentials.SWITCH_API_TOKEN,
+          agentId: credentials.SWITCH_AGENT_ID,
+        });
+      },
       redactions,
       notices: serviceNotices,
       now: new Date(),

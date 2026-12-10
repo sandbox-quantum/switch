@@ -420,13 +420,17 @@ export type SessionSecrets = {
  * The session host's half: asks its parent for the session's secrets, adds
  * each value to `redactions` before anything else uses it, writes the file
  * ones into the session's private folder and records when each was first
- * delivered. A parent that cannot answer starts the session without them,
- * and it says so. Removing the folder is the caller's, when the session ends.
+ * delivered. A parent that cannot answer (no room watcher runs for the
+ * agent, say) starts the session without them, and it says so unless
+ * `readGrants` shows the agent has none. Removing the folder is the
+ * caller's, when the session ends.
  */
 export async function receiveSessionSecrets(input: {
   root: string;
   sessionId: string;
   ask: (ask: HostAsk) => Promise<unknown>;
+  /** The agent's secret grants as Switch lists them, sealed; never opened here. */
+  readGrants: () => Promise<unknown[]>;
   redactions: Redactions;
   notices: ServiceNotices;
   now: Date;
@@ -435,9 +439,16 @@ export async function receiveSessionSecrets(input: {
   try {
     answer = agentSecretsAnswerSchema.parse(await input.ask({ type: 'agent-secrets' }));
   } catch (error) {
+    // Asked of Switch only on this path: an agent given no secrets has nothing to start without.
+    const none = await input.readGrants().then(
+      (grants) => grants.length === 0,
+      () => false
+    );
     answer = {
       secrets: [],
-      notices: [secretsNotDeliveredNotice(error instanceof Error ? error.message : String(error))],
+      notices: none
+        ? []
+        : [secretsNotDeliveredNotice(error instanceof Error ? error.message : String(error))],
     };
   }
   for (const secret of answer.secrets) input.redactions.add(secret.value);

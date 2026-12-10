@@ -238,7 +238,13 @@ describe('a session host receiving its secrets', () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  function receive(answer: AgentSecretsAnswer | Error, now = NOW) {
+  function receive(
+    answer: AgentSecretsAnswer | Error,
+    now = NOW,
+    readGrants: () => Promise<unknown[]> = async () => {
+      throw new Error('Switch could not be reached.');
+    }
+  ) {
     const redactions = new Redactions();
     const notices = new ServiceNotices();
     const shown: string[] = [];
@@ -255,6 +261,7 @@ describe('a session host receiving its secrets', () => {
           if (answer instanceof Error) throw answer;
           return answer;
         },
+        readGrants,
         redactions,
         notices,
         now,
@@ -318,6 +325,16 @@ describe('a session host receiving its secrets', () => {
         /^This session started without its agent's secrets: The parent process went away/
       ),
     ]);
+  });
+
+  it('says nothing when its parent does not answer and Switch lists no secrets for the agent', async () => {
+    const { received, shown } = receive(
+      new Error('No room watcher is running for agent agent-1 here.'),
+      NOW,
+      async () => []
+    );
+    expect((await received).context).toEqual([]);
+    expect(shown).toEqual([]);
   });
 
   it('keeps when each secret was first delivered across a restart of its host', async () => {
