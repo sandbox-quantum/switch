@@ -4,6 +4,8 @@ import {
   type DeviceConsentNeed,
   type DevicePolicy,
   disallowInPolicy,
+  generateSealingKeyPair,
+  type SealingKeyPair,
 } from '@switch-console/agent-providers';
 import { MovedAgentsHereError } from '@shared/core/agent-migration/agent-migration';
 import type {
@@ -25,6 +27,8 @@ import {
   denialsFor,
   type EnrollmentRecord,
   type EnrollmentRecords,
+  SEALING_KEY_SECRET,
+  sealingKeyPairSchema,
 } from './controller-files';
 import {
   type ControllerBackoff,
@@ -214,8 +218,37 @@ export class EmbeddedControllerService {
   /** What each server's controller last said its agents ask of this device. */
   private readonly needs = new Map<string, DeviceConsentNeed[]>();
   private disposed = false;
+  private keys: Promise<SealingKeyPair> | null = null;
 
   constructor(private readonly deps: EmbeddedControllerDeps) {}
+
+  /**
+   * This computer's sealing keypair, made once and kept in the encrypted
+   * secrets store, and handed to its controller at every start. Console knows
+   * it first-hand, so a login sealed to it needs no trust on Switch's word.
+   */
+  sealingKeys(): Promise<SealingKeyPair> {
+    this.keys ??= this.keptSealingKeys().catch((error: unknown) => {
+      this.keys = null;
+      throw error;
+    });
+    return this.keys;
+  }
+
+  private async keptSealingKeys(): Promise<SealingKeyPair> {
+    const saved = await this.deps.secrets.getSecret(SEALING_KEY_SECRET);
+    if (saved !== null) {
+      // JSON.parse quotes the text it fails on, so its error is not passed on.
+      const parsed = sealingKeyPairSchema.safeParse(parseOrNull(saved));
+      // Not made again: Switch keeps the first key, and would refuse another.
+      if (!parsed.success)
+        throw new Error('This computer’s stored sealing key is malformed; it is not replaced.');
+      return parsed.data;
+    }
+    const keys = generateSealingKeyPair();
+    await this.deps.secrets.setSecret(SEALING_KEY_SECRET, JSON.stringify(keys));
+    return keys;
+  }
 
   get unsupportedReason(): string | null {
     return unsupportedPlatformReason(this.deps.platform);
@@ -762,6 +795,14 @@ export class EmbeddedControllerService {
       throw new Error(
         'The credential for this computer is missing. Turn it off and on again to enroll afresh.'
       );
+    let sealingKey: SealingKeyPair;
+    try {
+      sealingKey = await this.sealingKeys();
+    } catch (error) {
+      throw new Error(
+        `This computer’s sealing key could not be read or kept: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
     return {
       executable: this.deps.execPath,
       args: [
@@ -787,7 +828,7 @@ export class EmbeddedControllerService {
         ELECTRON_RUN_AS_NODE: '1',
         SWITCH_CONTROLLER_LOG_LEVEL: 'info',
       },
-      credential,
+      stdin: JSON.stringify({ credential, sealingKey }),
     };
   }
 
@@ -949,4 +990,12 @@ function enrollmentOf(
     workspaceId: record.workspaceId,
     enrolledAt: record.enrolledAt,
   };
+}
+
+function parseOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }

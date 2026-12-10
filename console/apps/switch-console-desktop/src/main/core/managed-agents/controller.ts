@@ -106,6 +106,7 @@ const sealingKeyDeps: SealingKeyDeps = {
       ? hostControllerService.sealingPublicKey(record)
       : { kind: 'unknown', reason: `Console no longer has a record of ${sshHost}.` };
   },
+  ownKey: async () => (await embeddedControllerService.sealingKeys()).publicKey,
   warn: (message, fields) => log.warn(message, fields),
 };
 

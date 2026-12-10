@@ -359,8 +359,9 @@ swapped in its own key could open the login:
   to it, and refuses to seal to a different one until its owner trusts the new
   key. Switch keeps one key per controller, and enrolling again makes a new
   controller, so a pinned machine whose key changes is suspect.
-- This computer's own controller is handed its credential and keeps no key, so
-  it takes no given logins.
+- This computer's own controller is handed its key by Console with its
+  credential, so Console knows the key first-hand and refuses another from
+  Switch.
 
 Console shows the key's fingerprint where the login is given. `enroll` prints
 it (`Login key:`), and `status` shows it, so it can be checked on the machine.
@@ -414,8 +415,8 @@ so a key OpenAI turns down never replaces one that works.
   each `provider.login` and `provider.recheck`. When Switch cannot be reached,
   the login already held is kept.
 - A controller whose credential is handed over (`--credential-stdin`) keeps no
-  key across starts, so it registers none and uses only the machine's own
-  logins.
+  key across starts unless its parent hands one over with it, so without one
+  it registers none and uses only the machine's own logins.
 
 #### Signing a provider in through a browser
 
@@ -641,7 +642,10 @@ switch-agent-controller run \
   `--server`. Only the server moves this way; a different controller id is
   still refused.
 - `--credential-stdin` reads the controller credential from stdin, to the end of
-  the pipe, and keeps it in memory only (the memory secret store). The parent
+  the pipe, and keeps it in memory only (the memory secret store). It is the
+  bare token, or JSON `{"credential", "sealingKey": {"publicKey",
+  "privateKey"}}` from a parent that keeps the machine's sealing keypair
+  (Console does), which the controller then uses and registers as its own. The parent
   writes it and closes the pipe; the controller gives up after 10 s, and refuses a
   terminal. Nothing is written to `secrets/`, and nothing goes into the
   environment, so the agent hosts and sessions the controller starts never inherit

@@ -173,12 +173,12 @@ describe('ownedMachines', () => {
     ]);
   });
 
-  it('offers no login to this computer, whatever key Switch reports for it', () => {
+  it('offers a login to this computer once Switch holds a key for it, checked when sealing', () => {
     const [laptop] = ownedMachines(
       [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
       { thisComputer: 'laptop', sshHosts: [] }
     );
-    expect(laptop?.acceptsLogins).toBe(false);
+    expect(laptop?.acceptsLogins).toBe(true);
   });
 
   it('marks the owner’s Switch Cloud machine', () => {

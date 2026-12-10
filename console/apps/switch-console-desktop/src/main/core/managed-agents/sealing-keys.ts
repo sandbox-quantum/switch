@@ -15,6 +15,8 @@ export type SealingKeyDeps = {
   pins: SealingKeyPins;
   /** What an SSH host of this Console says its controller's key is, asked over SSH. */
   hostKey: (serverId: string, sshHost: string) => Promise<HostSealingKey>;
+  /** The public half of the sealing keypair Console keeps for this computer's own controller. */
+  ownKey: () => Promise<string>;
   warn: (message: string, fields: Record<string, unknown>) => void;
 };
 
@@ -24,8 +26,9 @@ type Machine = Pick<ManagementController, 'id' | 'name' | 'sealingKey'>;
  * The key a login given to `controller` is to be sealed to, never taken on
  * the server's word alone where Console can know better:
  *
- * - this computer's controller keeps no key (it runs on a credential Console
- *   hands it), so any key the server reports for it is refused;
+ * - this computer's controller runs on the key Console keeps and hands it, so
+ *   the server's key for it is verified against that one, and refused when
+ *   it differs;
  * - an SSH host of this Console is asked for its key over SSH, and a server
  *   that sends another is refused;
  * - any other machine, or a host that cannot be asked now, is held to the key
@@ -40,18 +43,25 @@ export async function resolveSealingKey(
   local: MachineLocal
 ): Promise<ResolvedSealingKey> {
   const name = controller.name;
-  if (local?.kind === 'this-computer')
-    return refused(
-      `${name} is this computer, whose controller keeps no key for given logins: it signs in with this computer's own sign-ins.${controller.sealingKey ? ' Switch reports a key for it, which is not this computer’s.' : ''}`
-    );
   const offered = controller.sealingKey;
   if (!offered)
     return refused(
-      `${name} cannot be given a login: its controller has no key for one. Update the controller on it.`
+      local?.kind === 'this-computer'
+        ? `${name} is this computer, and Switch holds no key for it yet: its controller registers one when it starts.`
+        : `${name} cannot be given a login: its controller has no key for one. Update the controller on it.`
     );
   const fingerprint = fingerprintOf(offered.key);
   if (fingerprint === null || sealingKeyId(offered.key) !== offered.keyId)
     return refused(`The server sent a key for ${name} that is malformed or does not match its id.`);
+
+  if (local?.kind === 'this-computer') {
+    const own = await deps.ownKey();
+    if (own !== offered.key)
+      return refused(
+        `Switch holds another key for ${name} (${fingerprint}) than the one Console keeps for this computer (${fingerprintOf(own) ?? 'unreadable'}), so no login is sealed to it and its controller cannot open one. Turn “Run managed agents on this computer” off and on again to enroll it afresh.`
+      );
+    return { state: 'verified', key: own, fingerprint, source: 'machine' };
+  }
 
   if (local?.kind === 'ssh-host') {
     const own = await deps.hostKey(serverId, local.sshHost);

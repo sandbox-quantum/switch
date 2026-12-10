@@ -27,12 +27,16 @@ const mocks = vi.hoisted(() => ({
   thisComputer: null as string | null,
   sshHosts: [] as { controllerId: string; sshHost: string }[],
   hostKey: vi.fn(),
+  ownKey: vi.fn(),
 }));
 
 vi.mock('@main/core/agent-migration/agent-migration', () => ({ agentMigrationService: {} }));
 vi.mock('@main/lib/logger', () => ({ log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('@main/core/embedded-controller/embedded-controllers', () => ({
-  embeddedControllerService: { enrolledControllerId: async () => mocks.thisComputer },
+  embeddedControllerService: {
+    enrolledControllerId: async () => mocks.thisComputer,
+    sealingKeys: async () => ({ publicKey: mocks.ownKey(), privateKey: 'unused' }),
+  },
 }));
 vi.mock('@main/core/host-controllers/host-controllers', () => ({
   hostControllerService: {
@@ -355,15 +359,25 @@ describe('giving a machine a provider login', () => {
       expect(mocks.pins.size).toBe(0);
     });
 
-    it('refuses any key the server reports for this computer, whose controller keeps none', async () => {
+    it('verifies this computer’s key against the one Console keeps, and refuses another', async () => {
       mocks.thisComputer = 'controller-1';
+      mocks.ownKey.mockReturnValue(keys.publicKey);
       mocks.fetchManagementControllers.mockResolvedValue([keyed(attacker.publicKey)]);
 
       expect(await shown()).toMatchObject({ state: 'refused' });
       await expect(give(sealingKeyFingerprint(attacker.publicKey))).rejects.toThrow(
-        /this computer, whose controller keeps no key.*not this computer’s/
+        /another key for build-box .* than the one Console keeps for this computer/
       );
       expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+
+      mocks.fetchManagementControllers.mockResolvedValue([keyed(keys.publicKey)]);
+      expect(await shown()).toEqual({
+        state: 'verified',
+        fingerprint: FINGERPRINT,
+        source: 'machine',
+      });
+      await give();
+      expect(openProviderLogin({ keys, ...sealedTo() }).credential).toBe('sk-ant-api-given');
       expect(mocks.pins.size).toBe(0);
     });
 

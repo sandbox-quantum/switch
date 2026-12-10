@@ -708,7 +708,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
   const providerSeed = values['provider-seed']
     ? await readProviderSeed(resolve(values['provider-seed']), log)
     : [];
-  const credential = values['credential-stdin']
+  const handedOver = values['credential-stdin']
     ? await readCredential(process.stdin, CREDENTIAL_STDIN_TIMEOUT_MS)
     : null;
   const sharedHostBundle = bundlePath(values['shared-host-bundle']);
@@ -724,9 +724,17 @@ async function runCommand(args: string[], box = false): Promise<number> {
     }
   }
   const secrets =
-    credential === null
+    handedOver === null
       ? fileSecrets
-      : new MemorySecretStore({ [CONTROLLER_CREDENTIAL]: credential }, 'handed over on stdin');
+      : new MemorySecretStore(
+          {
+            [CONTROLLER_CREDENTIAL]: handedOver.credential,
+            ...(handedOver.sealingKey && {
+              [SEALING_KEY]: JSON.stringify(handedOver.sealingKey),
+            }),
+          },
+          'handed over on stdin'
+        );
   const stop = new AbortController();
   const onSignal = (signal: NodeJS.Signals | 'a stop request') => {
     log.info(`Received ${signal}; stopping this controller's agents and exiting.`);
@@ -779,7 +787,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
   // A controller Switch Console runs (its own, handed its credential on stdin,
   // or one it starts on an SSH host) is updated with Console, not by itself.
   const updatedBy: UpdatedBy =
-    credential !== null || values['updated-by-console'] === true ? 'console' : 'self';
+    handedOver !== null || values['updated-by-console'] === true ? 'console' : 'self';
   if (updatedBy === 'self') void announceUpdate(log);
   try {
     // Before any agent host starts: each reads it, and passes it to the
