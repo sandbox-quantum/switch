@@ -180,6 +180,11 @@ _JOINABLE_MM_CHANNEL_TYPES = frozenset({"O", "P"})
 _TOWN_SQUARE = "town-square"
 _TEAM_DEFAULT_CHANNELS = frozenset({_TOWN_SQUARE, "off-topic"})
 
+# What the Switch bot's own socket is kept under in `_ws_stops`, beside the
+# agents' bots' sockets, which are kept under the agents' names. It has spaces
+# in it, which no agent's name has.
+_SWITCH_BOT_SOCKET = "switch-admin (Switch's own bot)"
+
 # Emoji marking the message an agent is currently working on.
 _REACTION: dict[ActivityMark, str] = {
     "working": "eyes",
@@ -951,7 +956,11 @@ class MattermostAdapter(PlatformAdapter):
         stopped = self._ws_stops.pop(agent_name, None)
         if stopped is not None:
             stopped.set()
-        driver = self._bot_drivers.get(agent_name)
+        driver = (
+            self._admin_bot_driver
+            if agent_name == _SWITCH_BOT_SOCKET
+            else self._bot_drivers.get(agent_name)
+        )
         if driver is not None and getattr(driver, "websocket", None) is not None:
             driver.disconnect()
 
@@ -3889,17 +3898,37 @@ class MattermostAdapter(PlatformAdapter):
         except Exception:
             pass
 
-        stopped = threading.Event()
-        self._ws_stops[agent_name] = stopped
+        async def handle(event_data: str) -> None:
+            # Read per event: a rename moves the bot to a new name while this
+            # socket keeps running.
+            await self._ws_handler(
+                event_data, self._bot_id_to_username.get(bot_id, agent_name)
+            )
 
-        def _run_ws(driver: Driver = bot_driver, name: str = agent_name) -> None:
+        self._open_bot_socket(agent_name, bot_id, bot_driver, handle)
+
+        await self._bridge_channels_already_joined(agent_name, bot_id)
+
+        logger.info("Created Mattermost bot identity: %s", agent_name)
+
+    def _open_bot_socket(
+        self,
+        key: str,
+        bot_id: str,
+        driver: Driver,
+        handle: Callable[[str], Awaitable[None]],
+    ) -> None:
+        """Hold `driver`'s websocket open on a thread of its own, reconnecting
+        when it drops, and hand each event to `handle`, until
+        `_close_bot_socket(key)`. `key` names the socket in `_ws_stops`."""
+        stopped = threading.Event()
+        self._ws_stops[key] = stopped
+
+        def _run_ws() -> None:
             async def _handler(event_data: str) -> None:
                 if stopped.is_set():
                     return
-                # Read per event: a rename moves the bot to a new name while
-                # this socket keeps running.
-                current = self._bot_id_to_username.get(bot_id, name)
-                await self._ws_handler(event_data, current)
+                await handle(event_data)
 
             if stopped.wait(1):
                 return
@@ -3915,7 +3944,7 @@ class MattermostAdapter(PlatformAdapter):
                 except Exception as e:
                     reason = str(e)
                     backoff_next = min(backoff * 2, 30)
-                    self._connection_failed(bot_id, name)
+                    self._connection_failed(bot_id, key)
                 else:
                     # It returns only once an established connection closed.
                     reason = "connection closed"
@@ -3926,21 +3955,14 @@ class MattermostAdapter(PlatformAdapter):
                     break
                 logger.debug(
                     "WebSocket for %s disconnected: %s, retrying in %ds",
-                    name,
+                    key,
                     reason,
                     backoff,
                 )
                 stopped.wait(backoff)
                 backoff = backoff_next
 
-        ws_thread = threading.Thread(
-            target=_run_ws, daemon=True, name=f"mm-ws-{agent_name}"
-        )
-        ws_thread.start()
-
-        await self._bridge_channels_already_joined(agent_name, bot_id)
-
-        logger.info("Created Mattermost bot identity: %s", agent_name)
+        threading.Thread(target=_run_ws, daemon=True, name=f"mm-ws-{key}").start()
 
     async def _bridge_channels_already_joined(
         self, agent_name: str, bot_id: str
@@ -4123,6 +4145,9 @@ class MattermostAdapter(PlatformAdapter):
         except Exception:
             pass
 
+        self._open_bot_socket(
+            _SWITCH_BOT_SOCKET, bot_id, driver, self._switch_bot_event
+        )
         logger.info("Created Switch Admin bot identity")
 
     async def _ensure_admin_bot_in_channel(self, channel_id: str) -> None:
@@ -4358,7 +4383,81 @@ class MattermostAdapter(PlatformAdapter):
                 loop,
             )
 
-    async def _ws_handler(self, event_data: str, agent_name: str) -> None:
+    async def _switch_bot_event(self, event_data: str) -> None:
+        """An event on the Switch bot's own socket.
+
+        A person adding the bot to a channel is Switch being added to it, as
+        adding the app is on other platforms (`_switch_added`). Otherwise the
+        bot hears what an agent's bot hears, which in a channel with no agent
+        in it is the only way a post reaches Switch, a typed `!invite-agent`
+        among them. A post several sockets hear is handed on once
+        (`_first_sighting`). A direct or group message to the bot is no
+        conversation with any agent, and is not handed on."""
+        try:
+            event = json.loads(event_data)
+        except (json.JSONDecodeError, TypeError):
+            return
+        if event.get("event") == "posted":
+            data: dict[str, Any] = event.get("data") or {}
+            if data.get("channel_type") in ("D", "G"):
+                return
+            try:
+                post = json.loads(data.get("post") or "")
+            except (json.JSONDecodeError, TypeError):
+                return
+            if isinstance(post, dict) and post.get("type") == "system_add_to_channel":
+                await self._switch_added(post, data)
+                return
+        await self._ws_handler(event_data, None)
+
+    async def _switch_added(self, post: dict[str, Any], data: dict[str, Any]) -> None:
+        """Mattermost's line saying someone added the Switch bot to a channel:
+        Switch joined it (`InboundAppJoin`), added by that person.
+
+        Switch adds its bot itself, as the admin, to a channel it is about to
+        post a notice in; that is no one adding Switch, and nor is a team's
+        default channel, which Mattermost puts every account in."""
+        props = post.get("props") or {}
+        actor = str(props.get("userId") or "")
+        channel_id = str(post.get("channel_id") or "")
+        if (
+            str(props.get("addedUserId") or "") != self._admin_bot_id
+            or not actor
+            or not channel_id
+            or actor == self._admin_user_id
+            or actor in self._bridge_bot_ids
+            or self._on_app_joined is None
+            or self._unconnected_team_default(
+                channel_id, str(data.get("channel_name", ""))
+            )
+            or not self._first_sighting(str(post.get("id") or ""))
+        ):
+            return
+        loop = self._main_loop
+        if loop is None:
+            raise RuntimeError(
+                "Cannot handle the Switch bot's join: adapter not started"
+            )
+        logger.info(
+            "The Switch bot was added to Mattermost channel %s by %s",
+            channel_id,
+            actor,
+        )
+        self._dispatch(
+            self._on_app_joined(
+                InboundAppJoin(
+                    channel_id=channel_id,
+                    channel_type=self._to_channel_type(
+                        str(data.get("channel_type", ""))
+                    ),
+                    channel_name=str(data.get("channel_display_name", "")) or None,
+                    added_by_external_user_id=actor,
+                )
+            ),
+            loop,
+        )
+
+    async def _ws_handler(self, event_data: str, agent_name: str | None) -> None:
         try:
             event = json.loads(event_data)
         except (json.JSONDecodeError, TypeError):
@@ -4841,13 +4940,13 @@ class MattermostAdapter(PlatformAdapter):
     def link_code_instructions(
         cls, code: str, connection_config: Mapping[str, object]
     ) -> str:
-        # Switch hears Mattermost through its agents' bots, so a channel with no
-        # agent in it is one where nothing reaches Switch, and someone linking
-        # while they set up a server may have no agent anywhere yet.
+        # Switch hears Mattermost through its bots, its own and its agents', so
+        # a channel with none of them in it is one where nothing reaches
+        # Switch.
         return (
             f"Post `!link-account {code}` from that account in a Mattermost "
-            "channel that has a Switch agent in it. No agent yet? Add one first, "
-            "then get a new code here."
+            "channel Switch is in. None yet? Add Switch (the switch-admin bot) "
+            "or an agent to a channel first."
         )
 
     @classmethod

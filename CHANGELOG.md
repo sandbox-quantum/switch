@@ -69,6 +69,12 @@ version of their own to them without also giving them a release of their own.
   asking an owner to approve an agent change has Approve and Drop buttons
   there too, with its expiry (on Mattermost, where the bridge has a callback
   address).
+- **Adding Switch to a Mattermost channel connects it.** Adding the Switch bot
+  (switch-admin) to a channel now does what adding the Switch app does on
+  other platforms: the channel gets a room, owned by whoever added the bot,
+  and the welcome with its Invite buttons. Switch also hears a channel through
+  its own bot, so `!invite-agent` and other commands work in a channel with no
+  agent in it yet.
 
 ### [0.33.3] - 2026-12-09
 
