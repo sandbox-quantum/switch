@@ -1911,6 +1911,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                         if config.invite_email_enabled
                         else None,
                     ),
+                    getattr(gateway_app.state, "keyed_id_key", None),
                 ),
             )
             # A pause or resume Core stopped part-way through is recorded

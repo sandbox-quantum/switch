@@ -13,7 +13,12 @@ has moved it, wakes it again on the new image:
   running; a turn still running `CUT_IN` past the deadline is cut off. For
   `high` and `low` the owner is told `STOP_NOTICE` before.
 
-Nothing is stopped while the operator holds its rollout. A box put to sleep
+Nothing is stopped while the operator holds its rollout, nor a box the
+operator wouldn't move yet: an operator that reports which boxes it would
+move now (`movable`, a canary-first rollout still on its canaries, say)
+has only those stopped, so a box waiting its turn isn't stopped and woken
+again on its old image at every quiet spell. An operator that doesn't say
+has every box behind stopped. A box put to sleep
 for an update is woken once it reports the new image; one a message woke in
 the meantime is left be, and stopped again at its next quiet spell if it
 still runs the old one. A box that slept on its own isn't woken. The target
@@ -53,9 +58,12 @@ from switch_core.gateway.cloud_controllers import FRESH_HEARTBEAT, controller_re
 from switch_core.observability.hosted import record_machine_event
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.box_facts import BOX_KEY
+from switch_core.visibility.box_identity import box_keyed_id_at
+from switch_core.visibility.box_provision import box_namespace_for
 
 if TYPE_CHECKING:
     from switch_core.config import HostedBoxUpdate
+    from switch_core.visibility.keyed_id import KeyedIdKey
 
 logger = logging.getLogger(__name__)
 
@@ -287,24 +295,42 @@ def digest_of(image: str) -> str:
     return image.rsplit("@", 1)[-1]
 
 
+@dataclass(frozen=True)
+class OperatorTarget:
+    """What the box operator last reported of its rollout: its target, by its
+    short digest (None when it hasn't reported one lately), whether it holds
+    the rollout, and the box namespaces it would move now if they were
+    asleep (None from an operator that doesn't say)."""
+
+    target: UpdateTarget | None
+    held: bool = False
+    movable: frozenset[str] | None = None
+
+
 async def operator_target(
     session_factory: async_sessionmaker[AsyncSession], now: datetime
-) -> tuple[UpdateTarget | None, bool]:
-    """The target the box operator last reported, by its short digest, and
-    whether it holds the rollout: none when it hasn't reported one lately."""
+) -> OperatorTarget:
+    """The box operator's last rollout report (`OperatorTarget`)."""
     with no_tenant():
         async with session_factory() as session:
             report = await operator(session)
             await session.commit()
     if report is None or now - report.seen_at > OPERATOR_FRESH:
-        return None, False
+        return OperatorTarget(None)
     rollout = report.rollout or {}
     short = rollout.get("image")
     if not isinstance(short, str):
-        return None, False
+        return OperatorTarget(None)
     held = bool(ROLLOUT_HELD & set(rollout.get("blocked") or []))
     since = report.rollout_target_since or report.seen_at
-    return UpdateTarget(f"sha256:{short}", "low", since), held
+    movable = rollout.get("movable")
+    return OperatorTarget(
+        UpdateTarget(f"sha256:{short}", "low", since),
+        held,
+        frozenset(ns for ns in movable if isinstance(ns, str))
+        if isinstance(movable, list)
+        else None,
+    )
 
 
 @dataclass(frozen=True)
@@ -317,9 +343,14 @@ class StoredPendingUpdates:
 
     session_factory: async_sessionmaker[AsyncSession]
     target: UpdateTarget | None
+    # Turns a box's id into its namespace, to match the operator's `movable`;
+    # without it every box behind counts, as from an operator that doesn't say.
+    key: KeyedIdKey | None = None
 
     async def read(self, now: datetime) -> Pending:
-        target, held = await operator_target(self.session_factory, now)
+        reported = await operator_target(self.session_factory, now)
+        target, held = reported.target, reported.held
+        movable = reported.movable if self.key is not None else None
         # The configured update is for its own image: once the operator's
         # target has moved on to another, it no longer applies.
         if self.target is not None and (
@@ -337,6 +368,7 @@ class StoredPendingUpdates:
                             CloudMachine.id,
                             CloudMachine.owner_id,
                             CloudMachine.heartbeat,
+                            CloudMachine.box_generation,
                         ).where(
                             CloudMachine.backend == "box",
                             CloudMachine.state != "deleted",
@@ -346,10 +378,16 @@ class StoredPendingUpdates:
                 ).all()
                 await session.commit()
         behind: list[PendingBox] = []
-        for machine_id, owner_id, heartbeat in rows:
+        for machine_id, owner_id, heartbeat, generation in rows:
             running = ((heartbeat or {}).get(BOX_KEY) or {}).get("image")
             if not isinstance(running, str) or target.runs(running):
                 continue
+            if movable is not None and self.key is not None:
+                namespace = box_namespace_for(
+                    box_keyed_id_at(self.key, machine_id, generation or 0)
+                )
+                if namespace not in movable:
+                    continue  # its turn hasn't come: stopping it moves nothing
             served = await workspaces_on(self.session_factory, machine_id)
             if served:
                 behind.append(PendingBox(machine_id, owner_id, served[0].tenant_id))
@@ -537,11 +575,13 @@ def box_update_pass(
     session_factory: async_sessionmaker[AsyncSession],
     target: UpdateTarget | None,
     notify: NotifyOwner,
+    key: KeyedIdKey | None = None,
 ) -> Callable[[datetime], Awaitable[SweepResult]]:
     """The sweep as one step of the hosted sweep's pass (`after`): against the
     configured target, or the operator's, and the boxes the scaler reports
-    behind it."""
-    pending = StoredPendingUpdates(session_factory, target)
+    behind it (only those the operator would move now, when it says, and
+    `key` turns them into its namespaces)."""
+    pending = StoredPendingUpdates(session_factory, target, key)
 
     async def turns_of(machine_id: str, now: datetime) -> TurnActivity:
         return await turn_activity(session_factory, machine_id, now)

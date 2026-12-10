@@ -563,13 +563,14 @@ async def test_the_operators_rollout_summary_is_kept_for_its_metrics(app) -> Non
         assert row is not None
         return row.rollout
 
+    # An older operator's `ten_percent` batch is kept as `rest`.
     assert await claim({"rollout": ROLLOUT}) in (200, 204)
     points = _rollout_points(await stored())
     assert points["switch.hosted.rollout_target"] == [({"image": "a" * 12}, 1.0)]
     assert sorted(points["switch.hosted.rollout_stage"], key=str) == sorted(
         [
-            ({"stage": s}, 1.0 if s == "ten_percent" else 0.0)
-            for s in ("dropped", "canary", "ten_percent", "rest", "done", "idle")
+            ({"stage": s}, 1.0 if s == "rest" else 0.0)
+            for s in ("dropped", "canary", "rest", "critical", "done", "idle")
         ],
         key=str,
     )
@@ -578,8 +579,9 @@ async def test_the_operators_rollout_summary_is_kept_for_its_metrics(app) -> Non
     }
     assert len(boxes) == 4 * 3
     assert boxes[("canary", "ready")] == 1.0
-    assert boxes[("ten_percent", "waiting_to_wake")] == 2.0
-    assert boxes[("rest", "moved")] == 0.0
+    assert boxes[("rest", "waiting_to_wake")] == 2.0
+    assert boxes[("rest", "moved")] == 2.0
+    assert "ten_percent" not in (await stored())["boxes"]
     assert dict(
         (a["reason"], v) for a, v in points["switch.hosted.rollout_blocked"]
     ) == {
@@ -775,3 +777,34 @@ async def test_a_retried_boxs_namespace_with_nothing_recorded_is_its_own(app) ->
             box_keyed_id_at(KEY, app.machine_id, 1)
         )
         await session.rollback()
+
+
+async def test_a_critical_rollout_and_the_boxes_it_would_move_are_kept(app) -> None:
+    """The new `critical` stage is taken, and `rollout_movable` is kept with the
+    rollout (for the update sweep), never in a metric."""
+    from switch_core.db.stores import hosted_pool_store
+
+    movable = ["agents-user-k1-fedcba9876543210", "agents-user-k1-0123456789abcdef"]
+    answer = await app.client.post(
+        "/hosted-provisioner/claim",
+        headers=_bearer(PROVISIONER),
+        json={
+            "rollout": {
+                "image": "a" * 12,
+                "stage": "critical",
+                "boxes": {"critical": {"moved": 3, "waiting_to_wake": 3, "ready": 0}},
+                "blocked": [],
+            },
+            "rollout_movable": movable,
+        },
+    )
+    assert answer.status_code in (200, 204)
+    async with app.factory() as session:
+        row = await hosted_pool_store.operator(session)
+    assert row is not None and row.rollout is not None
+    assert row.rollout["movable"] == sorted(movable)
+    points = _rollout_points(row.rollout)
+    assert ({"stage": "critical"}, 1.0) in points["switch.hosted.rollout_stage"]
+    assert not any(ns in repr(points) for ns in movable), (
+        "no box namespace reaches a metric"
+    )

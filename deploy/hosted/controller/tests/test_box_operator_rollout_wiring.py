@@ -287,3 +287,48 @@ def test_no_summary_without_a_pass() -> None:
     op = operator(kube, None, Clock())
     op.run_once()
     assert "rollout" not in op._core.reports[-1]
+
+
+def test_the_rollout_urgency_is_read_and_checked() -> None:
+    assert cfg().rollout.urgency == "low"
+    for urgency in ("critical", "high", "low"):
+        assert cfg(rollout={"urgency": urgency}).rollout.urgency == urgency
+    for bad in ("urgent", "", None, 1, "CRITICAL"):
+        with pytest.raises(ConfigError):
+            cfg(rollout={"urgency": bad})
+
+
+def test_a_critical_rollout_moves_every_asleep_box_in_one_pass_canary_or_not() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    op = operator(kube, rollout_kube, Clock(), rollout={"canary": [BOX_A], "urgency": "critical"})
+    op.run_once()
+    assert sorted(rollout_kube.written) == sorted([(BOX_A, TARGET), (BOX_B, TARGET)])
+    assert op._core.reports[-1]["rollout"]["stage"] == "critical"
+
+
+def test_each_claim_names_the_boxes_the_pass_would_move_now() -> None:
+    """Beside the summary (which names no box), `rollout_movable` lists the boxes whose turn has come, so Core only
+    puts those to sleep: while the canary is unproven, B is left be."""
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    op = operator(kube, rollout_kube, Clock(), rollout={"canary": [BOX_A]})
+    op.run_once()
+    assert op._core.reports[-1]["rollout_movable"] == [BOX_A]
+    assert BOX_B not in repr(op._core.reports[-1]["rollout"])
+
+
+def test_a_saved_rollout_from_before_with_a_tenth_batch_carries_on_as_the_rest() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    operator(kube, rollout_kube, Clock(), rollout={"canary": [BOX_A]}).run_once()
+    saved, version = kube.rollout_saved
+    assert '"stage":"canary"' in saved
+    kube.rollout_saved = (saved.replace('"stage":"canary"', '"stage":"tenth"'), version)
+    restarted = operator(kube, rollout_kube, Clock(), rollout={"canary": [BOX_A]})
+    restarted.run_once()
+    assert not restarted._rollout_held
+    assert restarted._rollout.moved[BOX_A].stage == "rest"

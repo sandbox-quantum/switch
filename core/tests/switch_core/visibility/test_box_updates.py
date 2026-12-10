@@ -18,6 +18,8 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.box_update_store import update_record
 from switch_core.db.stores.hosted_pool_store import record_operator
+from switch_core.visibility.box_identity import box_keyed_id_at
+from switch_core.visibility.box_provision import box_namespace_for
 from switch_core.visibility.box_updates import (
     CUT_IN,
     STOP_NOTICE,
@@ -36,6 +38,7 @@ from switch_core.visibility.box_updates import (
     sweep_box_updates,
     turn_activity,
 )
+from switch_core.visibility.keyed_id import KeyedIdKey
 from tests.switch_core.hosted_machine_helpers import (
     link_controller,
     place_managed_agent,
@@ -518,7 +521,7 @@ async def _report(session_factory, machine_id: str, digest: str | None) -> None:
 
 
 async def _operator(
-    session_factory, at: datetime, short: str | None, blocked=()
+    session_factory, at: datetime, short: str | None, blocked=(), movable=None
 ) -> None:  # type: ignore[no-untyped-def]
     async with session_factory() as session:
         await record_operator(
@@ -533,6 +536,7 @@ async def _operator(
                 "stage": "rest",
                 "boxes": {},
                 "blocked": list(blocked),
+                **({} if movable is None else {"movable": sorted(movable)}),
             },
         )
         await session.commit()
@@ -711,3 +715,61 @@ async def test_a_turn_left_running_by_a_dead_host_does_not_hold_the_box(
     assert await turn_activity(session_factory, machine_id, T0) == TurnActivity(
         False, T0 - timedelta(hours=1)
     )
+
+
+# ── only the boxes the operator would move now are put to sleep ──
+
+MOVABLE_KEY = KeyedIdKey(b"m" * 32, "k1")
+
+
+def _namespace(machine_id: str) -> str:
+    return box_namespace_for(box_keyed_id_at(MOVABLE_KEY, machine_id, 0))
+
+
+async def test_a_box_waiting_its_turn_is_not_put_to_sleep(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The operator is still on its canary: only the canary is stopped for the
+    update, so the box waiting behind it isn't stopped and woken again on its
+    old image at every quiet spell (matrix F2 and C1)."""
+    canary, waiting = await _box(session_factory), await _box(session_factory)
+    await _report(session_factory, canary, OLD_DIGEST)
+    await _report(session_factory, waiting, OLD_DIGEST)
+    await _operator(session_factory, T0, "b" * 12, movable=[_namespace(canary)])
+
+    found = await StoredPendingUpdates(session_factory, None, MOVABLE_KEY).read(T0)
+
+    behind = {b.machine_id for b in found.boxes}
+    assert canary in behind
+    assert waiting not in behind
+
+
+async def test_once_the_operator_moves_on_every_box_behind_is_put_to_sleep(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    first, second = await _box(session_factory), await _box(session_factory)
+    await _report(session_factory, first, OLD_DIGEST)
+    await _report(session_factory, second, OLD_DIGEST)
+    await _operator(
+        session_factory, T0, "b" * 12, movable=[_namespace(first), _namespace(second)]
+    )
+
+    found = await StoredPendingUpdates(session_factory, None, MOVABLE_KEY).read(T0)
+
+    assert {first, second} <= {b.machine_id for b in found.boxes}
+
+
+async def test_an_operator_that_doesn_t_say_has_every_box_behind_put_to_sleep(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """An older operator sends no `movable`, and without a key Core can't match
+    one: both keep today's behaviour."""
+    machine_id = await _box(session_factory)
+    await _report(session_factory, machine_id, OLD_DIGEST)
+    await _operator(session_factory, T0, "b" * 12)
+    unsaid = await StoredPendingUpdates(session_factory, None, MOVABLE_KEY).read(T0)
+    assert machine_id in {b.machine_id for b in unsaid.boxes}
+
+    await _operator(session_factory, T0, "b" * 12, movable=[])
+    no_key = await StoredPendingUpdates(session_factory, None).read(T0)
+    assert machine_id in {b.machine_id for b in no_key.boxes}

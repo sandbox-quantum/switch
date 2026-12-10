@@ -52,6 +52,33 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Changed
+- **A critical box update reaches every box straight away.** The box operator
+  now knows the update's urgency (`rollout.urgency`, the same word Core gets in
+  `HOSTED_BOX_UPDATE`; `low` when unset). A critical update moves every asleep
+  box on each pass, canaries or not, without waiting for the boxes moved before
+  it. A box that doesn't come ready still stops the rollout. High and low
+  updates drop the 10% step: boxes on a dropped image, then the canaries, then
+  everyone else.
+- **Boxes waiting their turn are left alone.** The operator tells Core which
+  boxes it would move now (`rollout_movable` in its claim), and Core only puts
+  those to sleep for an update. A box waiting behind the canaries is no longer
+  stopped, then woken again on its old image, at every quiet spell. An operator
+  that doesn't say keeps today's behaviour.
+- **Rollout metric stages.** `switch.hosted.rollout_stage` and
+  `switch.hosted.rollout_boxes` now use `dropped`, `canary`, `rest` and
+  `critical`. Core still takes an older operator's `ten_percent` and counts it
+  as `rest`, and a new operator falls back to the older words (and drops
+  `rollout_movable`) at once when an older Core refuses them, keeping its box
+  report. So Core and the operator can be deployed in either order. Dashboards
+  or monitors reading `ten_percent` need updating.
+
+#### Added
+- **Dev box images on every merge.** A new workflow builds and signs the box
+  images on each merge to `main` that touches the box or its workers, tagged
+  `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
+  `switch-box-v` releases for pilot and production are unchanged.
+
 ### [0.33.3] - 2026-12-09
 
 #### Changed
