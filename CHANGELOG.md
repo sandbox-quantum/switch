@@ -53,6 +53,11 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **An agent's files on Google Chat come with a way to open them.** Google
+  Chat takes no upload from an app, and the notice only said the files were
+  in the Switch room. It is now a card listing each file and its size with an
+  "Open in Switch" button, on a server with `GATEWAY_PUBLIC_URL` set. The
+  button opens the room, where a Switch sign-in is asked for as usual.
 - **Find yourself by name when linking a Google Chat account.** The account
   search now lists the members of the spaces the Switch app is in, by the
   name Google Chat shows. It used to list only people who had already written

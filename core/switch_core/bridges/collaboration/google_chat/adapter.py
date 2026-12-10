@@ -36,6 +36,7 @@ from switch_core.bridges.collaboration.google_chat.auth import (
     validate_token_uri,
 )
 from switch_core.bridges.collaboration.google_chat.cards import (
+    render_files_card,
     render_prompt_buttons,
     render_request_card,
     render_turn_activity_card,
@@ -81,6 +82,9 @@ from switch_core.bridges.collaboration.models import (
     error_kind_for_status,
     readable_size,
 )
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.deeplinks import ConsoleLink
 from switch_core.outbound import OutboundPolicy, guarded_async_client
 
 logger = logging.getLogger(__name__)
@@ -305,6 +309,7 @@ class GoogleChatAdapter(PlatformAdapter):
         # Until when, on the monotonic clock, no card is redrawn for its
         # clock alone, after Google Chat answered a redraw with a rate limit.
         self._redraws_held_until = 0.0
+        self._room_store = RoomStore()
         # The people in this app's spaces, by `users/…` name, and when that
         # reading goes stale on the monotonic clock.
         self._directory: dict[str, str] = {}
@@ -490,6 +495,22 @@ class GoogleChatAdapter(PlatformAdapter):
         *,
         room_wide_mention: bool = False,
     ) -> str | None:
+        return await self._post_text(
+            channel_id, sender_name, content, thread_root_id, cards_v2=None
+        )
+
+    async def _post_text(
+        self,
+        channel_id: str,
+        sender_name: str,
+        content: str,
+        thread_root_id: str | None,
+        *,
+        cards_v2: list[dict[str, Any]] | None,
+    ) -> str | None:
+        """Post words as an agent, split where they are too long for one
+        message, with `cards_v2` under the last part. Returns the first
+        part's name."""
         # `content` arrives rendered: every caller runs `translate_outbound`.
         body_text = content
         if sender_name:
@@ -504,11 +525,15 @@ class GoogleChatAdapter(PlatformAdapter):
         thread_root_id = await self._thread_or_top(thread_root_id)
 
         for index, chunk in enumerate(chunks):
+            card: dict[str, Any] = (
+                {"cards_v2": cards_v2} if cards_v2 and index == len(chunks) - 1 else {}
+            )
             try:
                 res = await self.client.create_message(
                     space_id=channel_id,
                     text=chunk,
                     thread_name=thread_root_id,
+                    **card,
                 )
             except (BridgeOperationError, httpx.HTTPError) as exc:
                 if first_ref is None:
@@ -626,14 +651,25 @@ class GoogleChatAdapter(PlatformAdapter):
         each file with its size (`None` where nothing says how big it is).
 
         Google Chat takes an upload only from a signed-in person, never from
-        an app, so the files stay in the Switch room.
+        an app, so the files stay in the Switch room. Where the room can be
+        linked to (`_room_link`), the post carries a card listing the files
+        with a button that opens it; opening the room asks for a Switch
+        sign-in, so the link gives nothing to someone who is not in it.
         """
         escape = self.escape_label_for_body
         named = [
             escape(name) if size is None else f"{escape(name)} ({readable_size(size)})"
             for name, size in files
         ]
-        if len(named) == 1:
+        room_link = await self._room_link(channel_id)
+        if room_link is not None:
+            what = named[0] if len(named) == 1 else f"{len(named)} files"
+            verb = "is" if len(named) == 1 else "are"
+            line = (
+                f"📎 {what} {verb} in the Switch room. {self.display_name} takes "
+                "no files from an app."
+            )
+        elif len(named) == 1:
             line = (
                 f"📎 {named[0]} wasn't sent to {self.display_name}. It's in the "
                 "Switch room."
@@ -644,8 +680,50 @@ class GoogleChatAdapter(PlatformAdapter):
                 f"{', '.join(named)}. They're in the Switch room."
             )
         body = f"{caption}\n\n{line}" if caption else line
-        return await self.send_message(
-            channel_id, sender_name, self.translate_outbound(body), thread_root_id
+        return await self._post_text(
+            channel_id,
+            sender_name,
+            self.translate_outbound(body),
+            thread_root_id,
+            cards_v2=(
+                [render_files_card(files, room_link)] if room_link is not None else None
+            ),
+        )
+
+    async def _room_link(self, channel_id: str) -> str | None:
+        """The https address that opens this space's room in Switch, or None
+        where the server has no public address or the room is not found.
+
+        The address is the server's handoff to Switch Console or the web
+        dashboard (`ConsoleLink.gateway_url`). It names the room and carries
+        no credential: whoever opens it signs in to Switch and sees the room
+        only as one of its members.
+        """
+        base = self.gateway_public_url
+        if (
+            not base
+            or self._session_factory is None
+            or self._tenant_id is None
+            or self._bridge_id is None
+        ):
+            return None
+        try:
+            async with tenant_session(self._session_factory, self._tenant_id) as db:
+                room = await self._room_store.get_by_external_channel(
+                    db, self._bridge_id, channel_id
+                )
+        except Exception:
+            logger.warning(
+                "Could not look up the Switch room of %s, so the notice about "
+                "an agent's files goes without a link to it.",
+                channel_id,
+                exc_info=True,
+            )
+            return None
+        if room is None:
+            return None
+        return ConsoleLink(page="room", id=room.id, tab=None, query="").gateway_url(
+            base
         )
 
     # ── One person: private notices, direct chats and prompts ────────────────

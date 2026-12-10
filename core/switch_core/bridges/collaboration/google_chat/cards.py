@@ -4,7 +4,7 @@ import html
 from typing import Any
 
 from switch_core.bridges.collaboration.adapter import RequestCard, TurnActivity
-from switch_core.bridges.collaboration.models import DirectPrompt
+from switch_core.bridges.collaboration.models import DirectPrompt, readable_size
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     PICKS_ACTION,
@@ -396,3 +396,29 @@ def render_prompt_buttons(prompt: DirectPrompt) -> dict[str, Any]:
         "cardId": "direct-prompt",
         "card": {"sections": [{"widgets": [{"buttonList": {"buttons": buttons}}]}]},
     }
+
+
+def render_files_card(
+    files: list[tuple[str, int | None]], room_link: str
+) -> dict[str, Any]:
+    """The files an agent sent that Chat did not get, each by name with its
+    size where one is known, and a button that opens their Switch room."""
+    widgets: list[dict[str, Any]] = []
+    for name, size in files:
+        entry: dict[str, Any] = {"text": _shown_as_written(name)}
+        if size is not None:
+            entry["bottomLabel"] = readable_size(size)
+        widgets.append({"decoratedText": entry})
+    widgets.append(
+        {
+            "buttonList": {
+                "buttons": [
+                    {
+                        "text": "Open in Switch",
+                        "onClick": {"openLink": {"url": room_link}},
+                    }
+                ]
+            }
+        }
+    )
+    return {"cardId": "files", "card": {"sections": [{"widgets": widgets}]}}

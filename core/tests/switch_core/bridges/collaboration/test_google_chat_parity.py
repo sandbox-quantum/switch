@@ -6,7 +6,7 @@ files offered as a link, both event formats, and spaces made from Switch."""
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -42,6 +42,7 @@ from switch_core.bridges.collaboration.models import (
     InboundAppJoin,
     InboundInteraction,
     InboundMessage,
+    OutboundAttachment,
 )
 from switch_core.bridges.collaboration.session.form import (
     posted_form,
@@ -49,6 +50,7 @@ from switch_core.bridges.collaboration.session.form import (
 )
 from switch_core.bridges.collaboration.session.renderers import PICKS_ACTION
 from switch_core.bridges.collaboration.session.text import parse_text_answer
+from switch_core.deeplinks import parse_console_link_path
 from switch_core.sessions.contract import (
     Answer,
     ApprovalContent,
@@ -885,3 +887,130 @@ class TestPeopleInConnectedSpaces:
         assert first.args[1].endswith("/spaces/S1/members")
         assert first.kwargs["params"] == {"pageSize": 1000}
         assert second.kwargs["params"] == {"pageSize": 1000, "pageToken": "p2"}
+
+
+class TestFilesAsALink:
+    @pytest.mark.asyncio
+    async def test_files_are_listed_on_a_card_that_opens_the_room(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
+        adapter._room_link = AsyncMock(  # type: ignore[method-assign]
+            return_value="https://switch.example/deeplink/open/room/room-1"
+        )
+        adapter.client.create_message = AsyncMock(
+            return_value={"name": "spaces/S1/messages/OUT_1"}
+        )
+
+        ref = await adapter.send_attachments(
+            channel_id="spaces/S1",
+            sender_name="scout",
+            files=[
+                OutboundAttachment(
+                    filename="q3 <draft>.pdf",
+                    mimetype="application/pdf",
+                    data=b"x" * 2048,
+                ),
+                OutboundAttachment(filename="b.csv", mimetype="text/csv", data=b"22"),
+            ],
+            caption="Here are the results",
+        )
+
+        assert ref == "spaces/S1/messages/OUT_1"
+        adapter.client.create_message.assert_awaited_once()
+        sent = adapter.client.create_message.call_args[1]
+        assert "Here are the results" in sent["text"]
+        assert "📎 2 files are in the Switch room." in sent["text"]
+        (card,) = sent["cards_v2"]
+        assert _widgets(card, "decoratedText") == [
+            {"text": "q3 &lt;draft&gt;.pdf", "bottomLabel": "2 KB"},
+            {"text": "b.csv", "bottomLabel": "2 bytes"},
+        ]
+        (button,) = _buttons(card)
+        assert button == {
+            "text": "Open in Switch",
+            "onClick": {
+                "openLink": {"url": "https://switch.example/deeplink/open/room/room-1"}
+            },
+        }
+
+    @pytest.mark.asyncio
+    async def test_one_file_of_unknown_size_is_named_in_the_words_too(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
+        adapter._room_link = AsyncMock(  # type: ignore[method-assign]
+            return_value="https://switch.example/deeplink/open/room/room-1"
+        )
+        adapter.client.create_message = AsyncMock(
+            return_value={"name": "spaces/S1/messages/OUT_1"}
+        )
+
+        await adapter.send_unrelayed_attachment(
+            "spaces/S1", "scout", "big.zip", None, caption=None, thread_root_id=None
+        )
+
+        sent = adapter.client.create_message.call_args[1]
+        assert "📎 big.zip is in the Switch room." in sent["text"]
+        assert _widgets(sent["cards_v2"][0], "decoratedText") == [{"text": "big.zip"}]
+
+    @pytest.mark.asyncio
+    async def test_without_a_public_address_the_notice_is_words_only(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        every_sender_an_agent(adapter)
+        adapter.client.create_message = AsyncMock(
+            return_value={"name": "spaces/S1/messages/OUT_1"}
+        )
+
+        await adapter.send_attachment(
+            "spaces/S1", "scout", "a.csv", "text/csv", b"1", caption=None
+        )
+
+        sent = adapter.client.create_message.call_args[1]
+        assert "cards_v2" not in sent
+        assert "a.csv (1 bytes) wasn't sent to Google Chat" in sent["text"]
+
+    @pytest.mark.asyncio
+    async def test_the_link_is_the_server_s_handoff_to_the_space_s_room(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.set_gateway_public_url("https://switch.example/")
+        adapter.set_tenant_id("tenant-1")
+        adapter.set_bridge_id("bridge-1")
+        session = MagicMock()
+        factory = MagicMock()
+        factory.return_value.__aenter__ = AsyncMock(return_value=session)
+        factory.return_value.__aexit__ = AsyncMock(return_value=None)
+        adapter.set_session_factory(factory)
+        room = MagicMock()
+        room.id = "0d5c1a52-room"
+        adapter._room_store.get_by_external_channel = AsyncMock(return_value=room)
+
+        with patch.object(google_chat_adapter, "tenant_session", _plain_session):
+            link = await adapter._room_link("spaces/S1")
+            adapter._room_store.get_by_external_channel.assert_awaited_once_with(
+                session, "bridge-1", "spaces/S1"
+            )
+            adapter._room_store.get_by_external_channel = AsyncMock(return_value=None)
+            assert await adapter._room_link("spaces/S2") is None
+            adapter._room_store.get_by_external_channel = AsyncMock(
+                side_effect=RuntimeError("database is away")
+            )
+            assert await adapter._room_link("spaces/S1") is None
+
+        assert link == "https://switch.example/deeplink/open/room/0d5c1a52-room"
+        parsed = parse_console_link_path("room/0d5c1a52-room", "")
+        assert parsed is not None and parsed.page == "room"
+
+    @pytest.mark.asyncio
+    async def test_no_public_address_means_no_link_and_no_lookup(self) -> None:
+        adapter = GoogleChatAdapter(_make_config())
+        adapter.set_tenant_id("tenant-1")
+        adapter.set_bridge_id("bridge-1")
+        adapter.set_session_factory(MagicMock())
+        adapter._room_store.get_by_external_channel = AsyncMock()
+
+        assert await adapter._room_link("spaces/S1") is None
+        adapter._room_store.get_by_external_channel.assert_not_called()
+
+
+def _plain_session(factory: Any, tenant_id: str) -> Any:
+    """`tenant_session` without a database: the factory's own session."""
+    return factory()
