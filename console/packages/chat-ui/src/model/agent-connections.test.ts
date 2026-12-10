@@ -29,6 +29,7 @@ function service(slug: string, overrides: Partial<GrantableService> = {}): Grant
     token_lifetime: null,
     key: null,
     workspace_enabled: null,
+    replaced_by: [],
     ...overrides,
   };
 }
@@ -127,6 +128,17 @@ describe("an agent's connection cards", () => {
     );
     expect(cards).toEqual([]);
     expect(unconnected).toEqual([]);
+  });
+
+  it('does not ask to connect a service others replace, but keeps its card while connected', () => {
+    const suite = service('suite', { replaced_by: ['docs'] });
+    const { cards, unconnected } = agentConnectionCards(
+      [{ ...suite, status: 'not_connected' }, service('docs', { status: 'not_connected' })],
+      []
+    );
+    expect(cards).toEqual([]);
+    expect(unconnected).toEqual(['Docs']);
+    expect(agentConnectionCards([suite], []).cards.map((card) => card.slug)).toEqual(['suite']);
   });
 
   it('never hides a grant: one on a disconnected or unlisted service still has a card to remove it', () => {

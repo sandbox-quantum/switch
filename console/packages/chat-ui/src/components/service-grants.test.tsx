@@ -20,6 +20,7 @@ const STRIPE: GrantableService = {
   token_lifetime: 3600,
   key: null,
   workspace_enabled: null,
+  replaced_by: [],
 };
 
 const READ: ServiceGrant = {

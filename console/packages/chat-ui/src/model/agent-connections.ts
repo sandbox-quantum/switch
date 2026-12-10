@@ -46,8 +46,8 @@ function connectableHere(service: GrantableService): boolean {
  * the owner has connected that a grant can be made on, and every grant the
  * agent holds, whatever its connection's state, so a grant is never hidden.
  * `unconnected` names the grantable services the owner has not connected and
- * could connect to turn on here; one the server or the workspace stops is
- * left out, as connecting it would turn nothing on.
+ * could connect to turn on here; one the server or the workspace stops, or
+ * one other services replace, is left out, as it is not offered to connect.
  */
 export function agentConnectionCards(
   services: readonly GrantableService[],
@@ -61,7 +61,8 @@ export function agentConnectionCards(
     const offered = grantable(service);
     if (grant === null && !offered) continue;
     if (grant === null && service.status === 'not_connected') {
-      if (connectableHere(service)) unconnected.push(service.name);
+      if (connectableHere(service) && service.replaced_by.length === 0)
+        unconnected.push(service.name);
       continue;
     }
     cards.push({
