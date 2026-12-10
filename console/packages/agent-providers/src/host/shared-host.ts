@@ -1399,6 +1399,7 @@ export async function hostSessionProcess(input: {
   let vendors: VendorServers | null = null;
   let clis: VendorServers | null = null;
   let secretServers: VendorServers | null = null;
+  let thrown = false;
   try {
     // The parent answers only a host that has said which session it runs.
     parent.identify({
@@ -1534,13 +1535,34 @@ export async function hostSessionProcess(input: {
       input.adapter,
       input.signal
     );
+  } catch (error) {
+    thrown = true;
+    throw error;
   } finally {
-    await removeSessionSecrets(config.session.sessionId);
-    await secretServers?.close();
-    await clis?.close();
-    await vendors?.close();
-    await endpoint?.close();
-    await mcp.close();
+    const failures: unknown[] = [];
+    for (const cleanup of [
+      () => removeSessionSecrets(config.session.sessionId),
+      () => secretServers?.close(),
+      () => clis?.close(),
+      () => vendors?.close(),
+      () => endpoint?.close(),
+      () => mcp.close(),
+    ])
+      await Promise.resolve()
+        .then(cleanup)
+        .catch((error: unknown) => failures.push(error));
+    for (const failure of failures)
+      console.error(
+        `Session ${config.session.sessionId} did not clean up after itself: ${failure instanceof Error ? failure.message : String(failure)}`
+      );
+    // The session's own failure is the one thrown; one in cleaning up after it is logged above.
+    if (failures.length > 0 && !thrown)
+      throw failures.length === 1
+        ? failures[0]
+        : new AggregateError(
+            failures,
+            `Session ${config.session.sessionId} did not clean up after itself.`
+          );
   }
 }
 

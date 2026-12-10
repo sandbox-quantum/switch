@@ -20,6 +20,7 @@ import type * as processFence from './process-fence';
 import { Redactions } from './redaction';
 import { ServiceNotices } from './service-notices';
 import { connectParent, type ParentChannel } from './session-channel';
+import type * as sessionSecretFiles from './session-secret-files';
 import { sessionSecretsDir } from './session-secret-files';
 import { sharedConfigSchema } from './shared-config';
 import {
@@ -32,6 +33,7 @@ import {
   sessionBusy,
 } from './shared-host';
 import { hostParked } from './shared-state';
+import type * as vendorMcp from './vendor-mcp';
 
 // Every step here writes the session journal and flushes it to disk, and
 // Windows runners take many times longer over that. The waits have no deadline
@@ -40,6 +42,36 @@ vi.setConfig({ testTimeout: 30_000 });
 
 // These providers run in-process; the OS probe is covered by process-fence
 // tests and need not spawn ps in this harness.
+/** Set to make removing a session's secret files fail, as a folder another user can reach does. */
+const secretFiles = vi.hoisted(() => ({ removal: null as Error | null }));
+vi.mock('./session-secret-files', async (original) => {
+  const actual = await original<typeof sessionSecretFiles>();
+  return {
+    ...actual,
+    removeSessionSecrets: async (...args: Parameters<typeof actual.removeSessionSecrets>) => {
+      if (secretFiles.removal) throw secretFiles.removal;
+      return actual.removeSessionSecrets(...args);
+    },
+  };
+});
+/** Every hidden secrets' server set a host closed. */
+const closedSecretServers = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./vendor-mcp', async (original) => {
+  const actual = await original<typeof vendorMcp>();
+  return {
+    ...actual,
+    startSecretServers: async (...args: Parameters<typeof actual.startSecretServers>) => {
+      const servers = await actual.startSecretServers(...args);
+      return {
+        ...servers,
+        close: async () => {
+          closedSecretServers.count++;
+          await servers.close();
+        },
+      };
+    },
+  };
+});
 vi.mock('./process-fence', async (original) => ({
   ...(await original<typeof processFence>()),
   ownProcessGroup: async () => null,
@@ -2015,7 +2047,8 @@ it('tells the room once when every post of a turn was refused, and not when one 
   }
 }, 20000);
 
-it('removes the session’s secret files when its launch fails after they were written', async () => {
+/** A session host whose parent answers its secrets ask with one file secret, and whose launch then fails. */
+async function launchFailingWithSecrets() {
   const base = await mkdtemp(join(tmpdir(), 'shared-host-secrets-'));
   roots.push(base);
   vi.stubEnv(SDK_SESSIONS_DIR_ENV, join(base, 'sdk-sessions'));
@@ -2071,23 +2104,44 @@ it('removes the session’s secret files when its launch fails after they were w
       },
     },
   });
-  await expect(
-    hostSessionProcess({
-      root,
-      config,
-      adapter: {} as ProviderAdapter,
-      port,
-      authenticate: null,
-      services: { grants: [], unavailable: null },
-      servicesChange: null,
-      entrypoint: 'unused',
-      signal: new AbortController().signal,
-    })
-  ).rejects.toThrow('Shared SDK host provider mismatch.');
+  const launched = hostSessionProcess({
+    root,
+    config,
+    adapter: {} as ProviderAdapter,
+    port,
+    authenticate: null,
+    services: { grants: [], unavailable: null },
+    servicesChange: null,
+    entrypoint: 'unused',
+    signal: new AbortController().signal,
+  });
+  return { root, asked, launched };
+}
+
+it('removes the session’s secret files when its launch fails after they were written', async () => {
+  const { root, asked, launched } = await launchFailingWithSecrets();
+  await expect(launched).rejects.toThrow('Shared SDK host provider mismatch.');
   expect(asked).toEqual([{ type: 'agent-secrets' }]);
   // Delivered and written before the launch failed: the record says so, and the files are gone.
   expect(JSON.parse(await readFile(join(root, 'secrets.json'), 'utf8'))).toMatchObject({
     deliveredAt: { 'grant-file': expect.any(String) },
   });
   await expect(access(sessionSecretsDir('session'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('closes every server even when its secret files cannot be removed, and says so', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  secretFiles.removal = new Error('The secrets directory is accessible to other users.');
+  const closed = closedSecretServers.count;
+  try {
+    const { launched } = await launchFailingWithSecrets();
+    // The launch's own failure is still what the host ends with.
+    await expect(launched).rejects.toThrow('Shared SDK host provider mismatch.');
+  } finally {
+    secretFiles.removal = null;
+  }
+  expect(closedSecretServers.count).toBe(closed + 1);
+  expect(error).toHaveBeenCalledWith(
+    'Session session did not clean up after itself: The secrets directory is accessible to other users.'
+  );
 });
