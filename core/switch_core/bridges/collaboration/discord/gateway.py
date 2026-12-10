@@ -43,6 +43,7 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DISCORD_GATEWAY,
     DISCORD_GATEWAY_KEY,
     DiscordAdapter,
+    edit_author_id,
     prompt_guild,
 )
 from switch_core.bridges.collaboration.discord.connection import DiscordConnection
@@ -440,7 +441,11 @@ class DiscordGatewayClient:
         if payload.guild_id is None:
             return
         cached = payload.cached_message
-        if cached is not None and cached.author.id == self._connection.bot_user_id:
+        if (
+            cached is not None
+            and getattr(getattr(cached, "author", None), "id", None)
+            == self._connection.bot_user_id
+        ):
             return
         with no_tenant():
             adapter = await self._guild_adapter(payload.guild_id)
@@ -460,7 +465,7 @@ class DiscordGatewayClient:
     async def _on_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
         if payload.guild_id is None:
             return
-        if payload.message.author.id == self._connection.bot_user_id:
+        if edit_author_id(payload) == self._connection.bot_user_id:
             return
         with no_tenant():
             adapter = await self._guild_adapter(payload.guild_id)

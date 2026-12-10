@@ -32,13 +32,16 @@ from uuid import UUID
 from . import server_endpoint as endpoint
 from .box_image_rollout import (
     DEFAULT_READY_WITHIN_S,
+    OLD_STAGES,
     STAGES,
+    URGENCIES,
     Moved,
     Rollout,
     RolloutKube,
     RolloutSettings,
     rollout_pass,
     rollout_summary,
+    summary_for_older_core,
 )
 from .box_names import (
     BOX_NAMESPACE_RE,
@@ -143,12 +146,14 @@ MAX_READY_WITHIN_S = 24 * 3600.0
 
 @dataclass(frozen=True)
 class RolloutConfig:
-    """The `rollout:` block: whether the update pass is paused, the box namespaces it moves first, and how long a moved
-    box may take to come ready after its next wake before the rollout stops."""
+    """The `rollout:` block: whether the update pass is paused, the box namespaces it moves first, how long a moved
+    box may take to come ready after its next wake before the rollout stops, and the update's urgency (the same word
+    Core gets in `HOSTED_BOX_UPDATE`): `critical` moves every asleep box at once, `high` and `low` go in batches."""
 
     paused: bool = False
     canary: frozenset[str] = frozenset()
     ready_within_s: float = DEFAULT_READY_WITHIN_S
+    urgency: str = "low"
 
 
 def rollout_config_from(raw: Any) -> RolloutConfig:
@@ -157,7 +162,7 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         return RolloutConfig()
     if not isinstance(raw, dict):
         raise ConfigError("rollout must be an object")
-    unknown = set(raw) - {"paused", "canary", "ready_within_s"}
+    unknown = set(raw) - {"paused", "canary", "ready_within_s", "urgency"}
     if unknown:
         raise ConfigError(f"unknown rollout keys: {sorted(unknown)}")
     paused = raw.get("paused", False)
@@ -182,7 +187,12 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         raise ConfigError(
             f"rollout.ready_within_s must be a number of seconds from 60 to {int(MAX_READY_WITHIN_S)}"
         )
-    return RolloutConfig(paused=paused, canary=frozenset(canary), ready_within_s=float(ready))
+    urgency = raw.get("urgency", "low")
+    if urgency not in URGENCIES:
+        raise ConfigError(f"rollout.urgency must be one of {list(URGENCIES)}")
+    return RolloutConfig(
+        paused=paused, canary=frozenset(canary), ready_within_s=float(ready), urgency=urgency
+    )
 
 
 @dataclass(frozen=True)
@@ -503,6 +513,12 @@ NAMES_RECHECK_S = 3600.0
 # the fields (422): the claim goes again without them, and they aren't sent again for this long.
 INVENTORY_RETRY_S = 3600.0
 INVENTORY_KEYS = ("boxes_live", "ceiling", "boxes", "rollout")
+# With the summary goes `rollout_movable`, the boxes the pass would move now (`Rollout.movable`), so Core only puts those
+# to sleep, and a critical update's summary uses the `critical` stage. A Core from before refuses either (422): the
+# claim goes again at once without the list and with the summary in the words it takes (`summary_for_older_core`),
+# the inventory kept, and that's how it's sent for INVENTORY_RETRY_S. So Core and the operator can be deployed in
+# either order.
+MOVABLE_KEY = "rollout_movable"
 PROBE_NAMESPACE = box_namespace("k1-0000000000000000")
 PROBE_MACHINE = "00000000-0000-4000-8000-000000000000"
 # Bumped with any change to what a box is made of; with the image digest, Core's `template_revision`. Core retires
@@ -590,7 +606,7 @@ def rollout_from_json(text: str, now: float, wall: float) -> Rollout:
             or set(entry) != {"namespace", "stage", "age_s", "ready"}
             or not isinstance(entry["namespace"], str)
             or not KNOWN_BOX_NAMESPACE_RE.fullmatch(entry["namespace"])
-            or entry["stage"] not in STAGES
+            or (entry["stage"] not in STAGES and entry["stage"] not in OLD_STAGES)
             or not isinstance(entry["age_s"], (int, float))
             or isinstance(entry["age_s"], bool)
             or entry["age_s"] < 0
@@ -598,9 +614,8 @@ def rollout_from_json(text: str, now: float, wall: float) -> Rollout:
         ):
             raise ValueError("a saved box is off")
         ns = entry["namespace"]
-        state.moved[ns] = Moved(
-            ns, entry["stage"], now - float(entry["age_s"]) - away, entry["ready"]
-        )
+        stage = OLD_STAGES.get(entry["stage"], entry["stage"])
+        state.moved[ns] = Moved(ns, stage, now - float(entry["age_s"]) - away, entry["ready"])
     return state
 
 
@@ -1645,6 +1660,7 @@ class BoxOperator:
         self._egress_checked: float | None = None
         self._t2_refused_until = 0.0
         self._inventory_refused_until = 0.0
+        self._movable_refused_until = 0.0
         self._removal: dict[str, Any] | None = (
             None  # the removal this operator holds: machine, namespace, token
         )
@@ -1691,7 +1707,11 @@ class BoxOperator:
         if self._clock() >= self._inventory_refused_until:
             report.update(self._inventory())
             if self._rollout_summary is not None:
-                report["rollout"] = self._rollout_summary
+                if self._clock() >= self._movable_refused_until:
+                    report["rollout"] = self._rollout_summary
+                    report[MOVABLE_KEY] = sorted(self._rollout.movable)
+                else:
+                    report["rollout"] = summary_for_older_core(self._rollout_summary)
         return report
 
     def _inventory(self) -> dict[str, Any]:
@@ -1714,8 +1734,25 @@ class BoxOperator:
         try:
             return self._core.claim(report)
         except HTTPError as error:
-            if error.code != 422 or not any(key in report for key in INVENTORY_KEYS):
+            if error.code != 422 or not (
+                MOVABLE_KEY in report or any(key in report for key in INVENTORY_KEYS)
+            ):
                 raise
+        if MOVABLE_KEY in report:
+            # Most likely a Core from before the movable list and the `critical` stage: try again in the words it
+            # takes, keeping the inventory.
+            self._movable_refused_until = self._clock() + INVENTORY_RETRY_S
+            logger.info(
+                "Core doesn't take the movable boxes or the critical stage; claiming without them for an hour."
+            )
+            report = {k: v for k, v in report.items() if k != MOVABLE_KEY}
+            if "rollout" in report:
+                report["rollout"] = summary_for_older_core(report["rollout"])
+            try:
+                return self._core.claim(report)
+            except HTTPError as error:
+                if error.code != 422 or not any(key in report for key in INVENTORY_KEYS):
+                    raise
         self._inventory_refused_until = self._clock() + INVENTORY_RETRY_S
         logger.info("Core doesn't take the box map report; claiming without it for an hour.")
         return self._core.claim({k: v for k, v in report.items() if k not in INVENTORY_KEYS})
@@ -2105,6 +2142,7 @@ class BoxOperator:
                 canary=rollout.canary,
                 paused=rollout.paused,
                 ready_within_s=rollout.ready_within_s,
+                urgency=rollout.urgency,
             )
             self._rollout = rollout_pass(self._rollout_kube, live, settings, self._rollout, now)
             self._rollout_summary = rollout_summary(self._rollout, rollout.paused)

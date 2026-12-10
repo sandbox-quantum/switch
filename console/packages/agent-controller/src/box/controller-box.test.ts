@@ -290,7 +290,18 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
-  it('holds a login given while a turn runs, then restarts once, unasked, within a status poll of the turn ending', async () => {
+  it('holds a login change given while a turn runs, then restarts once, unasked, within a status poll of the turn ending', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.sealedLogins.set('claude', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'claude',
+        login: { kind: 'setup-token', credential: 'sk-ant-oat-first' },
+      }),
+    });
     runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
@@ -301,7 +312,7 @@ describe('runController in box mode', () => {
     health.busy = ['session-1'];
 
     core.sealedLogins.set('claude', {
-      revision: 1,
+      revision: 2,
       sealed: sealProviderLogin({
         publicKey: core.publicKey!,
         controllerId: core.controllerId,
@@ -313,7 +324,7 @@ describe('runController in box mode', () => {
       id: 'op-give',
       kind: 'provider.login',
       agent_id: null,
-      params: { provider: 'claude', method: 'sealed', revision: 1 },
+      params: { provider: 'claude', method: 'sealed', revision: 2 },
       created_at: '2026-01-01T00:00:00Z',
     });
     core.push('operation.pending', {
