@@ -60,7 +60,7 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.agent_key_rotation import rotate_agent_key
-from switch_core.gateway.auth import refuse_suspended_account
+from switch_core.gateway.auth import refuse_sign_in
 from switch_core.management.schemas import assignment_entry
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import TEST_KEYRING
@@ -553,7 +553,7 @@ class TestSuspendingAPerson:
             assert stored.session_version == version + 1
             assert stored.suspended_by_role == "operator"
             with pytest.raises(HTTPException) as refused:
-                refuse_suspended_account(stored)
+                refuse_sign_in(stored)
             assert refused.value.status_code == 403
             first = await session.get(Agent, first_id, populate_existing=True)
             assert first is not None and first.suspended_with_owner is True
@@ -586,7 +586,7 @@ class TestSuspendingAPerson:
         async with session_factory() as session:
             stored = await session.get(User, person.id, populate_existing=True)
             assert stored is not None and stored.suspended_at is None
-            refuse_suspended_account(stored)
+            refuse_sign_in(stored)
 
     async def test_an_agent_suspended_with_its_owner_is_not_lifted_on_its_own(
         self, session_factory: async_sessionmaker[AsyncSession]

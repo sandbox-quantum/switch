@@ -558,7 +558,8 @@ export class BoxController {
    * - `proxy`: asks the proxy the CLI will use for a tunnel to the provider's
    *   sign-in host. Squid learns a new box's login only when its password file
    *   is next read, up to a minute after the box starts, and refuses it (407)
-   *   until then, so the sign-in waits for it.
+   *   until then, and the host (403) for a few seconds after, so the sign-in
+   *   waits for both.
    */
   browserSignIn(): {
     env: Record<string, string>;
