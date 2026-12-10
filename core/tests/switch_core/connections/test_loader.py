@@ -3468,7 +3468,7 @@ GOOGLE_PRODUCTS = {
     "google-docs": ("docs", "documents.readonly", "documents"),
     "google-sheets": ("sheets", "spreadsheets.readonly", "spreadsheets"),
     "google-slides": ("slides", "presentations.readonly", "presentations"),
-    "google-calendar": ("calendar", "calendar.events.readonly", "calendar.events"),
+    "google-calendar": ("calendar", "calendar.readonly", "calendar.events"),
 }
 ALL_FLAGS_OFF = dict.fromkeys(KNOWN_FEATURE_FLAGS, False)
 

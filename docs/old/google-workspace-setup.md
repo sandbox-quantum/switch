@@ -225,10 +225,8 @@ Google Workspace is no longer connected anew: its connections keep working
 until their owners connect the products instead.
 
 They need nothing more from the operator than Google Workspace does: they sign
-in through the same Google client and come back to the same redirect URI. On
-the client's consent screen, also add the
-`https://www.googleapis.com/auth/calendar.events.readonly` scope, which Google
-Calendar's read level asks for.
+in through the same Google client, come back to the same redirect URI, and ask
+for no scope Google Workspace doesn't.
 
 Each product is connected on its own, for Read or for Read and write, and
 Google's consent page lists only that product. Disconnecting one product while

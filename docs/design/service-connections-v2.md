@@ -1498,7 +1498,8 @@ agent needs, and Google's consent page lists only that product's scope.
   (`level` on the flow's start, one of the entry's `connect_levels`); with
   none, the highest, as before levels. Read asks for the product's read-only
   scope, Read and write for its write scope alone, which reads too. Calendar's
-  read level is `calendar.events.readonly`, events only.
+  read level is `calendar.readonly`, as Google Workspace's is, so the shared
+  app asks Google for no new scope.
 - **Drive on a server without Google's security assessment** takes the
   `drive-file` profile, which names the write level alone: `drive.file`
   reads and writes the same files, so a read level would only be a label.
