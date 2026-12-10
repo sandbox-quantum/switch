@@ -87,6 +87,7 @@ export {
   managedSkillSchema,
   parseSkillDescription,
   prepareClaudeSkillsPlugin,
+  removeClaudeSkillsPlugin,
   writeSkillBundle,
 } from './host/managed-skills';
 export type { ManagedSkill } from './host/managed-skills';

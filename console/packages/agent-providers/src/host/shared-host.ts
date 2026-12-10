@@ -49,6 +49,7 @@ import {
 import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
+import { removeClaudeSkillsPlugin } from './managed-skills';
 import {
   needsGitHubHelpers,
   prepareSharedConfig,
@@ -1488,6 +1489,7 @@ export async function hostSessionProcess(input: {
       input.signal
     );
   } finally {
+    await removeClaudeSkillsPlugin(input.root, config.session.sessionId).catch(() => undefined);
     await clis?.close();
     await vendors?.close();
     await endpoint?.close();
