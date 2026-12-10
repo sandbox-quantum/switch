@@ -537,6 +537,18 @@ ROLLOUT = {
 }
 
 
+# ROLLOUT as Core keeps it: an older operator's `ten_percent` batch counted as `rest`.
+STORED_ROLLOUT = {
+    "image": "a" * 12,
+    "stage": "rest",
+    "boxes": {
+        "canary": {"moved": 1, "waiting_to_wake": 0, "ready": 1},
+        "rest": {"moved": 2, "waiting_to_wake": 2, "ready": 0},
+    },
+    "blocked": ["no_boxes_asleep"],
+}
+
+
 def _rollout_points(rollout) -> dict[str, list[tuple[dict, float]]]:
     from switch_core.observability.hosted import rollout_readings
 
@@ -611,7 +623,7 @@ async def test_the_operators_rollout_summary_is_kept_for_its_metrics(app) -> Non
         {k: v for k, v in ROLLOUT.items() if k != "stage"},
     ):
         assert await claim({"rollout": bad}) == 422, bad
-    assert await stored() == ROLLOUT
+    assert await stored() == STORED_ROLLOUT
 
     # An operator from before sends none: nothing is recorded for the rollout.
     assert await claim(None) in (200, 204)
