@@ -1,0 +1,310 @@
+import { describe, expect, it } from 'vitest';
+import { generateSealingKeyPair, openProviderLogin, sealProviderLogin } from './sealed-login';
+import {
+  DEFAULT_SECRET_SESSION_MAX_SECONDS,
+  offlineDeadline,
+  openAgentSecret,
+  recordSecretCheck,
+  SECRET_OFFLINE_GRACE_MS,
+  type SecretScope,
+  sealAgentSecret,
+  secretDeliveryDeadline,
+  secretNameProblem,
+  secretUsableUntil,
+  validateSecretScope,
+} from './sealed-secret';
+
+const VALUE = 'example-secret-value';
+const NOW = new Date('2026-06-01T12:00:00Z');
+const EXPECTED = { controllerId: 'controller-1', agentId: 'agent-1' };
+
+const BASE = {
+  controllerId: 'controller-1',
+  agentId: 'agent-1',
+  secretId: 'secret-1',
+  name: 'EXAMPLE_API_KEY',
+  expiresAt: '2026-07-01T00:00:00Z',
+  sessionMaxSeconds: DEFAULT_SECRET_SESSION_MAX_SECONDS,
+};
+const ENV: SecretScope = { ...BASE, delivery: 'env' };
+const FILE: SecretScope = { ...BASE, delivery: 'file', expiresAt: null };
+const HIDDEN: SecretScope = {
+  ...BASE,
+  delivery: 'hidden',
+  origin: 'https://mcp.example.com',
+  headerName: 'Authorization',
+  headerTemplate: 'Bearer {EXAMPLE_API_KEY}',
+};
+
+function thrown(run: () => unknown): Error {
+  try {
+    run();
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error('expected a throw');
+}
+
+describe('sealed agent secrets', () => {
+  it.each([ENV, FILE, HIDDEN])(
+    'opens a $delivery secret for the scope it was sealed for',
+    (scope) => {
+      const keys = generateSealingKeyPair();
+      const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope, value: VALUE });
+      expect(sealed.ciphertext).not.toContain(VALUE);
+      expect(openAgentSecret({ keys, expected: EXPECTED, scope, sealed, now: NOW })).toBe(VALUE);
+    }
+  );
+
+  it.each<[string, Partial<SecretScope>]>([
+    ['secretId', { secretId: 'secret-2' }],
+    ['name', { name: 'OTHER_API_KEY', headerTemplate: 'Bearer {OTHER_API_KEY}' }],
+    [
+      'delivery',
+      { delivery: 'env', origin: undefined, headerName: undefined, headerTemplate: undefined },
+    ],
+    ['expiresAt', { expiresAt: '2026-08-01T00:00:00Z' }],
+    ['expiresAt (removed)', { expiresAt: null }],
+    ['sessionMaxSeconds', { sessionMaxSeconds: 3600 }],
+    ['origin', { origin: 'https://attacker.example.com' }],
+    ['headerName', { headerName: 'X-Api-Key' }],
+    ['headerTemplate', { headerTemplate: 'Token {EXAMPLE_API_KEY}' }],
+  ])('refuses a scope whose %s changed after sealing', (_field, change) => {
+    const keys = generateSealingKeyPair();
+    const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope: HIDDEN, value: VALUE });
+    const scope = { ...HIDDEN, ...change } as SecretScope;
+    expect(() => openAgentSecret({ keys, expected: EXPECTED, scope, sealed, now: NOW })).toThrow(
+      /does not open/
+    );
+  });
+
+  it('refuses a scope moved to another agent or machine, even when this machine expects it', () => {
+    const keys = generateSealingKeyPair();
+    const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value: VALUE });
+    for (const change of [{ agentId: 'agent-2' }, { controllerId: 'controller-2' }]) {
+      const scope = { ...ENV, ...change };
+      expect(() =>
+        openAgentSecret({ keys, expected: { ...EXPECTED, ...change }, scope, sealed, now: NOW })
+      ).toThrow(/does not open/);
+    }
+  });
+
+  it('refuses a secret granted to another agent before decrypting', () => {
+    const keys = generateSealingKeyPair();
+    const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value: VALUE });
+    expect(() =>
+      openAgentSecret({
+        keys,
+        expected: { ...EXPECTED, agentId: 'agent-2' },
+        scope: ENV,
+        sealed,
+        now: NOW,
+      })
+    ).toThrow(/another agent/);
+  });
+
+  it('refuses a secret granted to another machine, and one sealed to another key', () => {
+    const keys = generateSealingKeyPair();
+    const other = generateSealingKeyPair();
+    const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value: VALUE });
+    expect(() =>
+      openAgentSecret({
+        keys: other,
+        expected: { ...EXPECTED, controllerId: 'controller-2' },
+        scope: ENV,
+        sealed,
+        now: NOW,
+      })
+    ).toThrow(/another machine/);
+    expect(() =>
+      openAgentSecret({ keys: other, expected: EXPECTED, scope: ENV, sealed, now: NOW })
+    ).toThrow(/another key/);
+  });
+
+  it('never opens a login as a secret nor a secret as a login', () => {
+    const keys = generateSealingKeyPair();
+    const login = sealProviderLogin({
+      publicKey: keys.publicKey,
+      controllerId: 'controller-1',
+      provider: 'claude',
+      login: { kind: 'api-key', credential: VALUE },
+    });
+    expect(() =>
+      openAgentSecret({ keys, expected: EXPECTED, scope: ENV, sealed: login, now: NOW })
+    ).toThrow(/does not open/);
+    const secret = sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value: VALUE });
+    expect(() =>
+      openProviderLogin({ keys, controllerId: 'controller-1', provider: 'claude', sealed: secret })
+    ).toThrow(/does not open/);
+  });
+
+  it('refuses an expired secret', () => {
+    const keys = generateSealingKeyPair();
+    const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value: VALUE });
+    expect(() =>
+      openAgentSecret({
+        keys,
+        expected: EXPECTED,
+        scope: ENV,
+        sealed,
+        now: new Date('2026-07-01T00:00:01Z'),
+      })
+    ).toThrow(/expired/);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['a malformed id', { agentId: 'agent 1' }],
+    ['an empty id', { secretId: '' }],
+    ['a reserved name', { name: 'SWITCH_API_TOKEN' }],
+    ['a bad name', { name: '1KEY' }],
+    ['a bad delivery', { delivery: 'stdin' }],
+    ['an unparseable expiry', { expiresAt: 'tomorrow' }],
+    ['an impossible expiry', { expiresAt: '2026-13-01T00:00:00Z' }],
+    ['a zero session limit', { sessionMaxSeconds: 0 }],
+    ['a fractional session limit', { sessionMaxSeconds: 1.5 }],
+    ['an absurd session limit', { sessionMaxSeconds: 365 * 24 * 60 * 60 }],
+    ['hidden fields on env', { origin: 'https://mcp.example.com' }],
+    ['a line break', { secretId: 'secret-1\nagent-2' }],
+  ])('refuses to seal %s', (_case, change) => {
+    const keys = generateSealingKeyPair();
+    const scope = { ...ENV, ...change } as SecretScope;
+    expect(() => sealAgentSecret({ publicKey: keys.publicKey, scope, value: VALUE })).toThrow();
+  });
+
+  it.each<[string, Record<string, unknown>, RegExp]>([
+    ['an http origin', { origin: 'http://mcp.example.com' }, /HTTPS/],
+    ['an origin with a path', { origin: 'https://mcp.example.com/mcp' }, /bare/],
+    ['an origin with a port', { origin: 'https://mcp.example.com:8443' }, /port/],
+    ['an IP origin', { origin: 'https://127.0.0.1' }, /host name/],
+    ['a loopback origin', { origin: 'https://localhost' }, /host name/],
+    ['a header name with a space', { headerName: 'X Api Key' }, /header name/],
+    ['a template without the placeholder', { headerTemplate: 'Bearer {OTHER}' }, /template/],
+    [
+      'a template with a line break',
+      { headerTemplate: 'Bearer {EXAMPLE_API_KEY}\r\nX: y' },
+      /line break/,
+    ],
+  ])('refuses a hidden scope with %s', (_case, change, message) => {
+    expect(() => validateSecretScope({ ...HIDDEN, ...change } as SecretScope)).toThrow(message);
+  });
+
+  it('refuses an empty or oversized value', () => {
+    const keys = generateSealingKeyPair();
+    for (const value of ['', 'x'.repeat(16385)])
+      expect(() => sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value })).toThrow(
+        /1 to 16384/
+      );
+  });
+
+  it('never says the value in a refusal', () => {
+    const keys = generateSealingKeyPair();
+    const other = generateSealingKeyPair();
+    const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope: HIDDEN, value: VALUE });
+    const refusals = [
+      thrown(() =>
+        openAgentSecret({
+          keys,
+          expected: EXPECTED,
+          scope: { ...HIDDEN, secretId: 'x' },
+          sealed,
+          now: NOW,
+        })
+      ),
+      thrown(() =>
+        openAgentSecret({ keys: other, expected: EXPECTED, scope: HIDDEN, sealed, now: NOW })
+      ),
+      thrown(() =>
+        openAgentSecret({
+          keys,
+          expected: EXPECTED,
+          scope: HIDDEN,
+          sealed,
+          now: new Date('2027-01-01T00:00:00Z'),
+        })
+      ),
+      thrown(() =>
+        openAgentSecret({
+          keys,
+          expected: { ...EXPECTED, agentId: 'agent-2' },
+          scope: HIDDEN,
+          sealed,
+          now: NOW,
+        })
+      ),
+    ];
+    for (const error of refusals) expect(error.message).not.toContain(VALUE);
+  });
+});
+
+describe('secret names', () => {
+  it('accepts an ordinary variable name', () => {
+    expect(secretNameProblem('EXAMPLE_API_KEY')).toBeNull();
+    expect(secretNameProblem('_private_key2')).toBeNull();
+  });
+
+  it('refuses a name that is not a variable name or is too long', () => {
+    for (const name of ['', '1KEY', 'MY-KEY', 'A B', '../KEY', 'K'.repeat(129)])
+      expect(secretNameProblem(name)).not.toBeNull();
+    expect(secretNameProblem('K'.repeat(128))).toBeNull();
+  });
+
+  it.each([
+    ['Switch', ['SWITCH_API_TOKEN', 'switch_agent_id', 'SWITCH_ANYTHING_NEW']],
+    ['Electron', ['ELECTRON_RUN_AS_NODE', 'electron_no_asar']],
+    ['the session environment', ['ANTHROPIC_API_KEY', 'path', 'HOME', 'Path', 'https_proxy']],
+    [
+      'code loading',
+      [
+        'NODE_OPTIONS',
+        'node_path',
+        'LD_PRELOAD',
+        'ld_library_path',
+        'DYLD_INSERT_LIBRARIES',
+        'PYTHONPATH',
+        'PYTHONSTARTUP',
+        'PythonHome',
+        'BASH_ENV',
+        'env',
+        'PERL5OPT',
+        'PERL5LIB',
+        'RUBYOPT',
+      ],
+    ],
+  ])('reserves %s names in any case', (_category, names) => {
+    for (const name of names) expect(secretNameProblem(name), name).toMatch(/reserved/);
+  });
+});
+
+describe('secret lifetime', () => {
+  const delivered = new Date('2026-06-01T00:00:00Z');
+
+  it('ends a delivered secret at the session limit or the expiry, whichever is first', () => {
+    expect(secretDeliveryDeadline({ deliveredAt: delivered, scope: FILE })).toEqual(
+      new Date('2026-06-02T00:00:00Z')
+    );
+    expect(
+      secretDeliveryDeadline({
+        deliveredAt: delivered,
+        scope: { ...ENV, expiresAt: '2026-06-01T06:00:00Z' },
+      })
+    ).toEqual(new Date('2026-06-01T06:00:00Z'));
+  });
+
+  it('stops an offline machine an hour after its last confirmed check', () => {
+    expect(SECRET_OFFLINE_GRACE_MS).toBe(60 * 60 * 1000);
+    expect(offlineDeadline(delivered)).toEqual(new Date('2026-06-01T01:00:00Z'));
+  });
+
+  it('moves the last confirmation only on a confirmed check, and never the delivery', () => {
+    const lease = { deliveredAt: delivered, lastConfirmedAt: delivered };
+    const later = new Date('2026-06-01T00:30:00Z');
+    expect(recordSecretCheck(lease, { confirmed: false, at: later })).toEqual(lease);
+    const confirmed = recordSecretCheck(lease, { confirmed: true, at: later });
+    expect(confirmed).toEqual({ deliveredAt: delivered, lastConfirmedAt: later });
+    expect(secretUsableUntil(confirmed, FILE)).toEqual(new Date('2026-06-01T01:30:00Z'));
+    const muchLater = new Date('2026-06-01T23:59:00Z');
+    const rechecked = recordSecretCheck(confirmed, { confirmed: true, at: muchLater });
+    expect(rechecked.deliveredAt).toEqual(delivered);
+    expect(secretUsableUntil(rechecked, FILE)).toEqual(new Date('2026-06-02T00:00:00Z'));
+  });
+});
