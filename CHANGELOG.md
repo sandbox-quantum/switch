@@ -106,6 +106,15 @@ version of their own to them without also giving them a release of their own.
 - **A request to an agent from Switch Console or the web is reported as
   coming from there**, not from Switch itself, and a room adopted from a
   messaging app's channel is reported as the person's who caused it.
+- **Someone whose team already uses Switch in Slack is told to ask for an
+  invitation, not to add Slack again.** A person who signed up on their own has
+  a Switch workspace of their own, and switch-buddy and the Connect Slack card
+  sent them to add an app their team had already added, which on a Slack that
+  needs app approval sent its admins an install request that could never work.
+  switch-buddy now asks first whether their team uses Switch there, the connect
+  screens say to ask for an invitation in that case, and the "already
+  connected" page says the same instead of only suggesting a disconnect. The
+  same holds for Teams and Discord.
 
 ### [0.33.3] - 2026-12-09
 
@@ -6863,6 +6872,10 @@ version of their own to them without also giving them a release of their own.
   of server they concern, so they carry that server's id for the signed-in
   person like the rest. Signing out of a server is reported before the app
   forgets that id, so it carries it too.
+- **Connecting a messaging app says what to do when your team already uses
+  Switch there**: ask to be invited to its Switch workspace, rather than add the
+  app again, which can't join you to it and on Slack can send its admins an
+  install request.
 
 ### [0.42.1] - 2026-12-09
 

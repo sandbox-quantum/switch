@@ -105,6 +105,9 @@ describe("RegisterMessagingAppDialog", () => {
     renderDialog("slack");
     expect(await screen.findByRole("button", { name: "Connect Slack" })).toBeTruthy();
     expect(screen.getByText("Connect with official Switch app")).toBeTruthy();
+    expect(
+      screen.getByText(/ask to be invited to its Switch workspace instead of adding the app again/),
+    ).toBeTruthy();
     expect(screen.queryByText("Slack app setup")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Use your own app instead" }));
     expect(await screen.findByText("Slack app setup")).toBeTruthy();
