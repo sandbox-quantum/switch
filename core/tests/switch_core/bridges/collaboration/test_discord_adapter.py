@@ -1391,6 +1391,38 @@ def test_a_file_over_the_upload_limit_is_a_warning_and_the_room_is_told(
     assert [r.levelname for r in failures] == ["WARNING"]
 
 
+def test_a_dm_file_over_the_upload_limit_is_a_warning_and_the_person_is_told(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _TooLarge:
+        status = 413
+        reason = "Payload Too Large"
+
+    class _FileRejectingDM(_FakeDMChannel):
+        async def send(self, *args: Any, **kwargs: Any) -> Any:
+            if "file" in kwargs:
+                raise discord.HTTPException(
+                    _TooLarge(),  # type: ignore[arg-type]
+                    {"code": 40005, "message": "Request entity too large"},
+                )
+            return await super().send(*args, **kwargs)
+
+    adapter = _adapter()
+    dm = _FileRejectingDM()
+    adapter._connection._client = _FakeClient({dm.id: dm})
+
+    with caplog.at_level("WARNING"):
+        _run(
+            adapter.send_attachment(
+                str(dm.id), "my-agent", "big.bin", "application/zip", b"0" * 9
+            )
+        )
+
+    assert "big.bin" in dm.sent[-1]["content"]
+    failures = [r for r in caplog.records if "Failed to send attachment" in r.message]
+    assert [r.levelname for r in failures] == ["WARNING"]
+
+
 def test_admin_message_posts_as_bot_not_webhook() -> None:
     adapter = _adapter()
     channel = _FakeChannel()

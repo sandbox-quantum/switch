@@ -2159,9 +2159,16 @@ class DiscordAdapter(PlatformAdapter):
                     allowed_mentions=self._mentions_allowed(content, everyone=False),
                 )
                 return caption_ref or f"{msg.channel.id}:{msg.id}"
-            except discord.HTTPException:
-                logger.exception(
-                    "Failed to send Discord DM attachment in %s", channel_id
+            except discord.HTTPException as e:
+                too_large = e.code == _FILE_TOO_LARGE_CODE
+                logger.log(
+                    logging.WARNING if too_large else logging.ERROR,
+                    "Failed to send attachment '%s' (%d bytes) to Discord DM %s: %s",
+                    filename,
+                    len(data),
+                    channel_id,
+                    e,
+                    exc_info=not too_large,
                 )
                 note_ref = await super().send_attachment(
                     channel_id,
