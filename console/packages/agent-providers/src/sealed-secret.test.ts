@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { generateSealingKeyPair, openProviderLogin, sealProviderLogin } from './sealed-login';
+import {
+  generateSealingKeyPair,
+  openProviderLogin,
+  sealEnvelope,
+  sealProviderLogin,
+} from './sealed-login';
 import {
   DEFAULT_SECRET_SESSION_MAX_SECONDS,
+  MAX_SECRET_CIPHERTEXT_BYTES,
+  MAX_SECRET_VALUE_BYTES,
   offlineDeadline,
   openAgentSecret,
   recordSecretCheck,
@@ -204,12 +211,64 @@ describe('sealed agent secrets', () => {
     expect(secretOrigin(scope)).toBe('https://mcp.example.com');
   });
 
-  it('refuses an empty or oversized value', () => {
+  it('refuses an empty or oversized value, counting UTF-8 bytes', () => {
     const keys = generateSealingKeyPair();
-    for (const value of ['', 'x'.repeat(16385)])
+    for (const value of ['', 'x'.repeat(MAX_SECRET_VALUE_BYTES + 1), '€'.repeat(5462)])
       expect(() => sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value })).toThrow(
-        /1 to 16384/
+        /1 to 16384 bytes/
       );
+  });
+
+  it.each([
+    ['multi-byte characters', '€'.repeat(5461) + 'x'],
+    ['control characters, the worst case for JSON', '\u0001'.repeat(MAX_SECRET_VALUE_BYTES)],
+  ])(
+    'seals and opens a value of the most bytes, of %s, within the ciphertext limit',
+    (_, value) => {
+      expect(Buffer.byteLength(value)).toBe(MAX_SECRET_VALUE_BYTES);
+      const keys = generateSealingKeyPair();
+      const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value });
+      const size = Buffer.from(sealed.ciphertext, 'base64').length;
+      expect(size).toBeLessThanOrEqual(MAX_SECRET_CIPHERTEXT_BYTES);
+      expect(openAgentSecret({ keys, expected: EXPECTED, scope: ENV, sealed, now: NOW })).toBe(
+        value
+      );
+    }
+  );
+
+  it('reaches the ciphertext limit exactly with the worst case', () => {
+    const keys = generateSealingKeyPair();
+    const value = '\u0001'.repeat(MAX_SECRET_VALUE_BYTES);
+    const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value });
+    expect(Buffer.from(sealed.ciphertext, 'base64').length).toBe(MAX_SECRET_CIPHERTEXT_BYTES);
+    expect(MAX_SECRET_CIPHERTEXT_BYTES).toBe(98332);
+  });
+
+  it('refuses to open a value over the limit, though it was sealed', () => {
+    const keys = generateSealingKeyPair();
+    const sealed = sealEnvelope({
+      publicKey: keys.publicKey,
+      info: Buffer.from('switch agent secret v1'),
+      aad: Buffer.from(
+        [
+          'switch-agent-secret-v1',
+          'controller-1',
+          'agent-1',
+          'secret-1',
+          'EXAMPLE_API_KEY',
+          'env',
+          '2026-07-01T00:00:00Z',
+          '86400',
+          '',
+          '',
+          '',
+        ].join('\n')
+      ),
+      plaintext: Buffer.from(JSON.stringify({ value: 'x'.repeat(MAX_SECRET_VALUE_BYTES + 1) })),
+    });
+    expect(() =>
+      openAgentSecret({ keys, expected: EXPECTED, scope: ENV, sealed, now: NOW })
+    ).toThrow(/no value Switch accepts/);
   });
 
   it('never says the value in a refusal', () => {

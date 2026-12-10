@@ -20,13 +20,22 @@ from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
-from switch_core.management.sealed_logins import SealedLogin
+from switch_core.management.sealed_logins import SealedLogin, _decoded
 
 MAX_SESSION_MAX_SECONDS = 30 * 24 * 60 * 60
 MAX_NAME_LENGTH = 128
 MAX_NOTE_LENGTH = 2000
+# Must match MAX_SECRET_CIPHERTEXT_BYTES in console/packages/agent-providers/src/sealed-secret.ts.
+MAX_SECRET_CIPHERTEXT_BYTES = 16384 * 6 + 12 + 16
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,199}")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -174,6 +183,22 @@ def validate_scope(raw: dict[str, Any]) -> SecretScope:
     return scope
 
 
+class SealedSecret(SealedLogin):
+    """A secret's value as the owner's client sealed it: a login's envelope,
+    with the ciphertext limit of the largest value a secret may hold."""
+
+    @field_validator("ciphertext")
+    @classmethod
+    def _fits(cls, value: str) -> str:
+        size = len(_decoded(value, "ciphertext"))
+        if size <= 16 or size > MAX_SECRET_CIPHERTEXT_BYTES:
+            raise ValueError(
+                f"the ciphertext must be more than its tag and at most "
+                f"{MAX_SECRET_CIPHERTEXT_BYTES} bytes"
+            )
+        return value
+
+
 class CreateSecretRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -202,7 +227,7 @@ class PutSecretGrantRequest(BaseModel):
 
     delivery: Delivery
     scope: dict[str, Any]
-    sealed: SealedLogin
+    sealed: SealedSecret
 
 
 class DeliveredGrant(BaseModel):

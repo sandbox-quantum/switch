@@ -37,7 +37,15 @@ export const DEFAULT_SECRET_SESSION_MAX_SECONDS = 24 * 60 * 60;
 export const MAX_SECRET_SESSION_MAX_SECONDS = 30 * 24 * 60 * 60;
 /** How long a machine that cannot reach Core goes on using a secret after its last confirmed check. */
 export const SECRET_OFFLINE_GRACE_MS = 60 * 60 * 1000;
-export const MAX_SECRET_VALUE_LENGTH = 16384;
+/** The most UTF-8 bytes a secret's value may hold. */
+export const MAX_SECRET_VALUE_BYTES = 16384;
+/**
+ * The most bytes a sealed secret's ciphertext can hold: the value as JSON,
+ * where escaping writes a control character in 6 bytes, inside
+ * `{"value":""}`, then the 16-byte tag. Must match `MAX_SECRET_CIPHERTEXT_BYTES`
+ * in core/switch_core/management/agent_secrets.py.
+ */
+export const MAX_SECRET_CIPHERTEXT_BYTES = MAX_SECRET_VALUE_BYTES * 6 + 12 + 16;
 
 export type SecretDelivery = 'env' | 'file' | 'hidden';
 
@@ -93,7 +101,10 @@ const RESERVED_NAMES = new Set(
 );
 
 const plaintextSchema = z.strictObject({
-  value: z.string().min(1).max(MAX_SECRET_VALUE_LENGTH),
+  value: z
+    .string()
+    .min(1)
+    .refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_SECRET_VALUE_BYTES),
 });
 
 /**
@@ -179,7 +190,7 @@ export function sealAgentSecret(input: {
   validateSecretScope(input.scope);
   const plaintext = plaintextSchema.safeParse({ value: input.value });
   if (!plaintext.success)
-    throw new Error(`A secret's value must be 1 to ${MAX_SECRET_VALUE_LENGTH} characters.`);
+    throw new Error(`A secret's value must be 1 to ${MAX_SECRET_VALUE_BYTES} bytes of UTF-8.`);
   return sealEnvelope({
     publicKey: input.publicKey,
     info: INFO,

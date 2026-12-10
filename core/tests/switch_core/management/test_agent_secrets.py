@@ -35,6 +35,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.gateway.agent_secrets import router as agent_secrets_router
+from switch_core.management.agent_secrets import MAX_SECRET_CIPHERTEXT_BYTES
 from switch_core.management.sealed_logins import key_id
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
@@ -80,13 +81,13 @@ def _b64(size: int) -> str:
     return base64.b64encode(os.urandom(size)).decode()
 
 
-def _sealed(public_key: str) -> dict[str, str]:
+def _sealed(public_key: str, ciphertext_bytes: int = 80) -> dict[str, str]:
     return {
         "alg": "X25519-HKDF-SHA256-A256GCM",
         "key_id": key_id(public_key),
         "ephemeral_key": _b64(32),
         "nonce": _b64(12),
-        "ciphertext": _b64(80),
+        "ciphertext": _b64(ciphertext_bytes),
     }
 
 
@@ -411,6 +412,21 @@ class TestGrants:
         never = await _grant(client, setup, setup.body(expiresAt=None))
         assert same_instant.status_code == 200, same_instant.text
         assert never.status_code == 422, never.text
+
+    async def test_the_largest_sealed_value_is_kept_and_one_byte_more_refused(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        setup = await _setup(harness, client)
+        body = setup.body()
+        body["sealed"] = _sealed(setup.public_key, MAX_SECRET_CIPHERTEXT_BYTES)
+        largest = await _grant(client, setup, body)
+        body["sealed"] = _sealed(setup.public_key, MAX_SECRET_CIPHERTEXT_BYTES + 1)
+        too_large = await _grant(client, setup, body)
+
+        assert MAX_SECRET_CIPHERTEXT_BYTES == 98332
+        assert largest.status_code == 200, largest.text
+        assert too_large.status_code == 422, too_large.text
+        assert f"at most {MAX_SECRET_CIPHERTEXT_BYTES} bytes" in too_large.text
 
     async def test_a_value_sealed_to_another_key_is_refused(
         self, harness: Harness, client: httpx.AsyncClient
