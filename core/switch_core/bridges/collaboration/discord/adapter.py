@@ -605,6 +605,13 @@ def secret_modal(form: SecretForm) -> discord.ui.Modal:
         )
     )
     modal.add_item(
+        discord.ui.TextDisplay(
+            "\n".join(
+                f"- {discord.utils.escape_markdown(line)}" for line in form.consent
+            )
+        )
+    )
+    modal.add_item(
         discord.ui.Label(
             text="Give it as",
             component=discord.ui.Select(

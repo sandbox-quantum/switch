@@ -39,6 +39,11 @@ FORM = SecretForm(
     purpose="to call the example API",
     warning="Typing it here sends it through Slack and Switch's server before it is sealed.",
     console_url="https://switch.example.test/deeplink/open/agent/a-1",
+    consent=[
+        "builder's model can read this value and could leak it.",
+        "Others who can address builder can ask it to use the secret.",
+        "An expiry only stops Switch delivering it. It does not revoke the key at its vendor.",
+    ],
 )
 
 
@@ -79,6 +84,11 @@ class TestSlack:
         assert view["callback_id"] == SECRET_FORM_CALLBACK
         assert "EXAMPLE_API_KEY" in text and "to call the example API" in text
         assert "through Slack and Switch" in text
+        for line in FORM.consent:
+            assert line in text
+        assert all(
+            len(b["text"]["text"]) <= 3000 for b in view["blocks"] if "text" in b
+        )
         assert "<https://switch.example.test/deeplink/open/agent/a-1|" in text
         value = next(b for b in view["blocks"] if b.get("block_id") == "value")
         assert value["element"]["max_length"] == 3000
@@ -173,6 +183,8 @@ class TestDiscord:
         text = json.dumps(payload["components"])
         assert "EXAMPLE_API_KEY" in text and "to call the example API" in text
         assert "through Slack and Switch" in text
+        for line in FORM.consent:
+            assert discord.utils.escape_markdown(line) in text
         assert "(https://switch.example.test/deeplink/open/agent/a-1)" in text
         [value] = [
             c["component"]

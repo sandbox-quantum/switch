@@ -10,6 +10,7 @@ clear, even when giving it fails.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
@@ -18,8 +19,10 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
+from switch_core.accounts.suspension import ACCOUNT_SUSPENDED_MESSAGE
+from switch_core.addressing import owner_only_policy
 from switch_core.bridges.agent.commands import LINK_YOUR_ACCOUNT
 from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -31,19 +34,24 @@ from switch_core.bridges.collaboration.models import (
 from switch_core.clients.admin_messages import SECRET_REQUEST_KEY, notice_addressed_to
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    Agent,
     AgentController,
     AgentSecret,
     AgentSecretGrant,
     AuditEvent,
     PendingAgentRequest,
+    User,
 )
+from switch_core.management import agent_secret_forms
 from switch_core.management.agent_secret_forms import (
     ANSWER_ACTION,
     CANNOT_DELIVER_SECRETS,
+    EXPIRY_NOTE,
     GONE,
     HIDDEN_IN_CONSOLE,
+    NEVER_EXPIRES,
 )
-from tests.switch_core.management.harness import add_member
+from tests.switch_core.management.harness import add_member, cookies_for
 from tests.switch_core.management.test_agent_secret_requests import (  # noqa: F401
     NAME,
     PURPOSE,
@@ -165,6 +173,34 @@ async def _submit(
     )
 
 
+async def _addressing(at: World, policy: dict[str, Any] | None) -> None:
+    async with at.harness.session_factory() as session:
+        await session.execute(
+            update(Agent)
+            .where(Agent.id == at.agent_id)
+            .values(addressing_policy=policy)
+        )
+        await session.commit()
+
+
+async def _suspend(at: World) -> None:
+    async with at.harness.session_factory() as session:
+        await session.execute(
+            update(User)
+            .where(User.id == at.owner.id)
+            .values(suspended_at=func.now(), suspended_by_role="admin")
+        )
+        await session.commit()
+
+
+async def _decline(at: World, request_id: str) -> int:
+    response = await at.client.post(
+        f"/gateway/agent-secrets/requests/{request_id}/decline",
+        cookies=cookies_for(at.owner),
+    )
+    return response.status_code
+
+
 async def _stored(at: World) -> str:
     async with at.harness.session_factory() as session:
         rows: list[Any] = [
@@ -200,6 +236,7 @@ class TestPress:
         world: World,  # noqa: F811
         asked: str,
     ) -> None:
+        await _addressing(world, None)
         bridge = _bridge(world)
 
         await _press(bridge, asked)
@@ -211,6 +248,40 @@ class TestPress:
         assert "through Slack and Switch's server" in form.warning
         assert "Switch Console is the safer way" in form.warning
         assert form.console_url == f"{GATEWAY}/deeplink/open/agent/{world.agent_id}"
+        assert form.consent == [
+            "builder's model can read this value and could leak it. A hidden "
+            "secret, given in Switch Console, keeps it out of the agent's "
+            "environment, its files and the model's context.",
+            "Others who can address builder can ask it to use the secret.",
+            NEVER_EXPIRES,
+        ]
+
+    async def test_an_owner_only_agent_with_an_expiring_secret_is_warned_so(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        await world.secret()
+        await _addressing(world, owner_only_policy([]).model_dump(mode="json"))
+        bridge = _bridge(world)
+
+        await _press(bridge, asked)
+
+        [form] = bridge._adapter.forms
+        assert form.consent[1:] == [EXPIRY_NOTE]
+
+    async def test_a_suspended_owner_gets_no_form(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        await _suspend(world)
+        bridge = _bridge(world)
+
+        await _press(bridge, asked)
+
+        assert bridge._adapter.forms == []
+        assert bridge._adapter.told == [ACCOUNT_SUSPENDED_MESSAGE]
 
     async def test_someone_else_is_told_privately_who_can_answer(
         self,
@@ -359,3 +430,110 @@ class TestSubmit:
         assert VALUE not in caplog.text
         assert await _grants(world) == []
         assert VALUE not in await _stored(world)
+
+    async def test_the_agent_not_being_told_is_said(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        world.harness.protocol.client_lifecycle.get_by_type = (  # type: ignore[attr-defined]
+            lambda _type, _tenant: []
+        )
+        bridge = _bridge(world)
+
+        await _submit(bridge, asked)
+
+        assert bridge._adapter.told == [
+            f"Saved {NAME} for builder as a file, but the agent could not be "
+            "told; it will see it in list_my_secrets."
+        ]
+        assert len(await _grants(world)) == 1
+
+    async def test_a_suspended_owner_cannot_submit(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        await _suspend(world)
+        bridge = _bridge(world)
+
+        await _submit(bridge, asked)
+
+        assert bridge._adapter.told == [ACCOUNT_SUSPENDED_MESSAGE]
+        assert await _grants(world) == []
+
+
+class TestRaces:
+    async def test_a_decline_waits_for_a_submission_that_claimed_first(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        claimed, go = asyncio.Event(), asyncio.Event()
+        real = agent_secret_forms.grant_from_value
+
+        async def paused(*args: Any, **kwargs: Any) -> Any:
+            claimed.set()
+            await go.wait()
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(agent_secret_forms, "grant_from_value", paused)
+        bridge = _bridge(world)
+        submitting = asyncio.create_task(_submit(bridge, asked))
+        await claimed.wait()
+        declining = asyncio.create_task(_decline(world, asked))
+        await asyncio.sleep(0.3)
+
+        assert not declining.done()
+        go.set()
+        await submitting
+        assert await declining == 404
+        [grant] = await _grants(world)
+        assert grant.delivery == "file"
+        assert bridge._adapter.told[0].startswith(f"Gave {NAME}")
+
+    async def test_a_submission_after_a_decline_stores_nothing(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        bridge = _bridge(world)
+        assert await _decline(world, asked) == 200
+
+        await _submit(bridge, asked)
+
+        assert bridge._adapter.told == [f"{GONE} Nothing was kept."]
+        assert await _grants(world) == []
+
+    async def test_a_decline_and_a_submission_at_once_have_one_winner(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        bridge = _bridge(world)
+
+        _, declined = await asyncio.gather(
+            _submit(bridge, asked), _decline(world, asked)
+        )
+
+        grants = await _grants(world)
+        assert (declined == 200) != bool(grants)
+        assert len(grants) <= 1
+        assert await world.requests(world.owner) == []
+
+    async def test_a_stale_form_does_not_answer_a_newer_request_for_the_name(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        assert await _decline(world, asked) == 200
+        newer = (await world.ask()).json()["result"]["request_id"]
+        assert newer != asked
+        bridge = _bridge(world)
+
+        await _submit(bridge, asked)
+
+        assert await _grants(world) == []
+        [waiting] = await world.requests(world.owner)
+        assert waiting["request_id"] == newer

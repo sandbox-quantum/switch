@@ -807,6 +807,15 @@ def secret_form_view(
                 "elements": [{"type": "mrkdwn", "text": f":warning: {warning}"}],
             },
             {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "\n".join(
+                        f"• {escape_mrkdwn(line)}" for line in form.consent
+                    ),
+                },
+            },
+            {
                 "type": "input",
                 "block_id": "delivery",
                 "label": {"type": "plain_text", "text": "Give it as"},

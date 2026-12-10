@@ -364,6 +364,9 @@ class SecretForm(BaseModel):
     purpose: str
     # Why Console is the safer place to type it, naming the platform.
     warning: str
+    # What giving it as an environment variable or file lets happen
+    # (`consent_warnings`), shown before it is submitted.
+    consent: list[str]
     # The agent's page in Switch Console, where a link to it can be made.
     console_url: str | None
 

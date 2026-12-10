@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.agent_exposure import others_can_address
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
@@ -32,6 +33,8 @@ from switch_core.management.agent_secret_requests import (
     KIND,
     SecretRequest,
     owner_requests,
+    take_request,
+    tell_answer,
 )
 from switch_core.management.agent_secret_sealing import grant_from_value
 from switch_core.ui_spec import UI_ACTION_PREFIX
@@ -52,6 +55,15 @@ HIDDEN_IN_CONSOLE = (
     "and header it goes to."
 )
 GONE = "This request was already answered, or it lapsed."
+# Console's words for an expiry (`EXPIRY_NOTE` and `secretWarnings` in its agent-secrets-tab.tsx).
+EXPIRY_NOTE = (
+    "An expiry only stops Switch delivering it. It does not revoke the key at "
+    "its vendor: rotate it there."
+)
+NEVER_EXPIRES = (
+    "This key never expires, and only rotating it at its vendor ends it: prefer "
+    "short-lived, narrowly scoped keys."
+)
 DELIVERIES = {"env": "an environment variable", "file": "a file"}
 
 _STORE = AgentSecretStore()
@@ -110,6 +122,26 @@ async def waiting_request(
     )
 
 
+async def consent_warnings(
+    session: AsyncSession, agent: Agent, owner: User, name: str
+) -> list[str]:
+    """What the owner should know before giving `agent` the secret `name`
+    as an environment variable or file, as Console warns."""
+    label = agent.display_name or agent.name
+    secret = await _STORE.get_secret_by_name(session, owner.id, name)
+    return [
+        f"{label}'s model can read this value and could leak it. A hidden "
+        "secret, given in Switch Console, keeps it out of the agent's "
+        "environment, its files and the model's context.",
+        *(
+            [f"Others who can address {label} can ask it to use the secret."]
+            if await others_can_address(session, agent)
+            else []
+        ),
+        EXPIRY_NOTE if secret is not None and secret.expires_at else NEVER_EXPIRES,
+    ]
+
+
 async def deliverable_machine(
     session: AsyncSession, agent: Agent, owner: User
 ) -> AgentController:
@@ -130,16 +162,22 @@ async def answer_from_value(
     agent: Agent,
     delivery: str,
     value: str,
-) -> None:
+) -> bool:
     """Give `agent` the secret `request` asked for, from `value`, as Console
     would: the owner's secret by that name, or a new one noting the request's
-    purpose. Commits, which answers the request and tells the agent. Raises
-    `HTTPException` with the reason it is refused; no message holds the value.
-    The caller has checked `owner` owns `agent` and `request` waits."""
+    purpose. That exact request is taken first (`take_request`, which a
+    decline races for), so the grant and its answer commit together or not
+    at all, and a newer request for the same name is left waiting. Then the
+    agent is told; returns whether it was. Raises `HTTPException` with the
+    reason it is refused, rolled back by the caller; no message holds the
+    value. The caller has checked `owner` owns `agent`."""
     if delivery not in DELIVERIES:
         raise HTTPException(
             status_code=422, detail="Choose an environment variable or a file."
         )
+    taken = await take_request(session, request.request_id, owner.id)
+    if taken is None:
+        raise HTTPException(status_code=409, detail=GONE)
     await deliverable_machine(session, agent, owner)
     secret = await _STORE.get_secret_by_name(session, owner.id, request.name)
     if secret is None:
@@ -169,3 +207,4 @@ async def answer_from_value(
         hidden_settings=None,
         value=value,
     )
+    return await tell_answer(session, client_lifecycle, taken, granted=True)

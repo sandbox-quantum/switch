@@ -27,6 +27,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.account_links import is_prompt_token
+from switch_core.accounts.suspension import (
+    ACCOUNT_SUSPENDED_MESSAGE,
+    owner_is_suspended,
+)
 from switch_core.agent_display_name import defuse_label_markup
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
@@ -153,6 +157,7 @@ from switch_core.management.agent_secret_forms import (
     HIDDEN_IN_CONSOLE,
     answer_card,
     answer_from_value,
+    consent_warnings,
     deliverable_machine,
     waiting_request,
     warning,
@@ -4813,6 +4818,9 @@ class CollaborationCore:
                     + ("" if claimants else f" {LINK_YOUR_ACCOUNT}")
                 )
                 return
+            if await owner_is_suspended(session, owner.id):
+                await tell(ACCOUNT_SUSPENDED_MESSAGE)
+                return
             if request.delivery == "hidden":
                 await tell(HIDDEN_IN_CONSOLE)
                 return
@@ -4821,6 +4829,7 @@ class CollaborationCore:
             except HTTPException as error:
                 await tell(f"You can't give it here: {error.detail}")
                 return
+            consent = await consent_warnings(session, agent, owner, request.name)
         gateway_url = self._adapter.gateway_public_url
         await self._adapter.open_secret_form(
             interaction,
@@ -4830,6 +4839,7 @@ class CollaborationCore:
                 name=request.name,
                 purpose=request.purpose,
                 warning=warning(self._adapter.platform_name),
+                consent=consent,
                 console_url=None
                 if not gateway_url
                 else ConsoleLink("agent", agent.id, None, "").gateway_url(gateway_url),
@@ -4878,10 +4888,12 @@ class CollaborationCore:
             claimants = await self._claimants(session, answer.sender_id)
             if owner is None or owner.id not in claimants:
                 return "Only the agent's owner can answer this. Nothing was kept."
+            if await owner_is_suspended(session, owner.id):
+                return ACCOUNT_SUSPENDED_MESSAGE
             if request.delivery == "hidden":
                 return f"{HIDDEN_IN_CONSOLE} Nothing was kept."
             try:
-                await answer_from_value(
+                told = await answer_from_value(
                     session,
                     self._client_lifecycle,
                     request=request,
@@ -4892,9 +4904,16 @@ class CollaborationCore:
                 )
             except HTTPException as error:
                 return f"The secret was not given: {error.detail}"
+        label = agent.display_name or agent.name
+        as_delivery = DELIVERIES[answer.delivery]
+        if not told:
+            return (
+                f"Saved {request.name} for {label} as {as_delivery}, but the agent "
+                "could not be told; it will see it in list_my_secrets."
+            )
         return (
-            f"Gave {request.name} to {agent.display_name or agent.name} as "
-            f"{DELIVERIES[answer.delivery]}. Its next session gets it."
+            f"Gave {request.name} to {label} as {as_delivery}. Its next session "
+            "gets it."
         )
 
     async def _press_agent_change(
