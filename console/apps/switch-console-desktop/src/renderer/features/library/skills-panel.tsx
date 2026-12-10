@@ -1,7 +1,13 @@
-import { ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
+import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@switch-console/chat-ui/primitives/dropdown-menu';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bot, Trash2 } from 'lucide-react';
+import { ArrowLeft, Bot, MoreVertical, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import {
@@ -31,18 +37,23 @@ export function SkillsPanel({
   workspaceId,
   skillId,
   createNonce,
+  resetNonce = 0,
 }: {
   serverId: string;
   workspaceId: string | null;
   skillId: string | null;
   /** Incremented by the Resources page header's "New skill" button. */
   createNonce: number;
+  /** Incremented when clicking the active Skills tab to return to the list. */
+  resetNonce?: number;
 }) {
   const queryClient = useQueryClient();
   const { navigate } = useNavigate();
+  const confirm = useShowModal('confirmActionModal');
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(false);
   const lastCreateNonceRef = useRef(createNonce);
+  const lastResetNonceRef = useRef(resetNonce);
 
   useEffect(() => {
     if (createNonce > lastCreateNonceRef.current) {
@@ -51,6 +62,13 @@ export function SkillsPanel({
       if (skillId) navigate('library', { serverId, kind: 'skills' });
     }
   }, [createNonce, navigate, serverId, skillId]);
+
+  useEffect(() => {
+    if (resetNonce > lastResetNonceRef.current) {
+      lastResetNonceRef.current = resetNonce;
+      setCreating(false);
+    }
+  }, [resetNonce]);
 
   const list = useQuery({
     queryKey: skillsListKey(workspaceId ?? ''),
@@ -66,6 +84,14 @@ export function SkillsPanel({
       queryClient.invalidateQueries({ queryKey: ['agent-skills', workspaceId] }),
     ]);
   };
+
+  const removeFromList = useMutation({
+    mutationFn: (id: string) =>
+      rpc.workspaces.deleteSkill({ workspaceId: workspaceId as string, skillId: id }),
+    onSuccess: async () => {
+      await invalidateAll();
+    },
+  });
 
   if (workspaceId === null) return null;
 
@@ -108,68 +134,129 @@ export function SkillsPanel({
       )
     : skills;
 
+  const askDeleteSkill = (skill: LibrarySkillSummary) => {
+    confirm({
+      title: `Delete "${skill.title}"?`,
+      description:
+        skill.attachedAgentsCount > 0
+          ? `This will detach it from ${skill.attachedAgentsCount} ${skill.attachedAgentsCount === 1 ? 'agent' : 'agents'} and permanently delete the skill.`
+          : 'This skill will be permanently deleted.',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Delete',
+      onSuccess: () => removeFromList.mutate(skill.id),
+    });
+  };
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <SearchInput
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search skills…"
-          containerClassName="max-w-xs"
-          className="h-8"
-        />
-        <span className="text-xs text-muted-foreground">
-          Private skills you can attach to your agents.
-        </span>
-      </div>
+      <SearchInput
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Search skills…"
+        className="h-8"
+      />
+      <p className="text-xs text-foreground-muted">
+        Private skills you can attach to your agents.
+      </p>
 
       {list.isError ? (
-        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {failureText(list.error, 'Could not load skills.')}
+        <div className="flex flex-col items-start gap-2 rounded-[11px] border border-border px-4 py-4">
+          <p className="text-sm text-foreground-muted">
+            {failureText(list.error, 'Could not load skills.')}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => void list.refetch()}>
+            Try again
+          </Button>
         </div>
       ) : list.isLoading ? (
-        <div className="py-10 text-center text-sm text-muted-foreground">Loading skills…</div>
+        <p className="py-2 text-sm text-foreground-muted">Loading…</p>
       ) : shown.length === 0 ? (
-        <ServerTableEmpty>
-          {skills.length === 0
-            ? 'No skills yet. Write a reusable skill and attach it to any of your managed agents.'
-            : 'No matching skills.'}
-        </ServerTableEmpty>
+        skills.length === 0 ? (
+          <div className="flex flex-col items-start gap-3 rounded-[11px] border border-dashed border-border px-4 py-5">
+            <p className="text-sm text-foreground-muted">
+              No skills here yet. Write a reusable skill and attach it to any of your managed
+              agents.
+            </p>
+            <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
+              <Plus className="size-3.5" />
+              New skill
+            </Button>
+          </div>
+        ) : (
+          <p className="py-2 text-sm text-foreground-muted">No skill matches.</p>
+        )
       ) : (
-        <div className="overflow-hidden rounded-lg border border-border bg-card">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-border bg-muted/40 text-xs font-medium text-muted-foreground">
-                <th className="px-4 py-2.5">Skill</th>
-                <th className="px-4 py-2.5">Description</th>
-                <th className="px-4 py-2.5 text-right">Used by</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {shown.map((skill: LibrarySkillSummary) => (
-                <tr
-                  key={skill.id}
-                  onClick={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
-                  className="cursor-pointer transition-colors hover:bg-muted/40"
-                >
-                  <td className="px-4 py-3 align-top">
-                    <div className="font-medium text-foreground">{skill.title}</div>
-                    <div className="mt-0.5 font-mono text-xs text-muted-foreground">
-                      {skill.slug}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 align-top text-muted-foreground">
-                    {skill.description || '—'}
-                  </td>
-                  <td className="px-4 py-3 text-right align-top text-xs text-muted-foreground">
+        <div
+          role="list"
+          aria-label="Skills"
+          className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-[14px]"
+        >
+          {shown.map((skill: LibrarySkillSummary) => (
+            <div
+              role="listitem"
+              key={skill.id}
+              data-skill-card={skill.id}
+              className="group relative flex h-full min-h-[150px] flex-col rounded-[11px] border border-border bg-background transition-colors hover:border-border-1"
+            >
+              <button
+                type="button"
+                aria-label={`Open ${skill.title}`}
+                className="focus-visible:ring-ring absolute inset-0 cursor-pointer rounded-[11px] focus-visible:ring-2 focus-visible:outline-none"
+                onClick={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
+              />
+              <div className="pointer-events-none flex flex-1 flex-col gap-2 p-4">
+                <div className="flex items-center gap-2 pr-8">
+                  <Sparkles className="size-4.5 shrink-0 text-foreground-muted" />
+                  <h3 className="min-w-0 truncate font-medium text-foreground">{skill.title}</h3>
+                  <Badge variant="secondary">Yours</Badge>
+                </div>
+                <p className="line-clamp-2 text-sm text-foreground-muted">
+                  {skill.description || <span className="italic">No description.</span>}
+                </p>
+                <p className="flex min-w-0 items-center gap-1 text-xs text-foreground-muted">
+                  <span className="truncate font-mono">{skill.slug}</span>
+                  <span aria-hidden>·</span>
+                  <span>Private</span>
+                </p>
+                <div className="mt-auto flex flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
+                  <span className="truncate">Owned by you</span>
+                  <span className="flex items-center gap-1">
+                    <Bot className="size-3.5" />
                     {skill.attachedAgentsCount === 0
-                      ? 'Not attached'
-                      : `${skill.attachedAgentsCount} ${skill.attachedAgentsCount === 1 ? 'agent' : 'agents'}`}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      ? 'In no agents'
+                      : skill.attachedAgentsCount === 1
+                        ? 'In 1 agent'
+                        : `In ${skill.attachedAgentsCount} agents`}
+                  </span>
+                </div>
+              </div>
+              <div className="absolute top-2.5 right-2.5">
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="size-7 p-0"
+                        aria-label={`${skill.title} actions`}
+                      >
+                        <MoreVertical className="size-4" />
+                      </Button>
+                    }
+                  />
+                  <DropdownMenuContent align="end" className="w-max whitespace-nowrap">
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onClick={() => askDeleteSkill(skill)}
+                    >
+                      <Trash2 className="size-4" />
+                      Delete…
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

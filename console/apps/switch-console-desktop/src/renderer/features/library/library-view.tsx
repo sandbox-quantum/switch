@@ -78,6 +78,7 @@ const LibraryPanel = observer(function LibraryPanel() {
     initialKind === 'skills' && !skillsSupported ? 'references' : (initialKind ?? 'references')
   );
   const [skillCreateNonce, setSkillCreateNonce] = useState(0);
+  const [skillResetNonce, setSkillResetNonce] = useState(0);
   // Coming back from an item's page lands on that item's kind.
   useEffect(() => {
     if (initialKind) {
@@ -150,6 +151,13 @@ const LibraryPanel = observer(function LibraryPanel() {
                 if (skillId) navigate('library', { serverId, kind: next });
               });
             }}
+            onReselect={(current) => {
+              if (current !== 'skills') return;
+              void appState.navigation.whenLeaveAllowed('library', { serverId, kind: 'skills' }, () => {
+                setSkillResetNonce((n) => n + 1);
+                if (skillId) navigate('library', { serverId, kind: 'skills' });
+              });
+            }}
             options={offeredKinds}
             className="w-max"
           />
@@ -203,6 +211,7 @@ const LibraryPanel = observer(function LibraryPanel() {
               workspaceId={workspaceId}
               skillId={skillId ?? null}
               createNonce={skillCreateNonce}
+              resetNonce={skillResetNonce}
             />
           ) : onTypes ? (
             <ReferenceTypesPanel workspaceId={workspaceId} viewerId={viewer.id} filter={filter} />
