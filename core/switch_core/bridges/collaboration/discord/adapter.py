@@ -30,7 +30,6 @@ from discord.http import Route
 from pydantic import ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from switch_core.agent_display_name import AI_AGENT_LABEL, with_ai_agent_label
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, HELP_HEADING
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import (
@@ -709,11 +708,10 @@ _NAME_LIMIT = 80
 class _WebhookIdentity:
     """Keep one accepted identity across chunks and attachment retries."""
 
-    def __init__(self, label: str, identifier: str, is_agent: bool) -> None:
+    def __init__(self, label: str, identifier: str) -> None:
         self._label = label
         self._identifier = identifier
-        self._is_agent = is_agent
-        self._fallback = self._fallback_name(label, identifier, is_agent)
+        self._fallback = self._fallback_name(label, identifier)
         self._refused = not self._valid_name(label)
         if self._refused:
             logger.warning(
@@ -740,20 +738,8 @@ class _WebhookIdentity:
             cleaned = cleaned[: _NAME_LIMIT - 1].rstrip() + "…"
         return cleaned
 
-    @staticmethod
-    def _bare(label: str, is_agent: bool) -> str:
-        """`label` without the `AI_AGENT_LABEL` an agent's carries."""
-        suffix = f" {AI_AGENT_LABEL}"
-        if is_agent and label.endswith(suffix):
-            return label[: -len(suffix)]
-        return label
-
-    @staticmethod
-    def _as_sender(name: str, is_agent: bool) -> str:
-        return with_ai_agent_label(name, _NAME_LIMIT) if is_agent else name
-
     @classmethod
-    def _fallback_name(cls, label: str, identifier: str, is_agent: bool) -> str:
+    def _fallback_name(cls, label: str, identifier: str) -> str:
         """What to post as when Discord will not take `label`.
 
         The identifier when Discord takes it. Otherwise the label, or failing
@@ -761,33 +747,23 @@ class _WebhookIdentity:
         to Discord's length, so a reader still recognises the agent; and as a
         last resort `Switch agent`. A name differing from the label only in
         case is passed over: Discord refusing the label for a reason of its own
-        would refuse that too. An agent's fallback carries `AI_AGENT_LABEL`
-        like its label does.
+        would refuse that too.
         """
-        identified = cls._as_sender(identifier, is_agent)
-        if identifier.strip() and cls._valid_name(identified):
-            return identified
-        readable = (
-            cls._readable(cls._bare(label, is_agent)),
-            cls._readable(identifier),
-        )
-        for name in readable:
-            if not name:
-                continue
-            candidate = cls._as_sender(name, is_agent)
-            if cls._valid_name(candidate) and candidate.casefold() != label.casefold():
-                return candidate
+        if identifier.strip() and cls._valid_name(identifier):
+            return identifier
+        for name in (cls._readable(label), cls._readable(identifier)):
+            if name and cls._valid_name(name) and name.casefold() != label.casefold():
+                return name
         return "Switch agent"
 
     def _fallback_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self._fallback == self._as_sender(self._identifier, self._is_agent):
+        if self._fallback == self._identifier:
             return payload
         if "embed" in payload or "embeds" in payload:
             raise CardRejectedError(
                 "Webhook identity disclosure requires a payload without embeds"
             )
-        bare = self._bare(self._label, self._is_agent)
-        named = bare if bare.strip() else self._identifier
+        named = self._label if self._label.strip() else self._identifier
         disclosure = discord.Embed()
         disclosure.set_footer(
             text=(
@@ -1013,9 +989,6 @@ class DiscordAdapter(PlatformAdapter):
     #: to an interaction, and a posted message is not one, so a notice about
     #: it goes to them as a direct message from the bot.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
-
-    # Discord refuses a longer webhook username outright.
-    sender_field_limit: ClassVar[int | None] = _NAME_LIMIT
 
     # The status is one short line in the channel, watched for its clock, so
     # the seconds moving is the line doing its job: still for longer than a
@@ -1890,7 +1863,7 @@ class DiscordAdapter(PlatformAdapter):
         # is synchronous, and a chunked message would otherwise re-resolve per
         # chunk and could split one message across two different avatars.
         agent = await self.agent_rendering(sender_name)
-        identity = _WebhookIdentity(agent.field_label, sender_name, agent.is_agent)
+        identity = _WebhookIdentity(agent.field_label, sender_name)
         allowed_mentions = self._mentions_allowed(content, everyone=room_wide_mention)
         return await self._send_chunked(
             content,
@@ -1977,9 +1950,9 @@ class DiscordAdapter(PlatformAdapter):
                     )
             agent = await self.agent_rendering(sender_name)
             payload["avatar_url"] = agent.icon_url
-            sent = await _WebhookIdentity(
-                agent.field_label, sender_name, agent.is_agent
-            ).send(webhook, payload)
+            sent = await _WebhookIdentity(agent.field_label, sender_name).send(
+                webhook, payload
+            )
             return f"{sent.channel.id}:{sent.id}"
 
     async def settle_card_press(
@@ -2166,7 +2139,7 @@ class DiscordAdapter(PlatformAdapter):
             if thread is not None:
                 kwargs["thread"] = thread
             agent = await self.agent_rendering(sender_name)
-            identity = _WebhookIdentity(agent.field_label, sender_name, agent.is_agent)
+            identity = _WebhookIdentity(agent.field_label, sender_name)
             sent: Any = await identity.send_rebuilding(
                 webhook,
                 lambda: {
@@ -3181,9 +3154,9 @@ class DiscordAdapter(PlatformAdapter):
                 payload["thread"] = thread
             if view is not None:
                 payload["view"] = view
-            sent = await _WebhookIdentity(
-                agent.field_label, agent_name, agent.is_agent
-            ).send(webhook, payload)
+            sent = await _WebhookIdentity(agent.field_label, agent_name).send(
+                webhook, payload
+            )
         except Exception as error:
             raise self._rich_failure(
                 error, f"Discord refused the post in channel {channel_id}", fallback
