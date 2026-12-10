@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
 import { z } from 'zod';
 import { dirMode } from './host-permissions';
@@ -80,6 +80,23 @@ async function syncSkillsDir(
   return written;
 }
 
+const CLAUDE_PLUGIN_STALE_MS = 24 * 60 * 60 * 1000;
+
+/** Remove stale session plugin dirs left behind by finished or crashed sessions. */
+async function pruneStaleClaudePlugins(pluginsRoot: string, keepKey: string): Promise<void> {
+  const entries = await readdir(pluginsRoot, { withFileTypes: true }).catch(() => null);
+  if (!entries) return;
+  const cutoff = Date.now() - CLAUDE_PLUGIN_STALE_MS;
+  for (const entry of entries) {
+    if (entry.name === keepKey) continue;
+    const candidate = join(pluginsRoot, entry.name);
+    const info = await stat(candidate).catch(() => null);
+    if (info && info.mtimeMs < cutoff) {
+      await rm(candidate, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}
+
 /**
  * Prepare a session-only local Claude Code plugin directory under `root`
  * holding the session's Switch skills. Passed to Claude Code via
@@ -92,7 +109,9 @@ export async function prepareClaudeSkillsPlugin(
   skills: readonly ManagedSkill[]
 ): Promise<string | null> {
   const key = createHash('sha256').update(sessionId).digest('hex');
-  const pluginDir = join(root, 'provider-home', 'claude-skills-plugin', key);
+  const pluginsRoot = join(root, 'provider-home', 'claude-skills-plugin');
+  const pluginDir = join(pluginsRoot, key);
+  await pruneStaleClaudePlugins(pluginsRoot, key);
   const filtered = skills.filter(
     (s) => SKILL_NAME_RE.test(s.name) && !RESERVED_SKILL_NAMES.has(s.name)
   );

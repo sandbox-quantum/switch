@@ -15,8 +15,10 @@ from switch_core.db.models import (
     Agent,
     Skill,
     SkillFile,
-    agent_skills,
     require_tenant_id,
+)
+from switch_core.db.models import (
+    agent_user_skills as agent_skills,
 )
 from switch_core.db.stores.skill_blob_store import (
     PostgresSkillBlobStore,

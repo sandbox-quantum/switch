@@ -180,7 +180,11 @@ export interface ManagedAgent {
   icon_url: string | null;
   description: string;
   controller_id: string | null;
+  controller_name?: string | null;
+  controller_kind?: Controller["kind"] | null;
   controller_state: ControllerState | null;
+  /** Whether the agent's controller advertises isolated multi-file skill delivery (`skills.isolated`). */
+  controller_supports_skills?: boolean;
   desired_state: DesiredState;
   revision: number;
   definition: Definition;

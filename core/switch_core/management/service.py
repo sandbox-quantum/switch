@@ -129,6 +129,7 @@ from switch_core.management.schemas import (
     operation_view,
     operation_wire,
     sealed_login_view,
+    supports_isolated_skills,
     workspaces_dir_of,
 )
 from switch_core.management.sealed_logins import PublicKey, SealedLogin, key_id
@@ -904,8 +905,12 @@ class ManagementService:
             session, principal.tenant_id, controller.id
         )
         archived = await is_archived(session, principal.tenant_id)
-        attached_by_agent = await SkillStore().list_bundles_for_agents(
-            session, [agent.id for _, agent in rows]
+        attached_by_agent = (
+            await SkillStore().list_bundles_for_agents(
+                session, [agent.id for _, agent in rows]
+            )
+            if supports_isolated_skills(controller)
+            else {}
         )
 
         def _wire_skills(agent_id: str) -> list[dict[str, Any]]:
@@ -2693,7 +2698,9 @@ class ManagementService:
         if not agent_ids:
             return {}
         bumped = await self.definitions.bump_revisions(session, tenant_id, agent_ids)
-        controller_ids = {row.controller_id for row in bumped if row.controller_id}
+        controller_ids: set[str | None] = {
+            row.controller_id for row in bumped if row.controller_id
+        }
         if not controller_ids:
             return {}
         return await self._bump_and_collect(session, tenant_id, controller_ids)

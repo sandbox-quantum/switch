@@ -20,15 +20,6 @@ export const skillsListKey = (workspaceId: string) => ['library-skills', workspa
 export const skillDetailKey = (workspaceId: string, skillId: string) =>
   ['library-skill', workspaceId, skillId] as const;
 
-function slugify(text: string): string {
-  return text
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
-}
-
 /**
  * Resources → Skills tab (MVP): list, create, edit and delete your private
  * single-file skills (`SKILL.md`). Multi-file and sharing come after the MVP.

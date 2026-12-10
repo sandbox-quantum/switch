@@ -8,6 +8,18 @@ import { skillsListKey } from '@renderer/features/library/skills-panel';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+import { isCloudMachine, type ManagedMachine } from '@shared/core/managed-agents/managed-agents';
+
+function outdatedControllerNotice(machine: ManagedMachine | null | undefined): string {
+  const label = machine?.name ? ` (${machine.name})` : '';
+  if (machine && isCloudMachine(machine)) {
+    return 'Attached skills are not active yet because this Switch Cloud box is on an older image. They will be delivered automatically once the box updates.';
+  }
+  if (machine?.kind === 'console') {
+    return `Attached skills are not active yet because this agent's machine${label} is running an older Switch Console. Update Switch Console to deliver attached skills.`;
+  }
+  return `Attached skills are not active yet because this agent's machine${label} is running an older controller. Update the Switch controller on that machine to deliver attached skills.`;
+}
 
 export const agentSkillsKey = (workspaceId: string, agentId: string) =>
   ['agent-skills', workspaceId, agentId] as const;
@@ -22,11 +34,15 @@ export function AgentSkillsTab({
   workspaceId,
   agentId,
   agentName,
+  machine,
+  controllerSupportsSkills,
 }: {
   serverId: string;
   workspaceId: string;
   agentId: string;
   agentName: string;
+  machine?: ManagedMachine | null;
+  controllerSupportsSkills?: boolean;
 }) {
   const queryClient = useQueryClient();
   const { navigate } = useNavigate();
@@ -86,6 +102,12 @@ export function AgentSkillsTab({
         {error && (
           <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
             {error}
+          </div>
+        )}
+
+        {attachedList.length > 0 && controllerSupportsSkills === false && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
+            {outdatedControllerNotice(machine)}
           </div>
         )}
 

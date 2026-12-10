@@ -379,6 +379,8 @@ export const AgentChats = observer(function AgentChats({
             workspaceId={workspaceId}
             agentId={agentId}
             agentName={managedAgentLabel(agent)}
+            machine={agent.machine}
+            controllerSupportsSkills={agent.controllerSupportsSkills}
           />
         ) : section === "connections" ? (
           <AgentConnectionsTab

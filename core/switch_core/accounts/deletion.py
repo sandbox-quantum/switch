@@ -89,6 +89,7 @@ from switch_core.db.models import (
     Document,
     HostedMigration,
     Invitation,
+    LegacySkill,
     MachineWorkspace,
     MessagingInstall,
     MessagingInstallState,
@@ -171,7 +172,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("invitations", "created_by"): "handed over",
     ("tenant_join_domains", "created_by"): "handed over",
     ("agents", "owner_id"): "deleted",
-    ("skills", "owner_id"): "deleted",
+    ("skills", "created_by"): "cleared",
+    ("user_skills", "owner_id"): "deleted",
     ("rooms", "created_by"): "cleared",
     ("rooms", "owner_id"): "cleared",
     ("rooms", "frozen_by"): "database clears",
@@ -1454,6 +1456,11 @@ class AccountDeletion:
         )
         await session.execute(
             update(Room).where(Room.created_by == user_id).values(created_by=None)
+        )
+        await session.execute(
+            update(LegacySkill)
+            .where(LegacySkill.created_by == user_id)
+            .values(created_by=None)
         )
         skill_blob_rows = await session.execute(
             select(SkillFile.content_sha256)

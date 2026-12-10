@@ -105,12 +105,14 @@ class PostgresSkillBlobStore:
             try:
                 async with session.begin_nested():
                     result = await session.execute(
-                        delete(SkillBlob).where(
+                        delete(SkillBlob)
+                        .where(
                             SkillBlob.content_sha256 == digest,
                             ~referenced,
                         )
+                        .returning(SkillBlob.content_sha256)
                     )
-                    deleted += int(result.rowcount or 0)
+                    deleted += len(result.all())
             except IntegrityError:
                 continue
         return deleted

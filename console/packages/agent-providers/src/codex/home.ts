@@ -5,7 +5,12 @@ import { isAbsolute, join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import type { RuntimeMode } from '../adapter';
 import { dirMode } from '../host/host-permissions';
-import { type ManagedSkill, SKILL_NAME_RE, writeSkillBundle } from '../host/managed-skills';
+import {
+  type ManagedSkill,
+  RESERVED_SKILL_NAMES,
+  SKILL_NAME_RE,
+  writeSkillBundle,
+} from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
 import { replaceFile } from '../host/replace-file';
 import type { CodexSandboxMode } from './protocol';
@@ -125,14 +130,16 @@ async function syncCodexManagedSkills(
   await mkdir(skillsDir, { recursive: true });
   const installed: string[] = [];
   for (const skill of skills) {
-    if (!SKILL_NAME_RE.test(skill.name) || skill.name === 'switch') continue;
+    if (!SKILL_NAME_RE.test(skill.name) || RESERVED_SKILL_NAMES.has(skill.name)) continue;
     const target = join(skillsDir, skill.name);
-    // Local user skill wins on name clash: never overwrite a linked host skill.
-    const exists = await lstat(target).then(
+    // Local user skill wins on name clash: follow symlinks so a dangling link
+    // from a deleted local skill is cleaned up rather than shadowing forever.
+    const exists = await stat(target).then(
       () => true,
       () => false
     );
     if (exists) continue;
+    await rm(target, { force: true }).catch(() => undefined);
     await writeSkillBundle(target, skill);
     installed.push(skill.name);
   }

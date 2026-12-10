@@ -1,22 +1,23 @@
-"""Replace unused skill tables with MVP Library skills and agent_skills."""
+"""Add expand-only MVP Library skill tables (`user_skills`, `agent_user_skills`, `skill_blobs`, `skill_files`).
+
+Marked `expand_only`: creates four new tables and leaves the unused legacy
+`skills`, `agent_skills`, and `room_skills` tables in place so older pods on
+Switch Cloud continue to serve and can roll back without a downgrade.
+"""
 
 import sqlalchemy as sa
 from alembic import op
-from sqlalchemy.dialects import postgresql
 
 revision = "9d4e7f12b801"
 down_revision = "c7d2e9a4f816"
 branch_labels = None
 depends_on = None
+expand_only: bool = True
 
 
 def upgrade() -> None:
-    op.drop_table("room_skills")
-    op.drop_table("agent_skills")
-    op.drop_table("skills")
-
     op.create_table(
-        "skills",
+        "user_skills",
         sa.Column("id", sa.Text(), primary_key=True),
         sa.Column("tenant_id", sa.Text(), sa.ForeignKey("tenants.id"), nullable=False),
         sa.Column("slug", sa.Text(), nullable=False),
@@ -35,25 +36,25 @@ def upgrade() -> None:
             server_default=sa.func.now(),
             nullable=False,
         ),
-        sa.UniqueConstraint("id", "tenant_id", name="uq_skills_id_tenant"),
+        sa.UniqueConstraint("id", "tenant_id", name="uq_user_skills_id_tenant"),
         sa.UniqueConstraint(
-            "tenant_id", "owner_id", "slug", name="uq_skills_tenant_owner_slug"
+            "tenant_id", "owner_id", "slug", name="uq_user_skills_tenant_owner_slug"
         ),
     )
-    op.create_index("ix_skills_tenant_id", "skills", ["tenant_id"])
-    op.execute("ALTER TABLE skills ENABLE ROW LEVEL SECURITY")
+    op.create_index("ix_user_skills_tenant_id", "user_skills", ["tenant_id"])
+    op.execute("ALTER TABLE user_skills ENABLE ROW LEVEL SECURITY")
     op.execute(
-        "CREATE POLICY tenant_isolation ON skills FOR ALL "
+        "CREATE POLICY tenant_isolation ON user_skills FOR ALL "
         "USING (tenant_id = (SELECT require_tenant_id())) "
         "WITH CHECK (tenant_id = (SELECT require_tenant_id()))"
     )
 
     op.create_table(
-        "agent_skills",
+        "agent_user_skills",
         sa.Column(
             "tenant_id",
             sa.Text(),
-            sa.ForeignKey("tenants.id", name="fk_agent_skills_tenant"),
+            sa.ForeignKey("tenants.id", name="fk_agent_user_skills_tenant"),
             nullable=False,
         ),
         sa.Column("agent_id", sa.Text(), primary_key=True),
@@ -67,21 +68,23 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["tenant_id", "agent_id"],
             ["agents.tenant_id", "agents.id"],
-            name="fk_agent_skills_agent",
+            name="fk_agent_user_skills_agent",
             ondelete="CASCADE",
         ),
         sa.ForeignKeyConstraint(
             ["tenant_id", "skill_id"],
-            ["skills.tenant_id", "skills.id"],
-            name="fk_agent_skills_skill",
+            ["user_skills.tenant_id", "user_skills.id"],
+            name="fk_agent_user_skills_skill",
             ondelete="CASCADE",
         ),
     )
-    op.create_index("ix_agent_skills_tenant_id", "agent_skills", ["tenant_id"])
-    op.create_index("ix_agent_skills_skill_id", "agent_skills", ["skill_id"])
-    op.execute("ALTER TABLE agent_skills ENABLE ROW LEVEL SECURITY")
+    op.create_index(
+        "ix_agent_user_skills_tenant_id", "agent_user_skills", ["tenant_id"]
+    )
+    op.create_index("ix_agent_user_skills_skill_id", "agent_user_skills", ["skill_id"])
+    op.execute("ALTER TABLE agent_user_skills ENABLE ROW LEVEL SECURITY")
     op.execute(
-        "CREATE POLICY tenant_isolation ON agent_skills FOR ALL "
+        "CREATE POLICY tenant_isolation ON agent_user_skills FOR ALL "
         "USING (tenant_id = (SELECT require_tenant_id())) "
         "WITH CHECK (tenant_id = (SELECT require_tenant_id()))"
     )
@@ -138,7 +141,7 @@ def upgrade() -> None:
         sa.UniqueConstraint("skill_id", "path", name="uq_skill_files_skill_path"),
         sa.ForeignKeyConstraint(
             ["tenant_id", "skill_id"],
-            ["skills.tenant_id", "skills.id"],
+            ["user_skills.tenant_id", "user_skills.id"],
             name="fk_skill_files_skill",
             ondelete="CASCADE",
         ),
@@ -165,87 +168,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("skill_files")
     op.drop_table("skill_blobs")
-    op.drop_table("agent_skills")
-    op.drop_table("skills")
-
-    op.create_table(
-        "skills",
-        sa.Column("id", sa.Text(), primary_key=True),
-        sa.Column("tenant_id", sa.Text(), sa.ForeignKey("tenants.id"), nullable=False),
-        sa.Column("name", sa.Text(), nullable=False),
-        sa.Column("version", sa.Text(), nullable=False),
-        sa.Column("description", sa.Text(), nullable=False),
-        sa.Column("visibility", sa.Text(), nullable=False),
-        sa.Column("owner_agent_id", sa.Text(), nullable=True),
-        sa.Column("created_by", sa.Text(), sa.ForeignKey("users.id"), nullable=True),
-        sa.Column("package_uri", sa.Text(), nullable=False),
-        sa.Column("metadata", postgresql.JSONB(), nullable=True),
-        sa.Column(
-            "created_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.func.now(),
-            nullable=False,
-        ),
-        sa.UniqueConstraint("id", "tenant_id", name="uq_skills_id_tenant"),
-        sa.ForeignKeyConstraint(
-            ["tenant_id", "owner_agent_id"],
-            ["agents.tenant_id", "agents.id"],
-            name="fk_skills_owner_agent",
-        ),
-    )
-    op.create_index("ix_skills_tenant_id", "skills", ["tenant_id"])
-
-    op.create_table(
-        "agent_skills",
-        sa.Column(
-            "tenant_id",
-            sa.Text(),
-            sa.ForeignKey("tenants.id", name="fk_agent_skills_tenant"),
-            nullable=False,
-        ),
-        sa.Column("agent_id", sa.Text(), primary_key=True),
-        sa.Column("skill_id", sa.Text(), primary_key=True),
-        sa.ForeignKeyConstraint(
-            ["tenant_id", "agent_id"],
-            ["agents.tenant_id", "agents.id"],
-            name="fk_agent_skills_agent",
-        ),
-        sa.ForeignKeyConstraint(
-            ["tenant_id", "skill_id"],
-            ["skills.tenant_id", "skills.id"],
-            name="fk_agent_skills_skill",
-        ),
-    )
-    op.create_index("ix_agent_skills_tenant_id", "agent_skills", ["tenant_id"])
-
-    op.create_table(
-        "room_skills",
-        sa.Column(
-            "tenant_id",
-            sa.Text(),
-            sa.ForeignKey("tenants.id", name="fk_room_skills_tenant"),
-            nullable=False,
-        ),
-        sa.Column("room_id", sa.Text(), primary_key=True),
-        sa.Column("skill_id", sa.Text(), primary_key=True),
-        sa.ForeignKeyConstraint(
-            ["tenant_id", "room_id"],
-            ["rooms.tenant_id", "rooms.id"],
-            name="fk_room_skills_room",
-            ondelete="CASCADE",
-        ),
-        sa.ForeignKeyConstraint(
-            ["tenant_id", "skill_id"],
-            ["skills.tenant_id", "skills.id"],
-            name="fk_room_skills_skill",
-        ),
-    )
-    op.create_index("ix_room_skills_tenant_id", "room_skills", ["tenant_id"])
-
-    for table in ("skills", "agent_skills", "room_skills"):
-        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
-        op.execute(
-            f"CREATE POLICY tenant_isolation ON {table} FOR ALL "
-            "USING (tenant_id = (SELECT require_tenant_id())) "
-            "WITH CHECK (tenant_id = (SELECT require_tenant_id()))"
-        )
+    op.drop_table("agent_user_skills")
+    op.drop_table("user_skills")

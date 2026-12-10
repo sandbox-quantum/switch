@@ -22,10 +22,23 @@ import {
   loadAgentSkills,
   loadSkills,
 } from "../../data/api";
+import type { ManagedAgent } from "../../data/management";
 import { MONO_SX } from "../../theme/format";
 
 interface Props {
   agentId: string;
+  managedAgent?: ManagedAgent | null;
+}
+
+function outdatedControllerNotice(managedAgent: ManagedAgent): string {
+  const machine = managedAgent.controller_name ? ` (${managedAgent.controller_name})` : "";
+  if (managedAgent.controller_kind === "console") {
+    return `Attached skills are not active yet because this agent's machine${machine} is running an older Switch Console. Update Switch Console to deliver attached skills.`;
+  }
+  if (managedAgent.controller_kind === "ec2") {
+    return "Attached skills are not active yet because this Switch Cloud box is on an older image. They will be delivered automatically once the box updates.";
+  }
+  return `Attached skills are not active yet because this agent's machine${machine} is running an older controller. Update the Switch controller on that machine to deliver attached skills.`;
 }
 
 /**
@@ -33,7 +46,7 @@ interface Props {
  * attached to this agent and lets the owner attach or detach their own skills.
  * System skills are intentionally omitted.
  */
-export default function AgentSkillsSection({ agentId }: Props) {
+export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
   const [attached, setAttached] = useState<SkillSummary[] | null>(null);
   const [library, setLibrary] = useState<SkillSummary[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -102,6 +115,12 @@ export default function AgentSkillsSection({ agentId }: Props) {
       </Typography>
 
       {error && <Alert severity="error">{error}</Alert>}
+
+      {!loading &&
+        attachedList.length > 0 &&
+        managedAgent?.controller_supports_skills === false && (
+          <Alert severity="warning">{outdatedControllerNotice(managedAgent)}</Alert>
+        )}
 
       {loading ? (
         <Box sx={{ py: 2 }}>

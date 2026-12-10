@@ -6019,6 +6019,7 @@ export type ManagedAgent = {
   desiredState: 'running' | 'stopped';
   revision: number;
   canEdit?: boolean;
+  controllerSupportsSkills?: boolean;
   /**
    * The template that created it, as the server's record of that run has it:
    * null for an agent no template run the server vouches for created, and
@@ -6082,6 +6083,7 @@ type ManagedAgentJson = {
   controller_name?: string | null;
   controller_kind?: string | null;
   controller_state?: 'online' | 'offline' | 'unknown' | 'revoked' | null;
+  controller_supports_skills?: boolean;
   desired_state: 'running' | 'stopped';
   description?: string;
   revision?: number;
@@ -6543,6 +6545,9 @@ function toManagedAgent(json: ManagedAgentJson): ManagedAgent {
     desiredState: json.desired_state,
     revision: json.revision ?? 0,
     ...(json.can_edit !== undefined ? { canEdit: json.can_edit } : {}),
+    ...(json.controller_supports_skills !== undefined
+      ? { controllerSupportsSkills: json.controller_supports_skills }
+      : {}),
     ...(json.template !== undefined ? { template: json.template } : {}),
     provider: typeof json.definition?.provider === 'string' ? json.definition.provider : 'unknown',
     model: typeof json.definition?.model === 'string' ? json.definition.model : null,

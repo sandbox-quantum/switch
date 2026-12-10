@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isSafeId } from '@switch-console/agent-providers';
 
@@ -18,8 +18,12 @@ export async function syncDefinitionSkills(
   const existing = await readdir(skillsRoot, { withFileTypes: true }).catch(() => null);
   if (skills.length === 0) {
     if (existing) {
-      for (const entry of existing) {
-        await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
+      // Only clean `.switch/skills` when `.switch/.gitignore` confirms Switch created it.
+      const gitignore = await readFile(join(switchDir, '.gitignore'), 'utf8').catch(() => null);
+      if (gitignore !== null && gitignore.trim() === '*') {
+        for (const entry of existing) {
+          await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
+        }
       }
     }
     return;

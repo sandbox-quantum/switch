@@ -1,15 +1,18 @@
 from collections.abc import Collection
 
-from sqlalchemy import delete, func, literal, select, text, tuple_
+from sqlalchemy import delete, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
     Agent,
+    LegacySkill,
     Model,
     Tool,
     agent_skills,
+    agent_user_skills,
     require_tenant_id,
     room_agents,
+    room_skills,
 )
 
 
@@ -226,8 +229,30 @@ class AgentStore:
         agent = await session.get(Agent, agent_id)
         if not agent:
             return
+        owned_skills = select(LegacySkill.id).where(
+            LegacySkill.owner_agent_id == agent_id, LegacySkill.visibility == "private"
+        )
         await session.execute(
-            delete(agent_skills).where(agent_skills.c.agent_id == agent_id)
+            delete(agent_skills).where(
+                or_(
+                    agent_skills.c.agent_id == agent_id,
+                    agent_skills.c.skill_id.in_(owned_skills),
+                )
+            )
+        )
+        await session.execute(
+            delete(room_skills).where(room_skills.c.skill_id.in_(owned_skills))
+        )
+        await session.execute(
+            delete(LegacySkill).where(LegacySkill.id.in_(owned_skills))
+        )
+        await session.execute(
+            update(LegacySkill)
+            .where(LegacySkill.owner_agent_id == agent_id)
+            .values(owner_agent_id=None)
+        )
+        await session.execute(
+            delete(agent_user_skills).where(agent_user_skills.c.agent_id == agent_id)
         )
         await session.execute(delete(Tool).where(Tool.agent_id == agent_id))
         await session.execute(delete(Model).where(Model.agent_id == agent_id))

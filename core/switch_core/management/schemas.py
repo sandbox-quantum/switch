@@ -88,6 +88,7 @@ CONTROLLER_FEATURE_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
+ISOLATED_SKILLS_FEATURE = "skills.isolated"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -997,6 +998,14 @@ def can_sign_in_through_a_browser(controller: AgentController) -> bool:
     return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
 
 
+def supports_isolated_skills(controller: AgentController | None) -> bool:
+    """Whether the controller delivers isolated multi-file skills per session
+    rather than writing into `<cwd>/.switch/skills`."""
+    return controller is not None and ISOLATED_SKILLS_FEATURE in (
+        controller.features or []
+    )
+
+
 def public_key_view(controller: AgentController) -> dict[str, str] | None:
     """The key the owner's client seals this machine's provider logins to,
     with the id a sealed login names it by; null for one that has none."""
@@ -1050,6 +1059,7 @@ def managed_agent_view(
         "controller_name": controller.name if controller is not None else None,
         "controller_kind": controller.kind if controller is not None else None,
         "controller_state": controller_state,
+        "controller_supports_skills": supports_isolated_skills(controller),
         "desired_state": row.desired_state,
         "revision": row.revision,
         "definition": stored_definition(row.definition),
