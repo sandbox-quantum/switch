@@ -22,7 +22,7 @@ from switch_core.aliases import (
     check_alias_collisions,
     validate_alias_format,
 )
-from switch_core.authz import Principal
+from switch_core.authz import Principal, can_manage, can_oversee, owns
 from switch_core.box_cluster import on_box
 from switch_core.bridges.agent.agent_change_requests import (
     CONFIRM_COMMAND,
@@ -2312,13 +2312,17 @@ async def _manage_authority(
             "Console (Messaging apps) and confirm it with the code shown there, "
             "then try again.",
         )
+    check = can_oversee if deleting else can_manage
     for user_id in sender.user_ids:
         user = await host._user_store.get(session, user_id)
         if user is None:
             continue
-        if user.id == agent.owner_id:
+        if owns(Principal(user.id, is_admin=False, is_operator=False), agent.owner_id):
             return _Authority(user.id, None)
-        if (deleting or user.role == "admin") and await administers_on_record(
+        is_operator = user.role == "admin"
+        if not deleting and not is_operator:
+            continue
+        is_admin = await administers_on_record(
             session,
             host.session_factory,
             host._user_store,
@@ -2326,6 +2330,10 @@ async def _manage_authority(
             target_type="agent",
             target_id=agent.id,
             details={"event": "chat_command", "command": "manage_agent"},
+        )
+        if check(
+            Principal(user.id, is_admin=is_admin, is_operator=is_operator and is_admin),
+            agent.owner_id,
         ):
             return _Authority(user.id, None)
     if deleting:
