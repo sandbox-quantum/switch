@@ -30,6 +30,7 @@ function service(slug: string, overrides: Partial<GrantableService> = {}): Grant
     key: null,
     workspace_enabled: null,
     replaced_by: [],
+    consent: null,
     ...overrides,
   };
 }
@@ -175,6 +176,11 @@ describe("an agent's connection cards", () => {
       [grant('atlassian', { access: 'write' })]
     ).cards;
     expect(connectionCardStatus(readOnly)).toBe('Read');
+    const [connectedAtRead] = agentConnectionCards(
+      [service('atlassian', { consent: 'read' })],
+      [grant('atlassian', { access: 'write' })]
+    ).cards;
+    expect(connectionCardStatus(connectedAtRead)).toBe('Read');
   });
 
   it('shows a leveled on/off grant by its level', () => {

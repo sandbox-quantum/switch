@@ -21,6 +21,7 @@ const STRIPE: GrantableService = {
   key: null,
   workspace_enabled: null,
   replaced_by: [],
+  consent: null,
 };
 
 const READ: ServiceGrant = {
