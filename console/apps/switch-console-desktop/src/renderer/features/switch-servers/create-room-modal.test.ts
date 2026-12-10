@@ -102,6 +102,7 @@ describe('CreateRoomModal', () => {
             type: 'discord',
             status: 'active',
             canCreateChannels: true,
+            channelCreationBlocker: null,
           },
         ]
       );

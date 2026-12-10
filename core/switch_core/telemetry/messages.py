@@ -69,7 +69,6 @@ from switch_core.telemetry.buddies import (
     buddies_by_client,
     find_buddy,
 )
-from switch_core.telemetry.catalogue import EmittedValue
 from switch_core.telemetry.milestones import reach
 from switch_core.telemetry.origins import (
     AgentOrigin,
@@ -444,19 +443,6 @@ class MessageTelemetry:
             # was never reported, and leaving it counted is what says so.
             self._in_hand -= 1
 
-    def _emit_in(
-        self,
-        tenant_id: str,
-        event: str,
-        attribution: Attribution,
-        **properties: EmittedValue,
-    ) -> None:
-        """`emit_as` with `tenant_id` bound while it is emitted: this worker
-        runs outside any request, and a workspace left out of telemetry is
-        told by the one bound at that moment (`telemetry/excluded.py`)."""
-        with tenant_scope(tenant_id):
-            self._telemetry.emit_as(event, attribution, **properties)
-
     async def _report(self, item: _Observed | _AgentAddressed) -> None:
         if isinstance(item, _AgentAddressed):
             await self._report_addressed(item)
@@ -504,32 +490,38 @@ class MessageTelemetry:
                 seconds_since_agent_reply = round(now - answered, 1)
             if self._awaiting_reply.get(room_key) is None:
                 self._awaiting_reply.put(room_key, now)
-        self._emit_in(
-            message.tenant_id,
-            "message_sent",
-            observed.attribution,
-            sender_kind=sender_kind,
-            known_agent_type=(
-                await self._agent_runtime(message.tenant_id, message.sender_client_id)
-                if message.sender_role == "agent"
-                else None
-            ),
-            agent_origin=(
-                await self._agent_origin(message.tenant_id, message.sender_client_id)
-                if message.sender_role == "agent"
-                else None
-            ),
-            bridge_platform=room.bridge_platform,
-            channel_type=room.channel_type,
-            console_chat=room.console_chat,
-            room_user_count=room.user_count,
-            room_agent_count=room.agent_count,
-            has_attachment=message.has_attachment,
-            in_thread=message.in_thread,
-            buddy_in_room=room.buddy_in_room,
-            seconds_since_person_message=seconds_since_person_message,
-            seconds_since_agent_reply=seconds_since_agent_reply,
-        )
+        # Bound while it is emitted: this worker runs outside any request,
+        # and a workspace left out of telemetry is told by the one bound then.
+        with tenant_scope(message.tenant_id):
+            self._telemetry.emit_as(
+                "message_sent",
+                observed.attribution,
+                sender_kind=sender_kind,
+                known_agent_type=(
+                    await self._agent_runtime(
+                        message.tenant_id, message.sender_client_id
+                    )
+                    if message.sender_role == "agent"
+                    else None
+                ),
+                agent_origin=(
+                    await self._agent_origin(
+                        message.tenant_id, message.sender_client_id
+                    )
+                    if message.sender_role == "agent"
+                    else None
+                ),
+                bridge_platform=room.bridge_platform,
+                channel_type=room.channel_type,
+                console_chat=room.console_chat,
+                room_user_count=room.user_count,
+                room_agent_count=room.agent_count,
+                has_attachment=message.has_attachment,
+                in_thread=message.in_thread,
+                buddy_in_room=room.buddy_in_room,
+                seconds_since_person_message=seconds_since_person_message,
+                seconds_since_agent_reply=seconds_since_agent_reply,
+            )
         if sender_kind in ("user", "member") and observed.attribution.person:
             await self._maybe_first_teammate_post(
                 message.tenant_id,
@@ -537,41 +529,48 @@ class MessageTelemetry:
                 observed.attribution.source,
             )
         if speaking_buddy is not None:
-            reach(
-                self._telemetry,
-                self._session_factory,
-                person=speaking_buddy.owner,
-                milestone="first_buddy_reply",
-                route="buddy",
-                source=observed.attribution.source,
-            )
+            # The milestone is reported from a task of its own, which takes the
+            # workspace bound here with it (`telemetry/excluded.py`).
+            with tenant_scope(message.tenant_id):
+                reach(
+                    self._telemetry,
+                    self._session_factory,
+                    person=speaking_buddy.owner,
+                    milestone="first_buddy_reply",
+                    route="buddy",
+                    source=observed.attribution.source,
+                )
             spoke = self._person_spoke.get(room_key)
-            self._emit_in(
-                message.tenant_id,
-                "buddy_replied",
-                Attribution(
-                    source=observed.attribution.source, person=speaking_buddy.owner
-                ),
-                bridge_platform=room.bridge_platform,
-                channel_type=room.channel_type,
-                console_chat=room.console_chat,
-                seconds_since_person_message=(
-                    None if spoke is None else round(time.monotonic() - spoke, 1)
-                ),
-            )
-        elif sender_kind in ("user", "member"):
-            self._person_spoke.put(room_key, time.monotonic())
-            if room.buddy_in_room == "true":
-                self._emit_in(
-                    message.tenant_id,
-                    "buddy_message_sent",
-                    _buddy_message_attribution(observed.attribution, room),
-                    sender_kind=sender_kind,
+            # Bound while it is emitted: this worker runs outside any request,
+            # and a workspace left out of telemetry is told by the one bound then.
+            with tenant_scope(message.tenant_id):
+                self._telemetry.emit_as(
+                    "buddy_replied",
+                    Attribution(
+                        source=observed.attribution.source, person=speaking_buddy.owner
+                    ),
                     bridge_platform=room.bridge_platform,
                     channel_type=room.channel_type,
                     console_chat=room.console_chat,
-                    has_attachment=message.has_attachment,
+                    seconds_since_person_message=(
+                        None if spoke is None else round(time.monotonic() - spoke, 1)
+                    ),
                 )
+        elif sender_kind in ("user", "member"):
+            self._person_spoke.put(room_key, time.monotonic())
+            if room.buddy_in_room == "true":
+                # Bound while it is emitted: this worker runs outside any request,
+                # and a workspace left out of telemetry is told by the one bound then.
+                with tenant_scope(message.tenant_id):
+                    self._telemetry.emit_as(
+                        "buddy_message_sent",
+                        _buddy_message_attribution(observed.attribution, room),
+                        sender_kind=sender_kind,
+                        bridge_platform=room.bridge_platform,
+                        channel_type=room.channel_type,
+                        console_chat=room.console_chat,
+                        has_attachment=message.has_attachment,
+                    )
 
     async def _report_addressed(self, item: _AgentAddressed) -> None:
         room = await self._room_facts(item.tenant_id, item.room_id)
@@ -601,41 +600,46 @@ class MessageTelemetry:
             from_owner = "unknown"
         else:
             from_owner = "true" if sender and sender == agent[1] else "false"
-        self._emit_in(
-            item.tenant_id,
-            "agent_message_received",
-            # The person who asked, when Switch can name them, and the chat
-            # account they asked from, which counts them when it cannot. Read
-            # here rather than taken from where it was said: this is reported
-            # from the agent's delivery, after the message was written.
-            Attribution(
-                source="messaging_app"
-                if sender_kind == "user"
-                else item.attribution.source,
-                person=sender or None,
-                chat_account=chat_account,
-            ),
-            sender_kind=sender_kind,
-            known_agent_type=item.known_agent_type,
-            agent_origin=origin,
-            bridge_platform=room.bridge_platform,
-            channel_type=room.channel_type,
-            console_chat=room.console_chat,
-            has_attachment=item.has_attachment,
-            agent_live=item.agent_live,
-            from_owner=from_owner,
-        )
+        # Bound while it is emitted: this worker runs outside any request,
+        # and a workspace left out of telemetry is told by the one bound then.
+        with tenant_scope(item.tenant_id):
+            self._telemetry.emit_as(
+                "agent_message_received",
+                # The person who asked, when Switch can name them, and the chat
+                # account they asked from, which counts them when it cannot. Read
+                # here rather than taken from where it was said: this is reported
+                # from the agent's delivery, after the message was written.
+                Attribution(
+                    source="messaging_app"
+                    if sender_kind == "user"
+                    else item.attribution.source,
+                    person=sender or None,
+                    chat_account=chat_account,
+                ),
+                sender_kind=sender_kind,
+                known_agent_type=item.known_agent_type,
+                agent_origin=origin,
+                bridge_platform=room.bridge_platform,
+                channel_type=room.channel_type,
+                console_chat=room.console_chat,
+                has_attachment=item.has_attachment,
+                agent_live=item.agent_live,
+                from_owner=from_owner,
+            )
         if from_owner == "true" and origin != "buddy" and agent is not None:
             agent_id = agent[0]
             tenant_id = item.tenant_id
-            reach(
-                self._telemetry,
-                self._session_factory,
-                person=sender,
-                milestone="own_agent_used",
-                route=lambda: self._agent_route(tenant_id, agent_id),
-                source=item.attribution.source,
-            )
+            # The milestone is reported from a task of its own, which takes the
+            # workspace bound here with it (`telemetry/excluded.py`).
+            with tenant_scope(item.tenant_id):
+                reach(
+                    self._telemetry,
+                    self._session_factory,
+                    person=sender,
+                    milestone="own_agent_used",
+                    route=lambda: self._agent_route(tenant_id, agent_id),
+                    source=item.attribution.source,
+                )
 
     async def aclose(self) -> None:
         """Report what is already queued, briefly, then stop."""
@@ -1443,14 +1447,17 @@ class MessageTelemetry:
             self._lookup_answered()
             self._founders.put(tenant_id, founder)
         if founder and founder != person:
-            reach(
-                self._telemetry,
-                self._session_factory,
-                person=founder,
-                milestone="first_teammate_post",
-                route="none",
-                source=source,
-            )
+            # The milestone is reported from a task of its own, which takes the
+            # workspace bound here with it (`telemetry/excluded.py`).
+            with tenant_scope(tenant_id):
+                reach(
+                    self._telemetry,
+                    self._session_factory,
+                    person=founder,
+                    milestone="first_teammate_post",
+                    route="none",
+                    source=source,
+                )
 
 
 def _chat_account_of(bridge_id: str, external_user_id: str, bridge_type: str) -> str:

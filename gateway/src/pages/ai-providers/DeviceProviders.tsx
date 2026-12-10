@@ -121,7 +121,11 @@ export function providerRows(
         ? { sourceDetail: localSignInDetail(deviceName(device)) }
         : {}),
       checked: report.checked_at
-        ? { label: formatRelative(report.checked_at), title: absoluteTitle(report.checked_at) }
+        ? {
+            label: formatRelative(report.checked_at),
+            title: absoluteTitle(report.checked_at),
+            at: report.checked_at,
+          }
         : null,
       canGive:
         report.installed &&

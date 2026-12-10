@@ -1620,8 +1620,8 @@ async def _milestones_reported(
     """Everything reported, the milestones' own tasks included."""
     async with asyncio.timeout(10):
         await messages._queue.join()
-        while milestones._running:
-            await asyncio.gather(*milestones._running)
+        while pending := [t for t in milestones._running if not t.done()]:
+            await asyncio.gather(*pending)
     await messages.aclose()
     await service.aclose()
     return sink.sent
@@ -1866,8 +1866,8 @@ class TestFirstReplies:
         messages.observe(_said(world, world.agent.client_id, "agent"))
         async with asyncio.timeout(10):
             await messages._queue.join()
-            while milestones._running:
-                await asyncio.gather(*milestones._running)
+            while pending := [t for t in milestones._running if not t.done()]:
+                await asyncio.gather(*pending)
         messages.observe(_said(world, world.agent.client_id, "agent"))
 
         sent = await _milestones_reported(messages, service, sink)

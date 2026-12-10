@@ -116,6 +116,8 @@ export type RemoteBridge = {
   homeUrl: string | null;
   channelCreationSupported: boolean;
   canCreateChannels: boolean;
+  /** Why a new channel cannot be made here even so (a Teams connection in no team yet), or null. */
+  channelCreationBlocker: string | null;
   directorySearchSupported: boolean;
   directorySearchHint: string;
   attention: string | null;
