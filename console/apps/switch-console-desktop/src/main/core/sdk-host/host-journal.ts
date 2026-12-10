@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import {
   IS_PROCESS_ALIVE,
   JournalUnavailableError,
@@ -30,11 +31,24 @@ export const TAIL_SCRIPT = String.raw`${IS_PROCESS_ALIVE}const { createHash } = 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const [sessionId, baseArg] = process.argv.slice(1);
-const base = baseArg || path.join(os.homedir(), '.local', 'state', 'switch', 'sdk-sessions');
+const [sessionId = '', baseArg = ''] = process.argv.slice(1);
+const say = (value) => process.stdout.write(JSON.stringify(value) + '\n');
+if (
+  !sessionId ||
+  /[\\/\0]/.test(sessionId) ||
+  sessionId === '.' ||
+  sessionId === '..' ||
+  sessionId.startsWith('-') ||
+  (baseArg && (!path.isAbsolute(baseArg) || baseArg.split(/[\\/]/).includes('..')))
+) {
+  say({ missing: true });
+  process.exit(0);
+}
+const base = baseArg
+  ? path.resolve(baseArg)
+  : path.join(os.homedir(), '.local', 'state', 'switch', 'sdk-sessions');
 const root = path.join(base, createHash('sha256').update(sessionId).digest('hex'));
 const file = path.join(root, 'events.jsonl');
-const say = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 if (!fs.existsSync(file)) {
   say({ missing: true });
   process.exit(0);
@@ -201,6 +215,18 @@ export class HostJournals {
   }
 
   async tail(agentId: string, sessionId: string): Promise<JournalTail> {
+    if (
+      !sessionId ||
+      /[\\/\0]/.test(sessionId) ||
+      sessionId === '.' ||
+      sessionId === '..' ||
+      sessionId.startsWith('-')
+    ) {
+      throw new JournalUnavailableError('This session’s host journal is not on the agent’s host.');
+    }
+    if (this.base !== null && (!isAbsolute(this.base) || this.base.split(/[\\/]/).includes('..'))) {
+      throw new Error('Invalid session journal base directory.');
+    }
     let entry = this.open.get(sessionId);
     if (entry?.tail.failure) {
       entry.stop.abort();
@@ -215,7 +241,7 @@ export class HostJournals {
       void ctx
         .execStreaming(
           'node',
-          ['-e', TAIL_SCRIPT, sessionId, this.base ?? ''],
+          ['-e', TAIL_SCRIPT, '--', sessionId, this.base ?? ''],
           (chunk) => {
             try {
               return tail.take(chunk);
