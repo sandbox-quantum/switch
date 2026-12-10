@@ -42,7 +42,12 @@ name: Provider conformance
 #                                  its key (JUNIE_ANTHROPIC_API_KEY, say)
 #   PROVIDER_ENV_MISTRAL_VIBE      MISTRAL_API_KEY
 #   PROVIDER_ENV_KIRO              KIRO_API_KEY
-#   PROVIDER_ENV_DEEPSEEK_HARNESS  DEEPSEEK_API_KEY
+#   PROVIDER_ENV_DEEPSEEK_HARNESS  DEEPSEEK_API_KEY, or a model provider
+#                                  route as Switch gives one:
+#                                  SWITCH_DSH_LOGIN_ROUTE (JSON: provider,
+#                                  model) with that provider's key
+#                                  (AWS_BEARER_TOKEN_BEDROCK and AWS_REGION
+#                                  for amazon-bedrock, say)
 #   PROVIDER_ENV_HERMES            a model provider's key Hermes finds on its
 #                                  own (OPENROUTER_API_KEY, ANTHROPIC_API_KEY,
 #                                  OPENAI_API_KEY, GEMINI_API_KEY or

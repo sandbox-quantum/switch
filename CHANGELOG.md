@@ -53,6 +53,11 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **DeepSeek Harness takes a login given through Switch:** a DeepSeek API key,
+  or a model provider's key of your own (Anthropic or OpenAI, each maybe at
+  another endpoint, or an Amazon Bedrock API key) with the model to use. It
+  stays off Switch Cloud while it is a 0.x preview, and its Switch Cloud card
+  says it runs on your own computer.
 - **Sign in with browser is offered for GitHub Copilot on a device of your
   own**, through GitHub's device flow, with your GitHub account. Not on a
   Switch Cloud box, where Copilot still takes a GitHub token.
@@ -6823,6 +6828,16 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **DeepSeek Harness signs in without a terminal.** `dsh web` serves its Web UI
+  until stopped, so Console offers the key form instead: a DeepSeek API key,
+  or a model provider's key and model, which then runs DeepSeek Harness on
+  that model provider. A login given or rechecked is tried with one request,
+  with the key the sessions would use.
+- **DeepSeek Harness says when Node is too old for it.** It asks for Node 24.9
+  or later; below that, the sign-in check says so beside the sign-in, and
+  where dsh does not start at all on that Node (it prints nothing, as on Node
+  22.17), the check and a starting agent say that instead of failing silently.
+
 - **GitHub Copilot signs in without a terminal, and says why when it can't.**
   Sign in on its card runs Copilot's device flow (`copilot login
   --device-code`); when GitHub refuses the first request for a code, as it now
@@ -6841,6 +6856,9 @@ version of their own to them without also giving them a release of their own.
   it as "could not confirm". Copilot CLI 1.0.124 keeps it under `authTokens`.
 
 #### Changed
+- **DeepSeek Harness installs 0.2.2-rc.5**, npm's latest (it has no release
+  that is not a release candidate yet), in place of 0.2.1-rc.5. Switch's
+  approval gate is verified on it and still accepts 0.2.1-rc.5.
 - **Auto mode is offered only where the coding agent reviews actions itself.**
   GitHub Copilot's auto mode now runs on Copilot's own Assisted permissions:
   its review lets what it judges safe run and asks about the rest, where
@@ -10111,6 +10129,14 @@ tags; see RELEASING.md.
 ### [Unreleased]
 
 #### Added
+- **A given login's warning shows beside "Signed in".** What a provider's
+  check warns of with the login Switch gave (a key saved on the machine used
+  instead of the given one, a Node older than the CLI asks for) is now
+  reported, as it already was for the machine's own login, and a test prompt
+  that passes no longer hides it.
+- **A check that says signing in would not help keeps its words** on a
+  machine with no login given, instead of "No login has been given to this
+  machine".
 - **Sign in with browser signs GitHub Copilot in on a machine nobody sits
   at.** The controller runs Copilot's device flow in a Copilot home of its
   own, set to keep the token in a file rather than a keychain the machine

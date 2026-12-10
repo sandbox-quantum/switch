@@ -355,9 +355,12 @@ Switch Console used to install keeps using it, with its own `antigravity-acp
 --login`, until `agy` is installed. Conversations saved by that runtime, or by
 the older CLI runtime, cannot be resumed by `agy`; reset the conversation to
 start fresh while preserving its transcript.
-DeepSeek Harness runs `dsh --profile acp` (`npm install -g @deepseek-ai/dsh`)
-with the DeepSeek API key it finds on the execution host: saved under Models in
-`dsh web`, or `DEEPSEEK_API_KEY`. Outside full access every tool asks first except
+DeepSeek Harness runs `dsh --profile acp` (`npm install -g @deepseek-ai/dsh@0.2.2-rc.5`,
+on Node 24.9 or later) with the DeepSeek API key it finds on the execution host:
+saved under Models in `dsh web`, which wins, or `DEEPSEEK_API_KEY`. Switch can
+give it one (the key form, Give login), or a model provider's key and model
+instead, which runs its sessions on that provider through a `--patch` overlay.
+Outside full access every tool asks first except
 those that only read or search files: commands, edits, workflows, web fetches
 and MCP calls among them, through a small dsh plugin Switch mounts with
 `--patch`, and the runtime mode decides each request. dsh refuses to start if
