@@ -50,11 +50,16 @@ NOT_GATEWAY_API = frozenset(
 )
 # Bodies in a shared module that only an agent controller sends: part of its
 # status report, or a box's renewed login, so versioned by the controller
-# protocol too.
+# protocol too, as are the secrets a session was given.
 NOT_GATEWAY_API_BODIES = frozenset(
     {
         "switch_core.management.schemas.AgentLetGo",
         "switch_core.management.sealed_logins.ReplaceSealedLoginRequest",
+        "switch_core.agent_secrets.schemas.SecretDeliveriesRequest",
+        "switch_core.agent_secrets.schemas.DeliveredGrant",
+        # No request body: where a secret Core seals itself from a chat
+        # platform's form goes.
+        "switch_core.agent_secrets.sealing.HiddenSettings",
     }
 )
 
