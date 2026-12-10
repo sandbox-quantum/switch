@@ -150,7 +150,11 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
       ) : (
         <>
           {available.length > 0 ? (
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems="center">
+            <Stack
+              direction={{ xs: "column", sm: "row" }}
+              spacing={1.5}
+              alignItems={{ xs: "stretch", sm: "flex-end" }}
+            >
               <FormControl size="small" sx={{ minWidth: 260, flexGrow: 1 }}>
                 <InputLabel id="attach-skill-label">Choose a skill from your Library</InputLabel>
                 <Select
@@ -172,6 +176,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
                 startIcon={<Plus size="1em" />}
                 disabled={!selectedId || busy}
                 onClick={handleAttach}
+                sx={{ height: 40, flexShrink: 0 }}
               >
                 Attach skill
               </Button>
