@@ -451,6 +451,7 @@ describe('Launcher: spawn and file safety', () => {
   it('never ends what it runs itself, such as a sign-in check and the CLI that check starts', async () => {
     const l = launcher();
     process(1, 0, 1, null, 'tini', 1);
+    process(2, 1, 2, null, 'node switch-agent-controller launcher', 50); // the launcher itself, under tini
     process(60, 2, 600, null, 'node shared-host.mjs --probe cursor', 200); // the launcher's own child
     process(61, 60, 610, null, 'agent about', 100); // the CLI the check runs
     process(40, 1, 400, null, 'stray', 300); // an orphan, reparented to tini
@@ -458,7 +459,7 @@ describe('Launcher: spawn and file safety', () => {
     await l.measure();
     await l.measure();
     expect(signals).toEqual([[40, 'SIGKILL']]);
-    // Counted to the box all the same.
+    // Counted to the box all the same (never tini or the launcher itself).
     expect(sent.at(-1)).toMatchObject({ strangers: { processes: 3, ended: 1 } });
   });
 

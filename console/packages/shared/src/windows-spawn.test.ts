@@ -51,6 +51,7 @@ describe('escapeCmdExeCommand', () => {
       'C:\\%LOCALAPPDATA:~0,2%\\npm.cmd',
       '%=C:%\\npm.cmd',
       'C:\\%1%\\npm.cmd',
+      'C:\\%0%\\npm.cmd',
     ])
       expect(() => escapeCmdExeCommand(command)).toThrow(CmdExePercentExpansionError);
   });
@@ -81,6 +82,12 @@ describe('escapeCmdExeArgument', () => {
       '%=C:%\\..\\..\\windows\\system32\\calc.exe',
       '%=ExitCode%',
       '%1%',
+      '%0%',
+      '%20%',
+      '%-VAR%',
+      '%.VAR%',
+      '% up 10%',
+      'https://host/a%20b%20c',
       '%-var%',
       '%.env%',
       '%(cmd)%',
@@ -325,10 +332,11 @@ describe('resolveExecFileSpawn', () => {
       ['%COMSPEC', '%'],
       ['%APPDATA', '%'],
       ['%', 'PATH%'],
+      ['foo%', 'bar%'],
       ['--flag=%', 'COMSPEC%'],
-      ['100%', '200%'],
       ['%PATH:~0,1', '%'],
       ['%COMSPEC', '~0,1%'],
+      ['100%', '200%'],
     ]) {
       expect(() =>
         resolveExecFileSpawn({
