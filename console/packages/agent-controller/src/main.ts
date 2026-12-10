@@ -950,6 +950,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
         // machine's agents past hosted agents v2's own re-enrolment.
         deviceId: box ? null : await readDeviceId(SYSTEM_SOURCES, values['device-root'] ?? dataDir),
         updatedBy,
+        agentsInProcess: agentRuntime === 'default',
         selfUpdate,
         supervised,
         box,

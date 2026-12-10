@@ -22,7 +22,6 @@ import {
   type AgentAssignment,
   type AgentStatus,
   type Assignment,
-  CONTROLLER_FEATURES,
   type Platform,
   type ProcessState,
   isProvider,
@@ -1075,6 +1074,8 @@ export class StatusCollector {
       deviceId: string | null;
       version: string;
       updatedBy: UpdatedBy;
+      /** What it can do, reported as `controller.features`. */
+      features: readonly string[];
       now: () => number;
       /** Told each agent's awake count from its health, for the box valve's floor. */
       onAgentAwake?: (agentId: string, awake: number) => void;
@@ -1219,7 +1220,7 @@ export class StatusCollector {
         assignment_revision: assignment?.revision ?? 0,
         updated_by: this.deps.updatedBy,
         started_at: this.startedAt,
-        features: [...CONTROLLER_FEATURES],
+        features: [...this.deps.features],
       },
       machine: {
         platform: contractPlatform(),

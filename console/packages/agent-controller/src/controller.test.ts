@@ -100,6 +100,7 @@ function deps(server = core.url): ControllerDeps {
     version: '0.1.0',
     deviceId: 'd'.repeat(64),
     updatedBy: 'self',
+    agentsInProcess: true,
     selfUpdate: null,
     supervised: false,
     box: false,
@@ -217,6 +218,23 @@ afterEach(async () => {
 });
 
 describe('runController', () => {
+  it('reports it delivers secrets only where agents run in its own process', async () => {
+    running = runController(deps(), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)!.controller.features).toEqual([
+      'provider.login.browser',
+      'agent.secrets',
+    ]);
+    stop.abort();
+    await running;
+    running = null;
+    core.statusReports.length = 0;
+    stop = new AbortController();
+    running = runController({ ...deps(), agentsInProcess: false }, stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)!.controller.features).toEqual(['provider.login.browser']);
+  });
+
   it("opens an agent's secret with this machine's key only for this controller and that agent", async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);

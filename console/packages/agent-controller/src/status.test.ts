@@ -1464,6 +1464,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        features: ['provider.login.browser'],
         now: () => NOW,
         meminfo: async () => null,
       });
@@ -1521,6 +1522,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        features: ['provider.login.browser'],
         now: () => NOW,
         meminfo,
       });
@@ -1570,6 +1572,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        features: ['provider.login.browser'],
         now: () => NOW,
         cpuPercent,
       });
@@ -1616,6 +1619,7 @@ describe('StatusCollector', () => {
       deviceId: 'd'.repeat(64),
       version: '0.1.0',
       updatedBy: 'self',
+      features: ['provider.login.browser'],
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -1730,6 +1734,7 @@ describe('StatusCollector', () => {
       deviceId: 'd'.repeat(64),
       version: '0.1.0',
       updatedBy: 'self',
+      features: ['provider.login.browser'],
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -1909,6 +1914,7 @@ describe('StatusCollector', () => {
       deviceId: null,
       version: '0.1.0',
       updatedBy: 'self',
+      features: ['provider.login.browser'],
       now: () => NOW,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2225,6 +2231,7 @@ describe('a resting agent', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        features: ['provider.login.browser'],
         now: () => NOW,
       });
       store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
