@@ -200,7 +200,9 @@ async def _people(
                 (
                     await session.execute(
                         select(ExternalUser).where(
-                            func.lower(ExternalUser.external_username) == _bare(written)
+                            ExternalUser.tenant_id == tenant_id,
+                            func.lower(ExternalUser.external_username)
+                            == _bare(written),
                         )
                     )
                 )

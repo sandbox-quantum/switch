@@ -52,6 +52,46 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Changed
+- **A critical box update reaches every box straight away.** The box operator
+  now knows the update's urgency (`rollout.urgency`, the same word Core gets in
+  `HOSTED_BOX_UPDATE`; `low` when unset). A critical update moves every asleep
+  box on each pass, canaries or not, without waiting for the boxes moved before
+  it. A box that doesn't come ready still stops the rollout. High and low
+  updates drop the 10% step: boxes on a dropped image, then the canaries, then
+  everyone else.
+- **Boxes waiting their turn are left alone.** The operator tells Core which
+  boxes it would move now (`rollout_movable` in its claim), and Core only puts
+  those to sleep for an update. A box waiting behind the canaries is no longer
+  stopped, then woken again on its old image, at every quiet spell. An operator
+  that doesn't say keeps today's behaviour.
+- **Rollout metric stages.** `switch.hosted.rollout_stage` and
+  `switch.hosted.rollout_boxes` now use `dropped`, `canary`, `rest` and
+  `critical`. Core still takes an older operator's `ten_percent` and counts it
+  as `rest`, and a new operator falls back to the older words (and drops
+  `rollout_movable`) at once when an older Core refuses them, keeping its box
+  report. So Core and the operator can be deployed in either order. Dashboards
+  or monitors reading `ten_percent` need updating.
+- **Product telemetry no longer sends counts; Amplitude counts from the
+  events.** The daily `usage_snapshot` and the `usage_day_counted`,
+  `usage_week_counted` and `usage_month_counted` totals are gone: a count
+  computed for one date range was wrong for any other a chart picked. Events
+  now carry keyed ids only the deployment can make for the room and agent they
+  concern (`room_ref`, `agent_ref`), and every event carries the workspace
+  (`workspace_ref`) and the deployment (`deployment_ref`), so Amplitude counts
+  distinct rooms, agents, workspaces and servers for any range. `message_sent`
+  also says who spoke before it (`previous_sender_kind`), for turns.
+  `deployment_started` no longer carries a tenant count.
+- **Work done for someone no longer makes them an active person.** An event
+  credited to a person who did not do it themselves (their agent connecting or
+  taking a turn, a session started for them, their cloud machine, a device's
+  provider login, their switch-buddy speaking, an admin adding them, a
+  milestone) carries `on_behalf`, so a count of active people can leave it out.
+- **The web dashboard's signed-out pages count visitors.** The dashboard keeps a
+  random id in the browser for 30 days, sent on only as a keyed hash, so a
+  visitor who has not signed in is one person rather than part of the server,
+  and their visit joins their account when they sign in.
+
 #### Added
 - **Switch's notices offer to invite the agents they name.** When Switch is
   added to a channel with no agents, its welcome now has Invite buttons for
@@ -81,6 +121,19 @@ version of their own to them without also giving them a release of their own.
   and the welcome with its Invite buttons. Switch also hears a channel through
   its own bot, so `!invite-agent` and other commands work in a channel with no
   agent in it yet.
+- **Dev box images on every merge.** A new workflow builds and signs the box
+  images on each merge to `main` that touches the box or its workers, tagged
+  `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
+  `switch-box-v` releases for pilot and production are unchanged.
+
+#### Fixed
+- **A chat account can no longer be reported as someone who never confirmed
+  it.** A command or an answer to a request from a chat app named the person
+  from a link nobody had confirmed, which Amplitude would have merged into that
+  account for good.
+- **A request to an agent from Switch Console or the web is reported as
+  coming from there**, not from Switch itself, and a room adopted from a
+  messaging app's channel is reported as the person's who caused it.
 
 ### [0.33.3] - 2026-12-09
 
@@ -6830,6 +6883,14 @@ version of their own to them without also giving them a release of their own.
 ## switch-console
 
 ### [Unreleased]
+
+#### Fixed
+- **More of the app's reports about a server count as the person using it.**
+  Ending a session, removing an agent, adding agents to a room, connecting or
+  disconnecting a messaging app, and linking a chat account now say which kind
+  of server they concern, so they carry that server's id for the signed-in
+  person like the rest. Signing out of a server is reported before the app
+  forgets that id, so it carries it too.
 
 ### [0.42.1] - 2026-12-09
 

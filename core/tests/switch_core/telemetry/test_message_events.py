@@ -34,7 +34,11 @@ from switch_core.db.models import (
 )
 from switch_core.telemetry import messages as messages_module
 from switch_core.telemetry import milestones
-from switch_core.telemetry.attribution import attributed, chat_account_key
+from switch_core.telemetry.attribution import (
+    attributed,
+    chat_account_key,
+    current_attribution,
+)
 from switch_core.telemetry.buddies import BUDDY_TEMPLATE_ID
 from switch_core.telemetry.messages import MessageTelemetry, _RoomFacts, _TtlCache
 from switch_core.telemetry.pseudonyms import Pseudonyms
@@ -278,6 +282,8 @@ class TestMessageSent:
             (
                 "switch_core.message_sent",
                 {
+                    "room_ref": Pseudonyms(bytes(32)).ref("room", world.room.id),
+                    "previous_sender_kind": "none",
                     "sender_kind": "user",
                     "bridge_platform": "slack",
                     "channel_type": "channel_private",
@@ -421,6 +427,27 @@ class TestMessageSent:
         assert properties["console_chat"] == "true"
         assert properties["room_user_count"] == 1
 
+    async def test_previous_sender_kind_is_none_then_whoever_spoke_before(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Nothing came before the room's first message; after that, each
+        message carries who spoke immediately before it."""
+        world = await _world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said(world, world.humans[0].id, "human"))
+        messages.observe(_said(world, world.agent.client_id, "agent"))
+        messages.observe(_said(world, world.humans[0].id, "human"))
+
+        reported = await _reported(messages, service, sink)
+        assert [p["previous_sender_kind"] for _, p in reported] == [
+            "none",
+            "user",
+            "agent",
+        ]
+
 
 class TestAnAgentsMessage:
     async def test_an_agent_speaking_is_one_event_carrying_its_runtime(
@@ -437,6 +464,9 @@ class TestAnAgentsMessage:
             (
                 "switch_core.message_sent",
                 {
+                    "room_ref": Pseudonyms(bytes(32)).ref("room", world.room.id),
+                    "agent_ref": Pseudonyms(bytes(32)).ref("agent", world.agent.id),
+                    "previous_sender_kind": "none",
                     "sender_kind": "agent",
                     "known_agent_type": "codex",
                     "agent_origin": "other",
@@ -488,6 +518,7 @@ class TestAgentMessageReceived:
             agent_metadata={"known_agent_type": "claude-code"},
             agent_live=True,
             has_attachment=False,
+            attribution=current_attribution(),
             agent_client_id=world.agent.client_id,
         )
 
@@ -495,6 +526,8 @@ class TestAgentMessageReceived:
             (
                 "switch_core.agent_message_received",
                 {
+                    "room_ref": Pseudonyms(bytes(32)).ref("room", world.room.id),
+                    "agent_ref": Pseudonyms(bytes(32)).ref("agent", world.agent.id),
                     "sender_kind": "user",
                     "known_agent_type": "claude-code",
                     "agent_origin": "other",
@@ -535,6 +568,7 @@ class TestAgentMessageReceived:
                 agent_metadata=None,
                 agent_live=False,
                 has_attachment=False,
+                attribution=current_attribution(),
             )
 
         reported = await _reported(messages, service, sink)
@@ -564,6 +598,7 @@ class TestAgentMessageReceived:
             agent_metadata=None,
             agent_live=True,
             has_attachment=False,
+            attribution=current_attribution(),
         )
 
         reported = await _reported(messages, service, sink)
@@ -731,6 +766,7 @@ class TestCaching:
                 agent_metadata=None,
                 agent_live=True,
                 has_attachment=False,
+                attribution=current_attribution(),
             )
 
         _ask()
@@ -821,6 +857,7 @@ class TestCaching:
                 agent_metadata=None,
                 agent_live=True,
                 has_attachment=False,
+                attribution=current_attribution(),
             )
             messages.observe(_said(world, unregistered.id, "agent"))
 
@@ -881,6 +918,7 @@ class TestTheWholeWorkspace:
             agent_metadata=None,
             agent_live=True,
             has_attachment=False,
+            attribution=current_attribution(),
         )
         reported = await _reported(messages, service, sink)
 
@@ -1061,6 +1099,7 @@ class TestFailingSenderAndRuntimeLookups:
                 agent_metadata=None,
                 agent_live=True,
                 has_attachment=False,
+                attribution=current_attribution(),
             )
         with caplog.at_level("WARNING"):
             reported = await _reported(messages, service, sink)
@@ -1213,6 +1252,7 @@ class TestFailingReports:
                 agent_metadata=None,
                 agent_live=True,
                 has_attachment=False,
+                attribution=current_attribution(),
             )
             [(_, properties)] = await _reported(messages, service, sink)
 
@@ -1373,6 +1413,7 @@ class TestOff:
             agent_metadata=None,
             agent_live=False,
             has_attachment=False,
+            attribution=current_attribution(),
         )
 
         assert messages._worker is None
@@ -1478,6 +1519,7 @@ class TestBuddies:
             agent_metadata={"known_agent_type": "codex"},
             agent_live=True,
             has_attachment=False,
+            attribution=current_attribution(),
         )
 
         sent = await _all_reported(messages, service, sink)
@@ -1572,7 +1614,7 @@ class TestBuddyInAGroupRoom:
         # The owner's own ids, never the chat account's: that it is the owner
         # is a guess, and a chat account reported beside an account is merged
         # into it for good.
-        assert to_buddy.identity == Pseudonyms(bytes(32)).attributes(owner, None)
+        assert to_buddy.identity == Pseudonyms(bytes(32)).attributes(owner, None, None)
 
 
 class TestABuddyJoiningARoomAlreadyRead:
@@ -1708,6 +1750,7 @@ class TestOwnAgents:
             agent_metadata={"known_agent_type": "codex"},
             agent_live=True,
             has_attachment=False,
+            attribution=current_attribution(),
         )
 
     @pytest.mark.parametrize("read_whole_tenant", [True, False])
