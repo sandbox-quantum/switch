@@ -1160,6 +1160,7 @@ async def delete_my_account(
             workspaces,
             with_organizations=with_organizations,
             actor_id=user.id,
+            delete_messages=req.delete_messages,
         )
     except AccountDeletionWaiting as waiting:
         # Still removing the cloud machine, or a purge waiting on what lives

@@ -1444,6 +1444,9 @@ class DeleteAccountRequest(BaseModel):
     # (`accounts/own_organizations.py`). Older clients don't send it, and
     # keep those organizations as before.
     delete_organizations: bool = False
+    # Also erase all messages and attachments the person sent across their
+    # workspaces instead of keeping them under "Former member".
+    delete_messages: bool = False
 
 
 class DeleteAccountProgress(BaseModel):
@@ -3142,6 +3145,10 @@ class RetentionPreviewResponse(BaseModel):
 
     message_retention_days: int
     messages_to_delete: int
+    tasks_to_delete: int = 0
+    documents_to_delete: int = 0
+    references_to_delete: int = 0
+    packages_to_delete: int = 0
 
 
 class PrivateChannelRoom(BaseModel):

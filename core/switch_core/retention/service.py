@@ -55,13 +55,17 @@ from switch_core.db.stores.retention_store import (
 )
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.ownership import Fence, OwnedKind, Ownership
-from switch_core.retention.audit_history import purge_deleted_workspace_history
+from switch_core.retention.audit_history import (
+    purge_deleted_workspace_history,
+    purge_expired_organization_audit_history,
+)
 from switch_core.retention.health import (
     RETENTION_PASS_JOBS,
     TENANT_JOBS,
     RetentionJob,
     SweepHealth,
 )
+from switch_core.retention.platform_deletes import PlatformDeletions
 from switch_core.tenant_context import no_tenant, tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -103,6 +107,11 @@ class RetentionPass:
     enrollment_codes: int
     backlog: bool
     failed: tuple[RetentionJob, ...]
+    tasks: int = 0
+    documents: int = 0
+    references: int = 0
+    packages: int = 0
+    disconnected_rooms_purged: int = 0
 
 
 class RetentionService:
@@ -138,18 +147,54 @@ class RetentionService:
         failed: list[RetentionJob] = []
 
         messages, message_backlog = 0, False
+        tasks = documents = references = packages = 0
         try:
             async with tenant_session(self._sessions, tenant_id) as db:
                 policy = await self._retention.get_policy(db)
             if policy is not None:
+                cutoff = now - timedelta(days=policy.message_retention_days)
                 messages, message_backlog = await self._delete_messages(
                     tenant_id,
-                    now - timedelta(days=policy.message_retention_days),
+                    cutoff,
                     deadline,
                 )
+                async with tenant_session(self._sessions, tenant_id) as db, db.begin():
+                    tasks = await self._retention.delete_tasks_before(db, cutoff)
+                    documents = await self._retention.delete_documents_before(
+                        db, cutoff
+                    )
+                    references = await self._retention.delete_references_before(
+                        db, cutoff
+                    )
+                    packages = await self._retention.delete_packages_before(db, cutoff)
         except Exception:
             logger.exception(
-                "Retention could not delete messages in tenant %s", tenant_id
+                "Retention could not delete messages and artifacts in tenant %s",
+                tenant_id,
+            )
+            failed.append("messages")
+
+        disconnected_rooms_purged = 0
+        try:
+            async with tenant_session(self._sessions, tenant_id) as db:
+                due_rooms = await self._retention.rooms_due_for_disconnect_purge(
+                    db, now
+                )
+            if due_rooms:
+                deleter = PlatformDeletions()
+                for room_id in due_rooms:
+                    await deleter.delete_room_messages(
+                        self._sessions, tenant_id, room_id
+                    )
+                    async with (
+                        tenant_session(self._sessions, tenant_id) as db,
+                        db.begin(),
+                    ):
+                        await self._retention.clear_room_disconnect_purge(db, room_id)
+                    disconnected_rooms_purged += 1
+        except Exception:
+            logger.exception(
+                "Retention could not purge disconnected rooms in tenant %s", tenant_id
             )
             failed.append("messages")
 
@@ -211,6 +256,11 @@ class RetentionService:
             enrollment_codes=enrollment_codes,
             backlog=message_backlog or upload_backlog or media_backlog,
             failed=tuple(failed),
+            tasks=tasks,
+            documents=documents,
+            references=references,
+            packages=packages,
+            disconnected_rooms_purged=disconnected_rooms_purged,
         )
         if result.backlog:
             logger.warning(
@@ -221,6 +271,11 @@ class RetentionService:
             )
         elif (
             messages
+            or tasks
+            or documents
+            or references
+            or packages
+            or disconnected_rooms_purged
             or uploads
             or media
             or approvals
@@ -340,9 +395,10 @@ async def retain_once(
                 failed.update(result.failed)
     try:
         await purge_deleted_workspace_history(session_factory)
+        await purge_expired_organization_audit_history(session_factory)
     except Exception:
         logger.exception(
-            "Data retention could not purge deleted workspaces' audit history"
+            "Data retention could not purge expired audit history"
         )
         failed.add("audit_history")
     try:

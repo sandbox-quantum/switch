@@ -21,7 +21,10 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction
-from switch_core.db.audit_history_ddl import PURGE_FUNCTION_NAME
+from switch_core.db.audit_history_ddl import (
+    ORG_AUDIT_PURGE_FUNCTION_NAME,
+    PURGE_FUNCTION_NAME,
+)
 from switch_core.db.models import (
     AuditEvent,
     OrganizationAuditEvent,
@@ -31,9 +34,11 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.retention.audit_history import (
     AUDIT_HISTORY_HORIZON,
+    ORG_AUDIT_HISTORY_HORIZON,
     AuditHistoryPurgeError,
     check_purge_function,
     purge_deleted_workspace_history,
+    purge_expired_organization_audit_history,
 )
 from switch_core.tenant_context import no_tenant
 from tests.conftest import RLSHarness
@@ -241,3 +246,64 @@ async def test_the_startup_check_refuses_a_schema_without_the_function(
                     f"ALTER FUNCTION purge_elsewhere() RENAME TO {PURGE_FUNCTION_NAME}"
                 )
             )
+
+
+@pytest.mark.asyncio
+async def test_the_runtime_role_purges_org_audit_rows_older_than_five_years(
+    rls_harness: RLSHarness, caplog: pytest.LogCaptureFixture
+) -> None:
+    now = datetime.now(UTC)
+    with no_tenant():
+        async with rls_harness.owner() as session:
+            session.add(
+                OrganizationAuditEvent(
+                    organization_id=ORGANIZATION,
+                    action="invitation.created",
+                    target_type="invitation",
+                    target_id="inv-old",
+                    occurred_at=now - ORG_AUDIT_HISTORY_HORIZON - timedelta(days=1),
+                )
+            )
+            session.add(
+                OrganizationAuditEvent(
+                    organization_id=ORGANIZATION,
+                    action="invitation.created",
+                    target_type="invitation",
+                    target_id="inv-recent",
+                    occurred_at=now - ORG_AUDIT_HISTORY_HORIZON + timedelta(days=1),
+                )
+            )
+            await session.commit()
+
+    with caplog.at_level(logging.INFO, logger="switch_core.retention.audit_history"):
+        purged = await purge_expired_organization_audit_history(rls_harness.restricted)
+
+    assert purged == 1
+    assert f"Purged 1 organization audit rows of organization {ORGANIZATION}" in caplog.text
+    assert await _count(rls_harness.owner, OrganizationAuditEvent) == 1
+    assert await purge_expired_organization_audit_history(rls_harness.restricted) == 0
+
+
+@pytest.mark.asyncio
+async def test_org_audit_purge_function_is_hardened(rls_harness: RLSHarness) -> None:
+    async with rls_harness.restricted_engine.connect() as connection:
+        row = (
+            await connection.execute(
+                text(
+                    """
+                    SELECT p.prosecdef, pg_get_function_arguments(p.oid),
+                           p.proconfig,
+                           has_function_privilege('public', p.oid, 'EXECUTE')
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'public' AND p.proname = :name
+                    """
+                ),
+                {"name": ORG_AUDIT_PURGE_FUNCTION_NAME},
+            )
+        ).one()
+    definer, arguments, config, public_may_execute = row
+    assert definer
+    assert arguments == ""
+    assert "search_path=pg_catalog, public, pg_temp" in config
+    assert not public_may_execute

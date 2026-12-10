@@ -119,6 +119,8 @@ class PlatformDeletions:
                 await self._delete_derived(db, batch)
             total += len(batch.event_ids)
             if len(batch.event_ids) < DELETE_BATCH:
+                async with tenant_session(session_factory, tenant_id) as db, db.begin():
+                    await self._retention.delete_room_artifacts(db, room_id)
                 return total
 
     async def _delete_derived(

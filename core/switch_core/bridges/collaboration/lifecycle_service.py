@@ -24,8 +24,8 @@ import logging
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping
-from datetime import datetime
-from typing import TYPE_CHECKING, Protocol
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
 from sqlalchemy import exc as sa_exc
@@ -296,6 +296,8 @@ class CollaborationBridgeLifecycleService:
     _bridge_facts: dict[str, tuple[str, object]] = {}
     _preconfigured: set[str] = set()
     _connected: set[str] = set()
+    _mailer: Any = None
+    UNINSTALL_PURGE_GRACE_DAYS: int = 30
 
     def __init__(
         self,
@@ -2485,21 +2487,79 @@ class CollaborationBridgeLifecycleService:
         async with tenant_session(self._session_factory, tenant_id) as session:
             dependent_rooms = await self._room_store.get_by_bridge(session, bridge_id)
             room_count = len(dependent_rooms)
+            flagged_room_names: list[str] = []
+            purge_after: datetime | None = None
             if dependent_rooms:
+                disconnected_at = datetime.now(UTC)
+                purge_after = disconnected_at + timedelta(
+                    days=self.UNINSTALL_PURGE_GRACE_DAYS
+                )
                 logger.warning(
                     "Detaching %d room(s) from collaboration bridge %s before removal; "
-                    "they will become internal-only rooms: %s",
+                    "flagged for message purge after %s: %s",
                     len(dependent_rooms),
                     bridge_id,
+                    purge_after.isoformat(),
                     ", ".join(room.id for room in dependent_rooms),
                 )
                 for room in dependent_rooms:
-                    await self._room_store.clear_bridge(session, room.id)
+                    flagged_room_names.append(room.name)
+                    await self._room_store.clear_bridge(
+                        session,
+                        room.id,
+                        disconnected_at=disconnected_at,
+                        purge_after=purge_after,
+                    )
             await self._external_user_store.delete_by_bridge(session, bridge_id)
             await self._bridge_store.delete(session, bridge_id)
             for client_id in removed:
                 await self._client_lifecycle.delete_record(session, client_id)
+            admin_emails: list[str] = []
+            if dependent_rooms and self._mailer is not None:
+                from sqlalchemy import select as sa_select
+
+                from switch_core.db.models import TenantMember, User
+
+                admin_emails = list(
+                    (
+                        await session.scalars(
+                            sa_select(User.email)
+                            .join(TenantMember, TenantMember.user_id == User.id)
+                            .where(
+                                TenantMember.tenant_id == tenant_id,
+                                TenantMember.role == "admin",
+                            )
+                        )
+                    ).all()
+                )
             await session.commit()
+
+        if flagged_room_names and purge_after is not None and self._mailer is not None:
+            platform_name = bridge.type if bridge is not None else "messaging"
+            subject = (
+                f"Switch: {platform_name.title()} app disconnected — "
+                f"{len(flagged_room_names)} room(s) scheduled for message cleanup"
+            )
+            body = (
+                f"The {platform_name} integration was disconnected or uninstalled.\n\n"
+                f"{len(flagged_room_names)} room(s) were flagged for automatic message "
+                f"and artifact deletion on {purge_after.date().isoformat()} "
+                f"({self.UNINSTALL_PURGE_GRACE_DAYS} days from now):\n"
+                + "\n".join(f"  - {name}" for name in flagged_room_names)
+                + "\n"
+            )
+            for admin_email in admin_emails:
+                try:
+                    await self._mailer.send_plain_notice(
+                        to=admin_email, subject=subject, body=body
+                    )
+                except Exception:
+                    logger.warning(
+                        "Could not email workspace admin %s about disconnected bridge %s",
+                        admin_email,
+                        bridge_id,
+                        exc_info=True,
+                    )
 
         logger.info(
             "Removed collaboration bridge %s and %d client identities",

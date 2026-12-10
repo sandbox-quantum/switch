@@ -254,6 +254,14 @@ _ALLOWED_MODULES = {
     # that workspace bound (`tenant_session`). Reached only from the operator's
     # command, run where switch-core runs.
     "switch_core.visibility.hosted_migration",
+    # The operator exporting a single user's data across workspaces: enumerates
+    # tenants with no tenant bound, then reads each workspace under its own
+    # policy (`tenant_session`), the same shape as organization_export.
+    "switch_core.accounts.user_export",
+    # Trial-end data lifecycle enumerates organizations with no tenant bound,
+    # then binds each organization (`organization_session`) to warn admins and
+    # schedule/trigger 30-day purges of unpaid trials.
+    "switch_core.retention.trial_lifecycle",
     # Making the first workspace asks whether the organization has any, before one is bound.
     "switch_core.gateway.workspace_creation",
     # An organization invite link stops when its maker stops being the
@@ -387,6 +395,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # (`rls_ddl.GLOBAL_TABLES`); every workspace and organization it touches
     # is bound.
     "switch_core.accounts.organization_purge",
+    # The operator's per-user export reads `oidc_identities` and records itself
+    # in `server_audit_events`, both global (`rls_ddl.GLOBAL_TABLES`); every
+    # workspace it reads is bound (`tenant_session`).
+    "switch_core.accounts.user_export",
     # The operator's organization export records itself in the server's
     # audit log (`server_audit_events`, in `rls_ddl.GLOBAL_TABLES`); every
     # workspace and organization it reads is bound on its snapshot.

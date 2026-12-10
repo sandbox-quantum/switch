@@ -1474,11 +1474,18 @@ async def preview_retention_policy(
     """How many messages a window of `days` would delete if it applied now,
     so the change can be confirmed before it is made. Admins only."""
     _require_bound_tenant(tenant_id)
-    count = await retention_store.count_messages_before(
-        session, datetime.now(UTC) - timedelta(days=days)
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    count = await retention_store.count_messages_before(session, cutoff)
+    tasks, documents, references, packages = await retention_store.count_artifacts_before(
+        session, cutoff
     )
     return RetentionPreviewResponse(
-        message_retention_days=days, messages_to_delete=count
+        message_retention_days=days,
+        messages_to_delete=count,
+        tasks_to_delete=tasks,
+        documents_to_delete=documents,
+        references_to_delete=references,
+        packages_to_delete=packages,
     )
 
 

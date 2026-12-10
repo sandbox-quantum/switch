@@ -31,14 +31,21 @@ import logging
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from switch_core.db.audit_history_ddl import AUDIT_HISTORY_HORIZON, PURGE_FUNCTION_NAME
+from switch_core.db.audit_history_ddl import (
+    AUDIT_HISTORY_HORIZON,
+    ORG_AUDIT_HISTORY_HORIZON,
+    ORG_AUDIT_PURGE_FUNCTION_NAME,
+    PURGE_FUNCTION_NAME,
+)
 from switch_core.tenant_context import no_tenant
 
 __all__ = [
     "AUDIT_HISTORY_HORIZON",
+    "ORG_AUDIT_HISTORY_HORIZON",
     "AuditHistoryPurgeError",
     "check_purge_function",
     "purge_deleted_workspace_history",
+    "purge_expired_organization_audit_history",
 ]
 
 logger = logging.getLogger(__name__)
@@ -46,10 +53,14 @@ logger = logging.getLogger(__name__)
 _PURGE = text(
     "SELECT purged_tenant_id, purged_rows FROM purge_deleted_workspace_audit_history()"
 )
+_ORG_PURGE = text(
+    "SELECT purged_organization_id, purged_rows "
+    "FROM purge_expired_organization_audit_history()"
+)
 
 
 class AuditHistoryPurgeError(RuntimeError):
-    """The runtime connection cannot purge deleted workspaces' audit history."""
+    """The runtime connection cannot purge audit history."""
 
 
 async def purge_deleted_workspace_history(
@@ -70,44 +81,63 @@ async def purge_deleted_workspace_history(
     return sum(int(count) for _, count in rows)
 
 
+async def purge_expired_organization_audit_history(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> int:
+    """Delete organization audit rows older than `ORG_AUDIT_HISTORY_HORIZON`
+    (5 years) and return how many rows went."""
+    with no_tenant():
+        async with session_factory() as session, session.begin():
+            rows = (await session.execute(_ORG_PURGE)).all()
+    for org_id, count in rows:
+        logger.info(
+            "Purged %d organization audit rows of organization %s older than %s",
+            count,
+            org_id,
+            ORG_AUDIT_HISTORY_HORIZON,
+        )
+    return sum(int(count) for _, count in rows)
+
+
 async def check_purge_function(engine: AsyncEngine) -> None:
-    """Raise `AuditHistoryPurgeError` unless `engine`'s role can run the purge.
+    """Raise `AuditHistoryPurgeError` unless `engine`'s role can run the purges.
 
     Asked at startup rather than left to the first retention pass, whose
-    failure is only logged: a server that cannot purge would keep the history
-    of deleted workspaces forever, and nothing else would say so.
+    failure is only logged: a server that cannot purge would keep audit
+    history forever, and nothing else would say so.
     """
     async with engine.connect() as connection:
-        row = (
-            await connection.execute(
-                text(
-                    """
-                    SELECT p.prosecdef, has_function_privilege(p.oid, 'EXECUTE')
-                    FROM pg_proc p
-                    JOIN pg_namespace n ON n.oid = p.pronamespace
-                    WHERE n.nspname = 'public' AND p.proname = :name
-                    """
-                ),
-                {"name": PURGE_FUNCTION_NAME},
-            )
-        ).one_or_none()
-    if row is None:
-        raise AuditHistoryPurgeError(
-            f"{PURGE_FUNCTION_NAME}() is not installed in this database, so "
-            "deleted workspaces' audit history would never be purged. The "
-            "schema is behind the migration that creates it."
-        )
-    definer, executable = row
-    if not definer:
-        raise AuditHistoryPurgeError(
-            f"{PURGE_FUNCTION_NAME}() is not SECURITY DEFINER, so it would run "
-            "as the runtime role, which may not delete audit rows. Reinstall "
-            "it from the migration that creates it."
-        )
-    if not executable:
-        raise AuditHistoryPurgeError(
-            f"This connection's role may not execute {PURGE_FUNCTION_NAME}(), "
-            "so deleted workspaces' audit history would never be purged. Grant "
-            "EXECUTE on it to the runtime role, or let the migration job or "
-            "boot do it by configuring DB_OWNER_USER / DB_OWNER_PASSWORD there."
-        )
+        for fn_name in (PURGE_FUNCTION_NAME, ORG_AUDIT_PURGE_FUNCTION_NAME):
+            row = (
+                await connection.execute(
+                    text(
+                        """
+                        SELECT p.prosecdef, has_function_privilege(p.oid, 'EXECUTE')
+                        FROM pg_proc p
+                        JOIN pg_namespace n ON n.oid = p.pronamespace
+                        WHERE n.nspname = 'public' AND p.proname = :name
+                        """
+                    ),
+                    {"name": fn_name},
+                )
+            ).one_or_none()
+            if row is None:
+                raise AuditHistoryPurgeError(
+                    f"{fn_name}() is not installed in this database, so "
+                    "expired audit history would never be purged. The "
+                    "schema is behind the migration that creates it."
+                )
+            definer, executable = row
+            if not definer:
+                raise AuditHistoryPurgeError(
+                    f"{fn_name}() is not SECURITY DEFINER, so it would run "
+                    "as the runtime role, which may not delete audit rows. Reinstall "
+                    "it from the migration that creates it."
+                )
+            if not executable:
+                raise AuditHistoryPurgeError(
+                    f"This connection's role may not execute {fn_name}(), "
+                    "so expired audit history would never be purged. Grant "
+                    "EXECUTE on it to the runtime role, or let the migration job or "
+                    "boot do it by configuring DB_OWNER_USER / DB_OWNER_PASSWORD there."
+                )
