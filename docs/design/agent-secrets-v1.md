@@ -321,14 +321,6 @@ From the first review. Still open for discussion.
   secrets. Console says so when the owner grants a secret to an agent there.
 - **Keys that never expire get a warning, not a refusal.**
 
-## Open questions
-
-1. **Shared secrets.** Who confirms a shared grant, and how is the value
-   sealed for each machine that needs it (one sealed copy per machine)?
-2. **Cloud machines.** Who holds each cloud machine's key, and how does the
-   owner check its fingerprint?
-3. **Phase 2 handles.** What is a handle bound to, beyond the session?
-
 From the implementation review:
 
 - **Without Core at launch, start without the secrets.** The session starts,
@@ -340,3 +332,11 @@ From the implementation review:
 - **The variable name, the stored secret's expiry and the session limit are
   sealed with the value.** So Core cannot rename a secret past the reserved
   names, or extend how long it lasts.
+
+## Open questions
+
+1. **Shared secrets.** Who confirms a shared grant, and how is the value
+   sealed for each machine that needs it (one sealed copy per machine)?
+2. **Cloud machines.** Who holds each cloud machine's key, and how does the
+   owner check its fingerprint?
+3. **Phase 2 handles.** What is a handle bound to, beyond the session?
