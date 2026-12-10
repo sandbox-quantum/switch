@@ -5,6 +5,7 @@ import { ArrowLeft, Bot, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import {
+  NEW_SKILL_STARTER,
   parseSkillFrontmatter,
   setFrontmatterKeyInPlace,
   slugifySkillTitle,
@@ -333,7 +334,7 @@ function SkillEditor({
   const [slug, setSlug] = useState(initial?.slug ?? '');
   const [slugTouched, setSlugTouched] = useState(Boolean(initial?.slug));
   const [description, setDescription] = useState(initial?.description ?? '');
-  const [content, setContent] = useState(initial?.content ?? '');
+  const [content, setContent] = useState(initial?.content ?? NEW_SKILL_STARTER);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);

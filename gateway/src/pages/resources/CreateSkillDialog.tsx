@@ -12,6 +12,7 @@ import { useState } from "react";
 import { createSkill } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
 import {
+  NEW_SKILL_STARTER,
   parseSkillFrontmatter,
   setFrontmatterKeyInPlace,
   slugifySkillTitle,
@@ -30,7 +31,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
   const [description, setDescription] = useState("");
-  const [content, setContent] = useState("");
+  const [content, setContent] = useState(NEW_SKILL_STARTER);
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);

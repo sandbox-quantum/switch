@@ -165,3 +165,14 @@ export function setFrontmatterKeyInPlace(
   const header = out.join(nl);
   return body ? `---${nl}${header}${nl}---${nl}${nl}${body}` : `---${nl}${header}${nl}---${nl}`;
 }
+
+/** Starter SKILL.md shown when creating a new skill so first-time users see valid frontmatter and structure. */
+export const NEW_SKILL_STARTER = `---
+name: my-skill
+description: Briefly explain when the agent should load this skill.
+---
+
+# Instructions
+
+1. Describe the first step the agent should follow.
+`;

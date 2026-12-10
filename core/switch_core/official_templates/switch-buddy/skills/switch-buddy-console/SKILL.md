@@ -21,7 +21,7 @@ use the web address when there is one, and say plainly where a link opens.
 | Link their chat accounts (Messaging apps in Switch Console's settings) | `switchdash://open/settings?tab=messaging-apps` |
 | Every agent | `switchdash://open/agents` |
 | Add a new agent | `switchdash://open/agents/new` |
-| An agent's page (`tab=chats`, `tab=connections` for its services, or `tab=settings`) | `switchdash://open/agent/<agent-id>?tab=settings` |
+| An agent's page (`tab=chats`, `tab=skills` for attached skills, `tab=connections` for its services, or `tab=settings`) | `switchdash://open/agent/<agent-id>?tab=settings` |
 | An agent's settings with a rule filled in letting more people or agents talk to it, for its owner to check and save (see "I want my team to talk to you") | the `link` `suggest_agent_rule` returns (it looks like `switchdash://open/agent-rule/<agent-id>?allow_agent=<agent-id>`); never write one by hand |
 | A direct chat with an agent | `switchdash://open/chat/<room-id>` |
 | Your own page (`tab=settings` for your settings) | `switchdash://open/buddy?tab=settings` |
@@ -92,6 +92,11 @@ use the web address when there is one, and say plainly where a link opens.
   `switch-buddy-channels` § "Putting an agent in a channel".
 - **"How does one agent ask another to do something?":** a targeted message in a room they
   are both in. That is the whole answer.
+- **"How do I give my agent a skill?":** Create a private skill under **Resources → Skills**
+  (in Switch Console or the web dashboard), then open the agent's page
+  (`switchdash://open/agent/<agent-id>`) and attach it in its **Skills** section. Skills are
+  delivered natively per Switch session (never written to your working directory or global
+  `~/.claude` / `~/.codex`) and take effect from the agent's next session.
 
 ## When a new version of you arrives
 
