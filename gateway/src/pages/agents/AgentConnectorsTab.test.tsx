@@ -298,6 +298,27 @@ describe("AgentConnectorsTab", () => {
     ).toBeTruthy();
   });
 
+  it("opens no drawer for a service followed from the tab long ago", async () => {
+    mockServer({ grants: [], addressing_open: false }, [
+      serviceConnection({ status: "active" }),
+    ]);
+    sessionStorage.setItem(
+      "switch.agent-connections.followed-chip",
+      JSON.stringify({
+        agent: "helper",
+        slug: "example",
+        at: Date.now() - 11 * 60 * 1000,
+      }),
+    );
+    renderTab();
+
+    await screen.findByRole("button", { name: /Example/ });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      sessionStorage.getItem("switch.agent-connections.followed-chip"),
+    ).toBeNull();
+  });
+
   it("shows nothing of another person's agent", async () => {
     const calls = mockServer(null, []);
     renderTab();

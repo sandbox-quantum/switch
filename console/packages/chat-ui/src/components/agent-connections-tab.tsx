@@ -41,17 +41,27 @@ type Access = 'read' | 'write';
 const DRAWER_WIDTH = 480;
 
 /**
- * The service whose chip was followed to Connectors, and from which agent's
- * tab: back on that tab, its drawer opens if the service is now connected,
- * so turning it on is the next step. Kept for the browser tab, since a web
- * sign-in leaves the page and loads it again.
+ * The service whose chip or reconnect button was followed, and from which
+ * agent's tab: back on that tab, its drawer opens if the service is now
+ * connected, so turning it on is the next step. Kept for the browser tab,
+ * since a web sign-in leaves the page and loads it again; taken once, and
+ * forgotten after `FOLLOWED_FOR_MS` so a visit long after does not open it.
  */
 const FOLLOWED_CHIP = 'switch.agent-connections.followed-chip';
+const FOLLOWED_FOR_MS = 10 * 60 * 1000;
+
+function keepFollowed(agent: string, slug: string): void {
+  sessionStorage.setItem(FOLLOWED_CHIP, JSON.stringify({ agent, slug, at: Date.now() }));
+}
 
 function takeFollowedChip(agent: string): string | null {
   const raw = sessionStorage.getItem(FOLLOWED_CHIP);
   if (raw === null) return null;
-  const followed = JSON.parse(raw) as { agent: string; slug: string };
+  const followed = JSON.parse(raw) as { agent: string; slug: string; at: number };
+  if (Date.now() - followed.at > FOLLOWED_FOR_MS) {
+    sessionStorage.removeItem(FOLLOWED_CHIP);
+    return null;
+  }
   if (followed.agent !== agent) return null;
   sessionStorage.removeItem(FOLLOWED_CHIP);
   return followed.slug;
@@ -153,15 +163,12 @@ export function AgentConnectionsTab({
     setEditing(false);
     setOpenSlug(slug);
   };
-  // Back on this tab, after a sign-in that may leave the page, the drawer opens again.
-  const keepFollowed = (slug: string) =>
-    sessionStorage.setItem(FOLLOWED_CHIP, JSON.stringify({ agent: label, slug }));
   const follow = (slug: string) => {
-    keepFollowed(slug);
+    keepFollowed(label, slug);
     openConnector(slug);
   };
   const raise = (slug: string) => {
-    keepFollowed(slug);
+    keepFollowed(label, slug);
     reconnectForWrite(slug);
   };
   useEffect(() => {
