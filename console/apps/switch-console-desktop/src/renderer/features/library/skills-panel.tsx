@@ -2,7 +2,7 @@ import { ServerTableEmpty } from '@switch-console/chat-ui/components/server-page
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Bot, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
@@ -42,9 +42,11 @@ export function SkillsPanel({
   const { navigate } = useNavigate();
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(false);
+  const lastCreateNonceRef = useRef(0);
 
   useEffect(() => {
-    if (createNonce > 0) {
+    if (createNonce > lastCreateNonceRef.current) {
+      lastCreateNonceRef.current = createNonce;
       setCreating(true);
       if (skillId) navigate('library', { serverId, kind: 'skills' });
     }
