@@ -174,7 +174,7 @@ export function connectedAsLine(entry: ConnectionCatalogEntry): string | null {
       ? entry.external_identity
         ? `Connected with ${entry.external_identity}`
         : 'Connected with your key'
-      : entry.external_identity
+      : entry.external_identity && entry.auth_type !== 'none'
         ? `Connected ${pasted ? 'with' : 'as'} ${entry.external_identity}`
         : 'Connected';
   const named = (entry.external_identity ?? '').split(' · ');

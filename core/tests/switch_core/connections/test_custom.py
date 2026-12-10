@@ -241,3 +241,9 @@ def test_a_server_that_takes_nothing_is_sent_no_header() -> None:
     assert definition.mcp.servers[0].headers == {}
     assert definition.token is not None
     assert definition.token.kind == "pass_through"
+
+
+def test_a_single_label_host_is_not_called_an_ip_address() -> None:
+    problem = address_problem("https://localhost/mcp")
+    assert problem is not None
+    assert "mcp.example.com" in problem

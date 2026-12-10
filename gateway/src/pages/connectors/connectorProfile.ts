@@ -36,7 +36,7 @@ export function connectedAsLine(
     return connection.external_identity
       ? `Connected with ${connection.external_identity}`
       : "Connected with your key";
-  const who = connection.external_identity
+  const who = connection.external_identity && connection.auth_type !== "none"
     ? `Connected as ${connection.external_identity}`
     : "Connected";
   if (connection.access_note) return `${who} · ${connection.access_note}`;

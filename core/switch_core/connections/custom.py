@@ -172,7 +172,7 @@ def address_problem(url: str) -> str | None:
         or not all(HOST_LABEL_RE.fullmatch(label) for label in labels)
         or labels[-1].isdigit()
     ):
-        return "The address must name a host by its DNS name, not an IP address."
+        return "The address must use a full domain name such as mcp.example.com, not an IP address or a single-word name like localhost."
     return None
 
 
