@@ -39,7 +39,7 @@ from switch_core.bridges.collaboration.session.renderers import (
 )
 
 from .session_fixtures import _item, _turn
-from .test_mattermost_activity_view import CALLBACK_URL, _buttons, _resolving, _shown
+from .test_mattermost_activity_view import CALLBACK_URL, _buttons, _resolving
 from .test_mattermost_press import (
     CHANNEL,
     POST,
@@ -353,26 +353,3 @@ async def test_a_stop_press_never_reaches_the_activity_read() -> None:
     await adapter._handle_callback(_press())
 
     assert asked == []
-
-
-async def test_the_presser_is_told_the_outcome_and_nobody_else() -> None:
-    """The reply to a press is the one thing a callback can say privately.
-    Mattermost shows `ephemeral_text` to the presser and puts nothing in the
-    channel."""
-    adapter, _ = _stopper()
-
-    async def handle(interaction: Any) -> None:
-        await adapter.tell_actor(
-            interaction.channel_id,
-            interaction.sender_id,
-            interaction.sender_name,
-            None,
-            "Switch has asked the agent to stop.",
-        )
-
-    adapter.set_interaction_handler(handle)
-
-    answer = await adapter._handle_callback(_press())
-
-    assert _shown(answer) == "Switch has asked the agent to stop."
-    assert _posts(adapter).created == []

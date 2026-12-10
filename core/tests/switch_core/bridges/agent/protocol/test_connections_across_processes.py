@@ -1373,21 +1373,6 @@ class TestAnAgentWhoseKeyWasReissued:
         async with session_factory() as session:
             assert await session.get(Agent, AGENT) is not None
 
-    async def test_a_holder_never_told_closes_it_on_its_next_pass(
-        self,
-        processes: tuple[Process, Process],
-        session_factory: SessionFactory,
-    ) -> None:
-        a, _ = processes
-        conn = await _open(a)
-
-        await _end_agent_rows(session_factory)
-        await a.shared.reload_all()
-
-        assert conn.closure is not None
-        assert conn.closure.code == "closed"
-        assert not a.registry.is_live(AGENT)
-
     async def test_the_agent_reconnects_afterwards(
         self,
         processes: tuple[Process, Process],

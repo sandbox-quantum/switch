@@ -46,11 +46,6 @@ async def _start(adapter: DiscordAdapter) -> None:
     )
 
 
-def test_a_shared_config_builds_an_adapter_with_no_connection() -> None:
-    adapter = _shared_adapter()
-    assert adapter._connection is None
-
-
 def test_an_own_connection_config_still_builds_its_connection() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(guild_id=GUILD_ID, bot_token="token")

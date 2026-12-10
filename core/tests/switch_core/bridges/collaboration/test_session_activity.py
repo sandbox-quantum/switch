@@ -612,17 +612,6 @@ async def test_the_combined_text_stays_inside_what_slack_takes_for_one_string() 
     assert render_request(big_request, REFERENCE).text in combined.text
 
 
-async def test_a_combined_message_still_carries_the_request_s_buttons() -> None:
-    items = await _items()
-    request = await _request()
-
-    combined = render_turn_with_request(items, _turn(), request, REFERENCE)
-
-    actions = [b for b in combined.blocks if b["type"] == "actions"]
-    assert actions, "the request's buttons must survive being embedded"
-    assert actions[0]["elements"]
-
-
 # ── The port: a request card that knows its own turn ──────────────────────────
 
 

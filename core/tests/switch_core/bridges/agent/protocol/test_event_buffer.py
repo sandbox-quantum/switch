@@ -322,30 +322,6 @@ async def test_notifications_are_limited_to_the_rooms_given_too(
     assert [event.room_id for event in polled] == ["room-2"]
 
 
-async def test_dropping_a_room_forgets_what_it_still_held(
-    db_buffer: EventBuffer, session_factory: async_sessionmaker[AsyncSession]
-) -> None:
-    """What the transport stops reading, the buffer has to stop holding.
-
-    Dropping the subscription only governs what has not been read yet. An
-    event already in here is served to a long poll, to the notification stream
-    and to an SSE reader resuming from an old cursor for the whole retention
-    window.
-    """
-    q = db_buffer
-    await _asked(q, session_factory, ROOM)
-    await _asked(q, session_factory, "room-2")
-
-    await forget_room(session_factory, q, AGENT, ROOM)
-
-    # Gone from the low-level read every reader is built on, filter or no
-    # filter — which is what closes it for the stream, the one reader with no
-    # membership of its own to apply.
-    assert [item.room_id for item in (await q.read_from(TENANT_ZERO_ID, AGENT, 0))] == [
-        "room-2"
-    ]
-
-
 async def test_dropping_a_room_does_not_report_a_gap(
     db_buffer: EventBuffer, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:

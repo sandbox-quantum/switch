@@ -16,7 +16,6 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from switch_core.db.audit import ServerAuditAction
 from switch_core.db.models import CloudMachine, User
 from switch_core.visibility.alerts import (
     BOX_CONDITIONS,
@@ -32,7 +31,6 @@ from switch_core.visibility.alerts import (
     raised_since,
     turn_off_target,
 )
-from switch_core.visibility.audit_routes import list_operator_audit_events
 from switch_core.visibility.box_facts import with_box_facts
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 from tests.conftest import RLSHarness
@@ -153,19 +151,6 @@ async def test_the_overview_shape_and_the_notifier_queue(
         assert (
             await raised_since(session, (queue[-1].raised_at, queue[-1].event_id)) == []
         )
-
-
-async def test_the_audit_log_hides_alerts_unless_asked(rls_harness: RLSHarness) -> None:
-    await apply_alert(rls_harness.restricted, _memory(True), NOW)
-    async with rls_harness.restricted() as session:
-        default = await list_operator_audit_events(session, OPERATOR)  # type: ignore[arg-type]
-        asked = await list_operator_audit_events(
-            session,
-            OPERATOR,  # type: ignore[arg-type]
-            action=ServerAuditAction.ALERT_RAISED.value,
-        )
-    assert default == []
-    assert [e.target_id for e in asked] == [NODE]
 
 
 def _unpooled(url: str) -> AsyncEngine:

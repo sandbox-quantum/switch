@@ -170,6 +170,8 @@ async def test_the_check_names_the_machine_the_deletion_removes(
     assert response.status_code == 200, response.text
     assert response.json()["machine"] == named
     assert response.json()["moved_recently"] is False
+    # Not refused: the deletion tears the machine down first.
+    assert response.json()["refusal"] is None
 
 
 async def test_the_check_names_no_machine_for_someone_without_one_or_another_persons(

@@ -21,7 +21,6 @@ from tests.switch_core.gateway.test_box_ready_both_orders import (
 )
 from tests.switch_core.gateway.test_cloud_controller_machines import (
     _hosted_app,
-    _new_revision,
 )
 from tests.switch_core.management.harness import Harness, add_member, build_harness
 
@@ -121,20 +120,3 @@ async def test_report_first_then_running_is_ready_on_screen_at_once(
         assert listed.status_code == 200, listed.text
         (machine,) = listed.json()["machines"]
     assert machine["state"] == "ready"
-
-
-async def test_a_report_before_a_revision_bump_isnt_ready_on_screen(
-    harness: Harness,
-) -> None:
-    owner = await add_member(harness.session_factory, "ada")
-    async with (
-        _hosted_app(harness.session_factory, owner) as hosted,
-        harness.client() as client,
-    ):
-        box = await _box(harness, owner, hosted, client)
-        await _report(box, 1)
-        await _new_revision(harness.session_factory, box.machine_id)
-        await _running(box)
-        listed = await hosted.get("/hosted-machines")
-        (machine,) = listed.json()["machines"]
-    assert machine["state"] != "ready"

@@ -35,6 +35,8 @@ from switch_core.db.models import (
     Tenant,
     TenantNotBoundError,
 )
+from switch_core.db.stores.agent_session_store import AgentSessionStore
+from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.tenant_context import no_tenant, tenant_scope
@@ -250,13 +252,17 @@ class TestRename:
         owner = await make_owner(session_factory)
         agent_id = await register(svc, "flint-tracker", owner)
         room_id = await _room(session_factory, "ops", [agent_id])
+        svc.agent_session_store = AgentSessionStore()
+        svc.external_user_store = ExternalUserStore()
 
         await svc.rename_agent(
             agent_id=agent_id, new_name="flint-scout", display_name=None
         )
 
-        async with session_factory() as session:
-            assert agent_id in await RoomStore().get_agent_ids(session, room_id)
+        participants = await svc.list_participants(room_id)
+        assert [(p.id, p.name) for p in participants if p.type == "agent"] == [
+            (agent_id, "flint-scout")
+        ]
 
     async def test_a_paused_run_wakes_the_agent_by_its_new_name(
         self, session_factory: async_sessionmaker[AsyncSession]

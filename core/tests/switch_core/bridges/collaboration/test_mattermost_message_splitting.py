@@ -318,16 +318,6 @@ async def test_a_long_edit_continues_in_the_thread_of_a_root_post() -> None:
     )
 
 
-async def test_a_long_edit_of_a_reply_continues_in_the_reply_s_thread() -> None:
-    adapter, posts, client = _adapter({"MaxPostSize": "4000"})
-    bot_posts = _bot_wrote(adapter, client, "post-7", "root-1")
-
-    await adapter.update_message("chan", "post-7", _paragraphs(9_000))
-
-    assert bot_posts.created
-    assert all(p["root_id"] == "root-1" for p in bot_posts.created)
-
-
 async def test_a_long_edit_whose_follow_up_is_refused_says_so(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

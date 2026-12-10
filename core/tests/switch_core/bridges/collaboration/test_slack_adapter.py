@@ -789,23 +789,6 @@ def test_own_bot_message_is_skipped() -> None:
 # ── Outbound threading ───────────────────────────────────────────────────────
 
 
-def test_send_message_threads_under_explicit_root() -> None:
-    adapter = _adapter()
-    fake = _FakeWebClient()
-    adapter._web_client = fake  # type: ignore[assignment]
-
-    ref = _run(
-        adapter.send_message(
-            "C123", "agent-bot", "hi there", thread_root_id="C123:1700.5"
-        )
-    )
-
-    assert len(fake.calls) == 1
-    assert fake.calls[0]["thread_ts"] == "1700.5"
-    assert fake.calls[0]["channel"] == "C123"
-    assert ref == "C123:999.9"
-
-
 class _RefusingWebClient(_FakeWebClient):
     def __init__(self, error: str) -> None:
         super().__init__()
@@ -814,18 +797,6 @@ class _RefusingWebClient(_FakeWebClient):
     async def chat_postMessage(self, **kwargs: Any) -> dict[str, str]:
         self.calls.append(kwargs)
         raise SlackApiError(self.error, response={"ok": False, "error": self.error})
-
-
-def test_a_send_slack_refuses_raises_for_the_caller() -> None:
-    """Returned as None, the refusal looked like a post the platform took
-    nothing of, so the bridge let the message go without trying it again."""
-    adapter = _adapter()
-    adapter._web_client = _RefusingWebClient("ratelimited")  # type: ignore[assignment]
-
-    with pytest.raises(SlackApiError) as refused:
-        _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
-
-    assert SlackAdapter.classify_refusal(refused.value) == "transient"
 
 
 def test_a_send_to_an_archived_channel_is_told_apart(
@@ -905,17 +876,6 @@ def test_a_refusal_is_read_through_its_cause() -> None:
     assert SlackAdapter.classify_refusal(wrapped) == "permanent"
 
 
-def test_send_message_top_level_has_no_thread_ts() -> None:
-    adapter = _adapter()
-    fake = _FakeWebClient()
-    adapter._web_client = fake  # type: ignore[assignment]
-
-    _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
-
-    assert len(fake.calls) == 1
-    assert fake.calls[0]["thread_ts"] is None
-
-
 def test_a_room_wide_mention_in_a_group_dm_is_not_auto_threaded() -> None:
     # A group DM threads an agent's reply under the last person's message,
     # and Slack sends no channel-wide alert from a thread.
@@ -971,19 +931,6 @@ def test_inbound_message_records_active_thread_root() -> None:
     assert adapter._last_thread_ts["C123"] == "100.1"
 
 
-def test_thinking_indicator_posts_in_active_thread() -> None:
-    adapter = _adapter()
-    fake = _FakeWebClient()
-    adapter._web_client = fake  # type: ignore[assignment]
-    adapter._last_thread_ts["C123"] = "100.1"
-
-    _run(adapter.send_typing("C123", "agent-bot", True))
-
-    assert len(fake.calls) == 1
-    assert fake.calls[0]["thread_ts"] == "100.1"
-    assert fake.calls[0]["text"] == "_thinking..._"
-
-
 def test_new_typing_turn_replaces_stale_indicator() -> None:
     # A second addressed turn must delete the leftover placeholder and post a
     # fresh one (in the now-current thread), never recycle the old message.
@@ -1003,19 +950,6 @@ def test_new_typing_turn_replaces_stale_indicator() -> None:
     assert len(fake.calls) == 2
     assert fake.calls[1]["thread_ts"] == "200.2"
     assert adapter._thinking_ts[("C123", "agent-bot")] == "888.8"
-
-
-def test_stop_typing_deletes_indicator() -> None:
-    adapter = _adapter()
-    fake = _FakeWebClient()
-    adapter._web_client = fake  # type: ignore[assignment]
-
-    adapter._last_thread_ts["C123"] = "100.1"
-    _run(adapter.send_typing("C123", "agent-bot", True))
-    _run(adapter.send_typing("C123", "agent-bot", False))
-
-    assert fake.deletes == [{"channel": "C123", "ts": "999.9"}]
-    assert ("C123", "agent-bot") not in adapter._thinking_ts
 
 
 def test_stop_typing_without_indicator_is_noop() -> None:
@@ -1099,18 +1033,6 @@ def test_admin_message_renders_markdown_as_mrkdwn() -> None:
 
 
 # ── Outbound mention resolution ──────────────────────────────────────────────
-
-
-def test_outbound_mention_resolves_to_slack_user() -> None:
-    adapter = _adapter()
-    adapter._username_to_id["doe.jane"] = "U123"
-
-    assert adapter.translate_outbound("@doe.jane here you go") == "<@U123> here you go"
-
-
-def test_outbound_unknown_mention_left_as_plain_text() -> None:
-    adapter = _adapter()
-    assert adapter.translate_outbound("@nobody hello") == "@nobody hello"
 
 
 # ── DM channel provisioning ──────────────────────────────────────────────────

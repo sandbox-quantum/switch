@@ -248,6 +248,7 @@ def test_three_machines_pass_in_parallel_and_are_untainted_with_nothing_left():
     assert all(r.passed for r in results.items)
     assert sorted(kube.untainted) == sorted([N1, N2, N3])
     assert kube.existing == set()
+    assert kube.markers == []
     assert kube.peak_machines == 3
 
 
@@ -364,9 +365,3 @@ def test_a_failed_machine_is_not_checked_again_after_a_gate_restart():
     assert len(kube.created) == runs_before  # N2's checks never ran again
     assert [r.node for r in results.items] == [N2] and "leftover" in results[0].problems[0]
     assert f"{ns_base(N2)}-g1" in kube.existing  # the sweep kept it: N2 still carries the taint
-
-
-def test_a_pass_leaves_nothing_behind():
-    kube = FakeKube(nodes(N1))
-    run_until_done(*gate_for(kube), kube)
-    assert kube.untainted == [N1] and kube.existing == set() and kube.markers == []

@@ -605,41 +605,27 @@ class TestCreateAgent:
         assert binding is not None
         assert binding.controller_id == controller.controller_id
 
-    async def test_auto_mode_can_be_left_off(
-        self, harness: Harness, client: httpx.AsyncClient
-    ) -> None:
-        owner = await add_member(harness.session_factory, "ada")
-        controller = await enroll_console(harness, client, owner, name="laptop")
-        await _online(client, controller)
-        agent_id, key = await _agent_with_key(
-            harness, owner, "helper", can_manage_agents=True
-        )
-
-        response = await _call(
-            client,
-            agent_id,
-            "create_agent",
-            bearer(key),
-            _create_body("laptop", auto_mode=False),
-        )
-
-        assert response.status_code == 200, response.text
-        new_id = response.json()["result"]["agent_id"]
-        definition = (await _assigned(client, controller))[new_id]["definition"]
-        assert (definition["auto_mode"], definition["auto_approve"]) == (False, False)
-
-    @pytest.mark.parametrize(("written", "expected"), [(None, False), (True, True)])
+    @pytest.mark.parametrize(
+        ("provider_name", "written", "expected"),
+        [
+            ("claude", False, False),
+            ("opencode", None, False),
+            ("opencode", True, True),
+        ],
+    )
     async def test_an_opencode_agent_asks_unless_auto_mode_is_asked_for(
         self,
         harness: Harness,
         client: httpx.AsyncClient,
+        provider_name: str,
         written: bool | None,
         expected: bool,
     ) -> None:
-        # OpenCode's auto mode reviews nothing before a command runs.
+        # OpenCode's auto mode reviews nothing before a command runs; any
+        # provider's auto mode can be turned off.
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
-        await _online(client, controller, providers=[provider("opencode")])
+        await _online(client, controller, providers=[provider(provider_name)])
         agent_id, key = await _agent_with_key(
             harness, owner, "helper", can_manage_agents=True
         )
@@ -650,7 +636,7 @@ class TestCreateAgent:
             agent_id,
             "create_agent",
             bearer(key),
-            _create_body("laptop", provider="opencode", **given),
+            _create_body("laptop", provider=provider_name, **given),
         )
 
         assert response.status_code == 200, response.text
@@ -1002,6 +988,7 @@ class TestUpdateAgentDetail:
         assert result["managed"] is None
         row = await _agent_row(harness, "plain")
         assert row is not None
+        assert row.description == "Plain agent"
         assert row.addressing_policy is None
 
     async def test_an_agent_cannot_change_itself(

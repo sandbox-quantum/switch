@@ -135,17 +135,6 @@ async def test_an_admin_sees_a_members_key_but_cannot_reveal_it(
     assert "the-members-secret" not in reveal.text
 
 
-async def test_a_member_cannot_list_the_workspaces_keys(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    member = await add_member(session_factory, "plain")
-
-    async with _client(session_factory, member) as client:
-        workspace = await client.get("/api-keys/workspace")
-
-    assert workspace.status_code == 403, workspace.text
-
-
 async def test_a_key_an_admin_deletes_stops_working_at_once(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

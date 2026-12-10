@@ -68,27 +68,24 @@ def _ca_bundle(tmp_path: Path) -> str:
     return str(path)
 
 
-def test_verify_full_checks_the_hostname_against_the_given_bundle(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("mode", "check_hostname"),
+    [
+        pytest.param("verify-full", True, id="verify-full-checks-the-hostname"),
+        # The difference that lets a deployment front the database with its own name.
+        pytest.param("verify-ca", False, id="verify-ca-does-not-check-the-hostname"),
+    ],
+)
+def test_a_verifying_mode_checks_the_issuer_against_the_given_bundle(
+    tmp_path: Path, mode: str, check_hostname: bool
 ) -> None:
-    config = _config(db_ssl_mode="verify-full", db_ssl_root_cert=_ca_bundle(tmp_path))
+    config = _config(db_ssl_mode=mode, db_ssl_root_cert=_ca_bundle(tmp_path))
 
     context = config.db_connect_args["ssl"]
 
     assert isinstance(context, ssl.SSLContext)
     assert context.verify_mode == ssl.CERT_REQUIRED
-    assert context.check_hostname is True
-
-
-def test_verify_ca_verifies_the_issuer_but_not_the_hostname(tmp_path: Path) -> None:
-    """The difference that lets a deployment front the database with its own name."""
-    config = _config(db_ssl_mode="verify-ca", db_ssl_root_cert=_ca_bundle(tmp_path))
-
-    context = config.db_connect_args["ssl"]
-
-    assert isinstance(context, ssl.SSLContext)
-    assert context.verify_mode == ssl.CERT_REQUIRED
-    assert context.check_hostname is False
+    assert context.check_hostname is check_hostname
 
 
 def test_a_bundle_under_a_mode_that_would_ignore_it_raises(tmp_path: Path) -> None:

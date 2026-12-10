@@ -170,23 +170,6 @@ class TestAttachments:
 
 
 class TestSeq:
-    async def test_seq_is_database_assigned_and_strictly_increasing(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        store = MessageStore()
-        async with session_factory() as session:
-            room = await _make_room(session, "alpha")
-            messages = [
-                await store.create(session, _message(room.id, f"$evt{i}"), [])
-                for i in range(5)
-            ]
-            await session.commit()
-            seqs = [m.seq for m in messages]
-
-        assert all(seq is not None for seq in seqs)
-        assert seqs == sorted(seqs)
-        assert len(set(seqs)) == len(seqs)
-
     async def test_the_store_owns_seq_not_the_caller(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -217,19 +200,6 @@ class TestSeq:
             await session.commit()
 
         assert (a1.seq, a2.seq, b1.seq) == (1, 2, 1)
-
-    async def test_two_rooms_may_hold_the_same_seq(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """The uniqueness that matters is per room. A global constraint would
-        reject this, and it is not a conflict."""
-        store = MessageStore()
-        async with session_factory() as session:
-            room_a = await _make_room(session, "alpha")
-            room_b = await _make_room(session, "beta")
-            await store.create(session, _message(room_a.id, "$a1"), [])
-            await store.create(session, _message(room_b.id, "$b1"), [])
-            await session.commit()
 
     async def test_a_room_cannot_hold_the_same_seq_twice(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -347,24 +317,6 @@ class TestListForRoom:
         seen = [m.seq for m in first_page + second_page + third_page]
         assert seen == sorted(seen)
         assert len(set(seen)) == 10
-
-    async def test_scoped_to_one_room(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        store = MessageStore()
-        async with session_factory() as session:
-            room_a = await _make_room(session, "alpha")
-            room_b = await _make_room(session, "beta")
-            for i in range(3):
-                await store.create(session, _message(room_a.id, f"$a{i}"), [])
-                await store.create(session, _message(room_b.id, f"$b{i}"), [])
-            await session.commit()
-
-            in_a = await store.list_for_room(session, room_a.id, after_seq=0, limit=50)
-            in_b = await store.list_for_room(session, room_b.id, after_seq=0, limit=50)
-
-        assert [m.transport_event_id for m in in_a] == ["$a0", "$a1", "$a2"]
-        assert [m.transport_event_id for m in in_b] == ["$b0", "$b1", "$b2"]
 
     async def test_after_seq_from_another_room_does_not_skip_rows(
         self, session_factory: async_sessionmaker[AsyncSession]

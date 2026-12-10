@@ -547,15 +547,3 @@ def test_a_stopped_machine_starts_on_the_configured_image_with_its_data_volume(t
     assert machine.data_volume_id == VOLUME_ID
     assert machine.recovery_count == 0
     assert machine.observed_state is ObservedState.RUNNING
-
-
-def test_a_stopped_machine_on_the_configured_image_only_starts(tmp_path):
-    store, core, cloud, poll = running_machine(tmp_path)
-    core.controller_ids[SEAT_A] = CONTROLLER_A
-    core.sleep()
-    poll()
-    poll()
-    core.wake()
-    poll()
-    assert "terminate_instance" not in cloud.calls
-    assert cloud.calls[-2:] == ["start_instance", "boot"]

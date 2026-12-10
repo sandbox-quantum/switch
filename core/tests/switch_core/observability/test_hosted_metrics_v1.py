@@ -22,10 +22,7 @@ from sqlalchemy.orm import Session
 
 from switch_core.observability.hosted import (
     MachineRow,
-    ReconcilerWatch,
     box_summary,
-    record_box_report,
-    record_credential_refusal,
     record_machine_event,
     snapshot_of,
     snapshot_readings,
@@ -150,12 +147,6 @@ class TestV1MachinesCount:
         assert (machine.state, machine.desired_state) == ("provisioning", "running")
         assert snap.boxes_expected == {"vm": 0, "box": 0}
 
-    def test_a_machine_of_an_unknown_kind_is_left_out(self) -> None:
-        machine, agents = _v1_report()
-        snap = snapshot_of([_row("x", CANARY, box_summary(machine, agents))], NOW)
-        assert snap.agents == {}
-        assert snap.boxes_expected == {"vm": 0, "box": 0}
-
     def test_every_reading_obeys_the_catalogue_and_carries_no_text(
         self, registry: MetricsRegistry
     ) -> None:
@@ -170,29 +161,6 @@ class TestV1MachinesCount:
         # The boxes-only gauges carry no backend.
         assert all(a == {} for a, _ in points["switch.hosted.agent_restarts_10m"])
         assert CANARY not in json.dumps(points)
-
-
-class TestRecorded:
-    def test_memory_used_is_by_backend_and_a_strange_one_is_other(
-        self, registry: MetricsRegistry
-    ) -> None:
-        machine, _ = _v1_report()
-        record_box_report(machine, "vm")
-        record_box_report(machine, CANARY)
-        points = _points(registry)["switch.hosted.box_memory_used"]
-        assert sorted(a["backend"] for a, _ in points) == ["other", "vm"]
-        assert CANARY not in json.dumps(points)
-
-    def test_a_refusal_is_by_reason_and_route_only(
-        self, registry: MetricsRegistry
-    ) -> None:
-        record_credential_refusal("wrong", "hosted_controller")
-        record_credential_refusal(CANARY, CANARY)
-        points = _points(registry)["switch.controller.credential_refusals"]
-        assert sorted((a["reason"], a["route"]) for a, _ in points) == [
-            ("other", "other"),
-            ("wrong", "hosted_controller"),
-        ]
 
 
 class TestMachineEvents:
@@ -223,63 +191,3 @@ class TestMachineEvents:
             ("woken", "other", "box"),
         ]
         assert CANARY not in json.dumps(points)
-
-    def test_never_counted_when_rolled_back(self, registry: MetricsRegistry) -> None:
-        session = self._session()
-        wrapper: Any = SimpleNamespace(sync_session=session)
-        try:
-            session.execute(text("SELECT 1"))
-            record_machine_event(wrapper, "stopped", "owner", "vm")
-            session.rollback()
-        finally:
-            session.close()
-        assert "switch.hosted.machine_events" not in _points(registry)
-
-
-class TestReconcilerWatch:
-    def test_absent_until_heard_then_the_seconds_since(
-        self, registry: MetricsRegistry
-    ) -> None:
-        now = [100.0]
-        watch = ReconcilerWatch(clock=lambda: now[0])
-        registry.register_observer(watch.readings)
-        assert "switch.hosted.reconciler_silence" not in _points(registry)
-        watch.heard()
-        now[0] = 145.0
-        assert _points(registry)["switch.hosted.reconciler_silence"] == [({}, 45.0)]
-
-    def test_a_process_started_with_the_reconciler_down_shows_rising_silence(
-        self, registry: MetricsRegistry
-    ) -> None:
-        """Started at boot, so a reconciler that never calls still reads as
-        silent, and the alert can fire."""
-        now = [100.0]
-        watch = ReconcilerWatch(clock=lambda: now[0])
-        registry.register_observer(watch.readings)
-        watch.start()
-        now[0] = 760.0
-        assert _points(registry)["switch.hosted.reconciler_silence"] == [({}, 660.0)]
-
-    def test_starting_again_never_hides_silence_already_counted(
-        self, registry: MetricsRegistry
-    ) -> None:
-        now = [100.0]
-        watch = ReconcilerWatch(clock=lambda: now[0])
-        registry.register_observer(watch.readings)
-        watch.heard()
-        now[0] = 400.0
-        watch.start()
-        assert _points(registry)["switch.hosted.reconciler_silence"] == [({}, 300.0)]
-
-
-class TestMemoryOncePerMachine:
-    def test_only_the_first_fresh_workspace_report_records_it(self) -> None:
-        from switch_core.observability.hosted import reports_memory
-
-        fresh = (NOW - timedelta(seconds=30)).isoformat()
-        stale = (NOW - timedelta(minutes=10)).isoformat()
-        reports = {"w1": {"at": fresh}, "w2": {"at": fresh}}
-        assert reports_memory(reports, "w1", NOW)
-        assert not reports_memory(reports, "w2", NOW)
-        assert reports_memory({"w1": {"at": stale}, "w2": {"at": fresh}}, "w2", NOW)
-        assert reports_memory({"w1": {"at": fresh}}, "w1", NOW)

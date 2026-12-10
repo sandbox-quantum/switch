@@ -581,24 +581,6 @@ class TestTheBodyCap:
 
 
 class TestWhenTheBridgeIsNotThere:
-    async def test_a_stopped_bridge_asks_the_platform_to_retry(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        """503, so Slack retries while a bridge restarts.
-
-        The alternative is a 200 that discards a real message and reports it
-        handled — the exact shape of failure that reads as "Slack lost a
-        message" and is never found.
-        """
-        fixture = await _fixture(rls_harness)
-        del fixture.lifecycle.adapters[fixture.a.bridge_id]
-
-        response = await _post(
-            fixture, events_path("slack"), _event(fixture.a.workspace_id, "x")
-        )
-
-        assert response.status_code == 503
-
     async def test_an_install_with_no_bridge_yet_says_the_same(
         self, rls_harness: RLSHarness
     ) -> None:

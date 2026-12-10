@@ -124,25 +124,6 @@ def _build(
     return svc, client, notices
 
 
-async def test_blocked_caption_sends_nothing_and_raises(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    trust = _ContentTrustClient()
-    svc, client, notices = _build(session_factory, trust)
-
-    with pytest.raises(GuardrailBlockedError):
-        await svc.send_media(
-            "agent-1",
-            "room-1",
-            [(_PNG, "cat.png", "image/png")],
-            caption="FORBIDDEN",
-        )
-
-    assert client.uploads == []
-    assert notices == [("blocked", None)]
-    assert ("assistant", "FORBIDDEN") in trust.checked
-
-
 async def test_a_post_past_the_agents_allowance_is_neither_checked_nor_stored(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

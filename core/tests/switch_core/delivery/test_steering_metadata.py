@@ -15,11 +15,9 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.protocol.message_events import message_event
 from switch_core.delivery.recipient import AgentRecipient
 from switch_core.gateway.agents import update_mid_turn_delivery
 from switch_core.gateway.schemas import UpdateAgentMidTurnDeliveryRequest
-from switch_core.transport.types import InboundMessage
 from tests.switch_core.bridges.agent.protocol.registration_harness import (
     make_owner,
     make_service,
@@ -32,29 +30,6 @@ def test_the_setting_is_read_from_the_agent() -> None:
     assert AgentRecipient._mid_turn_delivery(recipient) == "steer"  # type: ignore[arg-type]
     recipient.agent.mid_turn_delivery = "queue"
     assert AgentRecipient._mid_turn_delivery(recipient) == "queue"  # type: ignore[arg-type]
-
-
-def test_the_setting_rides_on_the_message() -> None:
-    event = message_event(
-        room_id="room-1",
-        bridge_id=None,
-        channel_type="direct",
-        event=InboundMessage(
-            room_id="room-1",
-            event_id="$1",
-            sender="@mo:test",
-            timestamp=1,
-            body="no, use the other file",
-            sender_name="mo",
-        ),
-        addressed=True,
-        sender_name="mo",
-        body="no, use the other file",
-        thread_id=None,
-        mid_turn_delivery="queue",
-    )
-    assert event.payload.mid_turn_delivery == "queue"  # type: ignore[union-attr]
-    assert event.channel_type == "direct"
 
 
 async def test_a_new_agent_steers_and_re_registering_keeps_the_owners_choice(

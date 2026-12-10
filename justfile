@@ -194,6 +194,27 @@ test_workers := env("SWITCH_TEST_WORKERS", "6")
 test *args:
     uv run --project core pytest -c core/pyproject.toml core/tests/ -n {{ test_workers }} --dist worksteal {{ args }}
 
+# ── Test suite consolidation (docs/design/test-suite-consolidation.md) ───────
+# `test-baseline` runs both core suites once under coverage with per-test
+# contexts and JUnit timings, into build/test-suite/. It takes longer than
+# `just test`. `test-inventory` reads that run, if there is one, and writes one
+# row per test file. `mutation-parity` checks that a smaller selection of tests
+# still kills every mutant the old one killed. None of their output is committed.
+
+# Measure both core suites under coverage, with per-test contexts and timings
+test-baseline:
+    mkdir -p build/test-suite
+    COVERAGE_FILE=build/test-suite/core.coverage uv run --frozen --project core pytest -c core/pyproject.toml core/tests/ -n {{ test_workers }} --dist worksteal --timeout 300 -p no:cacheprovider --junitxml build/test-suite/core.junit.xml --cov core/switch_core --cov deploy/hosted/controller/src --cov-context=test --cov-report=
+    cd deploy/hosted/controller && COVERAGE_FILE=../../../build/test-suite/controller.coverage uv run --frozen --extra test pytest -p no:cacheprovider --junitxml ../../../build/test-suite/controller.junit.xml --cov src --cov-context=test --cov-report=
+
+# One row per test file: cost, database use, mocks, unique coverage
+test-inventory *args:
+    uv run --frozen --project core scripts/test_suite/inventory.py {{ args }}
+
+# Check that a smaller test selection kills every mutant the old one killed
+mutation-parity *args:
+    uv run --frozen --project core scripts/test_suite/mutation_parity.py {{ args }}
+
 # ── End-to-end proof for "follow the conversation" ─────────────────────────────
 # Plays every journey as two people in a fresh local Mattermost against
 # switch-core from this checkout, then writes a report with the server's log

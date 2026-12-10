@@ -153,15 +153,6 @@ def test_the_same_acknowledgement_answers_the_card_it_names() -> None:
     assert answer.decision == "accept"
 
 
-def test_a_number_on_its_own_is_not_an_answer() -> None:
-    """Unlike a bare word, it is far more often a count than a choice.
-
-    A bare "yes" in reply to a card is unambiguous enough to act on. A bare "2"
-    in a channel is a quantity, a version, a queue depth, an hour.
-    """
-    assert parse_text_answer("2") is None
-
-
 # ── More than one thing to answer ────────────────────────────────────────────
 
 

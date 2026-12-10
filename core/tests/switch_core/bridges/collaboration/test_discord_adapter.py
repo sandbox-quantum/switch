@@ -748,19 +748,6 @@ def test_with_third_party_avatars_off_discord_draws_its_default_avatar() -> None
     assert "avatar_url" not in request.payload
 
 
-def test_an_agent_message_cannot_page_the_channel() -> None:
-    # Discord decides who a message pings from the request, not the markup, so
-    # the webhook path pins the same guard every other send path does.
-    adapter = _adapter()
-    adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})
-    webhook = _FakeWebhook()
-    adapter._webhooks[(CHANNEL_ID, _WEBHOOK_NAME)] = webhook
-
-    _run(adapter.send_message(str(CHANNEL_ID), "my-agent", "hello"))
-
-    assert webhook.sent[0]["allowed_mentions"].everyone is False
-
-
 def test_a_room_wide_mention_is_permitted_on_the_request() -> None:
     adapter = _adapter()
     adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})

@@ -20,7 +20,11 @@ def refusal(code):
 
 
 @pytest.fixture
-def adapter():
+def adapter(monkeypatch):
+    async def no_sleep(seconds):
+        return None
+
+    monkeypatch.setattr(slack_adapter.asyncio, "sleep", no_sleep)
     adapter = SlackAdapter(
         config=SlackConnectionConfig(
             workspace_id="workspace-demo",

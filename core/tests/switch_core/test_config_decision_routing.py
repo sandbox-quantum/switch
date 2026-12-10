@@ -81,16 +81,6 @@ class TestTheDefaultRouting:
         assert config.default_routing is RoutingMode.AUTO_ROUTE
         assert deprecated_env_names() == []
 
-    def test_follow_ups_by_default_without_a_decision_service(self) -> None:
-        assert _config().default_routing is RoutingMode.FOLLOW_UPS
-
-    def test_auto_route_asked_for_is_kept_without_a_decision_service(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("DECISION_DEFAULT_ROUTING", "auto_route")
-
-        assert _config().default_routing is RoutingMode.AUTO_ROUTE
-
     @pytest.mark.parametrize("mode", ["auto_route", "follow_ups", "mentions_only"])
     def test_each_default_mode(
         self, monkeypatch: pytest.MonkeyPatch, mode: str

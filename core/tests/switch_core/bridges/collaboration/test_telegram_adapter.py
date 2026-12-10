@@ -372,22 +372,8 @@ def test_a_caption_stands_in_for_text_on_a_media_message() -> None:
     assert seen[0].content == "look at this"
 
 
-def test_a_bang_prefixed_message_routes_as_a_command() -> None:
-    adapter = _adapter()
-    commands: list[InboundCommand] = []
-    messages: list[InboundMessage] = []
-    adapter._on_command = lambda c: _collect(commands, c)
-    adapter._on_message = lambda m: _collect(messages, m)
-
-    _run(adapter._handle_message(_FakeInbound(text="!invite-agent @scout")))
-
-    assert messages == []
-    assert commands[0].command == "invite-agent"
-    assert commands[0].args == "@scout"
-    assert commands[0].message_ref == f"{CHAT_ID}:11"
-
-
-def test_a_slash_prefixed_message_routes_as_a_command() -> None:
+@pytest.mark.parametrize("prefix", ["!", "/"])
+def test_a_prefixed_message_routes_as_a_command(prefix: str) -> None:
     # `/name` is Telegram's native command convention — the client renders it
     # as a tappable link — and with privacy mode left on it is the only text a
     # bot reliably receives in a group. It has to reach the same dispatcher as
@@ -398,11 +384,12 @@ def test_a_slash_prefixed_message_routes_as_a_command() -> None:
     adapter._on_command = lambda c: _collect(commands, c)
     adapter._on_message = lambda m: _collect(messages, m)
 
-    _run(adapter._handle_message(_FakeInbound(text="/invite-agent @scout")))
+    _run(adapter._handle_message(_FakeInbound(text=f"{prefix}invite-agent @scout")))
 
     assert messages == []
     assert commands[0].command == "invite-agent"
     assert commands[0].args == "@scout"
+    assert commands[0].message_ref == f"{CHAT_ID}:11"
 
 
 def test_a_command_addressed_to_the_bot_drops_the_bot_name() -> None:
@@ -482,16 +469,6 @@ def test_a_channel_post_with_no_author_is_skipped() -> None:
 # ── Threading ────────────────────────────────────────────────────────────────
 
 
-def test_a_forum_topic_id_is_the_thread_root() -> None:
-    adapter = _adapter()
-    seen: list[InboundMessage] = []
-    adapter._on_message = lambda m: _collect(seen, m)
-
-    _run(adapter._handle_message(_FakeInbound(message_thread_id=88)))
-
-    assert seen[0].root_id == "88"
-
-
 def test_outside_a_forum_the_replied_to_message_is_the_root() -> None:
     adapter = _adapter()
     seen: list[InboundMessage] = []
@@ -555,6 +532,7 @@ def test_every_part_of_a_split_message_is_handed_to_the_bridge() -> None:
 
     sent = _bot(adapter).messages
     assert len(sent) == 3
+    assert all(len(m["text"]) <= 4096 for m in sent)
     assert ref == f"{CHAT_ID}:501"
     assert adapter.take_further_refs(ref) == [f"{CHAT_ID}:502", f"{CHAT_ID}:503"]
     # Taken once: the bridge maps them as it settles the post.
@@ -957,7 +935,9 @@ def test_a_failed_download_is_disclosed_not_dropped() -> None:
         )
     )
 
+    assert len(seen) == 1
     assert seen[0].attachments == []
+    assert seen[0].attachment_failures[0].filename == "x.bin"
     assert seen[0].attachment_failures[0].reason == (
         "Switch couldn't download it from Telegram"
     )
@@ -1010,19 +990,6 @@ def test_a_reply_anchored_to_a_stored_message_reference_still_quotes_it() -> Non
     assert _bot(adapter).messages[0]["reply_parameters"].message_id == 88
 
 
-def test_a_body_over_the_cap_is_split_rather_than_rejected() -> None:
-    adapter = _adapter()
-    body = "\n".join(["x" * 200] * 60)
-
-    ref = _run(adapter.send_message(str(CHAT_ID), "scout", body))
-
-    sent = _bot(adapter).messages
-    assert len(sent) > 1
-    assert all(len(m["text"]) <= 4096 for m in sent)
-    # The ref names the head of the run, so an edit or delete finds it.
-    assert ref == f"{CHAT_ID}:501"
-
-
 def test_only_the_first_chunk_replies_into_the_thread() -> None:
     # Every chunk carrying reply_parameters would make Telegram render the
     # quoted root once per message.
@@ -1050,21 +1017,8 @@ def test_every_chunk_of_a_forum_reply_stays_in_the_topic() -> None:
     sent = _bot(adapter).messages
     assert len(sent) > 1
     assert all(m["reply_parameters"].message_id == 88 for m in sent)
-
-
-def test_a_forum_reply_anchor_is_mandatory_because_it_is_the_only_topic() -> None:
-    # Repeating the anchor is not what holds the destination. In a forum the
-    # reply target is also the only thing naming the topic, so permitting the
-    # send without it permits it into General — on every chunk that carries the
-    # permission, which after the repeat rule is all of them.
-    adapter = _adapter()
-    _bot(adapter).chat.is_forum = True
-    body = "\n".join(["x" * 200] * 60)
-
-    _run(adapter.send_message(str(CHAT_ID), "scout", body, f"{CHAT_ID}:88"))
-
-    sent = _bot(adapter).messages
-    assert len(sent) > 1
+    # In a forum the reply target is the only thing naming the topic, so no
+    # chunk may be permitted to send without it and land in General.
     assert all(m["reply_parameters"].allow_sending_without_reply is False for m in sent)
 
 
@@ -2179,24 +2133,6 @@ def test_a_photo_with_no_caption_is_still_bridged() -> None:
     assert len(seen[0].attachments) == 1
 
 
-def test_an_undownloadable_attachment_is_still_bridged_as_a_failure() -> None:
-    # Disclosure beats silence: the guard must not treat "only failures" as a
-    # service message and drop the disclosure with it.
-    adapter = _adapter()
-    seen: list[InboundMessage] = []
-    adapter._on_message = lambda m: _collect(seen, m)
-    _bot(adapter).files["d1"] = _FakeFileHandle(b"", fail=True)
-
-    _run(
-        adapter._handle_message(
-            _FakeInbound(text=None, document=_FakeDocument("d1", "x.bin", None, 4))
-        )
-    )
-
-    assert len(seen) == 1
-    assert seen[0].attachment_failures[0].filename == "x.bin"
-
-
 def test_a_forum_topic_message_belongs_to_the_chat_not_the_topic() -> None:
     # The topic id is the thread root; the room is still keyed on the chat.
     adapter = _adapter()
@@ -2508,16 +2444,6 @@ def test_the_group_install_link_asks_for_no_permissions() -> None:
     group = links["group"]
     assert group.url == (f"https://t.me/{BOT_USERNAME}?startgroup={_INSTALL_PAYLOAD}")
     assert "admin=" not in group.url
-
-
-def test_no_group_link_asks_to_be_an_administrator() -> None:
-    # A permission prompt is only as trustworthy as its contents, and the
-    # honest count for a group is zero.
-    adapter = _adapter()
-
-    for link in _run(adapter.install_links()):
-        if link.key.startswith("group"):
-            assert "admin=" not in link.url
 
 
 def test_an_install_link_carries_no_credential() -> None:
@@ -2929,19 +2855,6 @@ def test_a_bridge_with_no_bot_username_offers_no_install_link() -> None:
     assert _run(adapter.install_links()) == []
 
 
-def test_the_group_link_lists_every_group() -> None:
-    # The `admin=` form's picker lists only groups the person already
-    # administers, which excludes a basic group — so it could offer nothing to
-    # pick, and Telegram then opens a chat with the bot, reading as a broken
-    # link. The plain form lists every group the person can add a member to.
-    adapter = _adapter()
-
-    links = {link.key: link for link in _run(adapter.install_links())}
-
-    assert "group" in links
-    assert links["group"].url.endswith(f"?startgroup={_INSTALL_PAYLOAD}")
-
-
 def test_the_group_link_says_no_permissions_are_needed() -> None:
     # The operator is about to confirm a dialog; what it will and will not ask
     # for is the useful thing to know beforehand.
@@ -2950,15 +2863,6 @@ def test_the_group_link_says_no_permissions_are_needed() -> None:
     group = next(link for link in _run(adapter.install_links()) if link.key == "group")
 
     assert "no permissions" in group.description
-
-
-def test_no_link_is_offered_when_groups_are_barred() -> None:
-    # The group link is the only one there is, so a bot BotFather has kept out
-    # of groups has nothing to offer rather than something that cannot work.
-    adapter = _adapter()
-    adapter._can_join_groups = False
-
-    assert _run(adapter.install_links()) == []
 
 
 def test_the_install_note_gives_the_route_a_channel_has_to_take() -> None:

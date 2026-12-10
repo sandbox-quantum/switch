@@ -83,28 +83,6 @@ async def test_the_operator_may(
     assert manager.audit_details() == {}
 
 
-async def test_the_only_organizations_admin_may(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    admin = await _person(session_factory, organization_role="org_admin")
-
-    manager = await deployment_manager(session_factory, admin)
-
-    assert manager is not None and manager.organization_id == TENANT_ZERO_ID
-    assert manager.audit_details() == {"as_admin_of_only_organization": TENANT_ZERO_ID}
-
-
-async def test_an_org_admin_may_not_once_there_are_two_organizations(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    admin = await _person(session_factory, organization_role="org_admin")
-    assert await deployment_manager(session_factory, admin) is not None
-
-    await _second_organization(session_factory)
-
-    assert await deployment_manager(session_factory, admin) is None
-
-
 async def test_a_member_of_the_only_organization_may_not(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

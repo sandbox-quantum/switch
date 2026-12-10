@@ -166,22 +166,6 @@ def test_a_default_channel_with_a_room_is_bridged_and_kept() -> None:
     assert channels.removed == []
 
 
-def test_a_refused_leave_still_bridges_nothing() -> None:
-    adapter, _, seen = _adapter([_OFF], connected=set(), refuse_leave=True)
-
-    _sweep(adapter)
-
-    assert seen == []
-
-
-def test_an_overheard_join_to_town_square_bridges_nothing() -> None:
-    adapter, _, seen = _adapter([], connected=set())
-
-    _ws(adapter, _user_added(_TOWN))
-
-    assert seen == []
-
-
 def test_a_refused_leave_is_tried_again_at_the_next_start() -> None:
     adapter, channels, seen = _adapter([_OFF], connected=set(), refuse_leave=True)
     _sweep(adapter)
@@ -194,13 +178,17 @@ def test_a_refused_leave_is_tried_again_at_the_next_start() -> None:
     assert seen == []
 
 
-def test_an_overheard_join_to_off_topic_bridges_nothing() -> None:
-    """Mattermost adds a new agent's bot to Off-Topic as it adds it to the
-    team, and another bot's socket hears it before the new bot is taken out.
-    Nothing in the event says who added it, so no add bridges the channel."""
+@pytest.mark.parametrize("channel", [_TOWN, _OFF], ids=["town-square", "off-topic"])
+def test_an_overheard_join_to_a_default_channel_bridges_nothing(
+    channel: dict[str, str],
+) -> None:
+    """Mattermost adds a new agent's bot to Town Square and Off-Topic as it
+    adds it to the team, and another bot's socket hears it before the new bot
+    is taken out. Nothing in the event says who added it, so no add bridges
+    the channel."""
     adapter, _, seen = _adapter([], connected=set())
 
-    _ws(adapter, _user_added(_OFF))
+    _ws(adapter, _user_added(channel))
 
     assert seen == []
 

@@ -294,22 +294,6 @@ class TestPrecedence:
 
 
 class TestSavedGitHubApp:
-    async def test_it_is_called_back_at_the_public_url(self, session_factory) -> None:
-        await _save(
-            session_factory,
-            "github",
-            client_id="example-client-id",
-            settings={"slug": "example-app"},
-            secrets={"client_secret": "example-secret-0000", "private_key": _rsa_pem()},
-        )
-        apps = _apps(session_factory)
-        await apps.load()
-        app = apps.github_app()
-        assert app is not None and app.signer is not None
-        assert app.connections.callback == (
-            f"{PUBLIC_URL}/gateway/provider-connections/github/callback"
-        )
-
     async def test_it_is_not_set_up_on_another_computers_http_address(
         self, session_factory
     ) -> None:
@@ -327,9 +311,11 @@ class TestSavedGitHubApp:
         assert effective.load_error == GITHUB_NEEDS_HTTPS
 
     @pytest.mark.parametrize(
-        "public_url", ["http://127.0.0.1:8000", "http://localhost:8000"]
+        "public_url",
+        [PUBLIC_URL, "http://127.0.0.1:8000", "http://localhost:8000"],
+        ids=["https", "loopback-ip", "localhost"],
     )
-    async def test_it_is_set_up_on_this_computers_http_address(
+    async def test_it_is_set_up_at_https_or_this_computers_http_address(
         self, session_factory, public_url: str
     ) -> None:
         await _save(
@@ -343,7 +329,7 @@ class TestSavedGitHubApp:
         await apps.load()
         assert apps.effective("github").load_error is None
         app = apps.github_app()
-        assert app is not None
+        assert app is not None and app.signer is not None
         assert app.connections.callback == (
             f"{public_url}/gateway/provider-connections/github/callback"
         )

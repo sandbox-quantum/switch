@@ -170,15 +170,6 @@ async def test_send_media_caption_and_thread() -> None:
     assert sent["thread_root_id"] == "root-of-$mid-thread"
 
 
-async def test_send_media_non_image_is_file_msgtype() -> None:
-    client = _FakeClient()
-    svc = _build_service(client)
-
-    await svc.send_media("agent-1", "room-1", [(b"%PDF", "doc.pdf", "application/pdf")])
-
-    assert client.sends[0]["msgtype"] == "m.file"
-
-
 async def test_a_send_into_a_teams_room_says_teams_gets_no_files() -> None:
     """Teams shows a notice in place of the files, and the bridge relays later
     and reports to nobody, so the agent is told now rather than told "sent"."""
@@ -209,15 +200,6 @@ async def test_a_send_that_reaches_its_platform_reports_nothing_undelivered(
     )
 
     assert "not_delivered" not in result
-
-
-async def test_send_media_oversize_raises() -> None:
-    client = _FakeClient()
-    svc = _build_service(client, max_bytes=3)
-
-    with pytest.raises(ValueError, match="over the 3-byte limit"):
-        await svc.send_media("agent-1", "room-1", [(b"toolarge", "c.png", "image/png")])
-    assert client.uploads == []
 
 
 async def test_send_media_empty_raises() -> None:

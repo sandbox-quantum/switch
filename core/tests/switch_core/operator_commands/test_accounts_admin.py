@@ -958,31 +958,6 @@ class TestDeleteCommand:
         assert await _user(rls_harness, leaving.id) is not None
         assert await _server_events(rls_harness) == []
 
-    async def test_without_execute_it_only_shows(
-        self,
-        rls_harness: RLSHarness,
-        capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
-        terminal: None,
-    ) -> None:
-        await _account(rls_harness, "keeper", workspace_role="admin")
-        leaving = await _account(rls_harness, "leaving", workspace_role="member")
-        monkeypatch.setattr("builtins.input", _never_asked)
-        deletion, _, _ = _deletion(rls_harness.restricted)
-
-        status = await run_delete(
-            deletion,
-            rls_harness.restricted,
-            _no_authkit(rls_harness),
-            leaving.email,
-            execute=False,
-            yes=False,
-        )
-
-        assert status == 0
-        assert "Add --execute to delete it." in capsys.readouterr().out
-        assert await _user(rls_harness, leaving.id) is not None
-
     async def test_what_changes_while_confirming_is_not_deleted(
         self,
         rls_harness: RLSHarness,

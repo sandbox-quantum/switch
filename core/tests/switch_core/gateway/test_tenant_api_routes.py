@@ -424,28 +424,13 @@ class TestCreateTenant:
         body = response.json()
         assert body["slug"] == "acme-corp"
         assert body["role"] == "admin"
+        assert _tenant_claim(response) == body["id"]
+        assert await _last_tenant_id(session_factory, user_id) == body["id"]
 
         async with session_factory() as session:
             membership = await session.get(TenantMember, (body["id"], user_id))
             assert membership is not None
             assert membership.role == "admin"
-
-    async def test_creating_a_tenant_switches_the_caller_into_it(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        user_id = await _make_member(
-            session_factory, name="mover", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(user_id, "mover@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.post("/tenants", json={"name": "Moving Co"})
-
-        assert response.status_code == 201, response.text
-        new_id = response.json()["id"]
-        assert _tenant_claim(response) == new_id
-        assert await _last_tenant_id(session_factory, user_id) == new_id
 
     async def test_a_caller_with_no_workspace_can_create_their_first(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -873,22 +858,6 @@ class TestInvitationAuthorisation:
     """A member of workspace A cannot mint an invitation to workspace B —
     each request is bound to exactly one tenant, and the path segment cannot
     override that."""
-
-    async def test_a_plain_member_cannot_mint_an_invitation(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        user_id = await _make_member(
-            session_factory, name="rank-and-file", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(user_id, "rank-and-file@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.post(
-                f"/tenants/{TENANT_A}/invitations", json={"role": "member"}
-            )
-
-        assert response.status_code == 403
 
     async def test_an_admin_of_a_cannot_mint_an_invitation_naming_b(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1719,27 +1688,6 @@ class TestMemberRoutes:
             assert membership is not None
             assert membership.role == ("member" if another_admin else "admin")
 
-    async def test_an_admin_can_be_demoted_when_another_admin_remains(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        admin_id = await _make_member(
-            session_factory, name="admin-one", tenant_id=TENANT_A, role="admin"
-        )
-        other_admin_id = await _make_member(
-            session_factory, name="admin-two", tenant_id=TENANT_A, role="admin"
-        )
-        token = _token(admin_id, "admin-one@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.patch(
-                f"/tenants/{TENANT_A}/members/{other_admin_id}",
-                json={"role": "member"},
-            )
-
-        assert response.status_code == 200, response.text
-        assert response.json()["role"] == "member"
-
     @pytest.mark.parametrize("another_admin", [True, False])
     async def test_an_admin_leaves_while_another_admin_remains(
         self, session_factory: async_sessionmaker[AsyncSession], another_admin: bool
@@ -1938,23 +1886,6 @@ class TestMemberRoutes:
             assert (
                 await ApiKeyStore().get_by_hash(session, personal_key_hash) is not None
             )
-
-    async def test_a_plain_member_cannot_remove_anyone(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        member_id = await _make_member(
-            session_factory, name="powerless", tenant_id=TENANT_A, role="member"
-        )
-        target_id = await _make_member(
-            session_factory, name="untouchable", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(member_id, "powerless@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.delete(f"/tenants/{TENANT_A}/members/{target_id}")
-
-        assert response.status_code == 403
 
 
 def _window() -> dict[str, str]:
@@ -2982,20 +2913,6 @@ class TestUsageRoute:
             }
         ]
 
-    async def test_a_plain_member_cannot_read_usage(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        user_id = await _make_member(
-            session_factory, name="usage-member", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(user_id, "usage-member@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.get(f"/tenants/{TENANT_A}/usage", params=_window())
-
-        assert response.status_code == 403
-
     async def test_an_admin_of_a_cannot_read_bs_usage(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3406,20 +3323,6 @@ class TestBudgetRoutes:
         assert again.status_code == 404
         assert listed.json() == []
 
-    async def test_a_plain_member_cannot_see_budgets(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        user_id = await _make_member(
-            session_factory, name="budget-member", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(user_id, "budget-member@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.get(f"/tenants/{TENANT_A}/budgets")
-
-        assert response.status_code == 403
-
     async def test_an_admin_of_a_cannot_touch_bs_budgets(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3665,27 +3568,6 @@ class TestJoiningByDomain:
         assert response.status_code == 400
         assert "public e-mail provider" in response.json()["detail"]
 
-    async def test_a_member_cannot_open_the_workspace(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        member_id = await _make_member(
-            session_factory,
-            name="mo",
-            tenant_id=TENANT_A,
-            role="member",
-            email="mo@acme.example",
-        )
-
-        async with _client(
-            _app(session_factory), _token(member_id, "mo@acme.example", TENANT_A)
-        ) as client:
-            response = await client.post(
-                f"/tenants/{TENANT_A}/join-domains", json={"domain": "acme.example"}
-            )
-
-        assert response.status_code == 403
-
     async def test_an_open_workspace_is_offered_with_its_organizations_name(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3868,20 +3750,6 @@ class TestRetentionRoutes:
             ),
             ("retention_policy.cleared", {"previous_message_retention_days": 30}),
         ]
-
-    async def test_a_member_can_neither_read_nor_change_it(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        _, token = await self._member(session_factory, "retention-member", "member")
-
-        async with _client(_app(session_factory), token) as client:
-            read = await client.get(f"/tenants/{TENANT_A}/retention")
-            written = await client.put(
-                f"/tenants/{TENANT_A}/retention", json={"message_retention_days": 30}
-            )
-
-        assert read.status_code == 403
-        assert written.status_code == 403
 
     async def test_an_operator_without_admin_membership_cannot_set_it(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -4158,25 +4026,6 @@ class TestPrivateChannelRoomsRoutes:
             "stopped": None,
             "remaining": 0,
         }
-
-    async def test_a_member_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        member = await _make_member(
-            session_factory, name="pcr-member", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(member, "pcr-member@example.invalid", TENANT_A)
-        bridge_id, ops, _ = await self._seed(session_factory)
-
-        async with _client(self._app(session_factory, bridge_id), token) as client:
-            preview = await client.get(f"/tenants/{TENANT_A}/private-channel-rooms")
-            applied = await client.post(
-                f"/tenants/{TENANT_A}/private-channel-rooms/make-private",
-                json={"room_ids": [ops]},
-            )
-
-        assert (preview.status_code, applied.status_code) == (403, 403)
 
     async def test_nothing_confirmed_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]

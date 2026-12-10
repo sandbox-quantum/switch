@@ -383,13 +383,19 @@ def test_updating_a_notice_draws_the_buttons_and_expiry_of_its_new_state() -> No
     assert waiting["blocks"][1:] == ui_spec_to_blocks(NOTICE, adapter._card_mrkdwn)
 
 
-def test_a_refused_update_leaves_the_notice_as_it_was() -> None:
+def test_a_refused_update_leaves_the_notice_as_it_was(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     adapter, client = _adapter()
     client.update_error = "message_not_found"
 
-    _run(adapter.update_admin_card("C1", "C1:9.0", "Expired", None, None))
+    with caplog.at_level("WARNING"):
+        _run(adapter.update_admin_card("C1", "C1:9.0", "Expired", None, None))
 
+    assert [(a["channel"], a["ts"]) for a in client.update_attempts] == [("C1", "9.0")]
     assert client.updated == []
+    assert "Slack refused to update the notice C1:9.0 in C1" in caplog.text
+    assert "so it stays as it was" in caplog.text
 
 
 def _press_payload(blocks: list[dict[str, Any]]) -> dict[str, Any]:

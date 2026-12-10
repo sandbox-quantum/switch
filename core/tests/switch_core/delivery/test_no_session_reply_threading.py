@@ -274,15 +274,6 @@ class TestTerminalReplyThreadsOffTheTrigger:
         assert len(send_message.calls) == 1
         assert send_message.calls[0]["thread_root_id"] == "$trigger"
 
-    @pytest.mark.asyncio
-    async def test_asked_in_a_thread_it_stays_in_that_thread(self) -> None:
-        # Already in a thread: the trigger's thread root IS that thread, so it
-        # lands there rather than starting a nested one.
-        send_message = _Recorder()
-        await _deliver(_fake_self(send_message), _event(thread_id="$thread-root"))
-
-        assert send_message.calls[0]["thread_root_id"] == "$thread-root"
-
 
 @pytest.mark.asyncio
 async def test_a_kickoff_that_wants_the_channel_gets_its_reply_at_top_level() -> None:

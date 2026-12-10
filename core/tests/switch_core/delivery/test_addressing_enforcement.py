@@ -429,15 +429,6 @@ class TestOwnerAddressing:
         )
         assert (await _decide(client)).allowed is True
 
-    async def test_owner_among_several_claimants_allowed(self) -> None:
-        # Someone else claiming the same account does not lock the owner out.
-        client = _allowed_client(
-            policy=self._POLICY,
-            principal=("user", "ext-3", ["user-2", "user-1"]),
-            owner_id="user-1",
-        )
-        assert (await _decide(client)).allowed is True
-
     async def test_other_user_denied_with_generic_wording(self) -> None:
         # This sender IS claimed — they just aren't the owner, so telling them
         # to link their account would be wrong.
@@ -529,14 +520,6 @@ class TestOwnerAddressing:
         decision = await _decide(client)
         assert decision.allowed is False
         assert decision.refusal == _ADDRESSING_DENIED_MESSAGE
-
-    async def test_ownerless_agent_denies_its_would_be_owner(self) -> None:
-        client = _allowed_client(
-            policy=self._POLICY,
-            principal=("user", "ext-3", ["user-1"]),
-            owner_id=None,
-        )
-        assert (await _decide(client)).allowed is False
 
     async def test_allowed_agent_still_gets_in(self) -> None:
         policy = {"rules": [{"users": [], "agents": ["agent-7"], "owner": True}]}

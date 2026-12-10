@@ -1,0 +1,646 @@
+# Test suite consolidation: from unit tests to properties
+
+Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 9 are done without the property checkers, which are still on an open branch.
+
+Switch's core test suite has grown one unit test at a time. Property-based
+testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
+many of the same behaviours at a higher level: Hypothesis state machines on
+real Postgres, Quint models, pure properties over generated inputs, the HTTP
+surface fuzzer and the fast lane. New work prefers those checkers. This plan
+cleans up the existing suite to match. It deletes or merges unit tests whose
+claims a higher-level checker already holds, and writes the missing checkers
+where it does not.
+
+The aim is a better return on the suite: fewer lines to maintain, less CI time
+and fewer tests that break on a refactor while the behaviour stays the same.
+**Correctness is not traded for it.** Each deletion has to show that something
+still catches what the deleted test caught (see "Gates").
+
+Scope: the core test suites, which are `core/tests/` and
+`deploy/hosted/controller/tests/`. Console's TypeScript tests are out of scope
+for now.
+
+## Where we start
+
+Measured on main on 6 December 2026 with `just test-baseline` and
+`just test-inventory --ci-runs 15`.
+
+| | |
+| --- | --- |
+| Test files | 1,220 (1,172 in `core/tests/`, 48 in `deploy/hosted/controller/tests/`), plus their helper modules |
+| Lines | about 455k |
+| Collected tests | 22,651, of which 8,915 reach the database |
+| Files using mocks or `monkeypatch` | 429 |
+| Test time | about 4,050 seconds summed over workers, measured under coverage, so higher than a plain run |
+| PR CI | three shards of about five minutes each |
+| Failures in the last 15 failed PR CI runs on main | 7, in four files |
+
+By area, largest first (seconds are under coverage, summed over workers;
+"unique lines" are product lines that only that area's files run):
+
+| Area | Files | Lines | Tests | Seconds | Unique lines |
+| --- | --- | --- | --- | --- | --- |
+| bridges/collaboration | 230 | 100,033 | 5,236 | 241 | 15,547 |
+| gateway | 173 | 80,143 | 3,611 | 1,777 | 7,996 |
+| hosted (core and controller) | 82 | 43,553 | 2,534 | 247 | 7,671 |
+| top-level | 146 | 41,165 | 2,155 | 402 | 4,070 |
+| bridges/agent | 136 | 38,783 | 1,551 | 151 | 4,611 |
+| db | 80 | 22,862 | 779 | 113 | 1,132 |
+| management | 47 | 22,237 | 910 | 349 | 3,010 |
+| delivery-bus | 58 | 20,726 | 899 | 129 | 1,788 |
+| connections | 22 | 15,230 | 986 | 89 | 1,127 |
+| everything else | 246 | 70,330 | 3,990 | 554 | 10,537 |
+
+What stands out:
+
+- **Lines and time are in different places.** `bridges/collaboration` has
+  the most lines but takes only 6% of the time. `gateway` has 18% of the
+  lines and 44% of the time. One file, `gateway/role_matrix/test_role_matrix.py`
+  (412 tests), takes 554 seconds alone, 14% of the suite. The next slowest
+  are `role_matrix/test_flags_match_routes.py` (139 s),
+  `tests/test_e2e_surface.py` (131 s) and `gateway/test_name_rules.py`
+  (101 s). For CI time, phase 6 pays most. For maintenance, phase 4 does.
+- **Few failures on main.** CI failures on main cluster in
+  `management/test_controllers_across_processes.py` and
+  `gateway/test_authkit_sign_in.py`. Flaky tests are not a major cost
+  today.
+- **`deploy/hosted/controller/tests/test_migration_copy.py` fails on macOS.**
+  The copy reads its SQLite store through `/proc/self/fd`, which exists only
+  on Linux. CI runs on Linux. `just test-baseline` therefore exits non-zero
+  on a Mac after writing everything it measured.
+
+## Principles
+
+- **Group by claim, not by function.** For each area, list what the tests
+  claim about Switch's behaviour, then decide where each claim should be
+  checked. A claim checked in three layers (route, service, store) needs one
+  good checker, not three.
+- **Choose the level the `testing` skill gives.** A property for anything that
+  crosses processes, tenants, the bridge, the bus, leases or retries. The fast
+  lane for a user-visible flow. A unit test for pure logic (parsing, mapping,
+  formatting, error classification) and for fail-loud behaviour (missing
+  config raises).
+- **Unit tests that earn their place stay.** The cleanup is not about deleting
+  unit tests. It is about removing the ones that repeat a higher-level check
+  or only pin how the code is written.
+- **Cleanup PRs do not change behaviour.** If the work finds a bug, it is fixed
+  in its own PR with a regression check and a CHANGELOG entry.
+
+## Gates
+
+A test is deleted only when all of these hold. Each cleanup PR reports them.
+
+1. **Mutation parity.** Run mutation testing on the area's product modules,
+   once with the old tests and once with the tests that remain plus the
+   checkers that replace them. Every mutant the old tests killed must still be
+   killed. Where one is not, the PR either keeps a test for it or says why the
+   mutant does not matter, for example because it is equivalent to the
+   original code. Mutation runs are slow, so they run locally for each cleanup
+   PR, not in CI. They are a tool for deciding what a cleanup may delete, not
+   part of the test suite: nothing runs them on a change, and their result is
+   only recorded in the cleanup PR.
+2. **Deterministic kills only.** A machine at the `ci` profile draws only a few
+   random examples, so it may catch a mutant in one run and miss it in the
+   next, where a unit test always fails. For parity, machines run
+   derandomized, and a mutant counts as killed only if it is killed on every
+   run. A mutant caught only sometimes keeps its old test, or gets a fixed
+   scenario beside the machine.
+3. **Only PR-gating checkers replace a test.** These run on every pull request:
+   machines at the `ci` profile, pure properties, the PR Quint checks, the HTTP
+   surface run and the fast lane. These do not: the system lanes and their
+   history checks, the migration end-to-end run, machines at the nightly
+   profile and the deep Quint bounds. They add depth, but deleting a test in
+   their favour would move a failure from the pull request to the next
+   morning.
+4. **Unique coverage is replaced.** Per-test coverage contexts show which lines
+   only one test reaches. Those lines need another checker before the test
+   goes. Tests that reach nothing unique are the first candidates.
+5. **Regression pins stay.** A test that reproduces a specific bug (a race, a
+   lost message, a cross-tenant read) is kept, or moved into a machine's fixed
+   scenarios. It is never just dropped.
+6. **Shared harnesses are not test files to clean up.** Checkers import
+   `tests/conftest.py`, `tests/switch_core/hosted_machine_helpers.py`,
+   `properties/hosted_core.py`, `bridges/collaboration/bridge_processes.py` and
+   `deploy/hosted/controller/tests/fake_cluster.py`, among others. Before a
+   file is deleted, check that no checker imports from it.
+
+## Phase 0: measure and build the tools
+
+Built in `scripts/test_suite/`, with tests in
+`core/tests/test_test_suite_tools.py`. None of the output is committed: it
+goes to `build/test-suite/`.
+
+- **`just test-baseline`** runs both suites once under coverage with
+  per-test contexts (`pytest-cov`, `--cov-context=test`) and JUnit timings.
+  It takes noticeably longer than `just test`.
+- **`just test-inventory`** (`inventory.py`) writes one row per file in
+  `files.csv`, and a total for each area in `areas.csv` and `summary.md`:
+  - lines and test count;
+  - tests that reach the database (their fixtures include `postgres_url`);
+  - Hypothesis tests and property tags;
+  - uses of mocks and `monkeypatch`;
+  - seconds, and product lines that no other file's tests run (from the
+    baseline run, if there is one);
+  - failures in the last N failed PR CI runs on main (`--ci-runs N`);
+  - which test files import it, and whether a property checker does (gate
+    6).
+
+  The areas follow the phase table below (`CORE_AREAS` in the script).
+- **`just mutation-parity`** (`mutation_parity.py`) mutates product modules
+  and runs each mutant against two selections: `--old`, and either `--new`
+  or the old one minus `--drop`:
+  - It exits 1 on any mutant that the old selection kills and the new one
+    does not.
+  - Each mutant runs only the tests that coverage shows reach its lines.
+  - A mutant is loaded at import time by a pytest plugin, so nothing in the
+    tree is edited and several mutants run at once.
+  - Where Hypothesis is installed, a kill must hold under every seed in
+    `--seeds` (gate 2).
+  - The operators are in `mutants.py`. They leave alone what is not behaviour:
+    annotations, logging calls, docstrings and `@dataclass` arguments.
+  - `--coverage build/test-suite/core.coverage` reuses the baseline's
+    coverage in place of a run per selection. With `--drop` and no
+    `--module`, the modules are every product file a dropped test reaches.
+    `--skip-unaffected` does not run mutants whose covering tests are the
+    same in both selections, so only mutants on lines a dropped test reaches
+    run.
+  - A test that runs longer than `--test-timeout` (60 seconds) under a mutant
+    fails, which counts as a kill. A whole run past `--timeout` is
+    interrupted as a process group, so pytest tears down the database
+    container it started.
+  - Results are saved as each mutant finishes (`rows.jsonl`), and `--resume`
+    carries on from them.
+  - `--matrix` records which test kills which mutant, for the old selection,
+    and reports the tests that a greedy cover of every killed mutant does not
+    need.
+
+  The tool was checked by planting bugs in the runner. One counted a survivor
+  as killed, another skipped the check for mutants no test runs. Each made
+  the tests fail.
+
+Speed: a pilot on `delivery/addressing.py` took about six seconds per mutant
+per selection at four jobs. The largest modules have several hundred mutants,
+so a parity run for one module can take up to an hour.
+
+Mutation scores are measured when an area's phase starts, not for the whole
+suite up front: that would mean running every mutant of every module.
+
+A parity run can take hours. Run it under `caffeinate -i` on a Mac: one left
+to idle sleep overnight got almost nothing done.
+
+**The kill matrix does not pay for a whole area.** It runs every covering
+test for each mutant, without stopping at the first failure. For
+delivery-bus that came to 2,410 mutants and about 161,000 test runs. On one
+laptop it would have taken about a day, so it was stopped. Use the matrix
+for one module at a time, if at all. The way to choose deletions is
+targeted parity: read the tests for repeated claims, then check the chosen
+set with `--drop --coverage --skip-unaffected`. That runs only the mutants
+the deletion could change, and stops at the first failing test.
+
+## Phases
+
+One area at a time, in order of how much the existing checkers already cover.
+Each phase is one PR or more, one per sub-area if it is large.
+
+| # | Area | What replaces the unit tests | Notes |
+| --- | --- | --- | --- |
+| 1 | `delivery/`, `transport/`, `messages/`, the message and cursor stores | Delivery machine, Quint delivery model, addressing oracle | Well covered. Proves the steps before the big areas |
+| 2 | Hosted boxes: `gateway/test_hosted_*`, `gateway/test_cloud_controller*`, `visibility/test_hosted_*`, `visibility/test_box_*`, `db/stores/test_hosted_*`, `accounts/test_organization_purge.py`, and `deploy/hosted/controller/tests/` | The hosted claim, fence, deletion, migration, update, cluster and rollout machines, and the `hosted_bind` model | The system lane and migration end-to-end run only nightly, so they do not replace PR tests (gate 3) |
+| 3 | Ownership, leases, presence (`management/`, ownership tests in `bridges/collaboration`) | Ownership, takeover and lease/presence machines, ownership models | Mostly mock-driven race tests |
+| 4 | `bridges/collaboration` | Bridge machine, bridge format properties, and one adapter contract test run against all five platforms | The largest area. Each platform's tests repeat the same cases |
+| 5 | `bridges/agent` | Agent surface and controller stream machines, the MCP tool surface test | |
+| 6 | `gateway` (everything not in phase 2) | HTTP surface fuzzing, tenancy properties, a table-driven role matrix, fast-lane scenarios for user flows | Per-route authorization and tenant checks repeat across many files |
+| 7 | `connections` | Broker, refresh and revocation machines | |
+| 8 | `visibility`, `telemetry`, `observability`, `session_activity`, `accounts`, `retention`, and the rest | Case by case. New catalog entries where there is a real promise to check, the erasure machine for retention | |
+| 9 | Top-level files, including `test_config_*` | Merged into table-driven or `@given` tests | |
+
+## Phase 1: delivery and the bus (done)
+
+The property checkers this phase was meant to lean on (the delivery machine
+and the Quint delivery model) are not merged yet, so phase 1 removed only
+tests that the remaining unit and journey tests already cover. The delivery
+machine's share comes later, as a follow-up.
+
+- **How the tests were chosen.** Three reviewers read the area's tests for
+  claims made twice, and proposed 34 deletions and a few merges. One proposal
+  was dropped on review: the two tests looked alike but reach the gate by
+  different code paths. Where a dropped test made one assertion the kept test
+  lacked, the assertion was moved into the kept test first.
+- **What went.** Most of the deletions are of three kinds:
+  - A second block of tests in `transport/test_content.py` that repeated
+    earlier ones with weaker substring checks.
+  - Store tests in `db/stores/test_message_store.py` repeated by the
+    transport.
+  - Rule-level tests in `delivery/test_conversation.py` whose scenario a
+    journey test runs end to end without checking a reason string.
+
+  Four greeting tests and four "nothing stored" arrival tests became two
+  parametrized tests.
+- **The parity check.** It ran over the whole core suite with the 33
+  deletions dropped, and the modules picked from what the dropped tests
+  reach: 80 modules and 8,641 mutants. 3,226 of those mutants are on lines a
+  dropped test runs, and the dropped tests kill 1,050 of them. The remaining
+  tests kill all 1,050, so there were no parity failures.
+- **What it bought.** 35 fewer tests (899 to 864) and 398 fewer lines in the
+  area. The dropped tests took 2.9 seconds of the area's 129, so CI time
+  barely moves.
+
+The area was already in good shape. Its tests are mostly organised one claim
+to a file, written against real Postgres through the routing harness. Most
+files with no unique coverage turned out to be focused checks of one claim
+each (exact wording, failure isolation, a structural invariant), not
+repeats. Expect the larger gains in phases where tests repeat one another
+across files, and where the time is: the gateway, and the collaboration
+bridges' per-platform files.
+
+## Phase 2: hosted boxes (done)
+
+Like phase 1, this phase removed only tests the remaining tests already
+cover; the hosted machines' share is a follow-up. It covered core's hosted
+tests and the box controller's own suite
+(`deploy/hosted/controller/tests/`), checked as two projects.
+
+- **How the tests were chosen.** Four reviewers read the area (core's gateway
+  files, core's other hosted files, and the controller in two halves) and
+  proposed 54 deletions, merges and folds. One merge was not made, because it
+  meant rewriting a table of eight cases to save one test.
+- **Tests that could not fail.** The sweep moved out of the controller's poll
+  some time ago, but 17 tests in `gateway/test_hosted_controller.py` still
+  read the machine list without sweeping. Each asserted that a machine was
+  left alone, which held whatever the timeout, retention and idle rules did,
+  and mutation parity would have called them free to drop. They now run the
+  sweep first, as their neighbours do, and all pass. A test that passes
+  without running the code it names is worse than no test. Look for this
+  shape in later phases: an "is left alone" assertion on a read that never
+  calls the code making the decision.
+- **The parity check.** Run from the whole suite with the candidates dropped:
+  - In core, 11,817 mutants, of which the dropped tests kill 773. The
+    remaining tests kill 771.
+  - In the controller (without `test_migration_copy.py`, which needs Linux),
+    4,407 mutants, of which the dropped tests kill 836. The remaining tests
+    kill 834.
+
+  Each of the four mutants the remaining tests miss named a test the
+  reviewers had wrongly paired, and those four tests stay:
+  - the per-workspace limit called directly, for `serving or 0`;
+  - the pure low-severity check, since the sweep reads `None` as `"none"`;
+  - the pool-and-bind build flag;
+  - the shared-snapshot refusal.
+
+  Two `__name__ == "__main__"` mutants came back as errors and are not
+  counted: they run the module's entry point at import.
+- **What went.** The repeats sat in a few places:
+  - The box cluster gate was tested on its own and again in the route walk.
+  - `visibility/test_hosted_access_boxes.py` repeated two scenarios from
+    `test_hosted_access.py`.
+  - `Workers` tests repeated `RegistrationCodes` scenarios with weaker
+    checks.
+  - "The scaler is unchanged without hook X" stubs repeated the scaler's own
+    tests.
+  - A few tests checked weaker copies of a scenario another test also ran.
+
+  Near-identical tests became parametrized cases. Where a dropped test made
+  an assertion the kept test lacked, the assertion was moved into the kept
+  test first.
+- **What it bought.** 46 fewer tests (24 in core's changed files, 22 in the
+  controller) and about 470 fewer lines. The removed tests took about 6
+  seconds of the area's 247. Two cases of the route walk, the slowest file
+  here, account for most of that.
+
+## Phase 3: ownership, leases and presence (done)
+
+Again without the property checkers. The area is small: 10 files and 5,512
+lines, almost all of them race and hand-over tests that run two processes
+against real Postgres.
+
+- **How the tests were chosen.** One reviewer proposed 7 deletions and 2
+  folds:
+  - two copies of reply tests in `TestV1Machines`;
+  - "posted, answered or told once" checks that a longer hand-over test
+    already makes with both processes up;
+  - a hash-split check and a lease-lapse take-over that a neighbouring test
+    already holds.
+- **The parity check.** 12,568 mutants. The dropped tests kill 871, and the
+  remaining tests kill 868. The three missed mutants are all at one step: a
+  post the read-back hands on again is marked handled. They were the
+  planned fold. The handled-once count moved into the kept read-back test,
+  and a targeted run shows that test kills all three. The run took about 4
+  hours, longer than phase 2's: every mutant a dropped test kills reruns
+  the remaining tests that reach it, and here each one starts two
+  processes.
+- **A test that could not fail.**
+  `test_an_unbound_agent_is_the_registrys_as_before` checked an empty
+  registry, so it held whatever the registry did with an unbound agent. It
+  now opens a direct connection and checks that the agent reads as live and
+  counted while unbound. A targeted run shows it kills the mutants on that
+  path.
+- **What it bought.** 9 fewer tests and 153 fewer lines. The removed tests
+  took about 7 seconds of the area's 67. Most of the area's cost is
+  multi-process boots and fixed sleeps, which this kind of cleanup does not
+  touch.
+
+## Phase 4: the collaboration bridges (done)
+
+The largest area by lines (about 100k in 230 files), reviewed by platform:
+Slack, Teams, Discord, Telegram with Mattermost, and the platform-neutral
+files in three parts.
+
+- **Where the time was.** Two Slack tests took 120 of the area's 241
+  seconds. Each waited out a real rate limit (two 30-second sleeps), because
+  it did not patch `asyncio.sleep`. One repeated a faster test, so its one
+  extra check moved there. The other is the only test of its path, so it
+  stays with the sleep patched out. Slack's files now take about 3 seconds.
+  When a file's time is far out of line with its test count, look for a real
+  sleep before looking for duplicates.
+- **What went.** 120 tests:
+  - per-platform interrupt-control tests that repeated the card-press tests
+    (the press handling is shared after the action id is parsed);
+  - early adapter unit tests that the outbound golden tests now pin byte for
+    byte;
+  - plain-name display-name tests beside the stronger escaping tests on the
+    same send path;
+  - a `TestProposals` block in `test_install_claim.py` that repeated the
+    claim tests, since a claim proposes first;
+  - layers of `test_telegram_adapter.py` that repeated earlier blocks with
+    weaker checks.
+
+  Near-identical tests became parametrized cases, and a dropped test's extra
+  assertion moved into the kept test first.
+- **The parity check.** 19,201 mutants. The dropped tests kill 2,169,
+  and the remaining tests kill 2,167. The two missed mutants each named a
+  test that had to stay:
+  - a notice-button check that only the press-by-position case reaches, now
+    one case of a merged test;
+  - the admin check on turning a platform on from a member's link, a
+    security check the reviewers had paired with the wrong test.
+
+  Targeted runs show both are caught again.
+- **Tests that could not fail.** Ten were fixed, each proved by planting the
+  bug it guards:
+  - assertions inside a loop over elements that might not be drawn;
+  - a "nothing updated" check against a fake that records only successes;
+  - a test with no assertion at all;
+  - a "settled card" test that passed an open card;
+  - a team check that read back the value the test had just set;
+  - two answer tests whose failures a broad `except Exception` swallowed.
+- **What it bought.** 120 fewer tests (5,270 to 5,150), 1,626 fewer lines,
+  and about 2 minutes less CI time, almost all of it from the sleeps.
+
+## Phase 5: the agent bridge (done)
+
+Four reviewers covered the area: protocol in two halves, the top-level files
+(mostly in-room commands and the bearer middleware), and `operations/`,
+`api/` and `mcp/`.
+
+- **What went.** 52 collected tests, 78 test functions:
+  - an older block of gap and resume tests in `protocol/test_stream.py`
+    that a later class repeats with stronger checks;
+  - copy-pasted status tests;
+  - `test_connect_to_room_eviction.py` repeating the claim helper's tests
+    through `connect_to_room`;
+  - display-name escaping tests copied per command, now one parametrized
+    test per command;
+  - a bearer-middleware file whose tests the tenant-binding tests already
+    run.
+
+  One reviewer proposed deleting a public-path allowlist check because a
+  pinned set implies it. It stays, as a second guard on a security list.
+- **The parity check.** 3,202 mutants on lines a dropped test runs; the
+  dropped tests kill 923, and the remaining tests kill 922. The one missed
+  mutant was the close when a heartbeat lapses, which a planned fold moved
+  into the kept stream test; a targeted run shows it caught again. Merges
+  were left out of the parity run, since they keep every case.
+- **Tests that could not fail.** Four fixed, each proved by a planted bug:
+  - a limit clamp tested with a single row;
+  - a rename test that read back the room state it had set, which now reads
+    the roster through the core;
+  - two refusal checks written as `all(...)` over replies that could be
+    empty.
+- **Time.** Two waits were cut, about 4 seconds of test time:
+  - template tests sat out a 0.2-second poll for a client the fixture never
+    starts;
+  - a stream test waited out a 1-second timeout.
+- **What it bought.** 902 fewer lines. The area is mostly one claim per
+  test against real Postgres, so the gain is small, as in phases 1 and 3.
+
+## Phase 6: the gateway (done)
+
+Four reviewers split the area's files, and a fifth looked only at where the
+time goes.
+
+- **What went.** 78 test functions (81 collected tests):
+  - single-status "a member gets 403" tests that a role-matrix row asserts
+    for the same role and route;
+  - handler-level template tests that the over-HTTP template tests repeat;
+  - per-provider known-agent tests that the table test
+    `test_every_stored_known_agent_type_resolves_as_before` replaced;
+  - mock cross-workspace tests with real-Postgres twins, folded into the
+    twins;
+  - a handful of in-file copies, and folds that moved a telemetry, bridge
+    or revocation check into the test with the same setup.
+
+  These stay: the room-resource IDOR regression pins, the admin icon and
+  display-name tests (stronger than the matrix's status check), the
+  every-route admin guard in `test_teams_placements.py`, and the
+  hidden-character cases in `test_name_rules.py`, which the route cache made
+  cheap enough to keep.
+- **The parity check.** 6,056 mutants on lines a dropped test runs; the
+  dropped tests kill 2,021, and the remaining tests kill 2,003. Of the 18
+  misses:
+  - 8 are caught again by the planned folds;
+  - 9 were not real. Planted by hand, each is caught by the over-HTTP
+    template tests or the role matrix. The parity tool selects tests by
+    per-test coverage, and code a test reaches through the in-process HTTP
+    client is not attributed to it, so such a test is never run against
+    the mutant. The error only ever keeps a test, never drops one;
+  - 1 (the template size limit) did not repeat on a targeted re-run.
+- **A weak spot fixed.** The check that a box never wakes for a workspace
+  its owner left had no positive control; it now first shows the box waking
+  while the owner is a member, and fails when the membership check is
+  removed.
+- **Time.** 83% of a role-matrix test was FastAPI analysing the same 410
+  routes again for each fresh app. `role_matrix/route_cache.py` analyses
+  each router once per process while `build_gateway` runs, and gives every
+  app its own copy of each route, bound to that app. A guard test compares a
+  cached build with an uncached one route by route, and each way of
+  breaking the cache that was tried makes a guard test fail. Passwords are
+  hashed at bcrypt cost 4 in every core test (a fixture in
+  `core/tests/conftest.py`), and one test pins production's cost of 12.
+  The role matrix went from 690 to 208 seconds of test time and the
+  login-limit tests from 62 to 7.
+- **What it bought.** About 220 seconds less summed test time over the
+  area (1,777 to about 1,558, with Postgres start-up per worker now the
+  larger share), and 804 fewer lines.
+- **Failing before this phase.** `test_free_beta_seen.py` and
+  `test_hosted_network_threat.py` each have a test that fails on the
+  branch's base as well, and `test_authkit_sign_in.py` has a flaky test
+  (about one run in five, also on the base). They are left for their own
+  fix.
+
+## Phase 7: connections (done)
+
+Two reviewers covered the area: the broker, registry, app and per-service
+files, and the loaders, adapters, OAuth clients and sign-in flows.
+
+- **What went.** 37 collected tests (986 to 949):
+  - an older block of identity-result tests in
+    `adapters/test_mcp_identity.py` that `test_mcp_identity_failure_reasons`
+    repeats with the exact reason, the message and the log checks;
+  - weaker copies of the pass-through warning tests in `test_broker.py`,
+    and the gate-on cases of the workspace-switch test, which the
+    off-by-default test ends with;
+  - Asana identity tests repeating the Sentry ones;
+  - generic static and dynamic client tests in `test_registry.py` that the
+    per-vendor tests repeat.
+
+  Per-vendor registry tests became two parametrized tests and nine "the
+  skill keeps safe defaults" tests became one, with every case kept.
+- **The parity check.** 3,175 mutants on lines a dropped test runs; the
+  dropped tests kill 1,095, and the remaining tests kill all 1,095.
+- **Time.** Nothing waited out a sleep or timeout; the area's time is
+  Postgres set-up per test, spread evenly.
+- **What it bought.** 353 fewer lines and a few seconds. The area was
+  mostly one claim per test already.
+
+## Phase 8: the rest (done)
+
+The areas left after phases 1 to 7, apart from the top-level files and
+config (phase 9): `db`, `management`, `telemetry`, `observability`,
+`visibility`, `session_activity`, `accounts`, `retention`, `clients`,
+`decision`, `operator_commands`, `trust`, `bridges/resource`, `providers`,
+`sessions` and `provisioning`. Five reviewers split them, and a sixth looked
+only at where the time goes. The tooling files (the e2e and integration
+harnesses, the conftest pins, the benchmarks and this plan's own tool tests)
+were left out of the review.
+
+- **What went.** 66 test functions:
+  - `observability/test_hosted_metrics_v1.py` had copied about half of
+    `test_hosted_metrics.py`, sometimes with weaker checks;
+  - single-path activity tests in `telemetry/test_snapshot.py` that the
+    later "four paths agree" class covers;
+  - mock tests of the bridge store's tenant isolation with real-Postgres
+    twins, and model-level "same value in two tenants" tests that the
+    per-store tenant tests make stronger;
+  - single-case refusal tests beside the parametrized door table in
+    `management/test_hosted_block_refusals.py`;
+  - refusals the role matrix asserts for the same role and route, and
+    route-over-service repeats in `session_activity`;
+  - a handful of folds and merges, each keeping every case.
+- **The parity check.** 4,872 mutants on lines a dropped test runs; the
+  dropped tests kill 1,555, and the remaining tests kill 1,539. Of the 16
+  misses:
+  - 10 were tool errors: the baseline coverage still names tests that
+    phase 5 deleted, so pytest was handed ids that no longer exist. Planted
+    by hand, the kept tests kill all 10;
+  - 1 was the in-process HTTP limit from phase 6; planted by hand, 13 kept
+    tests catch it;
+  - 2 are caught again by a fold;
+  - 3 put two tests back. `AgentStore.get_by_api_key_id` (two mutants) has no caller in
+    the product, so the dropped test was its only coverage (gate 4); and a
+    mock test pins the flush in `merge_connection_config`, which no real
+    test can see because the commit flushes anyway. It stays rather than
+    being argued away.
+- **Time.** The route cache from phase 6 moved to `core/tests/route_cache.py`
+  and now also serves the management harness and `test_e2e_surface.py`
+  (about 55 seconds to 9 alone). Four files that parsed the whole package
+  in every test now parse it once. A decision-client stub server no longer
+  holds its teardown for its full 2-second delay, and the template-update
+  tests work out the shipped template's revision once per module. Two
+  ideas were left: a shorter settle wait in `session_activity` would weaken
+  its "nothing else happened" checks, and an earlier watch patch in
+  `management/test_controllers_across_processes.py` makes a race that is
+  already there show more often.
+- **What it bought.** About 1,000 fewer lines. On the same suites, run the
+  same way before and after (gateway included, since it shares the
+  harnesses), summed test time went from 2,575 to 2,269 seconds and wall
+  time from 334 to 250.
+- **Leftover containers.** The runs set `TESTCONTAINERS_RYUK_DISABLED`, so a
+  run killed part way leaves its Postgres containers behind. After two days
+  of parity runs about 30 had piled up and Docker stopped answering for an
+  hour. Remove stale ones between long runs.
+
+## Phase 9: top-level files and config (done)
+
+The files directly under `core/tests/switch_core/` and `core/tests/`: the
+`test_config_*` files, logging, rooms and room service, schedules, and the
+data-migration tests. Three reviewers split them, and a fourth looked only at
+where the time goes.
+
+- **What went.** 12 test functions and one whole file
+  (`test_logging_context.py`, which `test_request_context.py` and two
+  agent-bridge tests repeat), and near-identical tests merged into
+  parametrized ones, each keeping every case:
+  - per-setting config tests became one table per settings group;
+  - room, alias and channel tests that asked the same question with a
+    different value;
+  - six "this migration only adds" checks became one parametrized test in
+    `test_migration_chain.py`, and the operator, OIDC and upstream-merge
+    scenarios one test each.
+  Collected tests in the touched files went from 820 to 802.
+- **The parity check.** 4,894 mutants on lines a dropped test runs; the
+  dropped tests kill 495, and the remaining tests kill all 495. The tool
+  cannot mutate migration scripts, because Alembic loads them by path rather
+  than by import (2,579 "not-loaded" mutants). So no migration test was
+  deleted on parity alone: the migration changes are merges, which keep
+  every case. `test_migration_upstream_merge.py::test_a_database_at_the_twelfth_merge_runs_ours_after_it`
+  stays because the tool cannot check it.
+- **A test that could not fail properly.** "Running it twice is a no-op" in
+  `test_migration_operator_owns_tenant_zero.py` ran the upgrade once, so the
+  second run was never tested. It now stamps back to the revision before the
+  migration and upgrades again. A planted bug that only shows on a second
+  run (the update turning an owner back into a member) fails this test and
+  no other.
+- **Time.** The migration tests spent about 83% of their time building an
+  empty database up to their starting revision. `core/tests/migration_templates.py`
+  does that climb once per revision and process: it upgrades from the
+  nearest template already built and keeps the result as a Postgres
+  template, so each later test starts with a `CREATE DATABASE ... TEMPLATE`.
+  The steps a test checks still run for real. Two tests keep the straight
+  upgrade from an empty database, so the order a merge is applied in is
+  still covered: `test_migration_parity.py` and
+  `test_a_fresh_database_upgrades_to_the_head`. The `postgres_url` fixture
+  drops the templates when the session ends, and a run that died first
+  leaves them for the next run to drop. Tests whose first step is under test
+  now start at the parent revision.
+- **What it bought.** About 410 fewer test lines, and a 181-line helper. On
+  the touched files, run the same way before and after, summed test time went
+  from 444 to 286 seconds and wall time from 63 to 45 on a quiet run. A noisier
+  run gave 449 to 392 and 65 to 60.
+
+## Steps for each area
+
+1. Run the inventory for the area and group its tests by claim.
+2. Map each claim to an existing property, a new catalog entry and checker, a
+   fast-lane scenario, or "stays a unit test".
+3. Write the missing checkers first. Prove each one by planting the bug it is
+   meant to catch (the `testing` skill, section 5).
+4. Run mutation parity on the chosen deletions, from the whole suite:
+   `just mutation-parity --coverage build/test-suite/core.coverage
+   --skip-unaffected --old core/tests --drop <tests>`. A parity failure puts
+   the test it names back, or gets a written reason (gates 1, 2 and 4).
+5. Delete or merge the old tests.
+6. In the PR, report lines and runtime before and after, mutation score
+   before and after, any mutants accepted and why, and the plants table.
+
+Once phase 1 has proven the steps, areas in later phases can be worked in
+parallel, each in its own branch.
+
+## Measuring progress
+
+The table below is filled in from the Phase 0 baseline and updated by each
+cleanup PR.
+
+Lines and seconds "before" are the baseline above. Mutation scores are
+measured when a phase starts.
+
+| Area | Lines before | Lines after | Seconds before | Seconds after | Mutation score before | Mutation score after |
+| --- | --- | --- | --- | --- | --- | --- |
+| delivery-bus | 20,726 | 20,328 | 129 | about 126 (129 less the dropped tests) | not measured: the kill matrix was stopped | parity: 0 failures over the 1,050 mutants the dropped tests killed |
+| hosted | 43,553 | 43,083 | 247 | about 241 (247 less the dropped tests) | not measured | parity: 4 of the 1,609 mutants the dropped tests killed were missed, and the 4 tests that caught them stay; 17 tests that could not fail now run the sweep |
+| ownership | 5,512 | 5,359 | 67 | about 60 (67 less the dropped tests) | not measured | parity: 3 of the 871 mutants the dropped tests killed were missed, all caught again by a fold; 1 test that could not fail fixed |
+| bridges/collaboration | 100,033 | 98,407 | 241 | about 116 (two real 60-second sleeps patched out) | not measured | parity: 2 of the 2,169 mutants the dropped tests killed were missed, and both are caught again; 10 tests that could not fail fixed |
+| bridges/agent | 38,783 | 37,881 | 151 | about 145 (dropped tests and two waits) | not measured | parity: 1 of the 923 mutants the dropped tests killed was missed, caught again by a fold; 4 tests that could not fail fixed |
+| gateway | 80,143 | 79,339 | 1,777 | about 1,558 (measured; the route cache and cheap bcrypt) | not measured | parity: 18 of the 2,021 mutants the dropped tests killed were missed; 8 caught again by folds, 9 caught by kept tests the tool does not credit, 1 flaky; 1 weak test fixed |
+| connections | 15,230 | 14,877 | 89 | about 86 (89 less the dropped tests) | not measured | parity: 0 failures over the 1,095 mutants the dropped tests killed |
+| phase 8 areas (db, management, telemetry and the rest) | 101,247 | about 100,240 | about 808 | measured on the same suites: 2,575 to 2,269 summed, with gateway | not measured | parity: 16 of the 1,555 mutants the dropped tests killed were missed; 11 caught by kept tests when planted, 2 by a fold, 3 put 2 tests back |
+| top-level files and config | 49,302 | 48,893 (and a 181-line migration template helper) | 444 (measured on the touched files) | about 286 (the migration template cache) | not measured | parity: 0 failures over the 495 mutants the dropped tests killed; migration scripts can't be mutated, so migration tests were only merged; 1 test that could not fail fixed |

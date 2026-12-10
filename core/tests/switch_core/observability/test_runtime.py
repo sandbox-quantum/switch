@@ -30,14 +30,6 @@ async def _probe_while(lag: EventLoopLag, block_seconds: float) -> None:
         await probe
 
 
-async def test_a_stall_is_read_at_its_full_length(registry: MetricsRegistry):
-    lag = EventLoopLag()
-    await _probe_while(lag, block_seconds=0.3)
-
-    # The probe's own interval is the most it can under-read by.
-    assert lag.take() >= 300 - 20
-
-
 async def test_a_stall_is_counted_with_its_duration(registry: MetricsRegistry):
     lag = EventLoopLag()
     await _probe_while(lag, block_seconds=0.3)
@@ -48,6 +40,8 @@ async def test_a_stall_is_counted_with_its_duration(registry: MetricsRegistry):
     point = stalls.histograms[0]
     assert point.count == 1
     assert point.total >= 300 - 20
+    # The probe's own interval is the most it can under-read by.
+    assert lag.take() >= 300 - 20
 
 
 async def test_scheduling_jitter_is_not_a_stall(registry: MetricsRegistry):

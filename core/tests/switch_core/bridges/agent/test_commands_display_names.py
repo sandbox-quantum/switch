@@ -15,6 +15,8 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from switch_core.bridges.agent.commands import (
     AGENT_GREETING_KEY,
     _cmd_agents_greet,
@@ -31,6 +33,26 @@ _MENTION = re.compile(r"@[A-Za-z0-9._-]+")
 _FORGED_LINK = "[here](https://example.invalid)"
 _SLACK_PING = "<!channel>"
 _SLACK_LINK = "<https://example.invalid|here>"
+
+# Each hostile display name, and what must not survive into the reply.
+_HOSTILE_DISPLAY_NAMES = [
+    pytest.param("@everyone", _MENTION, id="ping-the-channel"),
+    pytest.param(
+        _FORGED_LINK,
+        re.compile(re.escape("](https://example.invalid)")),
+        id="forge-a-link",
+    ),
+    pytest.param(
+        _SLACK_PING,
+        re.compile(re.escape("<!channel>")),
+        id="ping-the-channel-via-angle-bracket",
+    ),
+    pytest.param(
+        _SLACK_LINK,
+        re.compile(re.escape("<https://example.invalid|here>")),
+        id="forge-a-link-via-angle-bracket",
+    ),
+]
 
 
 class _Room(SimpleNamespace):
@@ -160,35 +182,16 @@ class TestListRoomAgents:
         assert "- **switchdev (AI agent)**" in posted[0]
         assert "(`switchdev`)" not in posted[0]
 
-    async def test_display_name_cannot_ping_the_channel(self) -> None:
+    @pytest.mark.parametrize(("display_name", "forbidden"), _HOSTILE_DISPLAY_NAMES)
+    async def test_a_display_name_is_defused(
+        self, display_name: str, forbidden: re.Pattern[str]
+    ) -> None:
         client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", "@everyone")}
+            agents={"a1": _agent("a1", "switchdev", display_name)}
         )
         await _cmd_list_room_agents(client, _Room(room_id="!m:x"), _event("x"), False)
-        assert _MENTION.search(posted[0]) is None
+        assert forbidden.search(posted[0]) is None
         assert "switchdev" in posted[0]
-
-    async def test_display_name_cannot_forge_a_link(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _FORGED_LINK)}
-        )
-        await _cmd_list_room_agents(client, _Room(room_id="!m:x"), _event("x"), False)
-        assert "](https://example.invalid)" not in posted[0]
-
-    async def test_display_name_cannot_ping_the_channel_via_angle_bracket(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _SLACK_PING)}
-        )
-        await _cmd_list_room_agents(client, _Room(room_id="!m:x"), _event("x"), False)
-        assert "<!channel>" not in posted[0]
-        assert "switchdev" in posted[0]
-
-    async def test_display_name_cannot_forge_a_link_via_angle_bracket(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _SLACK_LINK)}
-        )
-        await _cmd_list_room_agents(client, _Room(room_id="!m:x"), _event("x"), False)
-        assert "<https://example.invalid|here>" not in posted[0]
 
 
 class TestListAllAgents:
@@ -205,35 +208,16 @@ class TestListAllAgents:
         assert "- **switchdev (AI agent)**" in posted[0]
         assert "(`switchdev`)" not in posted[0]
 
-    async def test_display_name_cannot_ping_the_channel(self) -> None:
+    @pytest.mark.parametrize(("display_name", "forbidden"), _HOSTILE_DISPLAY_NAMES)
+    async def test_a_display_name_is_defused(
+        self, display_name: str, forbidden: re.Pattern[str]
+    ) -> None:
         client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", "@everyone")}
+            agents={"a1": _agent("a1", "switchdev", display_name)}
         )
         await _cmd_list_all_agents(client, _Room(room_id="!m:x"), _event("x"), False)
-        assert _MENTION.search(posted[0]) is None
+        assert forbidden.search(posted[0]) is None
         assert "switchdev" in posted[0]
-
-    async def test_display_name_cannot_forge_a_link(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _FORGED_LINK)}
-        )
-        await _cmd_list_all_agents(client, _Room(room_id="!m:x"), _event("x"), False)
-        assert "](https://example.invalid)" not in posted[0]
-
-    async def test_display_name_cannot_ping_the_channel_via_angle_bracket(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _SLACK_PING)}
-        )
-        await _cmd_list_all_agents(client, _Room(room_id="!m:x"), _event("x"), False)
-        assert "<!channel>" not in posted[0]
-        assert "switchdev" in posted[0]
-
-    async def test_display_name_cannot_forge_a_link_via_angle_bracket(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _SLACK_LINK)}
-        )
-        await _cmd_list_all_agents(client, _Room(room_id="!m:x"), _event("x"), False)
-        assert "<https://example.invalid|here>" not in posted[0]
 
 
 class TestRoles:
@@ -260,45 +244,17 @@ class TestRoles:
         await _cmd_roles(client, _Room(room_id="!m:x"), _event("roles"), False)
         assert "held by switchdev" in posted[0]
 
-    async def test_holder_display_name_cannot_ping_the_channel(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", "@everyone")},
-            roles=[_role("r1", "reviewer")],
-            holders={"r1": ["a1"]},
-        )
-        await _cmd_roles(client, _Room(room_id="!m:x"), _event("roles"), False)
-        assert _MENTION.search(posted[0]) is None
-
-    async def test_holder_display_name_cannot_forge_a_link(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _FORGED_LINK)},
-            roles=[_role("r1", "reviewer")],
-            holders={"r1": ["a1"]},
-        )
-        await _cmd_roles(client, _Room(room_id="!m:x"), _event("roles"), False)
-        assert "](https://example.invalid)" not in posted[0]
-
-    async def test_holder_display_name_cannot_ping_the_channel_via_angle_bracket(
-        self,
+    @pytest.mark.parametrize(("display_name", "forbidden"), _HOSTILE_DISPLAY_NAMES)
+    async def test_holder_display_name_is_defused(
+        self, display_name: str, forbidden: re.Pattern[str]
     ) -> None:
         client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _SLACK_PING)},
+            agents={"a1": _agent("a1", "switchdev", display_name)},
             roles=[_role("r1", "reviewer")],
             holders={"r1": ["a1"]},
         )
         await _cmd_roles(client, _Room(room_id="!m:x"), _event("roles"), False)
-        assert "<!channel>" not in posted[0]
-
-    async def test_holder_display_name_cannot_forge_a_link_via_angle_bracket(
-        self,
-    ) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _SLACK_LINK)},
-            roles=[_role("r1", "reviewer")],
-            holders={"r1": ["a1"]},
-        )
-        await _cmd_roles(client, _Room(room_id="!m:x"), _event("roles"), False)
-        assert "<https://example.invalid|here>" not in posted[0]
+        assert forbidden.search(posted[0]) is None
 
 
 class TestListDocuments:
@@ -319,41 +275,16 @@ class TestListDocuments:
         await _cmd_list_documents(client, _Room(room_id="!m:x"), _event("docs"), False)
         assert "created by switchdev" in posted[0]
 
-    async def test_creator_display_name_cannot_ping_the_channel(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", "@everyone")},
-            documents=[_document("d1", "Runbook", "a1")],
-        )
-        await _cmd_list_documents(client, _Room(room_id="!m:x"), _event("docs"), False)
-        assert _MENTION.search(posted[0]) is None
-
-    async def test_creator_display_name_cannot_forge_a_link(self) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _FORGED_LINK)},
-            documents=[_document("d1", "Runbook", "a1")],
-        )
-        await _cmd_list_documents(client, _Room(room_id="!m:x"), _event("docs"), False)
-        assert "](https://example.invalid)" not in posted[0]
-
-    async def test_creator_display_name_cannot_ping_the_channel_via_angle_bracket(
-        self,
+    @pytest.mark.parametrize(("display_name", "forbidden"), _HOSTILE_DISPLAY_NAMES)
+    async def test_creator_display_name_is_defused(
+        self, display_name: str, forbidden: re.Pattern[str]
     ) -> None:
         client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _SLACK_PING)},
+            agents={"a1": _agent("a1", "switchdev", display_name)},
             documents=[_document("d1", "Runbook", "a1")],
         )
         await _cmd_list_documents(client, _Room(room_id="!m:x"), _event("docs"), False)
-        assert "<!channel>" not in posted[0]
-
-    async def test_creator_display_name_cannot_forge_a_link_via_angle_bracket(
-        self,
-    ) -> None:
-        client, posted = _build_client(
-            agents={"a1": _agent("a1", "switchdev", _SLACK_LINK)},
-            documents=[_document("d1", "Runbook", "a1")],
-        )
-        await _cmd_list_documents(client, _Room(room_id="!m:x"), _event("docs"), False)
-        assert "<https://example.invalid|here>" not in posted[0]
+        assert forbidden.search(posted[0]) is None
 
 
 class TestAgentsGreet:
@@ -369,37 +300,15 @@ class TestAgentsGreet:
         await _cmd_agents_greet(client, _Room(room_id="!m:x"), _event("greet"), True)
         assert posted[0] == "Hi! I'm switchdev (AI agent) — how can I help?"
 
-    async def test_direct_greeting_display_name_cannot_ping_the_channel(self) -> None:
-        client, posted = _build_client(
-            this_agent=_agent("a1", "switchdev", "@everyone")
-        )
-        await _cmd_agents_greet(client, _Room(room_id="!m:x"), _event("greet"), True)
-        assert _MENTION.search(posted[0]) is None
-
-    async def test_direct_greeting_display_name_cannot_forge_a_link(self) -> None:
-        client, posted = _build_client(
-            this_agent=_agent("a1", "switchdev", _FORGED_LINK)
-        )
-        await _cmd_agents_greet(client, _Room(room_id="!m:x"), _event("greet"), True)
-        assert "](https://example.invalid)" not in posted[0]
-
-    async def test_direct_greeting_display_name_cannot_ping_the_channel_via_angle_bracket(
-        self,
+    @pytest.mark.parametrize(("display_name", "forbidden"), _HOSTILE_DISPLAY_NAMES)
+    async def test_direct_greeting_display_name_is_defused(
+        self, display_name: str, forbidden: re.Pattern[str]
     ) -> None:
         client, posted = _build_client(
-            this_agent=_agent("a1", "switchdev", _SLACK_PING)
+            this_agent=_agent("a1", "switchdev", display_name)
         )
         await _cmd_agents_greet(client, _Room(room_id="!m:x"), _event("greet"), True)
-        assert "<!channel>" not in posted[0]
-
-    async def test_direct_greeting_display_name_cannot_forge_a_link_via_angle_bracket(
-        self,
-    ) -> None:
-        client, posted = _build_client(
-            this_agent=_agent("a1", "switchdev", _SLACK_LINK)
-        )
-        await _cmd_agents_greet(client, _Room(room_id="!m:x"), _event("greet"), True)
-        assert "<https://example.invalid|here>" not in posted[0]
+        assert forbidden.search(posted[0]) is None
 
     async def test_room_greeting_keeps_the_live_mention_handle(self) -> None:
         # The room greeting exists to teach the reader what to tag, so it stays

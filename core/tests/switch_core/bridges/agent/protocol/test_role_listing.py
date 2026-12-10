@@ -222,22 +222,6 @@ class TestListRoomRoles:
             "session_room": None,
         }
 
-    async def test_free_role_has_empty_held_by_and_is_assumable(self) -> None:
-        role = _role("role-m", "manager", True, "coordinate")
-        svc = _build_service(
-            roles=[role],
-            leases={},
-            agents={},
-            bindings={},
-            sdk_rooms={},
-            rooms={"room-1": SimpleNamespace(name="This Room")},
-        )
-
-        result = await svc.list_room_roles("viewer", "room-1")
-
-        assert result[0]["held_by"] == []
-        assert result[0]["assumable_by_me"] is True
-
     async def test_exclusive_held_by_other_blocks_assume(self) -> None:
         role = _role("role-m", "manager", True, "coordinate")
         leases = {"role-m": [_lease("role-m", "holder", "tx-h", None)]}

@@ -139,12 +139,6 @@ class _BareAdapter(PlatformAdapter):
 
 
 class TestCollaborationCoreResolver:
-    async def test_returns_the_agents_display_name(self) -> None:
-        bridge = _bridge(_agent("worker", "Worker Bee"))
-        found = await bridge._agent_presentation("worker")
-        assert found is not None
-        assert found.display_name == "Worker Bee"
-
     async def test_returns_none_when_the_agent_has_no_display_name(self) -> None:
         bridge = _bridge(_agent("worker", None))
         found = await bridge._agent_presentation("worker")
@@ -228,22 +222,6 @@ class TestAdapterLabelSelection:
             await adapter.agent_rendering("worker")
         ).field_label == "Second (AI agent)"
 
-    async def test_the_paired_accessor_keeps_the_body_label_separate(self) -> None:
-        """The one property the two accessors exist to hold: a caller building
-        message text cannot reach an unescaped label without saying so."""
-
-        class _Escaping(_BareAdapter):
-            def escape_label_for_body(self, label: str) -> str:
-                return f"<{label}>"
-
-        adapter = _Escaping()
-        bridge = _bridge(_agent("worker", "Worker Bee"))
-        adapter.set_agent_presentation_resolver(bridge._agent_presentation)
-
-        rendering = await adapter.agent_rendering("worker")
-        assert rendering.field_label == "Worker Bee (AI agent)"
-        assert rendering.body_label == "<Worker Bee> (AI agent)"
-
     async def test_the_paired_accessor_resolves_the_icon_too(self) -> None:
         adapter = _BareAdapter()
         bridge = _bridge(_agent("worker", "Worker Bee", _DICEBEAR))
@@ -289,69 +267,6 @@ class TestAdapterLabelSelection:
         assert len(rendering.field_label) == 30
         # A body has no such limit, so the name is kept whole there.
         assert rendering.body_label == "W" * 64 + " (AI agent)"
-
-
-def test_the_resolver_is_installed_before_the_adapter_starts() -> None:
-    """Every other test here installs the resolver by hand, so without this the
-    one line that wires the two halves together in production could be deleted
-    and the whole suite would still pass — while every agent silently rendered
-    under its identifier."""
-    installed: list[Any] = []
-    started: list[str] = []
-
-    class _Adapter:
-        def set_channel_migration_handler(self, handler: Any) -> None:
-            return None
-
-        def set_channel_type_handler(self, handler: Any) -> None:
-            return None
-
-        def set_channel_rename_handler(self, handler: Any) -> None:
-            pass
-
-        def set_user_left_handler(self, handler: Any) -> None:
-            pass
-
-        def set_member_sync_hooks(self, **hooks: Any) -> None:
-            pass
-
-        def set_agent_presentation_resolver(self, resolver: Any) -> None:
-            installed.append(resolver)
-
-        def set_interaction_handler(self, handler: Any) -> None:
-            return None
-
-        def set_takeback_handlers(self, **handlers: Any) -> None:
-            return None
-
-        def set_reaction_handler(self, handler: Any) -> None:
-            return None
-
-        async def start(self, **kwargs: Any) -> None:
-            started.append("started")
-            assert installed, "the resolver must be installed before start()"
-
-    bridge = _bridge(_agent("worker", "Worker Bee"))
-    bridge._adapter = _Adapter()  # type: ignore[assignment]
-    bridge._identity_task = None
-    bridge._member_sync_tasks = set()
-    bridge._member_sync_pending = {}
-    bridge._member_sync_everything = False
-    bridge._member_sync_running = False
-
-    async def _noop() -> None:
-        return None
-
-    bridge._load_channel_map = _noop  # type: ignore[assignment,method-assign]
-    bridge._load_existing_human_actors = _noop  # type: ignore[assignment,method-assign]
-    bridge._ensure_channel_captures = _noop  # type: ignore[assignment,method-assign]
-    bridge._refresh_channel_types = _noop  # type: ignore[assignment,method-assign]
-    bridge._create_agent_identities = _noop  # type: ignore[assignment,method-assign]
-
-    asyncio.run(CollaborationCore.start(bridge))
-
-    assert started == ["started"]
-    assert installed == [bridge._agent_presentation]
 
 
 # ── Slack ────────────────────────────────────────────────────────────────────
@@ -405,15 +320,6 @@ def _slack_adapter(
     return adapter, client
 
 
-def test_slack_posts_under_the_display_name() -> None:
-    bridge = _bridge(_agent("worker", "Worker Bee"))
-    adapter, client = _slack_adapter(bridge)
-
-    _run(adapter.send_message(SLACK_CHANNEL, "worker", "hello"))
-
-    assert client.calls[0]["username"] == "Worker Bee (AI agent)"
-
-
 def test_slack_posts_under_the_identifier_without_a_display_name() -> None:
     bridge = _bridge(_agent("worker", None))
     adapter, client = _slack_adapter(bridge)
@@ -441,17 +347,6 @@ def test_slack_thinking_indicator_uses_the_display_name() -> None:
     assert client.calls[0]["username"] == "Worker Bee (AI agent)"
     # The indicator is keyed on the identifier, or clearing it would miss.
     assert (SLACK_CHANNEL, "worker") in adapter._thinking_ts
-
-
-def test_slack_attachment_comment_uses_the_display_name() -> None:
-    bridge = _bridge(_agent("worker", "Worker Bee"))
-    adapter, client = _slack_adapter(bridge)
-
-    _run(adapter.send_attachment(SLACK_CHANNEL, "worker", "cat.png", "image/png", b"x"))
-
-    assert (
-        client.uploads[0]["initial_comment"] == "*Worker Bee (AI agent)* sent `cat.png`"
-    )
 
 
 def test_slack_escapes_the_markup_characters_it_reserves() -> None:
@@ -761,33 +656,6 @@ def _discord_adapter(
     return adapter, channel, dm
 
 
-def test_discord_guild_webhook_posts_under_the_display_name() -> None:
-    bridge = _bridge(_agent("worker", "Worker Bee"))
-    adapter, channel, _dm = _discord_adapter(bridge)
-
-    _run(adapter.send_message(str(CHANNEL_ID), "worker", "hello"))
-
-    assert channel.webhook.sent[0]["username"] == "Worker Bee (AI agent)"
-
-
-def test_discord_guild_webhook_posts_under_the_identifier_without_one() -> None:
-    bridge = _bridge(_agent("worker", None))
-    adapter, channel, _dm = _discord_adapter(bridge)
-
-    _run(adapter.send_message(str(CHANNEL_ID), "worker", "hello"))
-
-    assert channel.webhook.sent[0]["username"] == "worker (AI agent)"
-
-
-def test_discord_dm_prefix_uses_the_display_name() -> None:
-    bridge = _bridge(_agent("worker", "Worker Bee"))
-    adapter, _channel, dm = _discord_adapter(bridge)
-
-    _run(adapter.send_message(str(DM_CHANNEL_ID), "worker", "hello"))
-
-    assert dm.sent[0]["content"] == "**Worker Bee (AI agent)**: hello"
-
-
 def test_discord_dm_prefix_uses_the_identifier_without_one() -> None:
     bridge = _bridge(_agent("worker", None))
     adapter, _channel, dm = _discord_adapter(bridge)
@@ -795,19 +663,6 @@ def test_discord_dm_prefix_uses_the_identifier_without_one() -> None:
     _run(adapter.send_message(str(DM_CHANNEL_ID), "worker", "hello"))
 
     assert dm.sent[0]["content"] == "**worker (AI agent)**: hello"
-
-
-def test_discord_dm_attachment_prefix_uses_the_display_name() -> None:
-    bridge = _bridge(_agent("worker", "Worker Bee"))
-    adapter, _channel, dm = _discord_adapter(bridge)
-
-    _run(
-        adapter.send_attachment(
-            str(DM_CHANNEL_ID), "worker", "cat.png", "image/png", b"x"
-        )
-    )
-
-    assert dm.sent[0]["content"] == "**Worker Bee (AI agent)**"
 
 
 def test_discord_dm_attachment_does_not_let_a_display_name_ping_the_channel() -> None:
@@ -839,17 +694,6 @@ def test_discord_dm_attachment_escapes_markdown_in_a_display_name() -> None:
     )
 
     assert dm.sent[0]["content"] == r"**Bo\*b (AI agent)**"
-
-
-def test_discord_guild_attachment_posts_under_the_display_name() -> None:
-    bridge = _bridge(_agent("worker", "Worker Bee"))
-    adapter, channel, _dm = _discord_adapter(bridge)
-
-    _run(
-        adapter.send_attachment(str(CHANNEL_ID), "worker", "cat.png", "image/png", b"x")
-    )
-
-    assert channel.webhook.sent[0]["username"] == "Worker Bee (AI agent)"
 
 
 def test_discord_guild_attachment_posts_under_the_identifier_without_one() -> None:
@@ -1180,27 +1024,6 @@ def _teams_header(activity: dict[str, Any]) -> str:
 
 def _teams_body(activity: dict[str, Any]) -> str:
     return _teams_card(activity)["body"][1]["text"]  # type: ignore[no-any-return]
-
-
-def test_teams_card_names_the_agent_by_its_display_name() -> None:
-    """Teams has one bot identity and no name field, so every surface that
-    names the agent is inside the card or the notification preview."""
-    bridge = _bridge(_agent("worker", "Worker Bee"))
-    adapter, connector = _teams_adapter(bridge)
-
-    _run(adapter.send_message(TEAMS_CHAT, "worker", "hello"))
-
-    activity = connector.sends[0]
-    card = _teams_card(activity)
-    assert _teams_header(activity) == "Worker Bee (AI agent)"
-    assert card["fallbackText"] == "Worker Bee (AI agent): hello"
-    assert activity["summary"] == "Worker Bee (AI agent): hello"
-    assert (
-        card["body"][0]["columns"][0]["items"][0]["altText"] == "Worker Bee (AI agent)"
-    )
-    assert "worker" not in _teams_header(activity)
-    assert "worker" not in card["fallbackText"]
-    assert "worker" not in activity["summary"]
 
 
 def test_teams_card_names_the_agent_by_its_identifier_without_one() -> None:

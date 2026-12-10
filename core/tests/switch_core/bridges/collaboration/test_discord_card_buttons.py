@@ -187,10 +187,6 @@ async def _post_card(
     return card
 
 
-def _settled(card: RequestCard) -> RequestCard:
-    return replace(card, request=card.request.model_copy(update={"state": "resolved"}))
-
-
 def _with_options(card: RequestCard, label: Callable[[Any], str]) -> Any:
     """The card's request with each option's label rewritten by `label`."""
     content = card.request.content
@@ -223,19 +219,6 @@ async def test_an_open_card_offers_every_option_as_a_numbered_button() -> None:
         (f"{control.position}. {control.label}", f"sw:tok-1:{control.position}")
         for control in offered
     ]
-
-
-async def test_a_press_carries_the_card_and_the_option_and_nothing_else() -> None:
-    """No actor, no option id, no label. What the button hands back is a token
-    to resolve and a number to count to, both checked against the record."""
-    adapter, _channel, _thread, webhook, _seen = _answering()
-    await _post_card(adapter)
-
-    for _label, custom_id in _buttons(webhook.sent[0]):
-        prefix, token, position = custom_id.split(":")
-        assert prefix == "sw"
-        assert token == "tok-1"
-        assert position.isdecimal()
 
 
 async def test_an_option_the_button_says_in_full_is_not_repeated_in_the_body() -> None:
@@ -344,24 +327,6 @@ async def test_a_card_with_nowhere_to_go_says_what_it_was_asking() -> None:
         )
 
     assert offered_controls(card.request)[0].label in raised.value.text
-
-
-async def test_a_settled_card_is_redrawn_with_its_buttons_taken_off() -> None:
-    """`view=None` rather than nothing at all: an edit that leaves the
-    components alone leaves a settled card inviting a press."""
-    adapter, _channel, _thread, webhook, _seen = _answering()
-    settled = _settled(await _card())
-
-    await adapter.update_rich(
-        str(CHANNEL_ID),
-        "my-agent",
-        f"{ROOT_MESSAGE_ID}:{CARD_MESSAGE_ID}",
-        settled,
-        f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}",
-    )
-
-    assert "view" in webhook.edits[0]
-    assert webhook.edits[0]["view"] is None
 
 
 # ── What a settled card leaves behind ────────────────────────────────────────
@@ -500,6 +465,7 @@ async def test_a_settled_card_in_a_dm_keeps_the_agents_name_on_its_line() -> Non
     assert dm.messages[501].edits[0]["content"] == (
         f"-# **my-agent (AI agent)**: Approved by <@{PRESSER_ID}> · Allow once · request `R7`"
     )
+    assert dm.messages[501].edits[0]["view"] is None
 
 
 async def test_a_settled_card_refused_its_edit_reports_the_one_line() -> None:
@@ -593,19 +559,13 @@ async def test_the_view_is_never_left_in_the_clients_own_store() -> None:
 # ── Which webhook may carry a button ─────────────────────────────────────────
 
 
-async def test_a_webhook_this_application_made_may_carry_buttons() -> None:
-    adapter, _channel, _thread, webhook, _seen = _answering()
-
-    await _post_card(adapter)
-
-    assert _buttons(webhook.sent[0])
-
-
 async def test_a_webhook_somebody_else_made_carries_none_and_says_so(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Discord drops components from a webhook it does not consider an
-    application's. Finding one by name proves nothing about who made it."""
+    application's. Finding one by name proves nothing about who made it. It is
+    still used rather than replaced: a webhook may only edit the messages it
+    sent, so swapping it would strand every card already posted through it."""
     adapter, channel, _thread, _webhook = _guild_setup()
     _handled(adapter)
     channel.existing_webhooks = [
@@ -617,6 +577,7 @@ async def test_a_webhook_somebody_else_made_carries_none_and_says_so(
     with caplog.at_level(logging.WARNING):
         await adapter.post_rich(str(CHANNEL_ID), "my-agent", await _card(), None)
 
+    assert len(channel.existing_webhooks) == 2
     assert _buttons(theirs.sent[0]) == []
     assert "not let it carry buttons" in caplog.text
     assert "answered by typing" in caplog.text
@@ -650,23 +611,6 @@ async def test_a_webhook_the_bridge_had_to_mint_is_ours_by_construction() -> Non
     assert _buttons(minted.sent[0])
 
 
-async def test_somebody_elses_webhook_is_used_rather_than_replaced() -> None:
-    """A webhook may only edit and delete the messages it sent. Swapping it
-    would strand every card already posted through it, so the cards stay where
-    they are and lose their buttons instead."""
-    adapter, channel, _thread, _webhook = _guild_setup()
-    _handled(adapter)
-    channel.existing_webhooks = [
-        _Webhook(_WEBHOOK_NAME),
-        _Webhook(_PUBLICATION_WEBHOOK_NAME, creator=BOT_USER_ID + 1),
-    ]
-
-    await adapter.post_rich(str(CHANNEL_ID), "my-agent", await _card(), None)
-
-    assert len(channel.existing_webhooks) == 2
-    assert channel.existing_webhooks[1].sent
-
-
 # ── A card in a DM ───────────────────────────────────────────────────────────
 
 
@@ -680,21 +624,6 @@ async def test_a_card_in_a_dm_gets_buttons_on_the_bots_own_message() -> None:
     await adapter.post_rich(str(DM_CHANNEL_ID), "my-agent", await _card(), None)
 
     assert _buttons(dm.sent[0])
-
-
-async def test_a_settled_card_in_a_dm_loses_its_buttons_too() -> None:
-    dm = _DMChannel()
-    adapter = _adapter({DM_CHANNEL_ID: dm})
-    _handled(adapter)
-    await adapter.post_rich(str(DM_CHANNEL_ID), "my-agent", await _card(), None)
-    posted = dm.messages[501]
-    settled = _settled(await _card())
-
-    await adapter.update_rich(
-        str(DM_CHANNEL_ID), "my-agent", f"{DM_CHANNEL_ID}:501", settled, None
-    )
-
-    assert posted.edits[0]["view"] is None
 
 
 # ── A press ──────────────────────────────────────────────────────────────────
@@ -772,21 +701,6 @@ async def test_a_press_on_a_card_that_outlived_the_process_still_resolves() -> N
     )
 
     assert seen[0].message_ref == reference
-
-
-async def test_a_press_is_attributed_to_the_account_discord_says_sent_it() -> None:
-    """The id in the button says which card and which option, never who. An
-    actor carried in the payload would be a claim rather than a sender."""
-    adapter, _channel, thread, webhook, seen = _answering()
-    await _post_card(adapter)
-    _label, custom_id = _buttons(webhook.sent[0])[0]
-
-    await adapter._handle_interaction(
-        _Interaction(custom_id, channel=thread, message=_message(thread))
-    )
-
-    assert seen[0].sender_id == str(PRESSER_ID)
-    assert seen[0].sender_name == PRESSER_NAME
 
 
 async def test_a_press_is_acknowledged_before_switch_is_asked_anything() -> None:

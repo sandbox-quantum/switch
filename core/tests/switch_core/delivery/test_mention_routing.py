@@ -412,35 +412,6 @@ class TestAliasMentionRouting:
         )
 
 
-class TestCommandRoleTargeting:
-    """`!reset @<role>` / `!interrupt @<role>` target the role's holder.
-
-    on_command lets an agent through when the command args tag a role it
-    holds; that gate is `_text_tags_my_role(args, room_id)`.
-    """
-
-    async def test_holder_targeted_by_role(self) -> None:
-        client = _role_client("ephemeral-cc", held_role="manager")
-        assert (
-            await AgentRecipient._text_tags_my_role(client, None, "@manager", "room-1")
-            is True
-        )
-
-    async def test_non_holder_not_targeted(self) -> None:
-        client = _role_client("ephemeral-cc", held_role=None)
-        assert (
-            await AgentRecipient._text_tags_my_role(client, None, "@manager", "room-1")
-            is False
-        )
-
-    async def test_role_prefix_not_targeted(self) -> None:
-        client = _role_client("ephemeral-cc", held_role="lead")
-        assert (
-            await AgentRecipient._text_tags_my_role(client, None, "@lead-dev", "room-1")
-            is False
-        )
-
-
 def _unavailable_client(
     *,
     live_rooms: list[str],

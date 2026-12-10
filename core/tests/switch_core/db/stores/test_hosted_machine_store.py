@@ -293,6 +293,7 @@ async def test_a_stopped_machine_is_started(factory):
             timedelta(0),
             MACHINE_BEING_REMOVED,
         ),
+        ("error", "retained", None, timedelta(days=3), MACHINE_NEEDS_ATTENTION),
     ],
 )
 async def test_a_machine_that_cannot_take_agents_refuses_the_claim(
@@ -316,27 +317,6 @@ async def test_a_machine_that_cannot_take_agents_refuses_the_claim(
     with pytest.raises(CloudMachineConflict) as raised:
         await claim(factory, "owner-a")
     assert str(raised.value) == detail
-
-
-async def test_a_retained_machine_in_error_still_retaining_refuses_as_in_error(
-    factory,
-):
-    seeded = await seed(
-        factory,
-        owner_id="owner-a",
-        state="error",
-        desired_state="retained",
-        stop_reason=None,
-        revision=2,
-    )
-    async with factory() as session:
-        row = await CloudMachineStore().get(session, seeded.id)
-        assert row is not None
-        row.retain_until = datetime.now(UTC) + timedelta(days=3)
-        await session.commit()
-    with pytest.raises(CloudMachineConflict) as raised:
-        await claim(factory, "owner-a")
-    assert str(raised.value) == MACHINE_NEEDS_ATTENTION
 
 
 async def test_capacity_caps_live_machines(factory):

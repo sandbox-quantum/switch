@@ -179,14 +179,6 @@ class TestOneOwner:
         assert {key for key, holder in holders.items() if holder == a.process_id} == (
             a.runs()
         )
-
-    async def test_each_runs_what_the_hash_gives_it(
-        self, two: tuple[_Process, _Process]
-    ) -> None:
-        a, b = two
-        await a.ownership.balance()
-        await b.ownership.balance()
-
         live = sorted([a.process_id, b.process_id])
         for key in KEYS:
             owner = a if owner_of(KIND, key, live) == a.process_id else b
@@ -399,26 +391,6 @@ class TestHandingOver:
         await _lapse(session_factory, a)
         await b.ownership.balance()
         assert b.runs() == set(KEYS)
-
-    async def test_a_process_that_died_is_taken_over_once_its_lease_lapses(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        two: tuple[_Process, _Process],
-    ) -> None:
-        a, b = two
-        await a.ownership.balance()
-        await b.ownership.balance()
-        a_had = a.runs()
-
-        # a dies without a word. While its lease still holds, b waits.
-        await b.ownership.balance()
-        assert b.runs() == set(KEYS) - a_had
-
-        await _lapse(session_factory, a)
-        await b.ownership.balance()
-
-        assert b.runs() == set(KEYS)
-        assert a.stopped == []
 
     async def test_a_process_unsure_of_its_lease_stops_its_work_first(
         self,

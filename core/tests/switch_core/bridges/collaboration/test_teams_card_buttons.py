@@ -138,7 +138,9 @@ async def test_a_press_carries_the_card_and_the_place_and_nothing_else() -> None
 
     await adapter.post_rich(CHANNEL, AGENT, await _card(), ROOT)
 
-    for _title, data in _buttons(_posted(connector)):
+    buttons = _buttons(_posted(connector))
+    assert len(buttons) == 2
+    for _title, data in buttons:
         assert set(data) == {"switchAnswer"}
         assert set(data["switchAnswer"]) == {"token", "position"}
     assert "allow-once" not in str(_buttons(_posted(connector)))
@@ -298,6 +300,7 @@ async def test_the_card_and_the_press_agree_on_the_option() -> None:
 
     assert await adapter._dispatch_activity(_press(2)) == PRESS_TAKEN
 
+    assert len(seen) == 1
     interaction = seen[0]
     assert interaction.value == card.reference.token
     assert interaction.message_ref == reference

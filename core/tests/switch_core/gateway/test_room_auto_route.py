@@ -402,22 +402,6 @@ class TestTheToggle:
         assert routing["mode"] == "mentions_only"
         assert routing["fallback_agent"] == {"id": triage.id, "name": "triage"}
 
-    async def test_someone_who_does_not_own_the_room_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """Auto-route is a room setting: its owner's and admins', even in a
-        room everyone could once write to."""
-        owner = await _user(session_factory, "owner", "member")
-        writer = await _user(session_factory, "writer", "member")
-        room, _, _ = await _room(session_factory, owner)
-        async with _as(_app(session_factory), writer) as client:
-            refused = await client.put(
-                f"/rooms/{room.id}/auto-route", json={"on": True}
-            )
-
-        assert refused.status_code == 403
-        assert AUTO_ROUTE_ON_KEY not in await _metadata(session_factory, room.id)
-
     async def test_a_read_only_viewer_of_a_private_room_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -701,14 +685,3 @@ class TestTheRoutingRoutes:
         assert default.status_code == 403
         assert default_seen.status_code == 403
         assert allowed.status_code == 200
-
-    async def test_a_private_room_is_not_found_for_someone_who_cannot_see_it(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        owner = await _user(session_factory, "owner", "member")
-        stranger = await _user(session_factory, "stranger", "member")
-        room, _, _ = await _room(session_factory, owner, visibility="private")
-        async with _as(_app(session_factory), stranger) as client:
-            seen = await client.get(f"/rooms/{room.id}/routing")
-
-        assert seen.status_code == 404

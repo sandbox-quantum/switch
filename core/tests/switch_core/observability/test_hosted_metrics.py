@@ -201,33 +201,6 @@ class TestSnapshot:
         assert snap.boxes_expected == {"vm": 3, "box": 0}
         assert snap.boxes_reporting == {"vm": 1, "box": 0}
 
-    def test_a_woken_machine_is_not_expected_until_it_reports(self) -> None:
-        """Waking a ready machine makes it prove itself again
-        (`provisioning`), and it turns ready only when a report arrives, so a
-        booting machine never counts as expected but silent."""
-        from switch_core.db.models import CloudMachine
-        from switch_core.db.stores.hosted_machine_store import CloudMachineStore
-
-        machine = CloudMachine(
-            id="m1",
-            owner_id="u1",
-            state="ready",
-            desired_state="stopped",
-            stop_reason="idle",
-            revision=3,
-        )
-        CloudMachineStore().start(machine, NOW)
-        row = MachineRow(
-            id="m1",
-            state=machine.state,
-            desired_state=machine.desired_state,
-            heartbeat=None,
-            heartbeat_at=NOW - timedelta(hours=1),
-        )
-        snap = snapshot_of([row], NOW)
-        assert (machine.state, machine.desired_state) == ("provisioning", "running")
-        assert snap.boxes_expected == {"vm": 0, "box": 0}
-
     def test_a_machine_of_an_unknown_kind_is_left_out(self) -> None:
         snap = snapshot_of([_row(backend=CANARY)], NOW)
         assert snap.agents == {}

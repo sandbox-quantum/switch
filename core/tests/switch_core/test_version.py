@@ -51,24 +51,17 @@ def test_the_declared_version_is_three_part_semver() -> None:
 
 
 def test_unknown_when_distribution_metadata_is_absent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An unreadable version is None, never a placeholder.
-
-    "0.0.0" or "unknown" would read downstream as a version somebody chose.
-    Unknown has to stay distinguishable from known.
-    """
-    monkeypatch.setattr(version_module, "distribution_version", _raise_not_found)
-    assert switch_core_version() is None
-
-
-def test_warns_when_the_version_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Degraded, but disclosed — a silent None would hide a broken install."""
+    """An unreadable version is None, never a placeholder, and says so.
+
+    "0.0.0" or "unknown" would read downstream as a version somebody chose.
+    Unknown has to stay distinguishable from known. Degraded, but disclosed:
+    a silent None would hide a broken install.
+    """
     monkeypatch.setattr(version_module, "distribution_version", _raise_not_found)
     with caplog.at_level(logging.WARNING, logger=version_module.__name__):
-        switch_core_version()
+        assert switch_core_version() is None
     assert any(record.levelno == logging.WARNING for record in caplog.records)
 
 

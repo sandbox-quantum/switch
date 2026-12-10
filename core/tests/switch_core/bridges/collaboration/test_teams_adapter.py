@@ -658,24 +658,6 @@ def test_graph_channel_command_after_bot_mention_routes_to_on_command() -> None:
     assert commands[0].args == "now"
 
 
-def test_inbound_duplicate_activity_is_ignored() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    activity = {
-        "type": "message",
-        "id": "400",
-        "serviceUrl": "https://smba.example/amer/",
-        "text": "hi",
-        "from": {"aadObjectId": "aad-4", "name": "Dan"},
-        "conversation": {"id": "a:1chat", "conversationType": "personal"},
-    }
-    _run(adapter._dispatch_activity(activity))
-    _run(adapter._dispatch_activity(activity))
-
-    assert len(captured) == 1
-
-
 def test_conversation_update_bot_added_fires_app_joined() -> None:
     from switch_core.bridges.collaboration.models import InboundAppJoin
 

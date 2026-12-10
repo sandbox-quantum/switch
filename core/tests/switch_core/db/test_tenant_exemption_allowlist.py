@@ -43,6 +43,7 @@ use `tenant_session` and bind the tenant of the row the work is acting on.
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 import switch_core
@@ -668,14 +669,17 @@ def _calls_session_factory(path: Path) -> bool:
     )
 
 
-def _modules_where(predicate: object, *, skip: Path | None = None) -> set[str]:
+@functools.cache
+def _modules_where(predicate: object, *, skip: Path | None = None) -> frozenset[str]:
+    """Walked and parsed once per (predicate, skip): the tree does not change
+    while the tests run."""
     found = set()
     for path in _PACKAGE_ROOT.rglob("*.py"):
         if skip is not None and path == skip:
             continue
         if predicate(path):  # type: ignore[operator]
             found.add(_module_name(path))
-    return found
+    return frozenset(found)
 
 
 def test_only_the_allowed_modules_reach_the_exemption() -> None:

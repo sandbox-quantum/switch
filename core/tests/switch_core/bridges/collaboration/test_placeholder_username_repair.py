@@ -16,6 +16,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.teams.adapter import (
     TeamsAdapter,
@@ -135,47 +137,25 @@ async def test_an_id_is_replaced_by_the_name_and_the_account_renamed() -> None:
     assert human_actor.names == ["ada.lovelace"]
 
 
-async def test_a_real_name_already_stored_is_left_alone() -> None:
-    # Renaming someone people have been addressing for weeks, because the
-    # platform changed its mind about their display name, is worse than the
-    # problem being fixed.
-    core = _core("ada.lovelace")
+@pytest.mark.parametrize(
+    ("stored", "resolved"),
+    [
+        # Renaming someone people have been addressing for weeks, because the
+        # platform changed its mind about their display name, is worse than
+        # the problem being fixed.
+        pytest.param("ada.lovelace", "Ada L", id="real-name-already-stored"),
+        # The resolution can still fail and fall back to the id. That must not
+        # undo a good name.
+        pytest.param("ada.lovelace", _TEAMS_ID, id="id-over-a-name"),
+        pytest.param(_TEAMS_ID, "8:orgid:something", id="id-for-another-id"),
+        pytest.param(_TEAMS_ID, _TEAMS_ID, id="unchanged"),
+        pytest.param(_TEAMS_ID, "", id="empty-resolution"),
+    ],
+)
+async def test_no_rename_happens(stored: str, resolved: str) -> None:
+    core = _core(stored)
 
-    await core._repair_placeholder_username("aad-1", "Ada L")
-
-    assert core._external_user_store.renames == []
-
-
-async def test_an_id_is_never_written_over_a_name() -> None:
-    # The resolution can still fail and fall back to the id. That must not
-    # undo a good name.
-    core = _core("ada.lovelace")
-
-    await core._repair_placeholder_username("aad-1", _TEAMS_ID)
-
-    assert core._external_user_store.renames == []
-
-
-async def test_one_id_is_not_swapped_for_another() -> None:
-    core = _core(_TEAMS_ID)
-
-    await core._repair_placeholder_username("aad-1", "8:orgid:something")
-
-    assert core._external_user_store.renames == []
-
-
-async def test_nothing_happens_when_the_name_is_unchanged() -> None:
-    core = _core(_TEAMS_ID)
-
-    await core._repair_placeholder_username("aad-1", _TEAMS_ID)
-
-    assert core._external_user_store.renames == []
-
-
-async def test_an_empty_resolution_is_ignored() -> None:
-    core = _core(_TEAMS_ID)
-
-    await core._repair_placeholder_username("aad-1", "")
+    await core._repair_placeholder_username("aad-1", resolved)
 
     assert core._external_user_store.renames == []
 

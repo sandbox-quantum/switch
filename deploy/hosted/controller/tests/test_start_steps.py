@@ -44,18 +44,14 @@ def _pod(**overrides) -> dict:
 
 
 def test_each_step_from_the_pods_status_and_the_scale_time():
-    assert pod_steps(_pod(), T + 0.5) == {
+    steps = pod_steps(_pod(), T + 0.5)
+    assert steps == {
         "scaled_to_pod_created": 0.5,
         "pod_created_to_scheduled": 2.0,
         "scheduled_to_initialized": 3.0,
         "initialized_to_started": 6.0,
         "started_to_ready": 3.0,
     }
-
-
-def test_nothing_but_the_fixed_steps_and_numbers_leaves():
-    steps = pod_steps(_pod(), T)
-    assert set(steps) <= set(STEPS)
     assert all(isinstance(v, float) for v in steps.values())
     assert CANARY not in json.dumps(steps)
 

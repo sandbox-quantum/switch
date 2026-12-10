@@ -110,16 +110,6 @@ class TestTemplateStoreRoundTrip:
             assert fetched.content == garbage
             assert fetched.kind == "constellation"
 
-    async def test_new_template_starts_at_version_one(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await _make_user(session, "alice")
-            created = await _make_template(session, owner_id=owner.id, name="t")
-            await session.commit()
-            await session.refresh(created)
-            assert created.version == 1
-
 
 class TestTemplateStoreListing:
     async def test_listing_reports_size_without_reading_the_document(

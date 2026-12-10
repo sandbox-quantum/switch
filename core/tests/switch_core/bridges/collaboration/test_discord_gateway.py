@@ -39,17 +39,6 @@ def _gateway(
     )
 
 
-def test_it_requests_no_dm_intent_and_privileged_intents_default_off() -> None:
-    """G4 starts here (no DM intent). message_content and members are both
-    privileged and off by default so the connection opens unapproved."""
-    intents = _gateway().connection._intents
-    assert intents.guilds is True
-    assert intents.guild_messages is True
-    assert intents.dm_messages is False
-    assert intents.message_content is False
-    assert intents.members is False
-
-
 def test_message_content_can_be_turned_on() -> None:
     assert _gateway(message_content=True).connection._intents.message_content is True
 

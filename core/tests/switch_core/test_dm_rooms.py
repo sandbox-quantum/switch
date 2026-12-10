@@ -38,22 +38,28 @@ def _dm_config(*, agent_ids: list[str], user_names: list[str]) -> RoomCreateConf
 # ── 1:1 validation ───────────────────────────────────────────────────────────
 
 
-def test_validate_dm_room_rejects_multiple_agents() -> None:
-    cfg = _dm_config(agent_ids=["a1", "a2"], user_names=["u1"])
-    with pytest.raises(ValueError, match="exactly one agent"):
-        RoomService._validate_dm_room(object.__new__(RoomService), cfg, ["a1", "a2"])
-
-
-def test_validate_dm_room_rejects_multiple_users() -> None:
-    cfg = _dm_config(agent_ids=["a1"], user_names=["u1", "u2"])
-    with pytest.raises(ValueError, match="exactly one user"):
-        RoomService._validate_dm_room(object.__new__(RoomService), cfg, ["a1"])
-
-
-def test_validate_dm_room_rejects_zero_users() -> None:
-    cfg = _dm_config(agent_ids=["a1"], user_names=[])
-    with pytest.raises(ValueError, match="exactly one user"):
-        RoomService._validate_dm_room(object.__new__(RoomService), cfg, ["a1"])
+@pytest.mark.parametrize(
+    ("agent_ids", "user_names", "ids", "match"),
+    [
+        pytest.param(
+            ["a1", "a2"],
+            ["u1"],
+            ["a1", "a2"],
+            "exactly one agent",
+            id="multiple-agents",
+        ),
+        pytest.param(
+            ["a1"], ["u1", "u2"], ["a1"], "exactly one user", id="multiple-users"
+        ),
+        pytest.param(["a1"], [], ["a1"], "exactly one user", id="zero-users"),
+    ],
+)
+def test_validate_dm_room_rejects(
+    agent_ids: list[str], user_names: list[str], ids: list[str], match: str
+) -> None:
+    cfg = _dm_config(agent_ids=agent_ids, user_names=user_names)
+    with pytest.raises(ValueError, match=match):
+        RoomService._validate_dm_room(object.__new__(RoomService), cfg, ids)
 
 
 def test_validate_dm_room_accepts_one_to_one() -> None:

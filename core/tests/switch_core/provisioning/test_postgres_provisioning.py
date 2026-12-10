@@ -182,29 +182,6 @@ class TestMembership:
         assert membership is not None
         assert len(rows) == 1
 
-    async def test_removing_a_member_takes_the_membership_away(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            room = await _room(session)
-            client = await _client(session)
-            await session.commit()
-            transport_room_id, user_id = (
-                room.transport_room_id,
-                client.transport_user_id,
-            )
-            room_id, client_id = room.id, client.id
-
-        provisioning = _provisioning(session_factory)
-        await provisioning.invite_to_room(transport_room_id, user_id)
-        await provisioning.kick_user(transport_room_id, user_id)
-
-        async with session_factory() as session:
-            membership = await session.get(
-                ClientRoom, {"client_id": client_id, "room_id": room_id}
-            )
-        assert membership is None
-
     async def test_removing_a_running_member_tells_it_to_stop_reading(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -290,20 +267,6 @@ class TestMembership:
         invites.register(client_id, _never, _handler, _no_reconcile)
         await provisioning.kick_user(transport_room_id, user_id)
         assert told == [transport_room_id]
-
-    async def test_removing_a_member_who_is_already_out_is_success(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            room = await _room(session)
-            client = await _client(session)
-            await session.commit()
-            transport_room_id, user_id = (
-                room.transport_room_id,
-                client.transport_user_id,
-            )
-
-        await _provisioning(session_factory).kick_user(transport_room_id, user_id)
 
     async def test_a_room_or_member_switch_does_not_know_is_an_error(
         self, session_factory: async_sessionmaker[AsyncSession]

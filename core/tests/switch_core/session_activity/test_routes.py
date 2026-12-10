@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -86,18 +84,6 @@ def _approval(**overrides):
     }
     body.update(overrides)
     return body
-
-
-async def test_a_step_is_recorded_and_only_a_newer_revision_moves_it(client):
-    url = f"/agent-sessions/{SESSION}/activity"
-    first = await client.post(url, json=_activity())
-    again = await client.post(url, json=_activity())
-    newer = await client.post(url, json=_activity(revision=2, status="completed"))
-    older = await client.post(url, json=_activity(revision=1, status="failed"))
-    assert (first.status_code, first.json()) == (200, {"recorded": True})
-    assert again.json() == {"recorded": False}
-    assert newer.json() == {"recorded": True}
-    assert older.json() == {"recorded": False}
 
 
 async def test_a_status_that_is_not_the_kinds_is_a_422_with_its_code(client):
@@ -329,20 +315,6 @@ async def test_delivering_an_open_request_is_refused(client):
     response = await client.post(f"/agent-sessions/{SESSION}/approvals/req-1/delivered")
     assert response.status_code == 409
     assert response.json()["code"] == "REQUEST_OPEN"
-
-
-async def test_an_unknown_request_is_a_404(client):
-    response = await client.post(f"/agent-sessions/{SESSION}/approvals/nope/close")
-    assert response.status_code == 404
-
-
-async def test_a_request_expiring_too_late_is_a_422(client):
-    too_late = (datetime.now(UTC) + timedelta(hours=25)).isoformat()
-    response = await client.post(
-        f"/agent-sessions/{SESSION}/approvals", json=_approval(expires_at=too_late)
-    )
-    assert response.status_code == 422
-    assert response.json()["code"] == "INVALID_EVENT"
 
 
 async def test_a_host_only_sees_its_own_agents_requests(

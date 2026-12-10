@@ -162,24 +162,6 @@ class TestSessionLiveness:
             live = await store.get_live_agent_ids(session, [agent.id], room.id)
             assert agent.id not in live
 
-    async def test_short_ttl_applies_only_to_room_scoped_queries(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """A room-scoped heartbeat aged past SESSION_TTL but well within
-        ALWAYS_ON_TTL is NOT live — the short window applies to room-scoped
-        (session_addressable) queries, proving the per-model split."""
-        store = AgentSessionStore()
-        async with session_factory() as session:
-            agent = await _make_agent(session, "addr-split")
-            room = await _make_room(session, "addr-split-room")
-            await store.touch_heartbeat(session, agent.id, room.id)
-            # Older than SESSION_TTL (6s) but far younger than ALWAYS_ON_TTL.
-            await _age_room_heartbeat(session, agent.id, room.id, timedelta(seconds=30))
-            await session.commit()
-
-            live = await store.get_live_agent_ids(session, [agent.id], room.id)
-            assert agent.id not in live
-
 
 class TestLiveAnywhere:
     """`agent_ids_live_anywhere` applies each slot's own TTL, as

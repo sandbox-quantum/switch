@@ -526,20 +526,25 @@ class TestTheRelayMisbehaving:
         await sink.aclose()
         await http.aclose()
 
-    async def test_a_refusal_is_swallowed(self) -> None:
-        await self._send_against(lambda r: httpx.Response(503))
+    @staticmethod
+    def _refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
 
-    async def test_a_network_error_is_swallowed(self) -> None:
-        def _boom(request: httpx.Request) -> httpx.Response:
-            raise httpx.ConnectError("no route")
+    @staticmethod
+    def _boom(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route")
 
-        await self._send_against(_boom)
+    @staticmethod
+    def _slow(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("too slow")
 
-    async def test_a_timeout_is_swallowed(self) -> None:
-        def _slow(request: httpx.Request) -> httpx.Response:
-            raise httpx.ReadTimeout("too slow")
-
-        await self._send_against(_slow)
+    @pytest.mark.parametrize(
+        "handler",
+        [_refuse, _boom, _slow],
+        ids=["refusal", "network_error", "timeout"],
+    )
+    async def test_a_failure_is_swallowed(self, handler: object) -> None:
+        await self._send_against(handler)
 
     async def test_a_partial_success_inside_a_200_is_noticed(
         self, caplog: pytest.LogCaptureFixture

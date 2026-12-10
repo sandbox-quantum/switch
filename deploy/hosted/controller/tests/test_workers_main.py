@@ -461,19 +461,6 @@ def test_a_failing_worker_leaves_the_scaler(
     assert TOKEN not in caplog.text
 
 
-def test_a_failing_scaler_leaves_the_restart_worker(tmp_path: Path) -> None:
-    kube, restart_kube = FakeKube(), FakeRestartKube()
-
-    def broken(namespace: str) -> tuple[int, int]:
-        raise ConnectionError("down")
-
-    kube.scale = broken  # type: ignore[method-assign]
-    workers = _workers(tmp_path, ALL_ON, {M1: NS1}, kube=kube, restart_kube=restart_kube)
-    outcome = workers.run_round()
-    assert outcome["scaler"] == "failed" and outcome["restart"] == "ok"
-    assert restart_kube.deleted == [NS1]
-
-
 def test_odd_pod_data_skips_the_restart_count_not_the_scaler(tmp_path: Path) -> None:
     core, kube = FakeCore([_running(M1), _running(M2)]), FakeKube()
     bad = _pod("u1")
@@ -691,28 +678,6 @@ def test_a_new_box_gets_its_code_just_before_its_first_start(
     assert kube.order == ["code", "replicas=1"]
     assert kube.secret[NS1] == CODE
     assert CODE not in caplog.text
-
-
-def test_a_registered_box_has_its_code_cleared(tmp_path: Path) -> None:
-    core, kube = FakeCore([_running(M1)]), FakeKube()
-    kube.secret[NS1] = CODE  # spent: Core holds no code once the box registered
-    workers = _workers(tmp_path, SCALER, {M1: NS1}, core=core, kube=kube)
-    workers.run_round()
-    assert core.prepared == [M1]
-    assert kube.secret[NS1] is None
-
-
-def test_core_failing_prepare_never_stops_a_start(tmp_path: Path) -> None:
-    core, kube = FakeCore([_running(M1)]), FakeKube()
-    kube.replicas[NS1] = 0
-
-    def broken(machine_id: str) -> dict[str, Any]:
-        raise RuntimeError(f"down {CODE}")
-
-    core.prepare = broken  # type: ignore[method-assign]
-    workers = _workers(tmp_path, SCALER, {M1: NS1}, core=core, kube=kube)
-    assert workers.run_round()["scaler"] == "ok"
-    assert kube.order == ["replicas=1"]
 
 
 def test_no_codes_without_the_scaler(tmp_path: Path) -> None:

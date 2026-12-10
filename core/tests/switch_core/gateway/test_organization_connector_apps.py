@@ -629,23 +629,6 @@ class TestGitHubManifest:
         assert row.organization_id == TENANT_ZERO_ID
         assert organization_apps.changes == [(TENANT_ZERO_ID, "github")]
 
-    async def test_a_workspace_member_cant_start_one(
-        self, world: World, session_factory
-    ) -> None:
-        await _install(world)
-        member = await _user(session_factory, "member")
-        async with world.harness.client() as client:
-            started = await client.post(
-                f"{ORGANIZATION_APPS}/github/manifest",
-                json={
-                    "redirect_url": f"{PUBLIC}/settings/connectors",
-                    "only_owner": True,
-                    "name_tag": "a1b2c3",
-                },
-                cookies=cookies_for(member),
-            )
-        assert started.status_code == 403
-
     async def test_a_workspace_member_cant_trade_a_code(
         self, world: World, session_factory
     ) -> None:

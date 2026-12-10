@@ -448,14 +448,6 @@ async def test_a_change_to_unbridged_channels_rechecks_nothing() -> None:
 # ── Keeping it cheap ─────────────────────────────────────────────────────────
 
 
-def test_only_a_change_of_roles_counts() -> None:
-    roles = RoleChangeFilter()
-
-    assert roles.changed(GUILD_ID, 1, frozenset({5}))  # first sighting
-    assert not roles.changed(GUILD_ID, 1, frozenset({5}))  # a nickname, say
-    assert roles.changed(GUILD_ID, 1, frozenset({5, 6}))
-
-
 def test_the_role_memory_is_bounded() -> None:
     roles = RoleChangeFilter(max_entries=2)
     for user_id in (1, 2, 3):

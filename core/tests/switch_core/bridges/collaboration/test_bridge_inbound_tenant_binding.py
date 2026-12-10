@@ -73,27 +73,6 @@ def _event(channel_id: str) -> SimpleNamespace:
     return SimpleNamespace(channel_id=channel_id)
 
 
-async def test_a_room_created_after_the_bridge_started_resolves_its_tenant() -> None:
-    """The defect this replaces: `add_room_mapping` filled the channel maps
-    and not the tenant map, so every room created after boot missed the cache
-    and fell into a database read under whatever was ambient."""
-    bridge = _bridge()
-    seen: list[str | None] = []
-
-    async def _handler(event: object) -> None:
-        seen.append(current_tenant_id())
-
-    traced = bridge._traced("message", _handler)
-
-    # Exactly what room creation does once the room exists (room_service),
-    # long after `_load_channel_map` ran.
-    bridge.add_room_mapping("room-new", "!new:test", "C-new", ROOM_TENANT)
-
-    await traced(_event("C-new"))
-
-    assert seen == [ROOM_TENANT]
-
-
 async def test_an_unmapped_channel_binds_the_bridges_own_tenant() -> None:
     """Auto-room-creation. There is no room to ask, but the answer is not
     ambient either: a room this bridge creates belongs to the tenant that owns

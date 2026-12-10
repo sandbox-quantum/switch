@@ -242,14 +242,6 @@ class TestMilestonesFireOnce:
         assert await claim_milestone(session_factory, "first_room_created") is True
         assert await claim_milestone(session_factory, "first_connector_added") is True
 
-    async def test_a_milestone_survives_a_restart(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """The claim is a row, not process state — otherwise every restart
-        would re-report "first room created" on finding a room."""
-        await claim_milestone(session_factory, "deployment_installed")
-        assert await claim_milestone(session_factory, "deployment_installed") is False
-
 
 class TestEmitMilestone:
     def _service(

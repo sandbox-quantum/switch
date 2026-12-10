@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.chats.stream_reads import Page, StreamReads
@@ -152,14 +153,17 @@ async def _most_sessions_at_once(chats: _Harness, slots: int | None) -> int:
     return live.most
 
 
-async def test_passes_woken_together_hold_at_most_the_slots(chats: _Harness) -> None:
-    assert await _most_sessions_at_once(chats, slots=2) == 2
-
-
-async def test_without_slots_every_pass_woken_together_holds_one(
-    chats: _Harness,
+@pytest.mark.parametrize(
+    ("slots", "expected"),
+    [
+        pytest.param(2, 2, id="at-most-the-slots"),
+        pytest.param(None, 10, id="without-slots-each-holds-one"),
+    ],
+)
+async def test_passes_woken_together_hold_at_most_the_slots(
+    chats: _Harness, slots: int | None, expected: int
 ) -> None:
-    assert await _most_sessions_at_once(chats, slots=None) == 10
+    assert await _most_sessions_at_once(chats, slots=slots) == expected
 
 
 async def test_a_read_that_fails_leaves_the_waiting_streams_to_read_for_themselves() -> (

@@ -334,6 +334,8 @@ class TestTheMachineState:
         assert queued_by_beats == 0
         assert after_beats == (1, 0)
         assert swept == [conn]
+        assert conn.id == opened["connection_id"]
+        assert controller.controller_id not in presence._connections
         assert (store.connected, store.disconnected) == (1, 1)
         row = await _row(harness, controller.controller_id)
         assert row.disconnect_reason == "socket_closed"

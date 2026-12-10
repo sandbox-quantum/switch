@@ -165,20 +165,6 @@ async def test_update_rich_falls_back_the_same_way() -> None:
     )
 
 
-async def test_update_rich_does_not_raise_when_the_platform_only_swallows() -> None:
-    """Discord and (mostly) Telegram log their own update failure and return
-    normally — there is nothing here for the base to detect or raise on, which
-    is the existing runtime-status contract. A platform that publishes SDK
-    sessions cannot leave it there and overrides this seam to raise; Mattermost
-    does, and its own tests cover it."""
-    adapter = _BareAdapter()
-    items = [_item(kind="assistant-message", title="", text="Looking now.")]
-
-    await adapter.update_rich(
-        "C1", "agent", "C1:1.0", TurnActivity(items, _turn("completed")), None
-    )
-
-
 async def test_update_rich_raises_when_the_platform_raises() -> None:
     """Teams' `update_message` raises `RuntimeError` / a connector error on
     failure instead of swallowing it — `update_rich` must not let that

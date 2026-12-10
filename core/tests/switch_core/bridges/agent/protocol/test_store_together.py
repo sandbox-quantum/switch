@@ -96,6 +96,11 @@ async def test_events_are_numbered_from_each_agents_head(
     }
     assert await _head(session_factory, first.id) == buffer.sequence_floor + 1
     assert await _head(session_factory, second.id) == buffer.sequence_floor
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        second_first = await session.scalar(
+            select(AgentEventHead.first_seq).where(AgentEventHead.agent_id == second.id)
+        )
+    assert second_first == buffer.sequence_floor
     assert [e.seq for e in await own_events(session_factory, first.id)] == [
         buffer.sequence_floor,
         buffer.sequence_floor + 1,
@@ -145,23 +150,3 @@ async def test_an_event_already_stored_is_not_stored_again(
         buffer.sequence_floor
     ]
     assert await _head(session_factory, agent.id) == buffer.sequence_floor
-
-
-async def test_an_agent_with_no_head_yet_starts_at_the_floor(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    buffer = process_on(session_factory).buffer
-    room = await make_room(session_factory)
-    agent, client = await make_agent(session_factory, "new")
-    await add_member(session_factory, room, client, agent=agent)
-
-    stored = await _store(
-        buffer, session_factory, room, [_own(agent.id, client.id, room, "$a")]
-    )
-
-    assert stored == {agent.id: buffer.sequence_floor}
-    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
-        first = await session.scalar(
-            select(AgentEventHead.first_seq).where(AgentEventHead.agent_id == agent.id)
-        )
-    assert first == buffer.sequence_floor

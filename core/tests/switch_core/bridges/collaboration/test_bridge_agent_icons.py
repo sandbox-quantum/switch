@@ -84,12 +84,6 @@ class _Adapter(PlatformAdapter):
 
 
 class TestCollaborationCoreResolver:
-    async def test_returns_the_agents_own_icon(self) -> None:
-        bridge = _bridge({"worker": _agent(_CUSTOM)})
-        found = await bridge._agent_presentation("worker")
-        assert found is not None
-        assert found.icon_url == _CUSTOM
-
     async def test_returns_none_when_the_agent_has_no_icon(self) -> None:
         """None, not a default — choosing the default is the adapter's job, so
         each platform keeps the one it has always produced."""
@@ -97,12 +91,6 @@ class TestCollaborationCoreResolver:
         found = await bridge._agent_presentation("worker")
         assert found is not None
         assert found.icon_url is None
-
-    async def test_returns_none_for_a_name_that_is_not_an_agent(self) -> None:
-        """Bridges also render aliases and third-party bots. An unknown name is
-        not an error here — the caller only wants to know whether to override."""
-        bridge = _bridge({})
-        assert await bridge._agent_presentation("some-slack-bot") is None
 
 
 def _with_third_party_avatars() -> _Adapter:

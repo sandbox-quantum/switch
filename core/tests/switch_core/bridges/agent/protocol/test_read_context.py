@@ -22,6 +22,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY
+from switch_core.bridges.agent.protocol import agent_core
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.clients.admin_messages import PLATFORM_MARKER
@@ -448,22 +449,6 @@ class TestTruncation:
     row answers the question outright.
     """
 
-    async def test_a_room_shorter_than_the_limit_is_not_truncated(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            room_id, client_id = await _make_room(session)
-            for n in range(3):
-                await _write(session, room_id, client_id, f"$m{n}", at=n)
-            await session.commit()
-
-        result = await _service(session_factory).read_context(
-            "agent-1", room_id, limit=10
-        )
-
-        assert result["truncated"] is False
-        assert len(result["threads"]) == 3
-
     async def test_a_room_exactly_the_limit_is_not_truncated(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -481,22 +466,6 @@ class TestTruncation:
         assert result["truncated"] is False
         assert len(result["threads"]) == 3
 
-    async def test_older_history_beyond_the_limit_is_reported(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            room_id, client_id = await _make_room(session)
-            for n in range(5):
-                await _write(session, room_id, client_id, f"$m{n}", at=n)
-            await session.commit()
-
-        result = await _service(session_factory).read_context(
-            "agent-1", room_id, limit=3
-        )
-
-        assert result["truncated"] is True
-        assert len(result["threads"]) == 3
-
     async def test_the_newest_entries_are_the_ones_kept(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -512,6 +481,7 @@ class TestTruncation:
 
         assert [t["root"]["id"] for t in result["threads"]] == ["$m3", "$m4"]
         assert result["oldest_timestamp"] == _ms(3)
+        assert result["truncated"] is True
 
     async def test_an_empty_room_reads_as_empty_not_truncated(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -712,18 +682,23 @@ class TestThreads:
 
 class TestLimits:
     async def test_an_absurd_limit_is_clamped(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        monkeypatch.setattr(agent_core, "HISTORY_MAX_LIMIT", 2)
         async with session_factory() as session:
             room_id, client_id = await _make_room(session)
-            await _write(session, room_id, client_id, "$m")
+            for n in range(3):
+                await _write(session, room_id, client_id, f"$m{n}", at=n)
             await session.commit()
 
         result = await _service(session_factory).read_context(
             "agent-1", room_id, limit=10_000
         )
 
-        assert len(result["threads"]) == 1
+        assert len(result["threads"]) == 2
+        assert result["truncated"] is True
 
     async def test_a_nonsense_limit_still_returns_something(
         self, session_factory: async_sessionmaker[AsyncSession]

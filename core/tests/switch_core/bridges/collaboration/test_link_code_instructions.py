@@ -81,9 +81,3 @@ def test_each_platform_spells_the_commands_a_person_pastes() -> None:
         "invite-agent", "@buddy", {"event_delivery": "shared"}
     )
     assert shared.startswith("/invite-agent ") and shared.endswith(":buddy")
-
-
-def test_telegram_link_instructions_use_its_own_spelling() -> None:
-    assert f"`/link_account {_CODE}`" in TelegramAdapter.link_code_instructions(
-        _CODE, {}
-    )
