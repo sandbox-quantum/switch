@@ -7,6 +7,7 @@ import type {
   AgentSecretGrant,
   AgentSecretRequest,
   GiveAgentSecretInput,
+  SecretAnswerResult,
   SecretDelivery,
   SecretExpiryChange,
 } from '../contracts/agent-secrets';
@@ -39,6 +40,8 @@ const DELIVERIES: readonly { value: SecretDelivery; label: string }[] = [
   { value: 'hidden', label: 'Hidden MCP server' },
 ];
 const DEFAULT_SESSION_HOURS = 24;
+export const UNTOLD =
+  'Your answer was saved, but the agent could not be told; it will see it in list_my_secrets.';
 const MAX_SESSION_HOURS = 30 * 24;
 
 function deliveryText(grant: AgentSecretGrant): string {
@@ -131,15 +134,17 @@ export function AgentSecretsTab({
   sealing: { ready: boolean; note: ReactNode };
   /** Why a name cannot carry a secret, or null. */
   checkName: (name: string) => Promise<string | null>;
-  give: (input: GiveAgentSecretInput) => Promise<void>;
+  give: (input: GiveAgentSecretInput) => Promise<SecretAnswerResult>;
   revoke: (secretId: string) => Promise<void>;
   setNote: (secretId: string, note: string) => Promise<void>;
   setExpiry: (secretId: string, expiresAt: string | null) => Promise<SecretExpiryChange>;
   deleteSecret: (secretId: string) => Promise<void>;
-  declineRequest: (requestId: string) => Promise<void>;
+  declineRequest: (requestId: string) => Promise<SecretAnswerResult>;
 }) {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [answering, setAnswering] = useState<AgentSecretRequest | null>(null);
+  const [untold, setUntold] = useState(false);
+  const answered = (result: SecretAnswerResult) => setUntold(result.agentTold === false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [expiry, setExpiryInput] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -257,6 +262,12 @@ export function AgentSecretsTab({
           {failureText(requests.error, 'Could not load what your agents asked for.')}
         </p>
       )}
+      {untold && (
+        <Alert variant="warning">
+          <TriangleAlert />
+          <AlertDescription>{UNTOLD}</AlertDescription>
+        </Alert>
+      )}
       {asked.length > 0 && (
         <section className="space-y-2">
           <h3 className="text-sm font-medium">Requests</h3>
@@ -279,7 +290,7 @@ export function AgentSecretsTab({
                   variant="destructive"
                   onClick={() =>
                     act(
-                      () => declineRequest(request.request_id),
+                      async () => answered(await declineRequest(request.request_id)),
                       `Could not decline ${request.name}.`
                     )
                   }
@@ -365,7 +376,7 @@ export function AgentSecretsTab({
         owned={owned}
         sealing={sealing}
         checkName={checkName}
-        give={give}
+        give={async (input) => answered(await give(input))}
       />
 
       <section className="space-y-2">

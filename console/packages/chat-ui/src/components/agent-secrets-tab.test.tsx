@@ -6,9 +6,10 @@ import type {
   AgentSecret,
   AgentSecretRequest,
   GiveAgentSecretInput,
+  SecretAnswerResult,
   SecretExpiryChange,
 } from '../contracts/agent-secrets';
-import { AgentSecretsTab, secretWarnings } from './agent-secrets-tab';
+import { AgentSecretsTab, secretWarnings, UNTOLD } from './agent-secrets-tab';
 
 afterEach(cleanup);
 
@@ -41,7 +42,8 @@ const OWNED: AgentSecret = {
 
 function renderTab(
   extra: {
-    give?: (input: GiveAgentSecretInput) => Promise<void>;
+    give?: (input: GiveAgentSecretInput) => Promise<SecretAnswerResult>;
+    declineRequest?: (requestId: string) => Promise<SecretAnswerResult>;
     revoke?: (secretId: string) => Promise<void>;
     setExpiry?: (secretId: string, expiresAt: string | null) => Promise<SecretExpiryChange>;
     ready?: boolean;
@@ -52,11 +54,11 @@ function renderTab(
     requests?: AgentSecretRequest[];
   } = {}
 ) {
-  const give = vi.fn(extra.give ?? (async () => {}));
+  const give = vi.fn(extra.give ?? (async () => ({ agentTold: null })));
   const revoke = vi.fn(extra.revoke ?? (async () => {}));
   const setExpiry = vi.fn(extra.setExpiry ?? (async () => ({ revoked_grants: 0, message: null })));
   const deleteSecret = vi.fn(async () => {});
-  const declineRequest = vi.fn(async () => {});
+  const declineRequest = vi.fn(extra.declineRequest ?? (async () => ({ agentTold: true })));
   render(
     <QueryClientProvider client={new QueryClient()}>
       <AgentSecretsTab
@@ -121,6 +123,32 @@ describe("an agent's Secrets section", () => {
     expect(screen.getByLabelText('Name')).toHaveValue('EXAMPLE_MCP_TOKEN');
     expect(screen.getByLabelText('Note')).toHaveValue('to reach the example MCP server');
     expect(screen.getByLabelText('MCP server URL')).toBeInTheDocument();
+  });
+
+  it('warns when an answer was saved but the agent could not be told', async () => {
+    const request: AgentSecretRequest = {
+      request_id: 'request-1',
+      agent_id: 'agent-1',
+      agent_name: 'Helper',
+      name: 'EXAMPLE_API_KEY',
+      purpose: 'for the example API',
+      delivery: 'visible',
+      requested_at: '2026-12-01T00:00:00+00:00',
+      expires_at: '2026-12-08T00:00:00+00:00',
+    };
+    renderTab({ requests: [request], declineRequest: async () => ({ agentTold: false }) });
+    expect(screen.queryByText(UNTOLD)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Decline' }));
+    expect(await screen.findByText(UNTOLD)).toBeInTheDocument();
+  });
+
+  it('warns when a grant answered a request but the agent could not be told', async () => {
+    renderTab({ give: async () => ({ agentTold: false }) });
+    await userEvent.type(screen.getByLabelText('Name'), 'EXAMPLE_API_KEY');
+    await userEvent.type(screen.getByLabelText('Value'), VALUE);
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+    expect(await screen.findByText(UNTOLD)).toBeInTheDocument();
   });
 
   it('blocks a reserved name as it is typed', async () => {

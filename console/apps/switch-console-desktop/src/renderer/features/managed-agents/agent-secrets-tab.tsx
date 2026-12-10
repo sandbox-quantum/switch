@@ -98,7 +98,7 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
         if (!machine || sealTo === null)
           throw new Error(`There is no key to seal ${name}’s secret to.`);
         try {
-          await rpc.managedAgents.giveAgentSecret({
+          return await rpc.managedAgents.giveAgentSecret({
             serverId,
             agentId,
             machineId: machine.id,
@@ -131,8 +131,11 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
         return changed;
       }}
       declineRequest={async (requestId) => {
-        await rpc.managedAgents.declineAgentSecretRequest({ serverId, requestId });
-        await reread();
+        try {
+          return await rpc.managedAgents.declineAgentSecretRequest({ serverId, requestId });
+        } finally {
+          await reread();
+        }
       }}
       deleteSecret={async (secretId) => {
         await rpc.managedAgents.deleteAgentSecret({ serverId, secretId });

@@ -16,6 +16,7 @@ import type {
   AgentSecretDelivery,
   AgentSecretRequest,
   GiveAgentSecretInput,
+  SecretAnswerResult,
   SecretExpiryChange,
 } from '@switch-console/chat-ui/contracts/agent-secrets';
 import type {
@@ -393,10 +394,13 @@ export const managedAgentsController = createRPCController({
     withReachableServerWorkspaceSession(serverId, fetchAgentSecretRequests),
 
   /** Declines a secret one of the owner's agents asked for; Switch tells the agent. */
-  declineAgentSecretRequest: (params: { serverId: string; requestId: string }): Promise<void> =>
-    withReachableServerWorkspaceSession(params.serverId, (server) =>
-      declineAgentSecretRequest(server, params.requestId)
-    ),
+  declineAgentSecretRequest: (params: {
+    serverId: string;
+    requestId: string;
+  }): Promise<SecretAnswerResult> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) => ({
+      agentTold: (await declineAgentSecretRequest(server, params.requestId)).agent_told,
+    })),
 
   /** `machineSealingKey` for a secret: refused too where the machine cannot deliver one. */
   secretSealingKey: (params: { serverId: string; machineId: string }): Promise<MachineSealingKey> =>
@@ -420,7 +424,7 @@ export const managedAgentsController = createRPCController({
     machineId: string;
     fingerprint: string;
     secret: GiveAgentSecretInput;
-  }): Promise<void> =>
+  }): Promise<SecretAnswerResult> =>
     withReachableServerWorkspaceSession(params.serverId, async (server) => {
       const given = params.secret;
       const { controller, key } = await secretSealingKeyFor(server, params.machineId);
@@ -467,11 +471,12 @@ export const managedAgentsController = createRPCController({
       const scope = scopeFor(secret.id, secret.expires_at);
       const sealed = sealAgentSecret({ publicKey, scope, value: given.value });
       if (key.state === 'first-use') await sealingKeyPins.set(server.id, controller.id, publicKey);
-      await putAgentSecretGrant(server, secret.id, params.agentId, {
+      const granted = await putAgentSecretGrant(server, secret.id, params.agentId, {
         delivery: given.delivery,
         scope,
         sealed,
       });
+      return { agentTold: granted.answered_request?.agent_told ?? null };
     }),
 
   /** Takes a secret back from an agent; its running sessions holding it are ended. */

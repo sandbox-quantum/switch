@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   fetchAgentSecrets: vi.fn(),
   createAgentSecret: vi.fn(),
   putAgentSecretGrant: vi.fn(),
+  declineAgentSecretRequest: vi.fn(),
   pins: new Map<string, string>(),
 }));
 
@@ -46,6 +47,7 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({
   fetchAgentSecrets: mocks.fetchAgentSecrets,
   createAgentSecret: mocks.createAgentSecret,
   putAgentSecretGrant: mocks.putAgentSecretGrant,
+  declineAgentSecretRequest: mocks.declineAgentSecretRequest,
 }));
 
 const { CANNOT_DELIVER_SECRETS, managedAgentsController } = await import('./controller');
@@ -105,6 +107,31 @@ beforeEach(() => {
   mocks.fetchAgentSecrets.mockResolvedValue([]);
   mocks.createAgentSecret.mockResolvedValue(secret({ expires_at: STORED_EXPIRY }));
   mocks.putAgentSecretGrant.mockResolvedValue({});
+});
+
+describe('answering what an agent asked for', () => {
+  it('says the agent was not told when Switch could not tell it of a grant', async () => {
+    mocks.putAgentSecretGrant.mockResolvedValue({
+      grant: {},
+      answered_request: { request_id: 'request-1', agent_told: false },
+    });
+    expect(await give(input())).toEqual({ agentTold: false });
+  });
+
+  it('says no request was answered by a grant that answered none', async () => {
+    expect(await give(input())).toEqual({ agentTold: null });
+  });
+
+  it('says the agent was not told when Switch could not tell it of a decline', async () => {
+    mocks.declineAgentSecretRequest.mockResolvedValue({ agent_told: false });
+    expect(
+      await managedAgentsController.declineAgentSecretRequest({
+        serverId: 'server-1',
+        requestId: 'request-1',
+      })
+    ).toEqual({ agentTold: false });
+    expect(mocks.declineAgentSecretRequest).toHaveBeenCalledWith(expect.anything(), 'request-1');
+  });
 });
 
 describe('giving an agent a secret', () => {

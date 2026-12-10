@@ -58,6 +58,12 @@ export type GiveAgentSecretInput = {
   hidden: { url: string; headerName: string; headerTemplate: string } | null;
 };
 
+/**
+ * Whether Switch told the agent how its request was answered: null when the
+ * action answered no request, false when telling it failed (the answer stands).
+ */
+export type SecretAnswerResult = { agentTold: boolean | null };
+
 /** A secret one of the owner's agents asked for (`request_secret`), waiting for an answer. */
 export type AgentSecretRequest = {
   request_id: string;

@@ -5609,11 +5609,13 @@ export async function fetchAgentSecretRequests(
 export async function declineAgentSecretRequest(
   server: SwitchServer,
   requestId: string
-): Promise<void> {
-  await gatewayFetch(server, `/agent-secrets/requests/${encodeURIComponent(requestId)}/decline`, {
-    authenticated: true,
-    method: 'POST',
-  });
+): Promise<{ agent_told: boolean }> {
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/requests/${encodeURIComponent(requestId)}/decline`,
+    { authenticated: true, method: 'POST' }
+  );
+  return (await response.json()) as { agent_told: boolean };
 }
 
 /** Names a new secret; its value goes with each grant, sealed. */
@@ -5635,7 +5637,11 @@ export async function putAgentSecretGrant(
   secretId: string,
   agentId: string,
   grant: { delivery: SecretDelivery; scope: SecretScope; sealed: SealedLogin }
-): Promise<AgentSecretGrant> {
+): Promise<{
+  grant: AgentSecretGrant;
+  /** The agent's request this grant answered, and whether Switch told it; absent from older servers. */
+  answered_request?: { request_id: string; agent_told: boolean } | null;
+}> {
   // The value is sealed, but the key it was sealed to came from this server.
   if (!isHttpsOrLoopback(new URL(server.url)))
     throw new Error('Giving an agent a secret requires HTTPS.');
@@ -5644,7 +5650,10 @@ export async function putAgentSecretGrant(
     `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
     { authenticated: true, method: 'PUT', body: grant }
   );
-  return ((await response.json()) as { grant: AgentSecretGrant }).grant;
+  return (await response.json()) as {
+    grant: AgentSecretGrant;
+    answered_request?: { request_id: string; agent_told: boolean } | null;
+  };
 }
 
 /** Takes a secret back from an agent. */
