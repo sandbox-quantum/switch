@@ -32,6 +32,7 @@ import type { AgentRow, ControllerStore } from './store';
 import {
   advancedConfigDefinitionProblem,
   buildWatcherTemplate,
+  definitionInRoom,
   launchPermissionMode,
 } from './template';
 
@@ -123,6 +124,13 @@ export function definitionProblem(
     entry.definition
   );
   if (advancedProblem) return advancedProblem;
+  for (const [roomId, room] of Object.entries(entry.definition.room_settings ?? {})) {
+    const problem = advancedConfigDefinitionProblem(
+      entry.definition.provider,
+      definitionInRoom(entry.definition, room)
+    );
+    if (problem) return `In room ${roomId}: ${problem}`;
+  }
   if (entry.definition.isolation === 'unknown')
     return 'This controller does not know the isolation this agent asks for.';
   if (entry.definition.directory === null && !isSafeId(entry.definition.name))
@@ -526,8 +534,11 @@ export async function startAgent(
           };
       if (cli) template.start.input.env = { ...template.start.input.env, ...cli.env };
       // Before the agent's own configuration, so these keys stay at the top level.
-      if (cli?.codexConfig && template.execution)
+      if (cli?.codexConfig && template.execution) {
         template.execution.codexConfig = `${cli.codexConfig}${template.execution.codexConfig}`;
+        for (const room of Object.values(template.rooms ?? {}))
+          room.codexConfig = `${cli.codexConfig}${room.codexConfig}`;
+      }
     }
     const observation = await deps.runtime.observe(agentId);
     const replaceIdentity =
