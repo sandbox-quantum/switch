@@ -1353,7 +1353,7 @@ def test_a_long_caption_in_a_dm_is_posted_before_its_file() -> None:
 
     *parts, file_post = dm.sent
     assert parts and all("file" not in part for part in parts)
-    assert file_post["content"] == "**my-agent (AI agent)**"
+    assert file_post["content"] == "**my-agent**"
     assert file_post["file"].filename == "notes.md"
     assert ref == f"{dm.id}:501"
 
