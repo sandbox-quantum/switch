@@ -137,6 +137,7 @@ _AFTER_SEVENTEENTH = (
     "c7d2e9a4f816",  # card_answers
     "63672a65f361",  # session-activity posts on platforms that cannot edit
     "9d4e7f12b801",  # skills MVP tables
+    "bd4f29bd588b",  # Google products take Google Workspace's settings
     "e7f4a2c91b03",  # skills phase 2 columns and GitHub import settings
     "a3b9c1d4e506",  # skills imported_at timestamp
 )

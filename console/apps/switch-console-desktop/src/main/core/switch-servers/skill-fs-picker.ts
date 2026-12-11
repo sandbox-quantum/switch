@@ -194,7 +194,10 @@ export async function readPickedSkillZipSafe(filePath: string): Promise<PickedSk
   }
   const inputPath = path.resolve(filePath);
   const lst = await fs.lstat(inputPath);
-  if (lst.isSymbolicLink() || !lst.isFile()) {
+  if (lst.isSymbolicLink()) {
+    throw new Error('Symbolic links cannot be imported.');
+  }
+  if (!lst.isFile()) {
     throw new Error('Selected path is not a regular .zip file.');
   }
   const resolvedPath = await fs.realpath(inputPath);

@@ -188,6 +188,21 @@ export function AppPanel({
               <X size={18} />
             </IconButton>
           </Stack>
+          {(app.serves ?? []).length > 0 && (
+            <Box data-testid="app-serves">
+              <Typography variant="overline" color="text.secondary">
+                Also used by
+              </Typography>
+              <Stack direction="row" useFlexGap spacing={0.75} sx={{ flexWrap: "wrap", mt: 0.5 }}>
+                {(app.serves ?? []).map((name) => (
+                  <Chip key={name} size="small" variant="outlined" label={name} />
+                ))}
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
+                Saving, replacing or removing it changes all of them.
+              </Typography>
+            </Box>
+          )}
           {notice}
           <ConnectorAppCard
             key={app.slug}

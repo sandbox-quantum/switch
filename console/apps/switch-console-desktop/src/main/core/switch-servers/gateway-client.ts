@@ -112,6 +112,7 @@ import type {
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
 import {
+  type ConnectLevel,
   SERVICE_CALLBACK_PATH,
   type ServiceFlowStart,
   type ServiceKeyConnected,
@@ -5233,6 +5234,10 @@ export async function getConnectionCatalog(
     reconnect_reason: entry.reconnect_reason,
     choices: entry.choices,
     consent: entry.consent,
+    connect_levels: entry.connect_levels,
+    replaced_by: entry.replaced_by,
+    access_limit: entry.access_limit,
+    app: entry.app,
     workspace_enabled: entry.workspace_enabled,
     organization_locked: entry.organization_locked,
   }));
@@ -5276,6 +5281,10 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         reconnect_reason: null,
         choices: null,
         consent: null,
+        connect_levels: [],
+        replaced_by: [],
+        access_limit: null,
+        app: null,
         workspace_enabled: null,
         organization_locked: false,
       }))
@@ -5686,7 +5695,8 @@ const serviceFlows = (service: string) =>
  *
  * `choices` are what the person picked before signing in (a vendor's site),
  * sent only where there are some: a server from before choices refuses a start
- * that names them.
+ * that names them. `level` is the level the person picked, sent only where
+ * they picked one, for the same reason; null asks for the highest.
  */
 export async function startServiceConnection(
   server: SwitchServer,
@@ -5696,17 +5706,22 @@ export async function startServiceConnection(
     state: string;
     completion_secret: string;
     choices: Record<string, string>;
+    level: ConnectLevel | null;
   }
 ): Promise<ServiceFlowStart> {
   if (!isHttpsOrLoopback(new URL(server.url)))
     throw new Error('Service connections require HTTPS, unless the server is on this computer.');
-  const { choices, ...start } = input;
+  const { choices, level, ...start } = input;
   const value = serviceFlowStartSchema.parse(
     await (
       await gatewayFetch(server, serviceFlows(service), {
         authenticated: true,
         method: 'POST',
-        body: Object.keys(choices).length > 0 ? { ...start, choices } : start,
+        body: {
+          ...start,
+          ...(Object.keys(choices).length > 0 ? { choices } : {}),
+          ...(level === null ? {} : { level }),
+        },
       })
     ).json()
   );
@@ -5722,7 +5737,8 @@ export async function startServiceConnection(
         ) &&
         url.pathname === `/gateway${serviceFlows(service)}/authorize` &&
         url.searchParams.get('state') === value.id &&
-        (value.callback_url === null || isOwnCallback(value.callback_url, url, service))
+        (value.callback_url === null ||
+          isOwnCallback(value.callback_url, url, value.callback_service ?? service))
       : url.protocol === 'https:' &&
         url.searchParams.get('state') === value.id &&
         url.searchParams.get('redirect_uri') ===
@@ -5735,7 +5751,7 @@ export async function startServiceConnection(
 /**
  * Whether `callback` is the callback beside Core's authorize step at
  * `authorize`, as an admin would allow-list it at the vendor: same origin, the
- * service's own path, nothing else.
+ * path of the service whose app it signs in through, nothing else.
  */
 function isOwnCallback(callback: string, authorize: URL, service: string): boolean {
   let url: URL;

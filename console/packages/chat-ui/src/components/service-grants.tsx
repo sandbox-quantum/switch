@@ -6,7 +6,7 @@ import type {
   ServiceGrant,
   ToolLevels,
 } from '../contracts/service-grants';
-import { levelLabel } from '../model/agent-connections';
+import { levelLabel, onOffGrantLabel } from '../model/agent-connections';
 import { failureText } from '../model/failures';
 import {
   accountChangedNote,
@@ -55,7 +55,7 @@ export function OnOffGrant({
       <div className="flex items-center gap-2">
         <span className="flex-1 text-sm font-medium">{service.name}</span>
         <Badge variant="outline">
-          {!stands ? 'Off' : service.grant_levels ? levelLabel(level) : 'On'}
+          {stands && grant !== null ? onOffGrantLabel(service, grant) : 'Off'}
         </Badge>
         <Switch
           aria-label={`${service.name} for ${agentName}`}

@@ -205,11 +205,13 @@
     "switch_core.gateway.service_flows.StartFlow": [
       "choices",
       "completion_secret",
+      "level",
       "port",
       "state"
     ],
     "switch_core.gateway.service_flows.StartWebFlow": [
-      "choices"
+      "choices",
+      "level"
     ],
     "switch_core.gateway.skills.SkillCreateRequest": [
       "content",

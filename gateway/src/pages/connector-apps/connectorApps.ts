@@ -693,6 +693,14 @@ export function setupInstructions(
         items: [],
         fields: [],
       },
+      {
+        title: "Add the scopes",
+        text: "Under Data Access, add each of these scopes.",
+        copy: app.scopes,
+        link: { label: "Open Data Access", href: `${GOOGLE_CLOUD}/auth/scopes` },
+        items: [],
+        fields: [],
+      },
     ];
   const steps = [
     redirectStep(

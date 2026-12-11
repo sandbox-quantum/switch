@@ -74,6 +74,7 @@ describe('readSkillFolderSafe', () => {
     await fs.symlink(realZip, linkZip);
 
     await expect(readSkillZipSafe(linkZip, { homeDir: home })).rejects.toThrow(/Symbolic links/);
+    await expect(readPickedSkillZipSafe(linkZip)).rejects.toThrow(/Symbolic links/);
   });
 });
 
