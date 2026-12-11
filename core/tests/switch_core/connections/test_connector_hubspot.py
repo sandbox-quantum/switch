@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -93,6 +92,7 @@ async def test_hubspot_static_oauth_pkce_composite_identity_refresh_and_revocati
                     "scopes_supported": [],
                     "code_challenge_methods_supported": ["S256"],
                     "token_endpoint_auth_methods_supported": ["client_secret_post"],
+                    "introspection_endpoint": "https://mcp.hubspot.com/oauth/v3/token/introspect",
                 },
             )
         if url == "https://mcp.hubspot.com/oauth/v3/token":
@@ -120,49 +120,20 @@ async def test_hubspot_static_oauth_pkce_composite_identity_refresh_and_revocati
                         "expires_in": 1800,
                     },
                 )
-        if url == "https://mcp.hubspot.com":
-            payload = json.loads(request.content.decode())
-            method = payload.get("method")
-            req_id = payload.get("id")
-            if method == "initialize":
-                return httpx.Response(
-                    200,
-                    headers={"Mcp-Session-Id": "hs-sess-1"},
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "protocolVersion": "2025-03-26",
-                            "capabilities": {},
-                            "serverInfo": {"name": "hubspot", "version": "1.0"},
-                        },
-                    },
-                )
-            if method == "notifications/initialized":
-                return httpx.Response(202)
-            if method == "tools/call":
-                assert payload["params"]["name"] == "get_user_details"
-                return httpx.Response(
-                    200,
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": json.dumps(
-                                        {
-                                            "hubId": 998877,
-                                            "userId": 12345,
-                                            "user": "crm@example.test",
-                                        }
-                                    ),
-                                }
-                            ]
-                        },
-                    },
-                )
+        if url == "https://mcp.hubspot.com/oauth/v3/token/introspect":
+            body = parse_qs(request.content.decode())
+            assert body.get("client_id") == ["hs-client-id"]
+            assert body.get("client_secret") == ["hs-client-secret"]
+            assert body.get("token") == ["hs-access-1"]
+            return httpx.Response(
+                200,
+                json={
+                    "active": True,
+                    "hub_id": 998877,
+                    "user_id": 12345,
+                    "user": "crm@example.test",
+                },
+            )
         if url == "https://api.hubapi.com/oauth/2026-09/token/revoke":
             body = parse_qs(request.content.decode())
             revoked_tokens.extend(body.get("token", []))
@@ -198,15 +169,9 @@ async def test_hubspot_static_oauth_pkce_composite_identity_refresh_and_revocati
             scopes=[],
             choices={},
         )
-        # MCP identity refuses unguarded HTTP clients (outbound SSRF policy enforced)
-        with pytest.raises(ServiceAdapterError, match="outbound policy"):
-            await adapter.identify_sign_in(sign_in, {})
-
-        # Composite [hubId, userId] identity extraction matches HubSpot's `get_user_details`
-        identity = adapter._identity_of(
-            {"hubId": 998877, "userId": 12345, "user": "crm@example.test"}
-        )
-        assert "998877" in identity.account_id and "12345" in identity.account_id
+        # Composite [hub_id, user_id] identity resolved via RFC 7662 token introspection
+        identity = await adapter.identify_sign_in(sign_in, {})
+        assert identity.account_id == "998877:12345"
         assert identity.label == "crm@example.test"
 
         rotated = await adapter.refresh(sign_in.secret)
