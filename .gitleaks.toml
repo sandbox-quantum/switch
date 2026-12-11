@@ -58,6 +58,9 @@ paths = [
   # `dash/apps/switchdash-desktop/` before the rename in CHOO-2008, and those
   # commits still carry the fixtures.
   '''(dash/apps/switchdash-desktop|console/apps/switch-console-desktop)/src/main/lib/file-logger\.test\.ts$''',
+  # Sealed-secret envelopes sealed to the published RFC 7748 §6.1 test key:
+  # `ephemeral_key` is the sealer's one-time public key, the value a placeholder.
+  '''console/packages/agent-providers/src/testing/fixtures/core-sealed-secret\.json$''',
 ]
 
 [[allowlists]]
