@@ -949,6 +949,31 @@ it('points a connection others replace at them, offering only to disconnect it',
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Example'));
 });
 
+it('says a lapsed connection others replace stopped working, and offers no way to reconnect it', async () => {
+  workspaces.getServiceConnections.mockResolvedValue(
+    CATALOG.map((item) =>
+      item.slug === 'atlassian'
+        ? { ...item, replaced_by: ['example'], status: 'needs_reauthorization' as const }
+        : item
+    )
+  );
+  const page = await render();
+  await vi.waitFor(() => expect(button(/^Atlassian/, grid(page)!)).toBeDefined());
+  const card = button(/^Atlassian/, grid(page)!)!.closest('li, article, div')?.textContent;
+  expect(card).toContain('Now separate connectors. Yours stopped working; connect them instead.');
+  expect(card).not.toContain('keeps working');
+  await act(async () => button(/^Atlassian/, grid(page)!)!.click());
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Atlassian'));
+
+  const notice = page.querySelector<HTMLElement>('[data-testid="replaced-by-notice"]')!;
+  expect(notice.textContent).toContain(
+    "Your Atlassian sign-in stopped working, and it can't be reconnected."
+  );
+  expect(page.textContent).not.toContain('Connect again.');
+  expect(button(/^(Connect Atlassian|Reconnect)/, page)).toBeUndefined();
+  expect(button(/^Disconnect$/, page)).toBeDefined();
+});
+
 it('marks a connector that reaches less than the whole service, on its card and profile', async () => {
   const limit = 'Reaches only files created through this connection.';
   workspaces.getServiceConnections.mockResolvedValue(

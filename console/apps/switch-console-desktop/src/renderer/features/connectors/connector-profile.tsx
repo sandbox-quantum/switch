@@ -95,6 +95,8 @@ export function ConnectorProfile({
   const offNotice = workspaceOffNotice(connection, viewer.administers);
   // Whatever the server or workspace says, a connection the person has can be disconnected.
   const hasConnection = isYours(connection);
+  // Other connectors take its place: it isn't connected anew.
+  const superseded = connection.replaced_by.length > 0;
   const connectedAs = connectedAsLine(connection);
   const pasted = pastedConnection(connection);
   const action = profileConnectAction(connection);
@@ -208,13 +210,16 @@ export function ConnectorProfile({
           </p>
         )}
         {/* The workspace's own notice below says it, with the switch for whoever may. */}
-        {state.detail && state.kind !== 'workspace_off' && (
-          <p className="text-sm text-foreground-muted">{state.detail}</p>
-        )}
+        {/* A replaced connector can't be reconnected; its notice below says so. */}
+        {state.detail &&
+          state.kind !== 'workspace_off' &&
+          !(superseded && state.kind === 'reconnect') && (
+            <p className="text-sm text-foreground-muted">{state.detail}</p>
+          )}
         {limit !== null && <p className="text-sm text-foreground-muted">{limit}</p>}
       </ConnectorProfileHeader>
 
-      {connection.replaced_by.length > 0 && (
+      {superseded && (
         <Alert
           className="border-border *:[svg]:text-foreground-muted"
           data-testid="replaced-by-notice"
@@ -233,8 +238,10 @@ export function ConnectorProfile({
                 </span>
               ))}{' '}
               instead, each for reading or for reading and writing.
-              {hasConnection &&
+              {state.kind === 'connected' &&
                 ` Your ${connection.name} sign-in keeps working until you disconnect it.`}
+              {state.kind === 'reconnect' &&
+                ` Your ${connection.name} sign-in stopped working, and it can't be reconnected.`}
             </p>
           </AlertDescription>
         </Alert>
