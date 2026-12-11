@@ -544,7 +544,7 @@ async def _parse_import_payload(
                     status_code=413,
                     detail={
                         "code": "upload_too_large",
-                        "message": "That's too big to import (more than 4 MB).",
+                        "message": "That zip is too big to upload (more than 4 MB, or more than 5,000 files).",
                     },
                 )
             return _ParsedImportPayload(

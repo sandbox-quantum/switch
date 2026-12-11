@@ -115,7 +115,7 @@ export async function readSkillZipSafe(filePath: string): Promise<PickedSkillZip
     throw new Error('Selected path is not a regular .zip file.');
   }
   if (st.size > MAX_ZIP_UPLOAD_BYTES) {
-    throw new Error("That's too big to import (more than 4 MB).");
+    throw new Error('That zip is too big to upload (more than 4 MB, or more than 5,000 files).');
   }
   return {
     zipPath: filePath,

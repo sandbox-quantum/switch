@@ -5,6 +5,8 @@ export const MAX_SKILL_EXTRA_FILES = 20;
 export const MAX_SKILL_TOTAL_BYTES = 256 * 1024;
 export const MAX_FOLDER_UPLOAD_BYTES = 512 * 1024;
 export const MAX_ZIP_UPLOAD_BYTES = 3_800_000;
+export const ZIP_TOO_BIG_MESSAGE =
+  "That zip is too big to upload (more than 4 MB, or more than 5,000 files).";
 
 export const ALLOWED_SKILL_FILE_EXTENSIONS = new Set([
   ".md",

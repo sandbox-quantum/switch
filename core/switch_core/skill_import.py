@@ -636,7 +636,7 @@ def _extract_zip_skill_sync(
 ) -> ImportedSkillDraft:
     if len(raw_zip) > MAX_ZIP_UPLOAD_BYTES:
         raise SkillImportError(
-            "That's too big to import (more than 4 MB).",
+            "That zip is too big to upload (more than 4 MB, or more than 5,000 files).",
             status_code=413,
             code="upload_too_large",
         )
