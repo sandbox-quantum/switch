@@ -36,7 +36,7 @@ describe('followGrokBuild', () => {
       support: { browserSignIn: { account: 'Grok or Cursor' } },
     });
     expect(getDependencyDescriptor('cursor')?.commands).toEqual(['grok', 'agent', 'cursor-agent']);
-    expect(getDependencyDescriptor('cursor')?.installCommands.linux?.[0]?.command).toContain(
+    expect(getDependencyDescriptor('cursor')?.installCommands?.linux?.[0]?.command).toContain(
       'https://x.ai/cli/install.sh'
     );
     expect(ensureUserBinDirsInPath).toHaveBeenCalledTimes(1);
@@ -46,7 +46,7 @@ describe('followGrokBuild', () => {
     expect(followGrokBuild(true)).toBe(false);
     expect(followGrokBuild(false)).toBe(true);
     expect(getProvider('cursor')?.name).toBe('Cursor');
-    expect(getDependencyDescriptor('cursor')?.installCommands.linux?.[0]?.command).toBe(
+    expect(getDependencyDescriptor('cursor')?.installCommands?.linux?.[0]?.command).toBe(
       'curl https://cursor.com/install -fsS | bash'
     );
   });
