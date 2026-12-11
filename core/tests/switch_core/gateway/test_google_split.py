@@ -415,9 +415,11 @@ class TestGoogleWorkspaceReplaced:
 
 
 class TestTheReplacedEntrysSwitch:
-    async def test_switching_google_workspace_off_switches_the_products_off(
+    async def test_a_workspace_switching_google_workspace_off_leaves_the_products(
         self, session_factory
     ) -> None:
+        """Each product has its own switch: Google Workspace's settings were
+        copied to them once, by a migration, and aren't followed after."""
         harness, _ = _build(
             session_factory,
             CATALOG,
@@ -428,21 +430,19 @@ class TestTheReplacedEntrysSwitch:
         )
         ada = await add_member(session_factory, "ada")
         async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
-            await WorkspaceServiceStore().set_enabled(
-                session, "google-workspace", False, ada.id
-            )
+            store = WorkspaceServiceStore()
+            await store.set_enabled(session, "google-workspace", False, ada.id)
+            await store.set_enabled(session, "google-drive", False, ada.id)
             await session.commit()
         async with harness.client() as client:
-            refused = [
-                await _start(client, ada, product, {"level": "write"})
+            started = {
+                product: await _start(client, ada, product, {"level": "read"})
                 for product in PRODUCTS
-            ]
-        assert [response.status_code for response in refused] == [403] * 5
-        assert (
-            refused[1]
-            .json()["detail"]
-            .startswith("Google Docs is not enabled in this workspace.")
-        )
+            }
+        assert {product: r.status_code for product, r in started.items()} == {
+            **dict.fromkeys(PRODUCTS, 200),
+            "google-drive": 403,
+        }
 
     async def test_the_switch_page_lists_google_workspace_only_while_it_is_used(
         self, session_factory
@@ -468,51 +468,6 @@ class TestTheReplacedEntrysSwitch:
             )
         for listed in (used, member):
             assert "google-workspace" in {s["slug"] for s in listed.json()["services"]}
-
-    async def test_the_switch_page_says_a_product_follows_google_workspace(
-        self, session_factory
-    ) -> None:
-        harness, _ = _world(session_factory, CATALOG)
-        admin = await add_admin(session_factory, "admin")
-        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
-            store = WorkspaceServiceStore()
-            await store.set_enabled(session, "google-workspace", False, admin.id)
-            await store.set_enabled(session, "google-docs", True, admin.id)
-            await session.commit()
-        async with harness.client() as client:
-            listed = await client.get(
-                "/gateway/workspace/services", cookies=cookies_for(admin)
-            )
-        services = {s["slug"]: s for s in listed.json()["services"]}
-        # Nobody is connected to it, but its switch still decides the products.
-        assert services["google-workspace"]["enabled"] is False
-        assert services["google-drive"]["enabled"] is False
-        assert services["google-drive"]["carried_over_from"] == "Google Workspace"
-        assert services["google-drive"]["updated_by_name"] == "admin"
-        # Its own setting wins, and nothing is carried over.
-        assert services["google-docs"]["enabled"] is True
-        assert services["google-docs"]["carried_over_from"] is None
-
-    async def test_a_products_own_switch_wins(self, session_factory) -> None:
-        harness, _ = _build(
-            session_factory,
-            CATALOG,
-            workspace_gate=True,
-            disabled={},
-            google=FakeGoogle(),
-            app_set_up=True,
-        )
-        ada = await add_member(session_factory, "ada")
-        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
-            store = WorkspaceServiceStore()
-            await store.set_enabled(session, "google-workspace", False, ada.id)
-            await store.set_enabled(session, "google-docs", True, ada.id)
-            await session.commit()
-        async with harness.client() as client:
-            docs = await _start(client, ada, "google-docs", {"level": "read"})
-            drive = await _start(client, ada, "google-drive", {})
-        assert docs.status_code == 200, docs.text
-        assert drive.status_code == 403
 
     async def test_the_server_switching_google_workspace_off_switches_them_off(
         self, session_factory

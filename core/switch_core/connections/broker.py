@@ -894,16 +894,13 @@ class ServiceBroker:
         self._disabled = {
             service: reason or SWITCHED_OFF for service, reason in disabled.items()
         }
-        # Each replacement, with the entry it replaces (`replaced_by`): a
-        # switch on the replaced entry holds for it, unless it has its own.
-        self._stand_ins = {
-            replacement: slug
-            for slug, entry in catalog.items()
-            for replacement in entry.definition.replaced_by
-        }
-        for replacement, replaced in self._stand_ins.items():
-            if replaced in self._disabled and replacement not in self._disabled:
-                self._disabled[replacement] = self._disabled[replaced]
+        # The operator's DISABLED_SERVICES, written before an entry was
+        # replaced (`replaced_by`), keeps its replacements off too, unless
+        # it names them itself.
+        for slug, entry in catalog.items():
+            for replacement in entry.definition.replaced_by:
+                if slug in self._disabled and replacement not in self._disabled:
+                    self._disabled[replacement] = self._disabled[slug]
         self._store = store
         self._token_retention = token_retention
         self._workspace_services = workspace_services
@@ -1012,21 +1009,6 @@ class ServiceBroker:
         if reason is not None:
             raise ServiceError(403, FORBIDDEN, reason, retryable=False)
 
-    @property
-    def stand_ins(self) -> dict[str, str]:
-        """Each replacement, with the entry it replaces, whose switch holds
-        for it where it has none of its own."""
-        return dict(self._stand_ins)
-
-    def replacements(self, service: str) -> list[str]:
-        """The entries whose switch follows `service`'s where they have none
-        of their own."""
-        return sorted(
-            replacement
-            for replacement, replaced in self._stand_ins.items()
-            if replaced == service
-        )
-
     async def require_workspace_enabled(
         self, session: AsyncSession, service: str
     ) -> None:
@@ -1043,7 +1025,6 @@ class ServiceBroker:
                 session,
                 [service],
                 organizations=self._organization_settings,
-                stand_ins=self._stand_ins,
             )
         )[service]
         if switch.enabled:
@@ -1067,7 +1048,6 @@ class ServiceBroker:
             session,
             self._catalog,
             organizations=self._organization_settings,
-            stand_ins=self._stand_ins,
         )
 
     async def workspace_switches(
@@ -1081,7 +1061,6 @@ class ServiceBroker:
             session,
             self._catalog,
             organizations=self._organization_settings,
-            stand_ins=self._stand_ins,
         )
 
     async def _choose(self, session: AsyncSession, service: str) -> _Choice:

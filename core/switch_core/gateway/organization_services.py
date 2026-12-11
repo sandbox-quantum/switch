@@ -39,6 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.broker import ServiceBroker, get_service_broker
+from switch_core.connections.loader import app_owner
 from switch_core.db.audit import (
     OrganizationAuditAction,
     record_organization_audit_event,
@@ -141,9 +142,7 @@ async def _reach(
         workspace: Tenant,
     ) -> tuple[dict[str, tuple[ServiceSwitch, bool]], list[tuple[str, str]], set[str]]:
         async with tenant_session(session_factory, workspace.id) as session:
-            switches = await WORKSPACES.switches_under(
-                session, services, settings, stand_ins=broker.stand_ins
-            )
+            switches = await WORKSPACES.switches_under(session, services, settings)
             connections = list(
                 await session.scalars(
                     select(ServiceConnection).where(
@@ -209,21 +208,17 @@ async def _withdraw(
     now off, queue what was issued for it and revoke. A workspace that fails
     is logged and named; the upkeep finishes it. The warnings, once each, of
     what could not be taken back yet."""
+    issued_for_it = (ServiceTokenIssuance.service == service,)
 
     async def visit(workspace: Tenant) -> tuple[str | None, bool]:
         try:
             async with tenant_session(session_factory, workspace.id) as session:
-                switches = await WORKSPACES.switches(
-                    session,
-                    [service, *broker.replacements(service)],
-                    organizations=True,
-                    stand_ins=broker.stand_ins,
-                )
-                off = [slug for slug, switch in switches.items() if not switch.enabled]
-                if not off:
+                switch = (
+                    await WORKSPACES.switches(session, [service], organizations=True)
+                )[service]
+                if switch.enabled:
                     await session.commit()
                     return None, True
-                issued_for_it = (ServiceTokenIssuance.service.in_(off),)
                 await broker.queue_revocation(session, *issued_for_it)
                 await session.commit()
                 return await broker.revoke_withdrawn(session, issued_for_it), True
@@ -358,18 +353,7 @@ async def list_organization_services(
             and definition.slug not in held
         ):
             continue
-        # A replacement with no setting of its own follows the one it
-        # replaces (`stand_ins`), and says so.
-        replaces = broker.stand_ins.get(definition.slug)
-        carried = (
-            replaces is not None
-            and definition.slug not in settings
-            and replaces in settings
-        )
-        # The setting that decides it: the replaced one's, if carried.
-        setting = settings.get(
-            replaces if carried and replaces is not None else definition.slug
-        )
+        setting = settings.get(definition.slug)
         updated_at: datetime | None = None if setting is None else setting.updated_at
         server_off = broker.server_switched_off(definition.slug)
         services.append(
@@ -394,14 +378,9 @@ async def list_organization_services(
                 # setting does not reach them.
                 "workspaces_set_own": own.get(definition.slug, 0),
                 "connected_members": connected.get(definition.slug, 0),
-                # The connector whose setting it follows, and `setting` is,
-                # having none of its own; null where it has its own, or there
-                # is none to follow.
-                "carried_over_from": (
-                    _definition_name(broker, replaces)
-                    if carried and replaces is not None
-                    else None
-                ),
+                # The connector whose app it signs in through (`shares_app`),
+                # which is the one an organization sets up for it.
+                "app_slug": app_owner(definition),
             }
         )
     return {"workspaces": len(workspaces), "services": services}

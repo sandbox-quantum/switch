@@ -853,7 +853,9 @@ class TestGoogleWorkspaceAndItsProducts:
         admin = await _org_admin(session_factory)
         listed = _by_slug(await _call(split_harness, admin, "GET", ORGANIZATION))
         assert "google-workspace" not in listed
-        assert listed["google-docs"]["carried_over_from"] is None
+        # Each product is set up through the app Google Workspace owns.
+        assert listed["google-docs"]["app_slug"] == "google-workspace"
+        assert listed["github"]["app_slug"] == "github"
 
         locked = await _call(
             split_harness,
@@ -868,7 +870,5 @@ class TestGoogleWorkspaceAndItsProducts:
             "enabled": False,
             "locked": True,
         }
-        # A product with no setting of its own shows the one it follows.
-        assert listed["google-docs"]["carried_over_from"] == "Google Workspace"
-        assert listed["google-docs"]["setting"] == {"enabled": False, "locked": True}
-        assert listed["google-docs"]["workspaces_on"] == 0
+        # Each product has its own setting: Google Workspace's isn't carried.
+        assert listed["google-docs"]["setting"] is None

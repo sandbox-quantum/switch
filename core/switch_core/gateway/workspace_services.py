@@ -21,7 +21,6 @@ admins may change it, or see how many people and agents a change reaches.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -86,22 +85,6 @@ def _deciding_setting(
     return None
 
 
-def _follows(
-    switch: ServiceSwitch,
-    service: str,
-    settings: Mapping[str, Any],
-    above: Mapping[str, Any],
-    replaces: str,
-) -> bool:
-    """Whether `switch` for `service` was decided by the setting of the
-    entry it replaces, `service` having none of its own on that side."""
-    if switch.decided_by == "workspace":
-        return service not in settings and replaces in settings
-    if switch.decided_by in ("organization_locked", "organization_default"):
-        return service not in above and replaces in above
-    return False
-
-
 async def _organization_name(session: AsyncSession) -> str | None:
     name: str | None = await session.scalar(
         select(Organization.name)
@@ -131,7 +114,6 @@ async def list_workspace_services(
         session,
         [entry.definition.slug for entry in broker.catalog.values()],
         organizations=organizations,
-        stand_ins=broker.stand_ins,
     )
     authors = {setting.updated_by for setting in settings.values()} | {
         setting.updated_by
@@ -146,7 +128,7 @@ async def list_workspace_services(
     connected: Counter[str] = Counter()
     granted: dict[str, int] = {}
     # Services someone here has a connection to, working or not: one others
-    # replace is listed while it has any, or a setting its replacements follow.
+    # replace is listed while it has any, or a setting.
     held = set(
         await session.scalars(
             select(ServiceConnection.service)
@@ -186,18 +168,8 @@ async def list_workspace_services(
         ):
             continue
         switch = switches[definition.slug]
-        # A replacement with no setting of its own follows the one it
-        # replaces (`stand_ins`), and says so.
-        replaces = broker.stand_ins.get(definition.slug)
-        follows = (
-            replaces
-            if replaces is not None
-            and _follows(switch, definition.slug, settings, above, replaces)
-            else None
-        )
-        decided_for = definition.slug if follows is None else follows
-        organization = above.get(decided_for)
-        setting = _deciding_setting(switch, settings.get(decided_for), organization)
+        organization = above.get(definition.slug)
+        setting = _deciding_setting(switch, settings.get(definition.slug), organization)
         updated_at: datetime | None = None if setting is None else setting.updated_at
         standing = await broker.standing(session, definition.slug)
         unavailable = standing.unavailable
@@ -251,11 +223,6 @@ async def list_workspace_services(
                     connected.get(definition.slug, 0) if is_admin else None
                 ),
                 "granted_agents": granted.get(definition.slug, 0) if is_admin else None,
-                # The connector whose setting decides it, having none of its
-                # own: a switch on Google Workspace holds for Google Docs.
-                "carried_over_from": (
-                    None if follows is None else broker.catalog[follows].definition.name
-                ),
             }
         )
     return {
@@ -273,23 +240,6 @@ async def list_workspace_services(
 class SwitchBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool
-
-
-async def _off_with(
-    session: AsyncSession, broker: ServiceBroker, service: str, organizations: bool
-) -> list[str]:
-    """`service`, and those of its replacements that its switch now turns
-    off too: switching off a replaced entry withdraws what they issued."""
-    replacements = broker.replacements(service)
-    if not replacements:
-        return [service]
-    switches = await STORE.switches(
-        session,
-        replacements,
-        organizations=organizations,
-        stand_ins=broker.stand_ins,
-    )
-    return [service, *(slug for slug in replacements if not switches[slug].enabled)]
 
 
 @router.put("/{service}")
@@ -313,25 +263,16 @@ async def set_workspace_service(
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     if organizations:
         await STORE.hold_organization_setting(session, service)
-    switch = (
-        await STORE.switches(
-            session,
-            [service],
-            organizations=organizations,
-            stand_ins=broker.stand_ins,
-        )
-    )[service]
+    switch = (await STORE.switches(session, [service], organizations=organizations))[
+        service
+    ]
     if switch.locked:
         raise HTTPException(
             status_code=409,
             detail=organization_locked(entry.definition.name, switch.enabled),
         )
     await STORE.set_enabled(session, service, body.enabled, user.id)
-    issued_for_it = (
-        ServiceTokenIssuance.service.in_(
-            await _off_with(session, broker, service, organizations)
-        ),
-    )
+    issued_for_it = (ServiceTokenIssuance.service == service,)
     if not body.enabled:
         await broker.queue_revocation(session, *issued_for_it)
     await record_audit_event(
@@ -378,14 +319,9 @@ async def clear_workspace_service(
         await STORE.hold_organization_setting(session, service)
     if service not in await STORE.list_settings(session):
         raise none_here
-    before = (
-        await STORE.switches(
-            session,
-            [service],
-            organizations=organizations,
-            stand_ins=broker.stand_ins,
-        )
-    )[service]
+    before = (await STORE.switches(session, [service], organizations=organizations))[
+        service
+    ]
     if before.locked:
         raise HTTPException(
             status_code=409,
@@ -393,19 +329,10 @@ async def clear_workspace_service(
         )
     if not await STORE.clear(session, service):
         raise none_here
-    switch = (
-        await STORE.switches(
-            session,
-            [service],
-            organizations=organizations,
-            stand_ins=broker.stand_ins,
-        )
-    )[service]
-    issued_for_it = (
-        ServiceTokenIssuance.service.in_(
-            await _off_with(session, broker, service, organizations)
-        ),
-    )
+    switch = (await STORE.switches(session, [service], organizations=organizations))[
+        service
+    ]
+    issued_for_it = (ServiceTokenIssuance.service == service,)
     if not switch.enabled:
         await broker.queue_revocation(session, *issued_for_it)
     await record_audit_event(
