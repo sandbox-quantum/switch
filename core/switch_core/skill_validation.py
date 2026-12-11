@@ -253,19 +253,34 @@ def validate_skill_files_for_update(
 ) -> dict[str, str]:
     """Validate companion files on PATCH: unchanged existing files pass as-is so
     older skills with pre-allowlist files can still be edited, while added or
-    changed files must satisfy all strict path and allowlist rules."""
-    normalized = validate_skill_files(new_files, strict=False) or {}
+    changed files must satisfy all strict path and allowlist rules on the raw
+    path sent by the client."""
+    if len(new_files) > MAX_SKILL_EXTRA_FILES:
+        raise ValueError(
+            f"skill files must contain at most {MAX_SKILL_EXTRA_FILES} extra files"
+        )
+    normalized_files: dict[str, str] = {}
     changed_or_added: list[str] = []
-    for rel_path, file_content in normalized.items():
-        if rel_path in existing_files and existing_files[rel_path] == file_content:
-            continue
-        strict_path = normalize_skill_file_path(rel_path, allow_main=False, strict=True)
-        if not is_allowed_skill_file_path(strict_path):
-            raise ValueError(f"file type is not allowed in skills: {strict_path!r}")
-        changed_or_added.append(strict_path)
+    for raw_path, file_content in new_files.items():
+        if "\x00" in file_content:
+            raise ValueError(f"binary skill file {raw_path!r} is not supported yet")
+        if raw_path in existing_files and existing_files[raw_path] == file_content:
+            normalized = normalize_skill_file_path(
+                raw_path, allow_main=False, strict=False
+            )
+        else:
+            normalized = normalize_skill_file_path(
+                raw_path, allow_main=False, strict=True
+            )
+            if not is_allowed_skill_file_path(normalized):
+                raise ValueError(f"file type is not allowed in skills: {normalized!r}")
+            changed_or_added.append(normalized)
+        if normalized in normalized_files:
+            raise ValueError(f"duplicate skill file path: {normalized!r}")
+        normalized_files[normalized] = file_content
     if changed_or_added:
-        check_skill_path_collisions(list(normalized.keys()))
-    return normalized
+        check_skill_path_collisions(list(normalized_files.keys()))
+    return normalized_files
 
 
 def skill_bundle_sha256(content: str, files: dict[str, str] | None = None) -> str:

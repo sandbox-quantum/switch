@@ -1242,3 +1242,15 @@ class TestSkillImportReimportAndTrustRoutes:
                 json={"files": {"helper.py": "print('modified')\n"}},
             )
             assert r_mod_bad.status_code == 422, r_mod_bad.text
+
+            # Raw traversal path `a/../b.md` must be rejected with 422 (not silently normalized)
+            r_dotdot = await http.patch(
+                f"/gateway/skills/{sid}",
+                json={
+                    "files": {
+                        "helper.py": "print('legacy')\n",
+                        "a/../b.md": "# traversal\n",
+                    }
+                },
+            )
+            assert r_dotdot.status_code == 422, r_dotdot.text

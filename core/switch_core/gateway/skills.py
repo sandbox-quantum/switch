@@ -283,11 +283,6 @@ class SkillUpdateRequest(BaseModel):
     def _content_ok(cls, v: str | None) -> str | None:
         return None if v is None else validate_skill_content(v)
 
-    @field_validator("files")
-    @classmethod
-    def _files_ok(cls, v: dict[str, str] | None) -> dict[str, str] | None:
-        return validate_skill_files(v, strict=False)
-
 
 def _effective_trust_fields(
     skill: Skill, *, current_bundle_sha256: str | None
@@ -1321,7 +1316,7 @@ async def update_skill(
             title=next_title,
             description=next_desc if next_desc != skill.description else None,
             content=next_content if content_changed else None,
-            files=body.files,
+            files=next_files if body.files is not None else None,
             trust_status=verdict.status,
             trust_note=verdict.note,
             trust_checked_sha256=update_trust_sha,
