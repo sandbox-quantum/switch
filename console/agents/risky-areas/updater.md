@@ -3,7 +3,7 @@
 ## Main Files
 
 - `src/main/core/updates/update-service.ts`
-- `src/main/core/updates/canary-feed.ts` — finds the newest canary release
+- `src/main/core/updates/release-feed.ts` — finds the newest Switch Console release on the build's channel
 - `src/main/core/updates/controller.ts`
 - `src/main/core/updates/dev-harness.ts` — `SWITCHDASH_FAKE_UPDATE` replay
 - `scripts/merge-mac-update-manifest.ts` — the merged macOS channel manifest
@@ -12,6 +12,7 @@
 - `electron-builder.config.ts`
 - `electron-builder.canary.config.ts`
 - `.github/workflows/switch-console-release.yml` — the release pipeline (repo root, **not** under `console/`)
+- `.github/workflows/switch-console-keep-latest.yml` — hands GitHub's Latest mark back to Switch Console after another component's release takes it
 
 There is no `scripts/release/` directory. Releasing is done by the GitHub Actions
 workflow above, which calls `electron-builder` directly; the packaging, notarization and
@@ -37,7 +38,7 @@ electron-builder emits channel manifests named by the publish provider's `channe
 - Canary: `provider: github` (`releaseType: 'draft'`) sets `channel: 'canary'` → emits `canary*.yml`.
 
 The release repo is `sandbox-quantum/switch`, public, so the updater reads the feed
-with electron-updater's GitHub provider and no credential.
+with no credential.
 
 ### Draft until every platform has uploaded
 
@@ -95,12 +96,19 @@ constant named "channel" must be one.
 
 ### Update channels on GitHub
 
-The app does **not** override `autoUpdater.channel`; the GitHub provider resolves the channel naturally:
+Neither channel uses electron-updater's GitHub provider. `release-feed.ts` lists releases through the GitHub API and picks the newest published release on the build's channel, and `update-service.ts` points the **generic** provider at that release's download URL:
 
-- **Stable** (`allowPrerelease=false`): resolves to `latest`, fetches `latest*.yml` from the newest non-prerelease GitHub release.
-- **Canary** does **not** use the GitHub provider. `canary-feed.ts` lists releases through the GitHub API, picks the newest published `v*-canary.*` tag, and `update-service.ts` points the **generic** provider at that release's download URL with `channel: 'canary'`, so it fetches `canary*.yml` (named by `channel: 'canary'` in `electron-builder.canary.config.ts`) and the installers from there.
+- **Stable**: the newest published, non-prerelease `switch-console-v<semver>` tag. The generic provider's default channel is `latest`, so it fetches `latest*.yml` from there.
+- **Canary**: the newest published `v*-canary.*` tag, with `channel: 'canary'`, so it fetches `canary*.yml` (named by `channel: 'canary'` in `electron-builder.canary.config.ts`).
 
-  Why not the GitHub provider: with `allowPrerelease` it finds a prerelease through `releases.atom`, which lists only the ten newest releases of the repo. The agents controller publishes a prerelease for every build on main, several a day, so canaries fall out of the feed within hours and the provider fails with `ERR_UPDATER_NO_PUBLISHED_VERSIONS`. Do not switch canary back to it while the repo publishes other prereleases.
+Why not the GitHub provider: the repo publishes the releases of every Switch component — core (`switch-v*`), the agents controller, and Switch Console — and the provider cannot tell them apart.
+
+- For stable it reads the release GitHub marks Latest. A core release is published with that mark, carries no installers or channel files, and every check then fails with `Cannot find latest-mac.yml in the latest release artifacts ... HttpError: 404`.
+- With `allowPrerelease` it finds a prerelease through `releases.atom`, which lists only the ten newest releases of the repo. The agents controller publishes a prerelease for every build on main, several a day, so canaries fall out of the feed within hours and the provider fails with `ERR_UPDATER_NO_PUBLISHED_VERSIONS`.
+
+Do not switch back to it while the repo publishes other components' releases.
+
+Builds up to 0.42.0 still use the GitHub provider for stable, and the README's download links point at `/releases/latest/download/...`, so Switch Console must keep the Latest mark. `switch-console-release.yml` sets it when it publishes a stable release, and `switch-console-keep-latest.yml` hands it back whenever another release is published or edited into it.
 
 - Canary publishes to GitHub as prereleases. `ALLOW_PRERELEASE` in `update-service.ts` is driven by `IS_CANARY` so canary clients accept prerelease versions automatically.
 - The `publish-release` workflow job runs after all platform builds complete to flip the draft GitHub release to published. Until that job finishes the release remains a draft and is invisible to electron-updater clients.
@@ -140,8 +148,8 @@ failure there can be silent: the app relaunches on the old version. So
   Squirrel.Mac can already hold a staged update, so this is not complete there.
 - `install-failed` offers "Download manually" (`manual-download.ts`), which opens the
   newest release on the build's channel and quits. The link is read from GitHub,
-  never built from a version: stable opens `/releases/latest`, and canary looks up
-  the newest canary tag. A version can name a release that is gone, because the
+  never built from a version: both channels look up the newest release tag on the
+  channel, as the update check does. A version can name a release that is gone, because the
   workflow prunes old canaries and the dev harness invents versions. A check that
   finds the same version again keeps showing the failure; a newer version is
   offered as usual.

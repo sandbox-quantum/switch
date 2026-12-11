@@ -11,6 +11,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (arg?: unknown) => void>(),
   setFeedURL: vi.fn(),
+  resolveFeedUrl: vi.fn(async (isCanary: boolean) =>
+    isCanary
+      ? 'https://github.com/sandbox-quantum/switch/releases/download/v1.3.0-canary.1'
+      : 'https://github.com/sandbox-quantum/switch/releases/download/switch-console-v1.3.0'
+  ),
   checkForUpdatesAndNotify: vi.fn(),
   downloadUpdate: vi.fn(),
   quitAndInstall: vi.fn(),
@@ -74,6 +79,12 @@ vi.mock('./pending-install', () => ({
 // The real check reads the path of the running executable;
 // install-preflight.test.ts covers it.
 vi.mock('./install-preflight', () => ({ isTranslocated: h.isTranslocated }));
+// The real lookup lists GitHub releases; release-feed.test.ts covers it.
+vi.mock('./release-feed', () => ({
+  resolveFeedUrl: h.resolveFeedUrl,
+  findLatestReleaseTag: async (isCanary: boolean) =>
+    isCanary ? 'v1.3.0-canary.1' : 'switch-console-v1.3.0',
+}));
 vi.mock('@main/core/app/utils', () => ({ resolveAppVersion: async () => '1.2.3' }));
 vi.mock('@main/lib/events', () => ({ events: { emit: vi.fn() } }));
 vi.mock('@main/lib/logger', () => ({
@@ -149,6 +160,23 @@ beforeEach(() => {
   h.isTranslocated.mockReturnValue(false);
   h.pending.failWrite = false;
   h.pending.pendingWrite = null;
+});
+
+describe('where a stable check reads its feed', () => {
+  it('reads the newest Switch Console release, not the one GitHub marks Latest', async () => {
+    // A core `switch-v*` release takes the Latest mark and carries no
+    // `latest-mac.yml`, so the GitHub provider would fail with a 404.
+    h.setFeedURL.mockClear();
+    h.checkForUpdatesAndNotify.mockResolvedValue({ isUpdateAvailable: false });
+
+    await updateService.checkForUpdates('user');
+
+    expect(h.resolveFeedUrl).toHaveBeenCalledWith(false);
+    expect(h.setFeedURL).toHaveBeenCalledWith({
+      provider: 'generic',
+      url: 'https://github.com/sandbox-quantum/switch/releases/download/switch-console-v1.3.0',
+    });
+  });
 });
 
 describe('what a check reports', () => {
@@ -771,7 +799,6 @@ describe('a failure that is still on screen', () => {
 describe('a canary build', () => {
   afterEach(() => {
     vi.doUnmock('@shared/app-identity');
-    vi.doUnmock('./canary-feed');
   });
 
   it('reports a failed release lookup as an update error', async () => {
@@ -782,11 +809,7 @@ describe('a canary build', () => {
       ...(await importOriginal<typeof AppIdentity>()),
       IS_CANARY: true,
     }));
-    vi.doMock('./canary-feed', () => ({
-      resolveCanaryFeedUrl: async () => {
-        throw new Error('GitHub API returned 403');
-      },
-    }));
+    h.resolveFeedUrl.mockRejectedValueOnce(new Error('GitHub API returned 403'));
     const { events } = await import('@main/lib/events');
     const { updateErrorEvent } = await import('@shared/events/updateEvents');
     const { updateService: canary } = await import('./update-service');
@@ -833,7 +856,7 @@ describe('the dev harness', () => {
     // The harness's version has no release, so its release notes are the
     // newest real release on the channel.
     await expect(harnessed.releaseNotesUrl()).resolves.toBe(
-      'https://github.com/sandbox-quantum/switch/releases/latest'
+      'https://github.com/sandbox-quantum/switch/releases/tag/switch-console-v1.3.0'
     );
     harnessed.dispose();
   });
