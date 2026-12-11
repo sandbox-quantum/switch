@@ -16,6 +16,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
+import { ADDITIONAL_AGENT_PROVIDERS } from "../../data/featureFlags";
 import { type CloudMachine, cloudMachineLifecycle, providerSupport } from "../../data/management";
 import { listScopeOf } from "../../data/listScope";
 import { absoluteTitle, formatRelative } from "../../theme/format";
@@ -34,6 +35,7 @@ export default function DevicePage() {
       <Device
         deviceId={deviceId}
         showOwner={listScopeOf(capabilities) === "workspace"}
+        signedInWarnings={capabilities.features[ADDITIONAL_AGENT_PROVIDERS]}
         user={{ id: session.user.id, name: session.user.name }}
       />
     </QueryClientProvider>
@@ -43,10 +45,13 @@ export default function DevicePage() {
 function Device({
   deviceId,
   showOwner,
+  signedInWarnings,
   user,
 }: {
   deviceId: string;
   showOwner: boolean;
+  /** As `providerRows`: with the experimental providers on. */
+  signedInWarnings: boolean;
   user: { id: string; name: string };
 }) {
   const navigate = useNavigate();
@@ -89,6 +94,7 @@ function Device({
               device={device}
               label={data.label}
               support={(provider) => providerSupport(data.providers ?? [], provider)}
+              signedInWarnings={signedInWarnings}
             />
           }
           extra={null}
@@ -138,15 +144,17 @@ function ProvidersCard({
   device,
   label,
   support,
+  signedInWarnings,
 }: {
   device: WebDevice;
   label: (provider: string) => string;
   support: (provider: string) => ProviderSupport;
+  signedInWarnings: boolean;
 }) {
   if (device.controller)
     return (
       <Card title="AI providers">
-        <DeviceProviders device={device.controller} label={label} support={support} />
+        <DeviceProviders device={device.controller} label={label} support={support} signedInWarnings={signedInWarnings} />
       </Card>
     );
   return (

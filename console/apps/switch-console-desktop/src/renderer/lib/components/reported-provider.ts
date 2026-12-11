@@ -1,4 +1,7 @@
-import type { MachineProvider } from '@shared/core/managed-agents/managed-agents';
+import {
+  LOGIN_NOT_CONFIRMED,
+  type MachineProvider,
+} from '@shared/core/managed-agents/managed-agents';
 
 /**
  * A provider's state as a machine's controller reported it, worded as
@@ -16,6 +19,8 @@ export function reportedHeadline(reported: MachineProvider): string {
       return 'Sign-in expired';
     case 'login not checked yet':
       return 'Checking sign-in…';
+    case LOGIN_NOT_CONFIRMED:
+      return 'Sign-in not confirmed';
     default:
       return 'Sign-in could not be checked';
   }

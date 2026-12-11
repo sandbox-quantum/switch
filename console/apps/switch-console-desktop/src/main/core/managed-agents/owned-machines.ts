@@ -5,14 +5,26 @@ import {
   type MachineDetail,
   type MachineLocal,
   type MachineProvider,
+  LOGIN_NOT_CONFIRMED,
   type OwnedMachine,
   PROVIDER_NOT_INSTALLED,
   type ThisComputerReport,
 } from '@shared/core/managed-agents/managed-agents';
+import {
+  type AgentProviderId,
+  PROVIDER_FLAGS,
+} from '@shared/core/providers/agent-provider-registry';
 
 /** This Console's own controllers on a server: this computer's, and its SSH hosts'. */
 export type LocalControllers = {
   thisComputer: string | null;
+  /**
+   * Whether this computer's controller is handed a key for given logins
+   * (Console keeps one only where the server's `additional_agent_providers`
+   * flag is on). Absent or false: this computer is offered no login, whatever
+   * key Switch reports for it, as before.
+   */
+  thisComputerKeyed?: boolean;
   sshHosts: { controllerId: string; sshHost: string }[];
 };
 
@@ -26,14 +38,22 @@ export function machineProvider(report: ControllerProviderReport): MachineProvid
         ? 'not logged in'
         : report.auth === 'expired'
           ? 'login expired'
-          : report.problem
-            ? 'login could not be checked'
-            : 'login not checked yet';
+          : report.auth === 'unconfirmed'
+            ? LOGIN_NOT_CONFIRMED
+            : report.problem
+              ? 'login could not be checked'
+              : 'login not checked yet';
   return {
     provider: report.provider,
     ready: problem === null,
     problem,
-    detail: problem === null ? null : report.problem,
+    // A ready provider's is a warning about the login it uses (Kiro's stored
+    // login over its key), said only of the flagged providers that give one: a
+    // GA provider's ready row says nothing more, as before.
+    detail:
+      problem === null && PROVIDER_FLAGS[report.provider as AgentProviderId] === undefined
+        ? null
+        : report.problem,
     loginHelps: report.loginHelps,
   };
 }
@@ -57,9 +77,11 @@ function ownedMachine(controller: ManagementController, local: LocalControllers)
     kind: controller.kind,
     state: controller.state,
     providers: controller.providers.map(machineProvider),
-    // This computer's controller runs on a credential Console hands it and
-    // keeps no key across starts, so a key Switch reports for it is not its own.
-    acceptsLogins: controller.sealingKey !== null && where?.kind !== 'this-computer',
+    // This computer's controller holds the key Console keeps and hands it, where
+    // it keeps one (`resolveSealingKey` holds Switch's report to that one).
+    acceptsLogins:
+      controller.sealingKey !== null &&
+      (where?.kind !== 'this-computer' || local.thisComputerKeyed === true),
     browserSignIn: controller.browserSignIn,
     cloud,
     workspacesDir: controller.workspacesDir,

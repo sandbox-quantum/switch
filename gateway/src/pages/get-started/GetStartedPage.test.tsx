@@ -69,7 +69,7 @@ const SERVER_PROVIDERS = [
   ["opencode", "OpenCode"],
   ["antigravity", "Antigravity"],
   ["cursor", "Cursor CLI"],
-  ["pi", "Pi"],
+  ["hermes", "Hermes Agent"],
 ].map(([id, label]) => servedProvider(id, label));
 vi.mock("../../data/management", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/management")>()),
@@ -352,7 +352,7 @@ describe("GetStartedPage", () => {
     renderPage();
     await screen.findByText(PROVIDER_ASK);
     expect(
-      (screen.getByRole("button", { name: /^Pi/, pressed: false }) as HTMLButtonElement).textContent,
+      (screen.getByRole("button", { name: /^Hermes Agent/, pressed: false }) as HTMLButtonElement).textContent,
     ).toMatch(/Available once Switch Cloud has started/);
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -370,7 +370,7 @@ describe("GetStartedPage", () => {
     expect(await screen.findByText("This server does not support cloud agents.")).toBeTruthy();
     expect(screen.queryByText(/Checking Switch Cloud|Switch Cloud is starting/)).toBeNull();
     expect(
-      (screen.getByRole("button", { name: /^Pi/, pressed: false }) as HTMLButtonElement).textContent,
+      (screen.getByRole("button", { name: /^Hermes Agent/, pressed: false }) as HTMLButtonElement).textContent,
     ).toMatch(/Available once Switch Cloud has started/);
   });
 
@@ -765,8 +765,8 @@ describe("GetStartedPage", () => {
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     for (const name of [/Claude Code/, /Codex/, /OpenCode/, /Antigravity/, /Cursor CLI/])
       expect(card(name).disabled).toBe(false);
-    expect(card(/^Pi/).disabled).toBe(true);
-    expect(card(/^Pi/).textContent).toMatch(/Available once Switch Cloud has started/);
+    expect(card(/^Hermes Agent/).disabled).toBe(true);
+    expect(card(/^Hermes Agent/).textContent).toMatch(/Available once Switch Cloud has started/);
 
     setDevice(
       snapshot({
@@ -785,8 +785,8 @@ describe("GetStartedPage", () => {
     expect(card(/Codex/).disabled).toBe(true);
     expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     // Not checked yet: it waits for the device's check rather than being left out.
-    expect(card(/^Pi/).textContent).toMatch(/Checking Switch Cloud/);
-    expect(card(/^Pi/).disabled).toBe(true);
+    expect(card(/^Hermes Agent/).textContent).toMatch(/Checking Switch Cloud/);
+    expect(card(/^Hermes Agent/).disabled).toBe(true);
     expect(card(/OpenCode/).disabled).toBe(false);
     expect(card(/Antigravity/).disabled).toBe(false);
   });
@@ -804,13 +804,38 @@ describe("GetStartedPage", () => {
     device.snapshot = snapshot({ controller: reported("2026-11-26T10:00:20Z") });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
-    const pi = () => screen.getByRole("button", { name: /^Pi/, pressed: false }) as HTMLButtonElement;
-    expect(pi().textContent).toMatch(/Checking Switch Cloud/);
+    const hermes = () => screen.getByRole("button", { name: /^Hermes Agent/, pressed: false }) as HTMLButtonElement;
+    expect(hermes().textContent).toMatch(/Checking Switch Cloud/);
 
     setDevice(snapshot({ controller: reported("2026-11-26T10:02:00Z") }));
-    await waitFor(() => expect(pi().textContent).toMatch(/Coming soon/));
-    expect(pi().disabled).toBe(true);
-    expect(screen.queryByRole("button", { name: "Sign in to Pi" })).toBeNull();
+    await waitFor(() => expect(hermes().textContent).toMatch(/Coming soon/));
+    expect(hermes().disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Sign in to Hermes Agent" })).toBeNull();
+  });
+
+  it("says Kiro, kept off Switch Cloud, runs on your own computer rather than coming soon", async () => {
+    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("kiro", "Kiro CLI")]);
+    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    const kiro = () => screen.getByRole("button", { name: /^Kiro CLI/, pressed: false }) as HTMLButtonElement;
+    await waitFor(() => expect(kiro().textContent).toMatch(/Runs on your own computer/));
+    expect(kiro().disabled).toBe(true);
+    expect(kiro().textContent).not.toMatch(/Coming soon/);
+  });
+
+  it("says DeepSeek Harness, kept off Switch Cloud while it is a preview, runs on your own computer", async () => {
+    management.fetchProviders.mockResolvedValue([
+      ...SERVER_PROVIDERS,
+      servedProvider("deepseek-harness", "DeepSeek Harness"),
+    ]);
+    device.snapshot = snapshot({ controller: reporting(["claude", "codex"]) });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    const dsh = () => screen.getByRole("button", { name: /^DeepSeek Harness/, pressed: false }) as HTMLButtonElement;
+    await waitFor(() => expect(dsh().textContent).toMatch(/Runs on your own computer/));
+    expect(dsh().disabled).toBe(true);
+    expect(dsh().textContent).not.toMatch(/Coming soon/);
   });
 
   it("leaves a picked provider alone above its login, with the login's first field focused", async () => {
@@ -887,6 +912,33 @@ describe("GetStartedPage", () => {
         expect.objectContaining({ id: "c1" }),
         "opencode",
         { kind: "api-key", credential: "oc_sk_placeholder" },
+      ),
+    );
+  });
+
+  it("gives Goose on Switch Cloud an Anthropic or OpenAI key with its model, for the box's gateway", async () => {
+    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("goose", "Goose")]);
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
+    device.snapshot = snapshot({ controller: reporting(["goose"]) });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(await screen.findByRole("button", { name: /Goose/, pressed: false }));
+    expect(screen.getByRole("combobox", { name: "Model provider" }).textContent).toContain("Anthropic");
+    expect(screen.queryByLabelText("Endpoint")).toBeNull();
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: " sk-ant-placeholder " } });
+    const start = screen.getByRole("button", { name: "Start with Goose" });
+    expect((start as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-5" } });
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(onboarding.giveMachineLogin).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "c1" }),
+        "goose",
+        {
+          kind: "model-key",
+          credential: JSON.stringify({ v: 1, provider: "anthropic", key: "sk-ant-placeholder", model: "claude-sonnet-5" }),
+        },
       ),
     );
   });
@@ -979,6 +1031,21 @@ describe("GetStartedPage", () => {
       { timeout: 6000 }
     );
     expect(screen.getByRole("button", { name: /Signed in on/ })).toBeTruthy();
+  }, 15000);
+
+  it("signs Kiro in on a device of your own with an AWS Builder ID or a Kiro API key", async () => {
+    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("kiro", "Kiro CLI")]);
+    device.snapshot = snapshot({ available: false, machine: null, controller: null });
+    setControllers([reporting(["kiro"])]);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Set up AI provider" }, { timeout: 6000 }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Kiro CLI/, pressed: false }, { timeout: 6000 }));
+    expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Sign in with your AWS Builder ID account")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in with AWS Builder ID" })).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Kiro API key"));
+    expect(screen.getByText(/Only paid Kiro plans/)).toBeTruthy();
   }, 15000);
 
   it("uses local device when cloud unavailable and device is online", async () => {

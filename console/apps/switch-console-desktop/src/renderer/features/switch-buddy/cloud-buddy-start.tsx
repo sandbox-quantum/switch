@@ -9,11 +9,12 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { machineLoginKinds } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
+import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
   offeredAgentProviders,
-  providerSupport,
+  providerSupportOn,
 } from '@shared/core/providers/agent-provider-registry';
 import { reportBuddyStep } from './buddy-telemetry';
 import type { CloudBuddyMachine } from './use-cloud-buddy-machine';
@@ -64,8 +65,8 @@ const UNREPORTED_BOX = { cloud: true, browserSignIn: true } as const;
  * the box first where it can run one, picked at first as on the dashboard,
  * and only a browser sign-in for a box that cannot be given a sealed login.
  */
-function boxLogins(machine: OwnedMachine | null, provider: AgentProviderId) {
-  const offered = machineLoginKinds(machine ?? UNREPORTED_BOX, provider);
+function boxLogins(machine: OwnedMachine | null, provider: AgentProviderId, flags: FeatureFlags) {
+  const offered = machineLoginKinds(machine ?? UNREPORTED_BOX, provider, flags);
   const sealable = machine === null || machine.acceptsLogins;
   const kinds = sealable ? offered.kinds : offered.kinds.filter((kind) => kind.value === 'browser');
   return { kinds, browserNote: offered.browserNote };
@@ -115,10 +116,10 @@ export function CloudProviderChoice({
         deviceName: names.place,
         cloud: true,
         started: machine !== null,
-        logins: (id) => boxLogins(machine, id as AgentProviderId),
-        support: providerSupport,
+        logins: (id) => boxLogins(machine, id as AgentProviderId, flags),
+        support: (id) => providerSupportOn(id, flags),
       }),
-    [offered, machine, settled, names.place]
+    [offered, machine, settled, names.place, flags]
   );
 
   return (

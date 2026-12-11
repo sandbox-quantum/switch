@@ -135,6 +135,7 @@ from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLeases, read_leases
 from switch_core.providers.registry import (
     ProviderNotOffered,
+    agent_providers,
     browser_sign_in_offered,
     kept_on_box,
     provider_ids,
@@ -1080,7 +1081,25 @@ class ManagementService:
             "controller_release": controller_release_view(
                 controller, self.settings.controller_release
             ),
+            # The providers this deployment's flags offer. A box offers a
+            # flagged provider only once this names it (`providersFor` in the
+            # controller), so with the flag off it neither checks, reports
+            # nor runs one; a server without this field gets only the
+            # providers every deployment offers.
+            "offered_providers": self._offered_ids(),
         }
+
+    def _offered_ids(self) -> list[str]:
+        """The ids of the providers this deployment's feature flags offer
+        (`offered_providers`), a flag it does not name counting as off."""
+        # Settings built without flags (a test's stand-in, say) offer only
+        # the providers every deployment offers.
+        flags = getattr(self.settings, "feature_flags", None) or {}
+        return [
+            p.id
+            for p in agent_providers()
+            if p.flag is None or flags.get(p.flag, False)
+        ]
 
     def _report_login_changes(
         self,
@@ -2026,10 +2045,13 @@ class ManagementService:
         sealed: SealedLogin,
     ) -> AgentController:
         """The owner's machine a login was sealed to, refusing one that can't
-        take a login now or was sealed to a key it no longer has."""
+        take a login now or was sealed to a key it no longer has, and a
+        provider this deployment's flags leave off: nothing would use its
+        login, and taking one up runs its CLI."""
         controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
+        self._require_offered(provider)
         await _refuse_while_migrating(session, tenant_id, controller_id)
         public_key = controller.public_key
         if public_key is None:
@@ -2075,7 +2097,12 @@ class ManagementService:
             session, tenant_id, owner_id, controller_id, provider
         )
         await _refuse_while_migrating(session, tenant_id, controller_id)
-        if not browser_sign_in_offered(provider, cloud=controller.kind == "ec2"):
+        # A provider this deployment's flags leave off is refused as one with
+        # no browser sign-in, as before Copilot and Kiro had one.
+        if (
+            not browser_sign_in_offered(provider, cloud=controller.kind == "ec2")
+            or provider not in self._offered_ids()
+        ):
             raise ManagementError(
                 422,
                 reason_codes.VALIDATION_ERROR,

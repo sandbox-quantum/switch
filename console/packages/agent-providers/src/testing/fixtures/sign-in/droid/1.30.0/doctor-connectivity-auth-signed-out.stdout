@@ -1,0 +1,78 @@
+{
+  "generatedAt": "2026-12-09T18:07:33.223Z",
+  "timeoutMs": 10000,
+  "ok": true,
+  "results": [
+    {
+      "id": "env.info",
+      "category": "environment",
+      "label": "Droid environment",
+      "status": "pass",
+      "detail": "v1.30.0 on darwin arm64 (bun 1.4.5)",
+      "data": {
+        "cliVersion": "1.30.0",
+        "platform": "darwin arm64",
+        "osRelease": "Darwin 25.6.0",
+        "runtime": "bun 1.4.5",
+        "deploymentEnv": "production",
+        "apiBaseUrl": "https://api.factory.ai",
+        "appBaseUrl": "https://app.factory.ai",
+        "factoryDir": "~/.factory",
+        "logsDir": "~/.factory/logs"
+      }
+    },
+    {
+      "id": "startup.whoami",
+      "label": "Authenticated user API",
+      "category": "connectivity",
+      "status": "skip",
+      "detail": "Not logged in; authenticated startup dependency was not tested."
+    },
+    {
+      "id": "startup.org",
+      "label": "Authenticated organization API",
+      "category": "connectivity",
+      "status": "skip",
+      "detail": "Not logged in; authenticated startup dependency was not tested."
+    },
+    {
+      "id": "startup.flags",
+      "label": "Feature flags API",
+      "category": "connectivity",
+      "status": "skip",
+      "detail": "Not logged in; authenticated startup dependency was not tested."
+    },
+    {
+      "id": "startup.billing",
+      "label": "Billing limits API",
+      "category": "connectivity",
+      "status": "skip",
+      "detail": "Not logged in; authenticated startup dependency was not tested."
+    },
+    {
+      "id": "auth.credentials",
+      "category": "auth",
+      "label": "Credential storage read",
+      "status": "pass",
+      "detail": "credential storage responded; no stored login found",
+      "durationMs": 1
+    },
+    {
+      "id": "auth.workosRefresh",
+      "category": "auth",
+      "label": "WorkOS token refresh endpoint",
+      "status": "pass",
+      "detail": "POST api.workos.com/authenticate answered HTTP 400 (invalid-credential probe; any response proves the refresh request transits the network)",
+      "durationMs": 172
+    },
+    {
+      "id": "auth.verify",
+      "category": "auth",
+      "label": "Auth verification",
+      "durationMs": 1,
+      "status": "warn",
+      "detail": "no usable credentials found (not logged in)",
+      "remediation": "Run `droid` and complete the login flow."
+    }
+  ]
+}

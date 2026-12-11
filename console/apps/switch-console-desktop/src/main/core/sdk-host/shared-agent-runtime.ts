@@ -8,8 +8,8 @@ export { stopSharedSession } from './stop-shared-session';
 import { announceSessionIssue, recordRemoteHostFailure } from './host-failures';
 import { reconcileInitialPrompt } from './initial-prompt';
 import { stopLegacySidecar } from './legacy-sidecar';
-import { readLocalHostFailure, startLocalSession } from './local-host';
-import { deploySharedHost } from './shared-host-deployment';
+import { localWatcherRoot, readLocalHostFailure, startLocalSession } from './local-host';
+import { deploySharedHost, resolveWatcherRoot } from './shared-host-deployment';
 import { withSidecar } from './sidecar-control';
 import { ensureWatcherCanContinueCliConversation } from './watcher-bundle-check';
 export { deploySharedHost } from './shared-host-deployment';
@@ -21,6 +21,8 @@ import {
   controllerConnectionId,
   EXECUTION_INHERIT_ENV,
   type HostStartSource,
+  providerAgentEnvironment,
+  providerRuntime,
   runtimeModeFor,
   SessionHostFailedError,
   sessionInput,
@@ -412,6 +414,26 @@ export class SharedAgentRuntime implements AgentRuntimeProvider {
   }
 }
 
+/**
+ * What a provider keeps once per machine that must stay this agent's own
+ * (Qwen Code's saved memory), as folders under the agent's state root: its
+ * room watcher's, here or on its SSH host, as an agent controller uses its
+ * own. Looked up only for a provider that keeps something so.
+ */
+async function agentEnvironment(
+  provider: string,
+  switchAgentId: string,
+  sessionPath: string,
+  transport: LocationTransport
+): Promise<Record<string, string>> {
+  if (!providerRuntime(provider).agentEnvironment) return {};
+  const root =
+    transport.kind === 'ssh'
+      ? (await resolveWatcherRoot(transport, sessionPath, switchAgentId)).root
+      : localWatcherRoot(switchAgentId);
+  return providerAgentEnvironment(provider, root);
+}
+
 export async function buildSharedHostConfig(
   session: Pick<
     Session,
@@ -486,7 +508,10 @@ export async function buildSharedHostConfig(
         sessionId: session.id,
         cwd: params.sessionPath,
         runtimeMode: runtimeModeFor(agent),
-        env: params.sessionEnvVars,
+        env: {
+          ...params.sessionEnvVars,
+          ...(await agentEnvironment(provider, agent.switchAgentId, params.sessionPath, transport)),
+        },
         mcpServers: {},
         ...(providerSessionId ? { resume: { nativeSessionId: providerSessionId } } : {}),
         ...(sessionLaunch.agent

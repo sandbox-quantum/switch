@@ -29,6 +29,12 @@ describe('Settings → Agent providers on this computer', () => {
     expect(reportedHeadline(missing)).toBe('CLI not installed');
   });
 
+  it('says a login the controller could not confirm is not confirmed, not signed in', () => {
+    expect(reportedHeadline(reported({ problem: 'login not confirmed' }))).toBe(
+      'Sign-in not confirmed'
+    );
+  });
+
   it('falls back to Console’s own check without a report on the provider', () => {
     expect(reportedProvider(null, 'claude')).toBeNull();
     expect(reportedProvider({ serverId: 's', providers: [reported({})] }, 'codex')).toBeNull();

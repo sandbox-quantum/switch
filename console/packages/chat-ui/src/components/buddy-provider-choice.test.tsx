@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderChoice } from '../model/buddy-setup';
+import { modelKeyOn, providerLoginKinds } from '../model/provider-catalogue';
+import { registeredSupport } from '../model/registered-provider-support.testing';
 import { BuddyProviderChoice } from './buddy-provider-choice';
 
 afterEach(cleanup);
@@ -18,6 +21,7 @@ const CLAUDE: ProviderChoice = {
   ],
   browserNote: null,
   account: 'Claude',
+  modelKey: null,
 };
 const CODEX: ProviderChoice = {
   ...CLAUDE,
@@ -151,5 +155,34 @@ describe('BuddyProviderChoice', () => {
     renderChoice(null, 'Your cloud box did not start.');
     expect(screen.getByRole('alert').textContent).toBe('Your cloud box did not start.');
     expect(card('Claude Code').disabled).toBe(false);
+  });
+
+  it('gives Goose on Switch Cloud an Anthropic or OpenAI key with its model, and nothing else', async () => {
+    const goose = registeredSupport('goose');
+    const GOOSE: ProviderChoice = {
+      ...CLAUDE,
+      id: 'goose',
+      name: 'Goose',
+      logins: providerLoginKinds(goose, true, true),
+      modelKey: modelKeyOn(goose, true),
+    };
+    const { onStart } = renderChoice(null, null, [GOOSE]);
+    fireEvent.click(card('Goose'));
+    // A box takes only the model providers its gateway fronts, with no endpoint of one's own.
+    expect(modelKeyOn(goose, true)?.providers).toEqual(['anthropic', 'openai']);
+    expect(screen.queryByLabelText('Endpoint')).toBeNull();
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
+    const start = screen.getByRole('button', { name: 'Start with Goose' });
+    expect(start).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Model'), 'claude-sonnet-5');
+    await userEvent.click(start);
+    expect(onStart).toHaveBeenCalledWith('goose', {
+      source: 'model-key',
+      provider: 'anthropic',
+      key: 'sk-test',
+      model: 'claude-sonnet-5',
+      baseUrl: '',
+      region: '',
+    });
   });
 });

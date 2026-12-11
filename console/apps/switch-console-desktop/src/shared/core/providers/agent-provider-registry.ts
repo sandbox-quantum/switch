@@ -27,18 +27,37 @@ export type AgentProviderDefinition = {
   cliLabel: string;
   /** The bare product name, without the vendor `name` may carry: "Codex". */
   shortName: string;
-  /** The command a person runs on the execution machine to sign the CLI in. */
-  loginCommand: string;
+  /**
+   * The command a person runs on the execution machine to sign the CLI in.
+   * Null where none is offered (Pi, whose own sign-in offers a Claude
+   * subscription): it signs in only with a key, and no command is shown.
+   */
+  loginCommand: string | null;
+  /**
+   * Whether Console can run the sign-in itself with no terminal (its device
+   * flow, or a sign-in command that prints a page and exits). False where
+   * the sign-in is a terminal app, or there is none: Console offers the key
+   * form instead, and says to run `loginCommand` in a terminal where there is one.
+   */
+  consoleSignIn: boolean;
   /** The Switch gateway's known-agent type, sent when an agent registers. */
   knownAgentType: string;
-  /** Whether the provider runtime can review tool calls automatically. */
+  /**
+   * Whether it has an automatic review of its own for auto mode to turn on,
+   * from its runtime. Auto mode is offered only where it does.
+   */
   supportsAutoMode: boolean;
   /**
-   * Whether a new agent on this provider starts in auto mode: false where
-   * nothing reviews an action before it runs in auto mode. Read it through
-   * `newAgentPermissions`.
+   * Whether a new agent on this provider starts in auto mode, where it has
+   * one: false where nothing reviews an action before it runs in auto mode.
+   * Read it through `newAgentPermissions`.
    */
   newAgentAutoMode: boolean;
+  /**
+   * Whether a new agent on this provider starts with bypass permissions on:
+   * only Cursor, which has no auto mode. Read it through `newAgentPermissions`.
+   */
+  newAgentAutoApprove: boolean;
   /**
    * What Switch can do for it beyond running it, from its runtime: the logins
    * a machine can be given, its browser sign-in, Switch Cloud and sending this
@@ -108,6 +127,7 @@ export const PROVIDER_FLAGS: Readonly<Partial<Record<AgentProviderId, FeatureFla
   droid: 'additional_agent_providers',
   cline: 'additional_agent_providers',
   junie: 'additional_agent_providers',
+  hermes: 'additional_agent_providers',
 };
 
 /**
@@ -138,6 +158,18 @@ export function providerSupport(id: string): ProviderSupport {
   return getProvider(id)?.support ?? noProviderSupport(id);
 }
 
+/**
+ * What Switch can do for `id` on a server with `flags`: none for a provider
+ * the server does not offer. A machine still reports such a provider, and its
+ * row stays as it was before logins, browser sign-in and Switch Cloud were
+ * offered for it: nothing to give it from here.
+ */
+export function providerSupportOn(id: string, flags: FeatureFlags): ProviderSupport {
+  return isValidProviderId(id) && !providerOffered(id, flags)
+    ? noProviderSupport(id)
+    : providerSupport(id);
+}
+
 export function providerSupportsAutoMode(id: string): boolean {
   return getProvider(id)?.supportsAutoMode === true;
 }
@@ -166,14 +198,15 @@ export function asAgentProviderId(value: string): AgentProviderId {
 }
 
 /**
- * Whether turning auto mode on for `id` lets every action run without anyone
- * reviewing it first, commands included: the providers a new agent does not
- * start in auto mode on. False for an id this build does not know, which an
- * agent row from a newer install can hold; the settings that show this still
- * render for it.
+ * Whether turning auto mode on for `id` lets commands run without anyone
+ * reviewing them first: the providers with an auto mode a new agent does not
+ * start in (OpenCode, Factory Droid). False for an id this build does not
+ * know, which an agent row from a newer install can hold; the settings that
+ * show this still render for it.
  */
 export function autoModeIsUnreviewed(id: AgentProviderId): boolean {
-  return getProvider(id)?.newAgentAutoMode === false;
+  const provider = getProvider(id);
+  return provider?.supportsAutoMode === true && !provider.newAgentAutoMode;
 }
 
 /**
