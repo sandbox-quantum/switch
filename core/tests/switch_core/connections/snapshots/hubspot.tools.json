@@ -1,0 +1,23 @@
+{
+  "service": "hubspot",
+  "measured_at": "2026-12-10",
+  "tools": [
+    { "name": "get_user_details", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "search_crm_objects", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "batch_read_crm_objects", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "list_associations", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "list_properties", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "create_crm_objects", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "update_crm_objects", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "create_engagement", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "delete_crm_objects", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "batch_delete_crm_objects", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "merge_crm_objects", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "destructive" },
+    { "name": "delete_association", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "delete_engagement", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "manage_object_type_renames", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "manage_object_type_activations", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "delete_object_schema", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "manage_hubspot_users", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" }
+  ]
+}

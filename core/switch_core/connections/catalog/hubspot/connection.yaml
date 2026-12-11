@@ -1,7 +1,66 @@
 slug: hubspot
 name: HubSpot
 category: CRM
-description: Read and update HubSpot contacts, companies and deals.
-enabled: false
+description: Read and update HubSpot contacts, companies, deals and engagements, as you.
+enabled: true
+feature_flag: experimental_connectors
+publisher: HubSpot
+links:
+  documentation: https://developers.hubspot.com/mcp
+  support: https://help.hubspot.com/
+  privacy: https://legal.hubspot.com/privacy-policy
+adapter: oauth
 auth:
   type: oauth
+  # HubSpot issues 30-minute OAuth tokens with rotating refresh tokens.
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-10:
+    # https://mcp.hubspot.com/.well-known/oauth-authorization-server advertises
+    # PKCE S256 and `client_secret_post` with no dynamic registration endpoint,
+    # so the server operator registers a HubSpot OAuth app and configures it via
+    # HUBSPOT_CLIENT_CONFIG_PATH.
+    registration: static
+    client_settings: HUBSPOT
+    redirect: [core]
+    # HubSpot AS metadata does not advertise a revocation endpoint; revoke via
+    # HubSpot's explicit OAuth revocation endpoint on disconnect.
+    revocation_url: https://api.hubapi.com/oauth/2026-09/token/revoke
+  identity:
+    # HubSpot's MCP server provides the signed-in portal and user via a
+    # read-only MCP tool. Combine hubId + userId so each portal/user pair is
+    # uniquely identified.
+    mcp_tool: get_user_details
+    account_id: [hubId, userId]
+    label: user
+# HubSpot OAuth tokens expire after 1800 seconds (30 minutes).
+token: { kind: pass_through, max_lifetime: 1800 }
+mcp:
+  servers:
+    - { name: hubspot, url: "https://mcp.hubspot.com" }
+access:
+  # Live-probed 2026-12-10: HubSpot MCP PRM & AS metadata advertise
+  # `scopes_supported: []` because permissions are configured on the static
+  # HubSpot app. Switch enforces Read / Write / Destructive boundaries via
+  # `tools.mode: classified`.
+  unscoped: true
+  read:
+    scopes: []
+  write:
+    scopes: []
+tools:
+  # Follow HubSpot MCP tool annotations with explicit destructive and never
+  # overrides; unlabeled tools safely default to `write`.
+  mode: classified
+  destructive:
+    - delete_crm_objects
+    - batch_delete_crm_objects
+    - merge_crm_objects
+    - delete_association
+    - delete_engagement
+  never:
+    # Schema mutations and user administration are withheld from every grant.
+    - manage_object_type_renames
+    - manage_object_type_activations
+    - delete_object_schema
+    - manage_hubspot_users
