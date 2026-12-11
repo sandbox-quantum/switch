@@ -45,7 +45,7 @@ export default function SkillsTab({ refreshKey }: Props) {
             >
               {row.title}
             </MuiLink>
-            <Typography variant="caption" sx={{ color: "text.secondary", ...MONO_SX, display: "block" }}>
+            <Typography variant="caption" sx={{ ...MONO_SX, color: "text.secondary", display: "block" }}>
               {row.slug}
             </Typography>
           </Box>
