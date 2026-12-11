@@ -143,4 +143,3 @@ def test_controller_iam_policy_requires_imdsv2_even_when_metadata_options_omitte
     assert '"ec2:MetadataHttpTokens" = "required"' in allow_cond
     assert 'StringNotEqualsIfExists = { "ec2:MetadataHttpTokens" = "required" }' in deny_stmt
     assert "StringNotEquals " not in deny_stmt
-

@@ -2904,6 +2904,7 @@ class TestARuleWaitsForTheOwner:
         await desk.send(await desk.in_person(owner), "solo confirm")
         assert (await _rules(harness, solo_id))[-1]["users"] == [local_sam_id]
 
+
 class TestGetAdvancedConfig:
     async def test_lists_the_providers_fields(
         self, harness: Harness, client: httpx.AsyncClient
