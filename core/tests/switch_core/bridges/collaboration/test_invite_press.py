@@ -113,8 +113,16 @@ def _card(offers: list[InviteOffer] = OFFERS, thread: str | None = "$ask") -> An
     )
 
 
-def _bridge(*, in_room: list[str] | None = None, **room_state: Any) -> Any:
+def _bridge(
+    *,
+    in_room: list[str] | None = None,
+    channel_type: str = "channel_public",
+    **room_state: Any,
+) -> Any:
     rooms = _Rooms(in_room or [], **room_state)
+
+    async def get_channel_type(channel_id: str) -> str:
+        return channel_type
 
     async def room_tenant(room_id: str) -> str:
         return "tenant-1"
@@ -130,7 +138,8 @@ def _bridge(*, in_room: list[str] | None = None, **room_state: Any) -> Any:
     ) -> None:
         room_told.append((room_id, transport_room_id, body, thread_root_id))
 
-    return SimpleNamespace(
+    bridge = SimpleNamespace(
+        _adapter=SimpleNamespace(get_channel_type=get_channel_type),
         _session_factory=_session,
         _room_store=rooms,
         _agent_store=_Agents(),
@@ -146,6 +155,10 @@ def _bridge(*, in_room: list[str] | None = None, **room_state: Any) -> Any:
         redrawn=redrawn,
         room_told=room_told,
     )
+    bridge._is_buddy_chat = lambda channel_id: CollaborationCore._is_buddy_chat(
+        bridge, channel_id
+    )
+    return bridge
 
 
 def _press(button: str = "invite-0", value: str = HELPER.id) -> InboundInteraction:
@@ -270,6 +283,20 @@ async def test_a_refused_press_is_told_privately_and_changes_nothing(
     await _pressed(bridge, _press())
 
     assert bridge.told == [refusals[HELPER.id]]
+    assert bridge._room_service.added == []
+    assert bridge.room_told == []
+    assert bridge.redrawn == []
+    assert bridge._provisioning.handed == []
+
+
+async def test_a_press_in_a_buddy_chat_is_refused_as_typing_it_is(
+    refusals: dict[str, str | None],
+) -> None:
+    bridge = _bridge(channel_type="lobby")
+
+    await _pressed(bridge, _press())
+
+    assert bridge.told == [collaboration_core.BUDDY_CHAT_REFUSAL]
     assert bridge._room_service.added == []
     assert bridge.room_told == []
     assert bridge.redrawn == []
@@ -586,9 +613,13 @@ class _RelayAdapter:
         return "C1:2.0"
 
     draws = True
+    channel_type = "channel_public"
 
     def draws_admin_cards(self) -> bool:
         return self.draws
+
+    async def get_channel_type(self, channel_id: str) -> str:
+        return self.channel_type
 
 
 def _admin_row(extra: dict[str, Any]) -> TransportMessage:
@@ -603,10 +634,17 @@ def _admin_row(extra: dict[str, Any]) -> TransportMessage:
     )
 
 
-async def _relayed(extra: dict[str, Any], *, draws: bool = True) -> _RelayAdapter:
+async def _relayed(
+    extra: dict[str, Any], *, draws: bool = True, channel_type: str = "channel_public"
+) -> _RelayAdapter:
     adapter = _RelayAdapter()
     adapter.draws = draws
+    adapter.channel_type = channel_type
     bridge = SimpleNamespace(_adapter=adapter)
+    bridge._is_buddy_chat = lambda channel_id: CollaborationCore._is_buddy_chat(
+        bridge,  # type: ignore[arg-type]
+        channel_id,
+    )
     await CollaborationCore._post_outbound_message(
         bridge,  # type: ignore[arg-type]
         "C1",
@@ -639,6 +677,15 @@ async def test_a_relayed_notice_without_offers_is_posted_as_before() -> None:
 async def test_a_platform_that_draws_no_admin_cards_posts_the_notice() -> None:
     """It says how to invite by typing, so it stands alone."""
     adapter = await _relayed(invite_offers_content(OFFERS), draws=False)
+
+    assert adapter.plain == ["Helper isn't in this room."]
+    assert adapter.cards == []
+
+
+async def test_a_buddy_chat_gets_the_notice_without_buttons() -> None:
+    """A buddy chat takes no other agent, so a button there could only be
+    refused."""
+    adapter = await _relayed(invite_offers_content(OFFERS), channel_type="lobby")
 
     assert adapter.plain == ["Helper isn't in this room."]
     assert adapter.cards == []

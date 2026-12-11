@@ -3671,6 +3671,13 @@ class CollaborationCore:
             return None
         return rooms
 
+    async def _is_buddy_chat(self, channel_id: str) -> bool:
+        """Whether `channel_id` is the app's direct chat with someone, which is
+        their room with their switch-buddy and takes no other agent
+        (`BUDDY_CHAT_REFUSED_COMMANDS`): an Invite button is neither drawn
+        nor taken there."""
+        return await self._adapter.get_channel_type(channel_id) == "lobby"
+
     async def _owns_room(self, sender_id: str, room_id: str) -> bool:
         """Whether the workspace member the chat account `sender_id` is linked
         to (`_linked_member`) owns `room_id`. Never for a room nobody owns, or
@@ -5271,7 +5278,8 @@ class CollaborationCore:
         The agent comes from the notice's own offers, never the press, and
         the rule that decides is the one the command takes
         (`chat_invite_refusal`). A room that takes no posts (frozen or
-        archived) refuses it as it refuses the command. A refusal is told to
+        archived), or a buddy chat (`_is_buddy_chat`), refuses it as it
+        refuses the command. A refusal is told to
         the presser alone and changes nothing. Once the agent is in, the room
         is told who added it, the notice is drawn again from who is in the
         room (`_redraw_invite_notice`), and when the offer names the message
@@ -5330,6 +5338,15 @@ class CollaborationCore:
             return
         label = target.display_name or target.name
         if not in_room:
+            if await self._is_buddy_chat(interaction.channel_id):
+                logger.info(
+                    "Refused an invite press for %s in buddy chat %s by %s",
+                    target.name,
+                    interaction.channel_id,
+                    interaction.sender_id,
+                )
+                await tell(BUDDY_CHAT_REFUSAL)
+                return
             if refusal is not None:
                 logger.info(
                     "Refused an invite press for %s in room %s by %s",
@@ -6465,7 +6482,9 @@ class CollaborationCore:
             offers = invite_offers_in(event_content)
             invites = (
                 invite_card(offers, ())
-                if offers and self._adapter.draws_admin_cards()
+                if offers
+                and self._adapter.draws_admin_cards()
+                and not await self._is_buddy_chat(channel_id)
                 else None
             )
             if invites is not None:
