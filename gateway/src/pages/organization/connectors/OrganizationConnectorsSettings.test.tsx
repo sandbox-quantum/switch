@@ -109,23 +109,22 @@ describe("Organization settings › Connectors", () => {
     );
   });
 
-  it("says a connector follows the one it replaced", async () => {
+  it("offers a Google product's setup through the app Google Workspace owns", async () => {
     answer(
       lists(
-        [
-          service({
-            setting: null,
-            carried_over_from: "Google Workspace",
-            updated_by_name: "Ada",
-            updated_at: "2026-11-03T10:00:00Z",
-          }),
-        ],
-        [],
+        [service({ slug: "google-docs", name: "Google Docs", app_slug: "google-workspace" })],
+        [app({ source: "none", saved_client_id: null, server_app: false, created_at: null })],
       ),
     );
     renderAt();
 
-    expect(await screen.findByText(/carried over from Google Workspace · set by Ada/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Set up org account" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("where").textContent).toBe(
+        "/settings/org/connectors?tab=apps&app=google-workspace",
+      ),
+    );
   });
 
   it("asks before turning a connector off everywhere, then locks it off", async () => {

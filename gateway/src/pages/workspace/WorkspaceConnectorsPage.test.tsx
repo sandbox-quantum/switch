@@ -193,43 +193,6 @@ describe("WorkspaceConnectorsPage", () => {
     expect(screen.queryByText(/\d+ (person|people)/)).toBeNull();
   });
 
-  it("says a connector follows the one it replaced, until it is switched itself", async () => {
-    asMember([
-      service({
-        slug: "google-docs",
-        name: "Google Docs",
-        enabled: false,
-        decided_by: "workspace",
-        updated_by_name: "Ines",
-        carried_over_from: "Google Workspace",
-      }),
-    ]);
-    serve();
-    renderPage();
-    await loaded();
-
-    expect(screen.getByText(/^Carried over from Google Workspace/)).toBeTruthy();
-  });
-
-  it("says the organization sets a carried-over connector it locks", async () => {
-    asMember([
-      service({
-        slug: "google-docs",
-        name: "Google Docs",
-        enabled: true,
-        decided_by: "organization_locked",
-        organization_locked: true,
-        carried_over_from: "Google Workspace",
-      }),
-    ]);
-    serve();
-    renderPage();
-    await loaded();
-
-    expect(screen.getByText(/^Set by Acme Corp/)).toBeTruthy();
-    expect(screen.queryByText(/Carried over/)).toBeNull();
-  });
-
   it.each([
     ["an admin", asAdmin],
     ["a member", asMember],

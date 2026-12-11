@@ -81,8 +81,6 @@ function PolicyMenu({
           <MenuItem
             key={option.value}
             selected={option.value === policy}
-            // It has no setting of its own to give up while it follows another's.
-            disabled={option.value === "workspaces_decide" && Boolean(service.carried_over_from)}
             onClick={() => {
               setAnchor(null);
               if (option.value !== policy) onChoose(option.value);
@@ -188,7 +186,9 @@ export default function ConnectorsTab({
           renderCard={(service) => {
             const policy = policyOf(service.setting);
             const chip = policyChip(policy);
-            const need = setupNeed(service, appBySlug.get(service.slug));
+            // Google's products are set up through the app Google Workspace owns.
+            const appSlug = service.app_slug ?? service.slug;
+            const need = setupNeed(service, appBySlug.get(appSlug));
             return (
               <ConnectorCard
                 connector={service}
@@ -209,7 +209,7 @@ export default function ConnectorsTab({
                       Can't be set up yet <InfoTip>{need.reason}</InfoTip>
                     </Typography>
                   ) : need !== null ? (
-                    <Button variant="outlined" size="small" onClick={() => onSetUp(service.slug)}>
+                    <Button variant="outlined" size="small" onClick={() => onSetUp(appSlug)}>
                       {SETUP_LABEL[need.kind]}
                     </Button>
                   ) : (

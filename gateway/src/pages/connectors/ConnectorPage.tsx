@@ -559,7 +559,10 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
                 <Button disabled>{keyBased ? "Add keys" : "Connect"}</Button>
               </span>
             )}
-            {way === "web" && (!connected || broken || connection.slug !== "github") && !choosing && !superseded && (
+            {way === "web" &&
+              (!connected || broken || (connection.slug !== "github" && !isPasted(connection))) &&
+              !choosing &&
+              !superseded && (
               <Button variant={connected ? "outline" : "default"} onClick={connect} disabled={leaving !== null}>
                 {leaving !== null && <Spinner />}
                 {connected ? "Reconnect" : `Connect ${connection.name}`}
@@ -612,7 +615,8 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
       >
         {connectedAs && <p className="text-sm">{connectedAs}</p>}
         {/* The workspace's own notice below says it, with the switch for whoever may. */}
-        {broken && !replaced && <p className="text-sm text-foreground-warning">{broken}</p>}
+        {/* A replaced connector can't be reconnected; its notice below says so. */}
+        {broken && !replaced && !superseded && <p className="text-sm text-foreground-warning">{broken}</p>}
         {state.detail && state.detail !== broken && !off && (
           <p className="text-sm text-foreground-muted">{state.detail}</p>
         )}
@@ -635,7 +639,9 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
                 </span>
               ))}{" "}
               instead, each for reading or for reading and writing.
-              {connected && ` Your ${connection.name} sign-in keeps working until you disconnect it.`}
+              {connection.status === "active" &&
+                ` Your ${connection.name} sign-in keeps working until you disconnect it.`}
+              {broken && ` Your ${connection.name} sign-in stopped working, and it can't be reconnected.`}
             </p>
           </AlertDescription>
         </Alert>
@@ -791,7 +797,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           workspaceName={workspaceName}
           github={github}
           githubError={githubError}
-          onReconnect={way === "web" ? connect : null}
+          onReconnect={way === "web" && !superseded ? connect : null}
           onRefresh={() => void load()}
           onChanged={(warning) => changed(null, warning)}
         />

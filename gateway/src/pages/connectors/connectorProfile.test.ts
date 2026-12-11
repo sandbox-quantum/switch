@@ -83,9 +83,10 @@ describe("a connector others replace", () => {
   };
   it("says the person's connection keeps working only while they have one", () => {
     const replaced = serviceConnection({ replaced_by: ["drive"] });
-    const detail = (status: "active" | "not_connected") =>
+    const detail = (status: "active" | "needs_reauthorization" | "not_connected") =>
       connectorCardView({ ...replaced, status }, viewer, "", false).detail;
     expect(detail("active")).toBe("Now separate connectors. Yours keeps working.");
+    expect(detail("needs_reauthorization")).toBe("Now separate connectors. Yours stopped working; connect them instead.");
     expect(detail("not_connected")).toBe("Now separate connectors.");
   });
 });

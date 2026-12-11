@@ -1200,6 +1200,34 @@ describe("a connector's page", () => {
     expect(await screen.findByRole("heading", { name: "Docs" })).toBeTruthy();
   });
 
+  it("says a lapsed replaced connection stopped working, and offers no way to reconnect it", async () => {
+    signedIn();
+    const old = serviceConnection({
+      slug: "workspace",
+      name: "Workspace",
+      web_sign_in: true,
+      status: "needs_reauthorization",
+      consent: "write",
+      can_revoke: true,
+      replaced_by: ["drive"],
+    });
+    answer({
+      "GET /service-connections": {
+        connections: [old, serviceConnection({ slug: "drive", name: "Drive" })],
+      },
+      "GET /agents": [],
+      "GET /agents/avatar-settings": { third_party_avatars_enabled: false },
+      "GET /service-connections/workspace/agents": [],
+    });
+    renderPage("workspace");
+
+    const notice = await screen.findByTestId("replaced-by-notice");
+    expect(notice.textContent).toContain("Your Workspace sign-in stopped working, and it can't be reconnected.");
+    expect(notice.textContent).not.toContain("keeps working");
+    expect(screen.queryByText(/Reconnect to/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Connect Workspace|Reconnect)/ })).toBeNull();
+  });
+
   it("says what a limited connector leaves out", async () => {
     signedIn();
     server(serviceConnection({ web_sign_in: true, access_limit: "Reaches only files created through this connection." }), []);
@@ -1869,6 +1897,23 @@ describe("connecting by pasting a token in place of a sign-in", () => {
     fireEvent.change(within(dialog).getByLabelText("Personal access token"), { target: { value: "bad" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
     expect(await within(dialog).findByText("Datadog refused the token.")).toBeTruthy();
+  });
+
+  it("offers no sign-in over a working pasted token, which would drop its agents' grants", async () => {
+    signedIn();
+    server(
+      pastedConnector({
+        web_sign_in: true,
+        status: "active",
+        can_revoke: true,
+        method: "token",
+        choices: { site: "datadoghq.com" },
+      }),
+    );
+    renderPage("datadog");
+
+    expect(await screen.findByRole("button", { name: "Replace token" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
   });
 
   it("replaces keys the server no longer takes with a token", async () => {

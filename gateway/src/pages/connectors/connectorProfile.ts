@@ -464,7 +464,12 @@ export function connectorCardView(
     return {
       ...base,
       badge: { label: "Legacy", tone: "muted" },
-      detail: isConnected(connection) ? "Now separate connectors. Yours keeps working." : "Now separate connectors.",
+      detail:
+        connection.status === "active"
+          ? "Now separate connectors. Yours keeps working."
+          : connection.status === "needs_reauthorization"
+            ? "Now separate connectors. Yours stopped working; connect them instead."
+            : "Now separate connectors.",
       quick: connection.status === "active" ? "connected" : null,
     };
   if (connection.status === "needs_reauthorization")
