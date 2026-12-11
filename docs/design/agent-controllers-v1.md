@@ -104,7 +104,7 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
   - Honours `If-None-Match`; returns `200` with an `ETag` header, or `304`.
 - `PUT  /v1/management/controllers/{id}/status`
   - Body: a `StatusReport`.
-  - Returns `{assignment_revision, report_within_s, controller_release}`.
+  - Returns `{assignment_revision, report_within_s, controller_release, offered_providers}`: `offered_providers` is the providers the deployment's feature flags offer, and a box offers a flagged provider only once it names it.
     `controller_release` is `{version, url, sha256}`, the controller package the
     deployment names (`CONTROLLER_RELEASE_*`), or null when it names none and for a
     `console` controller, which updates with Switch Console.
