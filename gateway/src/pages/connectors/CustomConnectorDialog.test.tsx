@@ -59,13 +59,19 @@ describe("adding a custom connector", () => {
 
     fireEvent.change(screen.getByLabelText("API key", { selector: "input" }), { target: { value: "sk-test" } });
 
-    const add = screen.getByRole("button", { name: "Add connector" }) as HTMLButtonElement;
-    expect(add.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Add connector" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Test connector" }));
     expect(await screen.findByText(/Connector works\. 1 tools\. 1 tool changes data\./)).toBeTruthy();
-    expect(add.disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "Test connector" })).toBeNull();
 
-    fireEvent.click(add);
+    const key = screen.getByLabelText("API key", { selector: "input" });
+    fireEvent.change(key, { target: { value: "sk-test2" } });
+    expect(screen.getByRole("button", { name: "Test connector" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add connector" })).toBeNull();
+    fireEvent.change(key, { target: { value: "sk-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test connector" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith(added));
     expect(calls.find((call) => call.method === "POST" && call.path === "/custom-connectors")?.body).toEqual({
       url: "https://mcp.acme.example/mcp",

@@ -1483,9 +1483,16 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
   await act(async () => dialog()!.querySelector<HTMLElement>('button[aria-label="None"]')!.click());
   await userEvent.fill(field('Name'), 'Acme');
-  expect(button(/^Add connector$/, dialog()!)!.disabled).toBe(true);
+  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
   await act(async () => button(/^Test connector$/, dialog()!)!.click());
   await vi.waitFor(() => expect(dialog()?.textContent).toContain('Connector works. 1 tools.'));
+  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
+  await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp/x');
+  expect(button(/^Test connector$/, dialog()!)).toBeDefined();
+  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
+  await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
+  await act(async () => button(/^Test connector$/, dialog()!)!.click());
+  await vi.waitFor(() => expect(button(/^Add connector$/, dialog()!)).toBeDefined());
   await act(async () => button(/^Add connector$/, dialog()!)!.click());
 
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Acme'));

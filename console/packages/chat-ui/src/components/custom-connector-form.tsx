@@ -742,15 +742,6 @@ export function AddCustomConnectorForm({
           />
 
           <section aria-label="Test connector" className="flex flex-col gap-2.5">
-            <div className="flex items-center gap-3">
-              <Button variant="outline" disabled={!complete || busy} onClick={() => void test()}>
-                {testing && <Spinner />}
-                Test connector
-              </Button>
-              {!passed && (
-                <span className="text-xs text-foreground-muted">Test it before you add it.</span>
-              )}
-            </div>
             {tested?.tools && (
               <>
                 <Alert variant="success">
@@ -805,10 +796,17 @@ export function AddCustomConnectorForm({
         <Button variant="outline" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        <Button disabled={!complete || !passed || busy} onClick={() => void add()}>
-          {adding && <Spinner />}
-          Add connector
-        </Button>
+        {passed ? (
+          <Button disabled={!complete || busy} onClick={() => void add()}>
+            {adding && <Spinner />}
+            Add connector
+          </Button>
+        ) : (
+          <Button disabled={!complete || busy} onClick={() => void test()}>
+            {testing && <Spinner />}
+            Test connector
+          </Button>
+        )}
       </DialogFooter>
     </>
   );

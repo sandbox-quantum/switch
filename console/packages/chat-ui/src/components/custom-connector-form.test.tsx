@@ -102,15 +102,20 @@ describe('adding a custom connector', () => {
       'Accounts and deals.'
     );
 
-    const add = screen.getByRole('button', { name: 'Add connector' }) as HTMLButtonElement;
-    expect(add.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Test connector' }));
     expect(
       await screen.findByText(/Connector works\. 1 tools\. 1 tool changes data\./)
     ).toBeTruthy();
-    expect(add.disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
 
-    await user.click(add);
+    const key = screen.getByLabelText('API key', { selector: 'input' });
+    await user.type(key, '2');
+    expect(screen.getByRole('button', { name: 'Test connector' })).toBeTruthy();
+    await user.type(key, '{Backspace}');
+    await user.click(screen.getByRole('button', { name: 'Test connector' }));
+
+    await user.click(await screen.findByRole('button', { name: 'Add connector' }));
     await waitFor(() =>
       expect(onAdd).toHaveBeenCalledWith({
         url: 'https://mcp.acme.example/mcp',
@@ -126,6 +131,23 @@ describe('adding a custom connector', () => {
         audience: 'personal',
       })
     );
+  });
+
+  it('swaps Test connector for Add connector after a pass, and back when the address changes', async () => {
+    const user = userEvent.setup();
+    renderAdd({ checks: checksWith(), admin: false });
+    const url = screen.getByLabelText('Connector URL');
+    await user.type(url, 'https://mcp.acme.example/mcp');
+    await user.click(screen.getByRole('button', { name: 'None' }));
+    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Test connector' }));
+    expect(await screen.findByRole('button', { name: 'Add connector' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
+
+    await user.type(url, '/x');
+    expect(screen.getByRole('button', { name: 'Test connector' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
   });
 
   it('drops a test result that comes back after the address changed', async () => {
@@ -155,9 +177,7 @@ describe('adding a custom connector', () => {
       ).toBe(false)
     );
     expect(screen.queryByText(/Connector works/)).toBeNull();
-    expect(
-      (screen.getByRole('button', { name: 'Add connector' }) as HTMLButtonElement).disabled
-    ).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
   });
 
   it('shows what adding it threw, and lets an admin share it with the workspace', async () => {
