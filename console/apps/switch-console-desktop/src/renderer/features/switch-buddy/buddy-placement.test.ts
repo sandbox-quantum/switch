@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buddyPlacement, buddyWhere, defaultBuddyPlace } from './buddy-placement';
+import { buddyPlacement, buddyWhere } from './buddy-placement';
 
 describe('buddyPlacement', () => {
   it('runs on this computer on a server without cloud agents, whatever else it says', () => {
@@ -65,14 +65,6 @@ describe('buddyPlacement', () => {
         })
       ).toEqual({ kind: 'cloud' });
     }
-  });
-});
-
-describe('defaultBuddyPlace', () => {
-  it('starts where a provider is ready: this computer when one is signed in here, else the cloud box', () => {
-    expect(defaultBuddyPlace(true)).toBe('local');
-    expect(defaultBuddyPlace(false)).toBe('cloud');
-    expect(defaultBuddyPlace(null)).toBeNull();
   });
 });
 

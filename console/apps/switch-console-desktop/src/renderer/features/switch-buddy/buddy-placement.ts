@@ -1,3 +1,4 @@
+import { defaultRunPlace, type RunPlace } from '@renderer/features/locations/run-place';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 
 /**
@@ -42,21 +43,6 @@ export function buddyPlacement(input: {
   return { kind: 'checking' };
 }
 
-/** Where switch-buddy can run: on this computer, or on the person's cloud box. */
-export type BuddyPlace = 'local' | 'cloud';
-
-/**
- * Which place the location switch starts on: the one with an AI provider
- * ready to start with. Cloud boxes come with every provider installed, so
- * where nothing is ready here the box is the place to sign one in; and
- * where both have one ready, this computer, which is already signed in.
- * Null while it is not known whether anything is ready here.
- */
-export function defaultBuddyPlace(readyHere: boolean | null): BuddyPlace | null {
-  if (readyHere === null) return null;
-  return readyHere ? 'local' : 'cloud';
-}
-
 /**
  * Where the buddy is set up on this page, and whether the person may switch.
  *
@@ -67,22 +53,22 @@ export function defaultBuddyPlace(readyHere: boolean | null): BuddyPlace | null 
  *   it failed (`error`); said with a way to ask again, and the switch.
  *
  * `chosen` is the place the person picked on the switch, if they did;
- * until then the place is {@link defaultBuddyPlace}.
+ * until then the place is {@link defaultRunPlace}.
  */
 export type BuddyWhere =
   | { kind: 'checking' }
-  | { kind: BuddyPlace; switchable: boolean }
+  | { kind: RunPlace; switchable: boolean }
   | { kind: 'unknown'; error: unknown };
 
 export function buddyWhere(input: {
   placement: BuddyPlacement;
-  chosen: BuddyPlace | null;
+  chosen: RunPlace | null;
   readyHere: boolean | null;
 }): BuddyWhere {
   const { placement } = input;
   if (placement.kind === 'local') return { kind: 'local', switchable: false };
   if (placement.kind === 'checking') return { kind: 'checking' };
-  const place = input.chosen ?? defaultBuddyPlace(input.readyHere);
+  const place = input.chosen ?? defaultRunPlace(input.readyHere);
   if (place === null) return { kind: 'checking' };
   if (place === 'local') return { kind: 'local', switchable: true };
   return placement.kind === 'unknown'

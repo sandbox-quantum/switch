@@ -1,8 +1,6 @@
 import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { Cloud, Laptop } from 'lucide-react';
-
-/** Where an agent runs: on this computer, or on the person's cloud box. */
-export type RunPlace = 'local' | 'cloud';
+import type { RunPlace } from '../run-place';
 
 /**
  * Where the agent whose AI provider is being picked runs, as a small switch

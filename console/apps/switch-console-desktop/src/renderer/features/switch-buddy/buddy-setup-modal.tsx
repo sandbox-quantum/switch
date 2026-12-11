@@ -12,11 +12,12 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useState } from 'react';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
 import { RunPlaceSwitch } from '@renderer/features/locations/components/run-place-switch';
+import type { RunPlace } from '@renderer/features/locations/run-place';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
-import { type BuddyPlace, buddyPlacement, buddyWhere } from './buddy-placement';
+import { buddyPlacement, buddyWhere } from './buddy-placement';
 import { CloudBuddySettingUp } from './cloud-buddy-setting-up';
 import { cloudBoxNames, CloudProviderChoice } from './cloud-buddy-start';
 import { DialogGetStartedFrame } from './dialog-get-started-frame';
@@ -83,7 +84,7 @@ export function BuddySetupModal({
   const [firstReadyHere, setFirstReadyHere] = useState<boolean | null>(null);
   const readyNow = readyHereFrom(start);
   if (firstReadyHere === null && readyNow !== null) setFirstReadyHere(readyNow);
-  const [chosen, setChosen] = useState<BuddyPlace | null>(null);
+  const [chosen, setChosen] = useState<RunPlace | null>(null);
   const where = buddyWhere({ placement, chosen, readyHere: firstReadyHere });
 
   const cloud = useCloudBuddyMachine({ serverId, workspaceId, enabled: where.kind === 'cloud' });
