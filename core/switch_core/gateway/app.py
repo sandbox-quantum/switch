@@ -329,6 +329,7 @@ def create_gateway_app(
         GatewayAdmission,
         limit=config.gateway_requests_at_once,
         per_caller=config.gateway_requests_per_caller,
+        caller_burst=config.gateway_requests_per_caller_burst,
         anonymous=config.gateway_anonymous_requests_at_once,
         body_timeout_s=config.gateway_request_body_timeout_s,
         read_timeout=config.gateway_read_statement_timeout,
