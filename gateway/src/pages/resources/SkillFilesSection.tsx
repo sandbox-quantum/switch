@@ -584,7 +584,10 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
         open={Boolean(menuAnchor)}
         disableRestoreFocus
         disableEnforceFocus
-        onClose={() => setMenuAnchor(null)}
+        onClose={() => {
+          menuAnchor?.el.focus();
+          setMenuAnchor(null);
+        }}
       >
         <MenuItem
           onClick={() => {

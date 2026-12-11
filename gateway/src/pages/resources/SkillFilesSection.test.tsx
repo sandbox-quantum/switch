@@ -73,4 +73,17 @@ describe("SkillFilesSection", () => {
     expect(input).toBeTruthy();
     expect(document.activeElement).toBe(input);
   });
+
+  it("restores focus to the narrow-screen overflow button when Escape closes the menu", () => {
+    render(<Harness initial={[{ id: "r1", path: "alpha.md", content: "hello" }]} />);
+
+    const trigger = screen.getByLabelText("Actions for alpha.md");
+    // Simulate a narrow (< 600px) viewport where the overflow button is visible and focusable.
+    trigger.style.display = "inline-flex";
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu");
+    fireEvent.keyDown(menu, { key: "Escape" });
+
+    expect(document.activeElement).toBe(trigger);
+  });
 });

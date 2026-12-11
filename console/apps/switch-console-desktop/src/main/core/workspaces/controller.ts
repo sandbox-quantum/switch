@@ -147,8 +147,8 @@ import {
 import {
   readCompanionFilesSafe,
   readDroppedSkillPath,
+  readPickedSkillZipSafe,
   readSkillFolderSafe,
-  readSkillZipSafe,
 } from '@main/core/switch-servers/skill-fs-picker';
 import {
   attachSkillToAgent,
@@ -1415,7 +1415,7 @@ export const workspacesController = createRPCController({
       filters: [{ name: 'Zip archives', extensions: ['zip'] }],
     });
     if (picked.canceled || picked.filePaths.length === 0) return null;
-    return readSkillZipSafe(picked.filePaths[0]);
+    return readPickedSkillZipSafe(picked.filePaths[0]);
   },
 
   readDroppedSkillPath: async (params: {

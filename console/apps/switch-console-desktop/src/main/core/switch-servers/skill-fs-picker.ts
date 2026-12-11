@@ -19,6 +19,13 @@ import type {
 
 const MAX_FOLDER_WALK_ENTRIES = 5_000;
 
+/** Resolved paths chosen through the main-process OS zip picker dialog. */
+const pickedZipPaths = new Set<string>();
+
+export function _clearPickedZipPathsForTests(): void {
+  pickedZipPaths.clear();
+}
+
 function decodeUtf8Text(buf: Buffer): string | null {
   if (buf.includes(0)) return null;
   try {
@@ -137,13 +144,17 @@ export async function confineUserSkillPath(
   const resolvedHome = await fs.realpath(path.resolve(options?.homeDir ?? os.homedir()));
   const homePrefix = resolvedHome.endsWith(path.sep) ? resolvedHome : `${resolvedHome}${path.sep}`;
   if (!resolvedPath.startsWith(homePrefix)) {
-    throw new Error('Skill path must be inside your home directory.');
+    throw new Error(
+      'Dropped skills must be inside your home directory. Use Choose a folder or Choose a zip instead.'
+    );
   }
 
   const rel = path.relative(resolvedHome, resolvedPath);
   const segments = rel.split(path.sep).filter(Boolean);
   if (segments.length === 0 || segments.some((seg) => seg.startsWith('.'))) {
-    throw new Error('Hidden files and folders cannot be imported.');
+    throw new Error(
+      'Hidden files and folders cannot be dropped here. Use Choose a folder or Choose a zip instead.'
+    );
   }
 
   if (options?.requireZip && path.extname(resolvedPath).toLowerCase() !== '.zip') {
@@ -153,15 +164,10 @@ export async function confineUserSkillPath(
   return resolvedPath;
 }
 
-/** Validate a local .zip file path before upload (confined to home, no symlinks/hidden segments, .zip, <= 4 MB). */
-export async function readSkillZipSafe(
-  filePath: string,
-  options?: { homeDir?: string }
-): Promise<PickedSkillZip> {
-  const resolvedPath = await confineUserSkillPath(filePath, {
-    requireZip: true,
-    homeDir: options?.homeDir,
-  });
+async function validateZipFileStats(resolvedPath: string): Promise<PickedSkillZip> {
+  if (path.extname(resolvedPath).toLowerCase() !== '.zip') {
+    throw new Error('Skill archive must be a .zip file.');
+  }
   const st = await fs.stat(resolvedPath);
   if (!st.isFile()) {
     throw new Error('Selected path is not a regular .zip file.');
@@ -174,6 +180,55 @@ export async function readSkillZipSafe(
     fileName: path.basename(resolvedPath),
     sizeBytes: st.size,
   };
+}
+
+/**
+ * Validate a .zip chosen via the main-process OS dialog (`pickSkillZip`).
+ * Because the user chose the path in the OS dialog, it is not confined to
+ * home or non-hidden folders; it is remembered so `buildZipFormData` accepts
+ * it when the renderer submits the import.
+ */
+export async function readPickedSkillZipSafe(filePath: string): Promise<PickedSkillZip> {
+  if (!filePath || typeof filePath !== 'string') {
+    throw new Error('Invalid skill path.');
+  }
+  const inputPath = path.resolve(filePath);
+  const lst = await fs.lstat(inputPath);
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw new Error('Selected path is not a regular .zip file.');
+  }
+  const resolvedPath = await fs.realpath(inputPath);
+  const checked = await validateZipFileStats(resolvedPath);
+  pickedZipPaths.add(resolvedPath);
+  return checked;
+}
+
+/**
+ * Validate a local .zip file path before upload (`buildZipFormData`).
+ * Paths remembered from the OS zip picker are accepted as-is (checking type
+ * and size); any other path is confined to visible files under home.
+ */
+export async function readSkillZipSafe(
+  filePath: string,
+  options?: { homeDir?: string }
+): Promise<PickedSkillZip> {
+  if (!filePath || typeof filePath !== 'string') {
+    throw new Error('Invalid skill path.');
+  }
+  const inputPath = path.resolve(filePath);
+  const lst = await fs.lstat(inputPath);
+  if (lst.isSymbolicLink()) {
+    throw new Error('Symbolic links cannot be imported.');
+  }
+  const real = await fs.realpath(inputPath);
+  if (pickedZipPaths.has(real)) {
+    return validateZipFileStats(real);
+  }
+  const resolvedPath = await confineUserSkillPath(filePath, {
+    requireZip: true,
+    homeDir: options?.homeDir,
+  });
+  return validateZipFileStats(resolvedPath);
 }
 
 /** Safely read companion files chosen via "Add files…" (flat filenames, no symlinks). */

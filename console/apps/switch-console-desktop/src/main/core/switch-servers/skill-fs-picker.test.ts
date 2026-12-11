@@ -2,7 +2,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readDroppedSkillPath, readSkillFolderSafe, readSkillZipSafe } from './skill-fs-picker';
+import {
+  _clearPickedZipPathsForTests,
+  readDroppedSkillPath,
+  readPickedSkillZipSafe,
+  readSkillFolderSafe,
+  readSkillZipSafe,
+} from './skill-fs-picker';
 
 const tempDirs: string[] = [];
 
@@ -13,6 +19,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  _clearPickedZipPathsForTests();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -184,14 +191,27 @@ describe('readDroppedSkillPath and readSkillZipSafe confinement', () => {
     );
   });
 
-  it('refuses paths outside home for both drop-path and zipPath', async () => {
+  it('refuses paths outside home for both drop-path and unpicked zipPath, telling the user to use the picker', async () => {
     const fx = await setupFixture();
     await expect(readDroppedSkillPath(fx.outsideFolder, { homeDir: fx.home })).rejects.toThrow(
-      /inside your home directory/
+      /Choose a folder or Choose a zip/
     );
     await expect(readSkillZipSafe(fx.outsideZip, { homeDir: fx.home })).rejects.toThrow(
       /inside your home directory/
     );
+  });
+
+  it('accepts a zip outside home once chosen through pickSkillZip, while refusing the same path unpicked', async () => {
+    const fx = await setupFixture();
+    await expect(readSkillZipSafe(fx.outsideZip, { homeDir: fx.home })).rejects.toThrow(
+      /inside your home directory/
+    );
+
+    const picked = await readPickedSkillZipSafe(fx.outsideZip);
+    expect(picked.fileName).toBe('ext.zip');
+
+    const accepted = await readSkillZipSafe(picked.zipPath, { homeDir: fx.home });
+    expect(accepted.fileName).toBe('ext.zip');
   });
 
   it('refuses non-.zip paths passed as zipPath', async () => {
