@@ -720,6 +720,105 @@ describe("AgentListPage", () => {
       expect(await within(dialog).findByText("Runs as a managed agent on Switch Cloud.")).toBeTruthy();
     });
 
+    it("says which of Switch Cloud's model logins a provider uses, asks which where several fit, and stores it", async () => {
+      signedInAs("member", { ...managed, additional_agent_providers: true });
+      const goose = servedProvider("goose", "Goose");
+      answer({
+        "GET /hosted-machines": [200, { available: false, machines: [] }],
+        "GET /agents": [200, []],
+        "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: true }],
+        "GET /management/controllers": [
+          200,
+          [
+            {
+              ...cloudDevice,
+              model_logins: true,
+              status: {
+                providers: [
+                  ...cloudDevice.status.providers,
+                  { provider: "goose", installed: true, auth: "ok", version: "1", auth_source: "sealed", checked_at: "2026-11-25T08:00:00Z" },
+                ],
+              },
+            },
+          ],
+        ],
+        "GET /management/controllers/box/provider-logins": [
+          200,
+          [
+            { provider: "model:anthropic", revision: 1, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" },
+            { provider: "model:amazon-bedrock", revision: 1, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" },
+          ],
+        ],
+        "GET /management/providers": [
+          200,
+          {
+            providers: [
+              ...providers.providers,
+              { ...goose, cloud: { ...goose.cloud!, model_providers: ["anthropic", "amazon-bedrock"] } },
+            ],
+          },
+        ],
+        "POST /management/agents": [201, { agent_id: "a9", name: "helper" }],
+        "PUT /agents/a9/addressing-policy": [200, {}],
+      });
+      render(
+        <MemoryRouter initialEntries={["/agents"]}>
+          <Routes>
+            <Route path="/agents" element={<AgentListPage />} />
+            <Route path="/chats/agents/:id" element={<p>agent page</p>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
+      const dialog = await screen.findByRole("dialog");
+      const card = await within(dialog).findByRole("button", { name: /^Goose/ });
+      await waitFor(() => expect(within(card).getByText("Uses the box's Anthropic login")).toBeTruthy());
+      fireEvent.click(card);
+      const picker = within(dialog).getByRole("combobox", { name: "Model login" });
+      await userEvent.click(picker);
+      await userEvent.click(await screen.findByRole("option", { name: "Amazon Bedrock" }));
+      await waitFor(() => expect(within(card).getByText("Uses the box's Amazon Bedrock login")).toBeTruthy());
+
+      fireEvent.change(within(dialog).getByPlaceholderText("Name this agent"), { target: { value: "helper" } });
+      fireEvent.change(within(dialog).getByPlaceholderText("What is this agent for?"), { target: { value: "Helps" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add agent" }));
+
+      expect(await screen.findByText("agent page")).toBeTruthy();
+      const post = vi.mocked(fetch).mock.calls.find(([input, init]) => init?.method === "POST" && String(input).endsWith("/management/agents"));
+      expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+        definition: { provider: "goose", advanced_config: { modelLogin: "amazon-bedrock" } },
+      });
+    });
+
+    it("says nothing of model logins without the experimental providers", async () => {
+      signedInAs("member", managed);
+      const goose = servedProvider("goose", "Goose");
+      answer({
+        "GET /hosted-machines": [200, { available: false, machines: [] }],
+        "GET /agents": [200, []],
+        "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: true }],
+        "GET /management/controllers": [200, [{ ...cloudDevice, model_logins: true }]],
+        "GET /management/controllers/box/provider-logins": [
+          200,
+          [{ provider: "model:anthropic", revision: 1, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" }],
+        ],
+        "GET /management/providers": [
+          200,
+          { providers: [...providers.providers, { ...goose, cloud: { ...goose.cloud!, model_providers: ["anthropic"] } }] },
+        ],
+      });
+      show();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() =>
+        expect(within(dialog).getByRole("button", { name: /^Claude/ }).getAttribute("aria-pressed")).toBe("true"),
+      );
+      expect(within(dialog).queryByText(/Uses the box's/)).toBeNull();
+      expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("provider-logins"))).toBe(false);
+    });
+
     it("closes on a click outside it, but not while the agent is being made", async () => {
       signedInAs("member", managed);
       answer({

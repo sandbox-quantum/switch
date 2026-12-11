@@ -8,12 +8,14 @@ import {
 } from 'react';
 import type { AddressingPolicy } from '../contracts/switch-servers';
 import { newAgentMessage } from '../model/ask-buddy-messages';
+import { boxLoginInUse, boxLoginNote, MODEL_LOGIN_CONFIG_KEY } from '../model/box-model-logins';
 import {
   MACHINE_REST_BADGE,
   type MachineRest,
   machineRestSentence,
 } from '../model/cloud-machine-state';
 import { failureText } from '../model/failures';
+import type { ModelProvider } from '../model/model-key-login';
 import {
   type NewAgentFormDeps,
   type NewAgentFormState,
@@ -39,6 +41,7 @@ import {
   AdvancedConfigSection,
   MachineProviderPicker,
   ManagedDirectoryField,
+  ModelLoginPicker,
   NewAgentFooter,
   NewAgentHeader,
   NewAgentIdentityFields,
@@ -72,6 +75,12 @@ export type NewAgentDevice = {
   providers: { provider: string; ready: boolean; problem: string | null }[];
   /** It has reported every provider it runs (`providerReportSettled`): one missing is not available there. */
   providersSettled: boolean;
+  /**
+   * The box model logins a provider would sign in with here, in the order it
+   * picks them (`fittingBoxLogins`): none where the device takes none, or the
+   * provider has a login of its own. Absent where the app offers none.
+   */
+  modelLoginsFor?: (providerId: string) => readonly ModelProvider[];
 };
 
 /** A field of a provider's advanced configuration, as Switch describes it. */
@@ -306,6 +315,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   const [editedDir, setEditedDir] = useState<string | null>(null);
   const [canManageAgents, setCanManageAgents] = useState(false);
   const [advanced, setAdvanced] = useState<Record<string, FormValue>>({});
+  const [modelLogin, setModelLogin] = useState<ModelProvider | null>(null);
   const [submitState, setSubmitState] = useState<'idle' | 'creating'>('idle');
   const [failure, setFailure] = useState<string | null>(null);
   /** Created, but its settings could not all be set. */
@@ -340,6 +350,12 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   };
 
   const provider = host.providers?.find((candidate) => candidate.id === providerId) ?? null;
+  // The box model logins the chosen provider would use, and the one it will.
+  const fitting = useMemo(
+    () => (device && providerId ? (device.modelLoginsFor?.(providerId) ?? []) : []),
+    [device, providerId]
+  );
+  const usedLogin = boxLoginInUse(fitting, modelLogin);
   const fields = useMemo(() => (provider ? [MODEL_FIELD, ...provider.fields] : []), [provider]);
   useEffect(() => setAdvanced(emptyForm(fields)), [fields]);
 
@@ -435,7 +451,11 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
           directory: dir || null,
           provider: providerId,
           model: String(advanced[MODEL_FIELD.key] ?? '').trim() || null,
-          advancedConfig: advancedConfigOf(provider?.fields ?? [], advanced),
+          advancedConfig: {
+            ...advancedConfigOf(provider?.fields ?? [], advanced),
+            // Named only where it was chosen among several.
+            ...(fitting.length > 1 && usedLogin ? { [MODEL_LOGIN_CONFIG_KEY]: usedLogin } : {}),
+          },
           instructions: form.instructions,
           autoMode: form.autoMode,
           autoApprove: form.autoApprove,
@@ -582,6 +602,20 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             loginOffered={host.loginOffered}
             loginInCard
             giveLogin={(id, onClose) => host.giveLogin(device, id, onClose)}
+            note={(id) => {
+              const used =
+                id === providerId ? usedLogin : boxLoginInUse(device.modelLoginsFor?.(id) ?? []);
+              return used ? boxLoginNote(used) : null;
+            }}
+          />
+        )}
+        {device && provider && fitting.length > 1 && usedLogin && (
+          <ModelLoginPicker
+            providerName={provider.name}
+            machineName={device.name}
+            fitting={fitting}
+            value={usedLogin}
+            onChange={setModelLogin}
           />
         )}
         {host.providersError !== null && host.providersError !== undefined && (

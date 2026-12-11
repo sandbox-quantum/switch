@@ -493,3 +493,20 @@ class TestBoxModelLoginTelemetry:
             )
         assert refused.status_code == 422, refused.text
         assert sink.events("box_model_login_given") == []
+
+
+class TestTheControllerViewSaysItTakesModelLogins:
+    async def test_model_logins_follows_what_the_box_reports(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            box, _ = await _box(harness, client, owner)
+            older, _ = await _box(harness, client, owner, features=None)
+            listed = await client.get(
+                "/gateway/management/controllers", cookies=cookies_for(owner)
+            )
+        assert listed.status_code == 200, listed.text
+        views = {view["id"]: view for view in listed.json()}
+        assert views[box.controller_id]["model_logins"] is True
+        assert views[older.controller_id]["model_logins"] is False

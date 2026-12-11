@@ -15,11 +15,18 @@ export type LoginKind =
   | 'auth-json'
   | 'this-computer'
   | 'vertex'
-  | 'model-key';
+  | 'model-key'
+  | 'bedrock';
 export type LoginKindOption = { value: LoginKind; label: string };
 
 /** A kind of login Switch can give a machine, sealed to it: switch-core's `LoginKind`. */
-export type GivenLoginKind = 'setup-token' | 'api-key' | 'auth-json' | 'vertex' | 'model-key';
+export type GivenLoginKind =
+  | 'setup-token'
+  | 'api-key'
+  | 'auth-json'
+  | 'vertex'
+  | 'model-key'
+  | 'bedrock';
 
 /**
  * What Switch can do for a provider beyond running it, as both apps read it:
@@ -46,8 +53,10 @@ export type ProviderSupport = {
    * `login`: `gateway` where the box's provider gateway holds its login,
    * `kept` where the box keeps it in its agents' home, signed out by
    * removing it. `loginKinds`: the fewer logins a box takes, only those the
-   * gateway fronts, beside the browser sign-in. `modelProviders`: for a
-   * model provider key, the model providers whose key a box takes.
+   * gateway fronts, beside the browser sign-in. `modelProviders`: the
+   * model providers whose login a box takes for it, in the order a box
+   * model login is chosen for it: for a model provider key, and the box's
+   * own model logins (`box-model-logins.ts`).
    */
   cloud: {
     login: 'gateway' | 'kept';
@@ -120,6 +129,30 @@ export function noProviderSupport(id: string): ProviderSupport {
     modelKey: null,
     browserSignIn: null,
     cloud: null,
+  };
+}
+
+/**
+ * The logins a server offers only with its `additional_agent_providers`
+ * flag on, of a provider that is offered without it: Claude Code's Amazon
+ * Bedrock API key.
+ */
+export const FLAGGED_LOGIN_KINDS: readonly GivenLoginKind[] = ['bedrock'];
+
+/**
+ * `provider`'s support on a server whose `additional_agent_providers` flag is
+ * `on`: with it off, without the logins only that flag offers
+ * (`FLAGGED_LOGIN_KINDS`), here and on Switch Cloud, so everything else
+ * reads as before them.
+ */
+export function supportWithFlag(provider: ProviderSupport, on: boolean): ProviderSupport {
+  if (on) return provider;
+  const kept = (kinds: readonly GivenLoginKind[]) =>
+    kinds.filter((kind) => !FLAGGED_LOGIN_KINDS.includes(kind));
+  return {
+    ...provider,
+    loginKinds: kept(provider.loginKinds),
+    cloud: provider.cloud && { ...provider.cloud, loginKinds: kept(provider.cloud.loginKinds) },
   };
 }
 
@@ -204,6 +237,7 @@ export function providerLoginKinds(
       return [{ value: 'api-key', label: API_KEY_LABELS[provider.id] ?? 'API key' }];
     if (kind === 'model-key') return [{ value: 'model-key', label: 'Model provider key' }];
     if (kind === 'vertex') return [{ value: 'vertex', label: 'Vertex AI' }];
+    if (kind === 'bedrock') return [{ value: 'bedrock', label: 'Amazon Bedrock' }];
     if (!thisComputer) return [{ value: 'auth-json', label: 'Sign-in file' }];
     return provider.localSignIn
       ? [{ value: 'this-computer', label: "This computer's sign-in" }]
@@ -343,6 +377,8 @@ export function loginHint(
     return vertexFrom === 'key'
       ? `${name} signs in to Google Vertex AI with a service account key. Make one for a service account that can use only Vertex AI (roles/aiplatform.user), and paste its JSON or pick its file.`
       : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`;
+  if (kind === 'bedrock')
+    return `${name} signs in to Amazon Bedrock with a Bedrock API key, made in the Bedrock console, and the AWS region it was made in. The model is optional: a Claude model or inference profile id available there.`;
   if (kind === 'browser')
     return namedGrokBuild(provider, name)
       ? 'Sign in with your Grok or Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.'
