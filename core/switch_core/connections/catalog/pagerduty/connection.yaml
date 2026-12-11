@@ -15,15 +15,17 @@ auth:
   # PagerDuty issues rotating refresh tokens alongside 24-hour OAuth tokens.
   refresh: rotating
   oauth:
-    # Live-probed 2026-12-10:
+    # Live-probed 2026-12-11:
     # https://mcp.pagerduty.com/.well-known/oauth-protected-resource/mcp points
-    # to https://app.pagerduty.com/global/oauth/anonymous, whose OIDC metadata
-    # (/.well-known/openid-configuration) advertises dynamic client registration
-    # (https://app.pagerduty.com/global/oauth-registration), PKCE S256, and
-    # RFC 7009 revocation (https://app.pagerduty.com/global/oauth/revoke).
-    registration: dynamic
-    redirect: [core, loopback]
-    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # to https://app.pagerduty.com/global/oauth/anonymous. Its OIDC metadata
+    # (/.well-known/openid-configuration) advertises PKCE S256 and RFC 7009
+    # revocation (https://app.pagerduty.com/global/oauth/revoke), but its
+    # listed registration endpoint (/global/oauth-registration) returns 404 and
+    # CIMD URLs are rejected (`400 Client is invalid or unknown`), so PagerDuty
+    # requires a registered static OAuth client.
+    registration: static
+    client_settings: PAGERDUTY
+    redirect: [core]
     revocation_discovered: true
   identity:
     # Advertised userinfo_endpoint in PagerDuty's OIDC discovery metadata.

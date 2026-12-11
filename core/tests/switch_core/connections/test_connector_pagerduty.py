@@ -48,6 +48,10 @@ def test_pagerduty_catalog_gating_and_excluded_admin_scopes() -> None:
     defn = CATALOG["pagerduty"].definition
     assert defn.enabled is True
     assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.auth.oauth is not None
+    assert defn.auth.oauth.registration == "static"
+    assert defn.auth.oauth.client_settings == "PAGERDUTY"
+    assert defn.auth.oauth.redirect == ["core"]
     assert defn.tools is not None and defn.tools.mode == "classified"
     assert defn.access is not None and defn.access.write is not None
     for forbidden in (
@@ -139,16 +143,20 @@ async def test_pagerduty_oidc_discovery_fallback_pkce_refresh_and_revocation() -
             return httpx.Response(200)
         return httpx.Response(404)
 
+    callback_uri = "https://switch.example.test/gateway/service-connections/pagerduty/flows/callback"
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         client = StaticClient(
             OAuthClientCredentials(
-                "pd-dcr-client", None, authentication=None, pinned_choices={}
+                "pd-static-client",
+                "pd-static-secret",
+                authentication="client_secret_post",
+                pinned_choices={},
             )
         )
         adapter = OAuthAdapter(defn, client, http)
 
         auth_url = await adapter.authorization_url(
-            redirect_uri="http://127.0.0.1:39231/callback",
+            redirect_uri=callback_uri,
             state="pd-state",
             code_challenge="pd-challenge",
             scopes=["openid", "incidents.read"],
@@ -161,7 +169,7 @@ async def test_pagerduty_oidc_discovery_fallback_pkce_refresh_and_revocation() -
         sign_in = await adapter.exchange_code(
             code="pd-code",
             verifier="pd-verifier",
-            redirect_uri="http://127.0.0.1:39231/callback",
+            redirect_uri=callback_uri,
             scopes=["openid", "incidents.read"],
             choices={},
         )
