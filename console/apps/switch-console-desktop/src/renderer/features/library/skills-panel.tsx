@@ -363,6 +363,7 @@ function SkillDetailView({
   });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
+  const [reimportNonce, setReimportNonce] = useState(0);
 
   const remove = useMutation({
     mutationFn: () => rpc.workspaces.deleteSkill({ workspaceId, skillId }),
@@ -391,14 +392,26 @@ function SkillDetailView({
   }
 
   const skill = detail.data;
-  const importedLine = skill.sourceUrl
-    ? `Imported from ${skill.sourceUrl} on ${new Date(skill.updatedAt).toLocaleDateString()}`
-    : null;
+  const importedAt = skill.importedAt ?? skill.createdAt;
+  const importedLine = skill.sourceUrl ? (
+    <>
+      Imported from{' '}
+      <a
+        href={skill.sourceUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline hover:text-foreground"
+      >
+        {skill.sourceUrl.replace(/^https?:\/\//, '')}
+      </a>{' '}
+      on {new Date(importedAt).toLocaleDateString()}
+    </>
+  ) : null;
   const trustBanner =
     skill.trustStatus === 'alerted' ? (
       <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
         <strong>Switch Trust flagged this skill when it was saved.</strong>{' '}
-        {skill.trustNote ? `${skill.trustNote} ` : ''}
+        {skill.trustNote ? `${skill.trustNote}. ` : ''}
         It&apos;s saved and agents can use it.
       </div>
     ) : skill.trustStatus === 'errored' ? (
@@ -417,7 +430,7 @@ function SkillDetailView({
         </div>
       )}
       <SkillEditor
-        key={`${skill.id}-${skill.updatedAt}`}
+        key={`${skill.id}-${reimportNonce}`}
         heading={skill.title}
         subtitle={importedLine}
         headerAction={
@@ -525,6 +538,7 @@ function SkillDetailView({
           onImported={async (_updated: LibrarySkillDetail) => {
             setReimportOpen(false);
             await onChanged();
+            setReimportNonce((n) => n + 1);
           }}
         />
       )}
@@ -545,7 +559,7 @@ function SkillEditor({
   footerLeft,
 }: {
   heading: string;
-  subtitle?: string | null;
+  subtitle?: React.ReactNode;
   headerAction?: React.ReactNode;
   topBanner?: React.ReactNode;
   submitLabel: string;
@@ -706,6 +720,11 @@ function SkillEditor({
         content,
         ...(importSupported ? { files: activeFilesRecord(fileRows) } : {}),
       });
+      setFileRows((prev) =>
+        prev
+          .filter((row) => !row.removed)
+          .map((row) => (row.isNew ? { ...row, isNew: false } : row))
+      );
       setDirty(false);
       setSaved(true);
     } catch (err) {
@@ -727,11 +746,7 @@ function SkillEditor({
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-foreground">{heading}</h2>
-            {subtitle && (
-              <p className="text-muted-foreground truncate text-xs" title={subtitle}>
-                {subtitle}
-              </p>
-            )}
+            {subtitle && <p className="text-muted-foreground truncate text-xs">{subtitle}</p>}
           </div>
           {headerAction}
         </div>

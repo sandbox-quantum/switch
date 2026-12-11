@@ -490,14 +490,12 @@ def _assemble_imported_skill(
         if rel_path == main_path:
             continue
         if is_hidden_skill_path(rel_path):
-            skipped.append(
-                SkippedImportFile(path=rel_path, reason="hidden file or folder")
-            )
+            skipped.append(SkippedImportFile(path=rel_path, reason="hidden folder"))
             continue
         if has_os_invalid_skill_segment(rel_path):
             skipped.append(
                 SkippedImportFile(
-                    path=rel_path, reason="OS-invalid filename or reserved name"
+                    path=rel_path, reason="name not allowed on every computer"
                 )
             )
             continue
@@ -510,14 +508,14 @@ def _assemble_imported_skill(
             continue
         if not is_allowed_skill_file_path(norm_path):
             skipped.append(
-                SkippedImportFile(path=norm_path, reason="disallowed file type")
+                SkippedImportFile(
+                    path=norm_path, reason="not a text file type skills allow"
+                )
             )
             continue
         text = _decode_utf8_text(raw)
         if text is None:
-            skipped.append(
-                SkippedImportFile(path=norm_path, reason="binary or non-UTF-8 file")
-            )
+            skipped.append(SkippedImportFile(path=norm_path, reason="not plain text"))
             continue
         if norm_path in included:
             raise SkillImportError(

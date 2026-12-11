@@ -27,6 +27,7 @@ type SkillSummaryJson = {
   file_count?: number;
   source_url?: string | null;
   source_kind?: string | null;
+  imported_at?: string | null;
   trust_status?: SkillTrustStatus | null;
   trust_note?: string | null;
   created_at: string;
@@ -59,6 +60,8 @@ type SkillImportResponseJson = {
   title: string;
   description: string;
   renamed_from?: string | null;
+  existing_skill_id?: string | null;
+  files?: { path: string; size_bytes: number }[];
   skipped_files?: { path: string; reason: string }[];
   file_count?: number;
   source_url?: string | null;
@@ -72,6 +75,7 @@ type SkillReimportResponseJson = {
   diff: { changed: number; added: number; removed: number };
   edited_since_import: boolean;
   renamed_from?: string | null;
+  files?: { path: string; size_bytes: number }[];
   skipped_files?: { path: string; reason: string }[];
   source_url?: string | null;
   source_kind: string;
@@ -91,6 +95,7 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     fileCount: r.file_count ?? 1,
     sourceUrl: r.source_url ?? null,
     sourceKind: r.source_kind ?? null,
+    importedAt: r.imported_at ?? null,
     trustStatus: r.trust_status ?? null,
     trustNote: r.trust_note ?? null,
     createdAt: r.created_at,
@@ -252,6 +257,8 @@ export async function importSkill(
     title: data.title,
     description: data.description,
     renamedFrom: data.renamed_from ?? null,
+    existingSkillId: data.existing_skill_id ?? null,
+    files: (data.files ?? []).map((f) => ({ path: f.path, sizeBytes: f.size_bytes })),
     skippedFiles: data.skipped_files ?? [],
     fileCount: data.file_count ?? 1,
     sourceUrl: data.source_url ?? null,
@@ -312,6 +319,7 @@ export async function reimportSkill(
     diff: data.diff,
     editedSinceImport: data.edited_since_import,
     renamedFrom: data.renamed_from ?? null,
+    files: (data.files ?? []).map((f) => ({ path: f.path, sizeBytes: f.size_bytes })),
     skippedFiles: data.skipped_files ?? [],
     sourceUrl: data.source_url ?? null,
     sourceKind: data.source_kind,

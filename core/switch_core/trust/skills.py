@@ -153,7 +153,10 @@ async def check_skill_trust(
             status="blocked",
             note=None,
             blocked=True,
-            block_reason=(f"Switch Trust blocked this skill ({cats}) in {where}."),
+            block_reason=(
+                "Switch Trust stopped this skill, so nothing was saved. "
+                f"{where}: {cats}. Remove it and try again."
+            ),
         )
 
     errored_labels = sorted(
@@ -161,17 +164,10 @@ async def check_skill_trust(
     )
     alerted_results = [res for res in results if res.outcome == "alerted"]
     if errored_labels:
-        note = (
-            "Switch Trust could not check all parts of this skill; "
-            "re-save once Switch Trust is available to re-verify."
-        )
+        note: str | None = None
         if alerted_results:
             cats = _categories(alerted_results, "policy alert")
-            note = (
-                "Switch Trust could not check all parts of this skill. "
-                f"Switch Trust also flagged it ({cats}). "
-                "Re-save once Switch Trust is available to re-verify."
-            )
+            note = f"Switch Trust also flagged it ({cats})."
         return SkillTrustVerdict(
             status="errored",
             note=note,
@@ -182,7 +178,7 @@ async def check_skill_trust(
         cats = _categories(alerted_results, "policy alert")
         return SkillTrustVerdict(
             status="alerted",
-            note=f"Switch Trust flagged this skill ({cats}).",
+            note=cats,
             blocked=False,
         )
 

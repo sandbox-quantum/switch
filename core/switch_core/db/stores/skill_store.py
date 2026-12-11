@@ -201,6 +201,7 @@ class SkillStore:
         source_url: str | None | object = _UNSET,
         source_kind: str | None | object = _UNSET,
         imported_content_sha256: str | None | object = _UNSET,
+        imported_at: datetime | None | object = _UNSET,
         trust_status: str | None | object = _UNSET,
         trust_note: str | None | object = _UNSET,
     ) -> SkillBundle:
@@ -221,6 +222,8 @@ class SkillStore:
             skill.source_kind = source_kind  # type: ignore[assignment]
         if imported_content_sha256 is not _UNSET:
             skill.imported_content_sha256 = imported_content_sha256  # type: ignore[assignment]
+        if imported_at is not _UNSET:
+            skill.imported_at = imported_at  # type: ignore[assignment]
         if trust_status is not _UNSET:
             skill.trust_status = trust_status  # type: ignore[assignment]
         if trust_note is not _UNSET:

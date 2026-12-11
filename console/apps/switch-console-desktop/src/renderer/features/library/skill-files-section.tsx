@@ -1,6 +1,6 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { ChevronDown, ChevronRight, Plus, Upload, X } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { rpc } from '@renderer/lib/ipc';
 import {
   MAX_SKILL_EXTRA_FILES,
@@ -70,6 +70,7 @@ export function SkillFilesSection({
   const [openIds, setOpenIds] = useState<Set<string>>(() => new Set());
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const cancellingRenameRef = useRef(false);
   const [addBanner, setAddBanner] = useState<{
     addedCount: number;
     refused: SkippedImportFile[];
@@ -186,11 +187,16 @@ export function SkillFilesSection({
   };
 
   const startRename = (row: EditableSkillFile) => {
+    cancellingRenameRef.current = false;
     setRenamingId(row.id);
     setRenameDraft(row.path);
   };
 
   const commitRename = (row: EditableSkillFile) => {
+    if (cancellingRenameRef.current) {
+      cancellingRenameRef.current = false;
+      return;
+    }
     const trimmed = renameDraft.trim();
     if (!trimmed && row.isNew && !row.content.trim()) {
       onChange(rows.filter((r) => r.id !== row.id));
@@ -202,10 +208,12 @@ export function SkillFilesSection({
   };
 
   const cancelRename = (row: EditableSkillFile) => {
+    cancellingRenameRef.current = true;
     if (row.isNew && !row.path.trim() && !row.content.trim()) {
       onChange(rows.filter((r) => r.id !== row.id));
     }
     setRenamingId(null);
+    setRenameDraft('');
   };
 
   const toggleRemove = (row: EditableSkillFile) => {
@@ -366,9 +374,6 @@ export function SkillFilesSection({
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           setRenameDraft(e.target.value);
-                          onChange(
-                            rows.map((r) => (r.id === row.id ? { ...r, path: e.target.value } : r))
-                          );
                         }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {

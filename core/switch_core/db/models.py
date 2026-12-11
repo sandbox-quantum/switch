@@ -1651,6 +1651,9 @@ class Skill(TenantScoped, Base):
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
     imported_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    imported_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     trust_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     trust_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

@@ -23,6 +23,7 @@ export type LibrarySkillSummary = {
   fileCount: number;
   sourceUrl: string | null;
   sourceKind: string | null;
+  importedAt: string | null;
   trustStatus: SkillTrustStatus | null;
   trustNote: string | null;
   createdAt: string;
@@ -107,12 +108,19 @@ export type SkillReimportInput =
       previewSha256?: string;
     };
 
+export type PreviewImportFile = {
+  path: string;
+  sizeBytes: number;
+};
+
 export type SkillImportResult = {
   status: 'imported' | 'confirmation_required';
   slug: string;
   title: string;
   description: string;
   renamedFrom: string | null;
+  existingSkillId: string | null;
+  files: PreviewImportFile[];
   skippedFiles: SkippedImportFile[];
   fileCount: number;
   sourceUrl: string | null;
@@ -126,6 +134,7 @@ export type SkillReimportResult = {
   diff: SkillDiff;
   editedSinceImport: boolean;
   renamedFrom: string | null;
+  files: PreviewImportFile[];
   skippedFiles: SkippedImportFile[];
   sourceUrl: string | null;
   sourceKind: string;

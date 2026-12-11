@@ -8,6 +8,7 @@ import posixpath
 import re
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -135,6 +136,7 @@ class SkillSummary(BaseModel):
     file_count: int = 1
     source_url: str | None = None
     source_kind: str | None = None
+    imported_at: str | None = None
     trust_status: str | None = None
     trust_note: str | None = None
     created_at: str
@@ -171,12 +173,19 @@ class SkillImportJsonRequest(BaseModel):
     preview_sha256: str | None = None
 
 
+class PreviewImportFileOut(BaseModel):
+    path: str
+    size_bytes: int
+
+
 class SkillImportResponse(BaseModel):
     status: Literal["imported", "confirmation_required"]
     slug: str
     title: str
     description: str
     renamed_from: str | None = None
+    existing_skill_id: str | None = None
+    files: list[PreviewImportFileOut] = Field(default_factory=list)
     skipped_files: list[SkippedImportFileOut] = Field(default_factory=list)
     file_count: int = 1
     source_url: str | None = None
@@ -190,6 +199,7 @@ class SkillReimportResponse(BaseModel):
     diff: SkillDiffOut
     edited_since_import: bool
     renamed_from: str | None = None
+    files: list[PreviewImportFileOut] = Field(default_factory=list)
     skipped_files: list[SkippedImportFileOut] = Field(default_factory=list)
     source_url: str | None = None
     source_kind: str
@@ -293,6 +303,7 @@ def _to_summary(
         file_count=file_count,
         source_url=skill.source_url,
         source_kind=skill.source_kind,
+        imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
         trust_status=skill.trust_status,
         trust_note=skill.trust_note,
         created_at=str(skill.created_at),
@@ -354,6 +365,7 @@ def _to_detail(
         file_count=bundle.file_count,
         source_url=skill.source_url,
         source_kind=skill.source_kind,
+        imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
         trust_status=skill.trust_status,
         trust_note=skill.trust_note,
         created_at=str(skill.created_at),
@@ -447,21 +459,36 @@ def _extract_title_from_skill_md(
 
 async def _resolve_unique_slug(
     session: AsyncSession, store: SkillStore, owner_id: str, desired_slug: str
-) -> tuple[str, str | None]:
-    """Return `(final_slug, renamed_from)` auto-suffixing `-2`, `-3`, ... on collision."""
+) -> tuple[str, str | None, str | None]:
+    """Return `(final_slug, renamed_from, existing_skill_id)` auto-suffixing `-2`, `-3`, ... on collision."""
     existing = await store.get_by_owner_slug(session, owner_id, desired_slug)
     if existing is None:
-        return desired_slug, None
+        return desired_slug, None, None
     for idx in range(2, 1000):
         suffix = f"-{idx}"
         base = desired_slug[: 64 - len(suffix)].rstrip("-_") or "skill"
         candidate = validate_skill_name(f"{base}{suffix}")
         if await store.get_by_owner_slug(session, owner_id, candidate) is None:
-            return candidate, desired_slug
+            return candidate, desired_slug, existing.id
     raise HTTPException(
         status_code=409,
         detail=f"You already have too many skills named '{desired_slug}'",
     )
+
+
+def _preview_files_out(
+    canonical_content: str, files: dict[str, str]
+) -> list[PreviewImportFileOut]:
+    out = [
+        PreviewImportFileOut(
+            path="SKILL.md", size_bytes=len(canonical_content.encode("utf-8"))
+        )
+    ]
+    for path, text in sorted(files.items()):
+        out.append(
+            PreviewImportFileOut(path=path, size_bytes=len(text.encode("utf-8")))
+        )
+    return out
 
 
 async def _run_skill_trust_or_422(
@@ -845,7 +872,7 @@ async def import_skill(
 ) -> SkillImportResponse:
     payload = await _parse_import_payload(request, allow_empty_for_reimport=False)
     draft = await _fetch_draft_from_payload(session, config, payload)
-    final_slug, renamed_from = await _resolve_unique_slug(
+    final_slug, renamed_from, existing_skill_id = await _resolve_unique_slug(
         session, store, user.id, draft.slug
     )
     title = _extract_title_from_skill_md(
@@ -866,6 +893,7 @@ async def import_skill(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     bundle_sha = skill_bundle_sha256(canonical_content, draft.files)
+    preview_files = _preview_files_out(canonical_content, draft.files)
     skipped_out = [
         SkippedImportFileOut(path=item.path, reason=item.reason)
         for item in draft.skipped_files
@@ -878,6 +906,8 @@ async def import_skill(
             title=title,
             description=draft.description,
             renamed_from=renamed_from,
+            existing_skill_id=existing_skill_id,
+            files=preview_files,
             skipped_files=skipped_out,
             file_count=1 + len(draft.files),
             source_url=draft.source_url,
@@ -925,6 +955,7 @@ async def import_skill(
         source_url=draft.source_url,
         source_kind=draft.source_kind,
         imported_content_sha256=bundle_sha,
+        imported_at=datetime.now(UTC),
         trust_status=verdict.status,
         trust_note=verdict.note,
     )
@@ -950,6 +981,8 @@ async def import_skill(
         title=detail.title,
         description=detail.description,
         renamed_from=renamed_from,
+        existing_skill_id=existing_skill_id,
+        files=preview_files,
         skipped_files=skipped_out,
         file_count=detail.file_count,
         source_url=detail.source_url,
@@ -1007,6 +1040,7 @@ async def reimport_skill(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     bundle_sha = skill_bundle_sha256(canonical_content, draft.files)
+    preview_files = _preview_files_out(canonical_content, draft.files)
     diff = compute_skill_diff(
         bundle.content, bundle.files, canonical_content, draft.files
     )
@@ -1029,6 +1063,7 @@ async def reimport_skill(
             diff=diff_out,
             edited_since_import=edited_since_import,
             renamed_from=renamed_from,
+            files=preview_files,
             skipped_files=skipped_out,
             source_url=draft.source_url,
             source_kind=draft.source_kind,
@@ -1073,6 +1108,7 @@ async def reimport_skill(
         source_url=draft.source_url,
         source_kind=draft.source_kind,
         imported_content_sha256=bundle_sha,
+        imported_at=datetime.now(UTC),
         trust_status=verdict.status,
         trust_note=verdict.note,
     )
@@ -1089,6 +1125,7 @@ async def reimport_skill(
         diff=diff_out,
         edited_since_import=False,
         renamed_from=renamed_from,
+        files=preview_files,
         skipped_files=skipped_out,
         source_url=detail.source_url,
         source_kind=draft.source_kind,
