@@ -1117,8 +1117,11 @@ class ManagementService:
             emit_safely_as(
                 self.telemetry,
                 "provider_login_changed",
+                # The device's owner's, reported by the device: not them.
                 Attribution(
-                    source=current_attribution().source, person=controller.owner_id
+                    source=current_attribution().source,
+                    person=controller.owner_id,
+                    on_behalf=True,
                 ),
                 {"provider": provider, "auth": auth, "placement": placement},
             )

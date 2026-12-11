@@ -44,7 +44,8 @@ records, for the accounts still to delete.
 **Accounts.** One is deleted when everything it belonged to was this
 organization: no membership of another workspace or organization, and no
 row left in another workspace from one it was in. Anyone else keeps their
-account and loses only what was here. The server's administrator account is
+account and loses only what was here. The server's administrator account and
+the agent-registration service account (`registration_bootstrap.py`) are
 always kept.
 
 **Outside.** The plan names, and the start record keeps for a resumed
@@ -77,6 +78,7 @@ from switch_core.accounts.deletion import (
     is_server_administrator,
     workspaces_naming,
 )
+from switch_core.accounts.service_account import deletion_refusal
 from switch_core.accounts.workspace_deletion import (
     WORKSPACE_TABLES,
     live_service_tokens,
@@ -621,6 +623,8 @@ class OrganizationPurge:
             return "the server's administrator account"
         if user.role == "admin":
             return "a platform operator account"
+        if deletion_refusal(user) is not None:
+            return "the agent-registration service account"
         elsewhere = set(await tenants_of_user(self.session_factory, user.id))
         if elsewhere - tenant_ids:
             return "a member of another workspace"

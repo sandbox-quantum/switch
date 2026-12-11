@@ -21,6 +21,8 @@ from switch_core.telemetry.catalogue import (
     validate,
     wire_name,
 )
+from switch_core.telemetry.service import SERVICE_PROPERTIES
+from tests.telemetry_records import recording_telemetry
 
 # Anything that would identify something inside a deployment. None of these is
 # a declared property of any event, and none may become one without this test
@@ -57,6 +59,8 @@ def _one_valid_value(spec: object) -> object:
         return 1
     if kind == "_Boolean":
         return True
+    if kind == "_Ref":
+        return "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83"
     return sorted(spec.values)[0]  # type: ignore[attr-defined]
 
 
@@ -172,26 +176,49 @@ class TestValuesAreClosed:
     def test_a_boolean_is_not_a_number(self) -> None:
         """`bool` subclasses `int`, so a count set to True would otherwise pass
         and be reported as 1."""
-        payload = _valid_payload("usage_snapshot")
+        payload = _valid_payload("agent_deleted")
         payload["room_count"] = True
         with pytest.raises(TelemetryCatalogueError, match="expected a number"):
-            validate("usage_snapshot", payload)  # type: ignore[arg-type]
+            validate("agent_deleted", payload)  # type: ignore[arg-type]
 
     def test_a_number_is_not_a_string(self) -> None:
-        payload = _valid_payload("usage_snapshot")
+        payload = _valid_payload("agent_deleted")
         payload["room_count"] = "lots"
         with pytest.raises(TelemetryCatalogueError, match="expected a number"):
-            validate("usage_snapshot", payload)  # type: ignore[arg-type]
+            validate("agent_deleted", payload)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
     def test_a_non_finite_count_is_refused(self, value: float) -> None:
-        """A mean over zero rooms must not arrive as NaN. JSON has no NaN or
-        infinity, so none of them can reach Amplitude as a number whatever the
-        relay does with it."""
-        payload = _valid_payload("usage_snapshot")
-        payload["room_users_mean"] = value
+        """JSON has no NaN or infinity, so none of them can reach Amplitude as
+        a number whatever the relay does with it."""
+        payload = _valid_payload("agent_deleted")
+        payload["room_count"] = value
         with pytest.raises(TelemetryCatalogueError, match="finite"):
-            validate("usage_snapshot", payload)  # type: ignore[arg-type]
+            validate("agent_deleted", payload)  # type: ignore[arg-type]
+
+    async def test_a_room_or_agent_id_leaves_only_as_its_keyed_id(self) -> None:
+        """What the caller passes is the id; what is sent is a keyed id made
+        from it, the same each time and never the id itself."""
+        service, sink = recording_telemetry()
+        room = "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83"
+        for _ in range(2):
+            service.emit(
+                "room_archived", **{**_valid_payload("room_archived"), "room_ref": room}
+            )
+        first, second = (record.properties["room_ref"] for record in sink.sent)
+        assert first == second != room
+        assert len(first) == 32 and room.replace("-", "") not in first
+
+    def test_no_event_declares_what_the_service_adds(self) -> None:
+        """The service adds these to every event, so one an event declared
+        would be overwritten, or overwrite them."""
+        offenders = {
+            f"{event}.{name}"
+            for event, spec in CATALOGUE.items()
+            for name in spec
+            if name in SERVICE_PROPERTIES
+        }
+        assert not offenders
 
 
 class TestNaming:
