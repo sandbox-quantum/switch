@@ -1,3 +1,8 @@
+import type {
+  CustomConnectorAuth,
+  CustomConnectorEdit,
+  NewCustomConnector,
+} from '@switch-console/chat-ui/model/custom-connectors';
 import { managedAgentLocator } from '@main/core/agent-migration/managed-agent-location';
 import { appService } from '@main/core/app/service';
 import { backfillAgentIcons } from '@main/core/switch-servers/backfill-agent-icons';
@@ -83,6 +88,13 @@ import {
   connectServiceWithKey,
   connectServiceWithPaste,
   connectCustomConnector,
+  createCustomConnector,
+  fetchCustomConnectorIcon,
+  fetchCustomConnectorTools,
+  inspectCustomConnector,
+  removeCustomConnector,
+  testCustomConnector,
+  updateCustomConnector,
   disconnectGitHub,
   disconnectService,
   setRoomRouting,
@@ -1824,6 +1836,50 @@ export const workspacesController = createRPCController({
   connectCustomConnector: (params: { workspaceId: string; service: string }) =>
     withWorkspaceSession(params.workspaceId, (server) =>
       connectCustomConnector(server, params.service)
+    ),
+
+  /** What a custom connector's address answers, before anything is saved, in this workspace. */
+  inspectCustomConnector: (params: { workspaceId: string; url: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      inspectCustomConnector(server, params.url)
+    ),
+
+  /** Try a custom connector's server before adding it; the key is used once and never kept. */
+  testCustomConnector: (params: { workspaceId: string; auth: CustomConnectorAuth }) =>
+    withWorkspaceSession(params.workspaceId, (server) => testCustomConnector(server, params.auth)),
+
+  /** A server's own icon, fetched by Switch, as a `data:` URL; null for none. */
+  fetchCustomConnectorIcon: (params: { workspaceId: string; url: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchCustomConnectorIcon(server, params.url)
+    ),
+
+  /** Add a custom connector in this workspace; the new entry, as the catalog lists it. */
+  createCustomConnector: (params: { workspaceId: string; connector: NewCustomConnector }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      createCustomConnector(server, params.connector)
+    ),
+
+  /** Edit a custom connector; its adder or a workspace admin only. */
+  updateCustomConnector: (params: {
+    workspaceId: string;
+    service: string;
+    edit: CustomConnectorEdit;
+  }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      updateCustomConnector(server, params.service, params.edit)
+    ),
+
+  /** Remove a custom connector for everyone; what Switch could not revoke at the server. */
+  removeCustomConnector: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      removeCustomConnector(server, params.service)
+    ),
+
+  /** A custom connector's tools, listed with the signed-in person's own connection. */
+  getCustomConnectorTools: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchCustomConnectorTools(server, params.service)
     ),
 
   /** Disconnect `service` in this workspace: its grants go with it. */

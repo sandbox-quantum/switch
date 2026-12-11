@@ -1,0 +1,254 @@
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ConnectorIcon } from '../contracts/connectors';
+import type { CustomConnectorChecks, CustomTestResult } from '../model/custom-connectors';
+import { Dialog, DialogContent } from '../primitives/dialog';
+import {
+  AddCustomConnectorForm,
+  CustomConnectorTools,
+  EditCustomConnectorForm,
+} from './custom-connector-form';
+
+const Icon: ConnectorIcon = ({ iconUrl }) => <span data-icon={iconUrl ?? ''} />;
+
+const CUSTOM = {
+  audience: 'personal' as const,
+  added_by: { id: 'u2', name: 'Grace' },
+  added_at: '2026-12-01T10:00:00Z',
+  url: 'https://mcp.acme.example/mcp',
+  header_name: null,
+  header_prefix: null,
+  icon_data_url: null,
+  can_edit: true,
+  can_change_audience: false,
+};
+
+function checksWith(overrides: Partial<CustomConnectorChecks> = {}): CustomConnectorChecks {
+  return {
+    inspect: vi.fn(async (url: string) => ({
+      url,
+      suggested_name: '',
+      auth_type: null,
+      icon_data_url: null,
+    })),
+    test: vi.fn(async () => ({ tools: [], sign_in_ready: null })),
+    icon: vi.fn(async () => null),
+    ...overrides,
+  };
+}
+
+function renderAdd(props: {
+  checks: CustomConnectorChecks;
+  admin: boolean;
+  onAdd?: Parameters<typeof AddCustomConnectorForm>[0]['onAdd'];
+}) {
+  return render(
+    <Dialog open>
+      <DialogContent>
+        <AddCustomConnectorForm
+          Icon={Icon}
+          checks={props.checks}
+          admin={props.admin}
+          workspaceName="Acme"
+          onAdd={props.onAdd ?? (async () => {})}
+          onClose={() => {}}
+          onBusyChange={() => {}}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+async function pickCategory(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(screen.getByRole('combobox', { name: 'Category' }));
+  await user.click(await screen.findByRole('option', { name }));
+}
+
+describe('adding a custom connector', () => {
+  afterEach(() => cleanup());
+
+  it('adds a server that takes a key only once its test passed, sending the key with it', async () => {
+    const user = userEvent.setup();
+    const checks = checksWith({
+      inspect: vi.fn(async () => ({
+        url: 'https://mcp.acme.example/mcp',
+        suggested_name: 'Acme CRM',
+        auth_type: null,
+        icon_data_url: 'data:image/png;base64,AAAA',
+      })),
+      test: vi.fn(async () => ({
+        tools: [{ name: 'update_deal', description: '', changes_data: true }],
+        sign_in_ready: null,
+      })),
+    });
+    const onAdd = vi.fn(async () => {});
+    renderAdd({ checks, admin: false, onAdd });
+
+    await user.type(screen.getByLabelText('Connector URL'), 'https://mcp.acme.example/mcp');
+    await user.click(screen.getByRole('button', { name: 'Check MCP server' }));
+    expect(await screen.findByText(/likely takes an API key/)).toBeTruthy();
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Acme CRM');
+    expect(
+      screen.getByText('Only workspace admins can share a connector with everyone.')
+    ).toBeTruthy();
+
+    await user.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
+    await user.type(screen.getByLabelText('Description'), 'Accounts and deals.');
+    await pickCategory(user, 'CRM');
+
+    const add = screen.getByRole('button', { name: 'Add connector' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Test connector' }));
+    expect(
+      await screen.findByText(/Connector works\. 1 tools\. 1 tool changes data\./)
+    ).toBeTruthy();
+    expect(add.disabled).toBe(false);
+
+    await user.click(add);
+    await waitFor(() =>
+      expect(onAdd).toHaveBeenCalledWith({
+        url: 'https://mcp.acme.example/mcp',
+        auth_type: 'api_key',
+        header_name: 'Authorization',
+        header_prefix: 'Bearer ',
+        api_key: 'sk-test',
+        name: 'Acme CRM',
+        description: 'Accounts and deals.',
+        category: 'CRM',
+        links: null,
+        icon_data_url: 'data:image/png;base64,AAAA',
+        audience: 'personal',
+      })
+    );
+  });
+
+  it('drops a test result that comes back after the address changed', async () => {
+    const user = userEvent.setup();
+    let release: (result: CustomTestResult) => void = () => {};
+    const checks = checksWith({
+      test: vi.fn(
+        () =>
+          new Promise<CustomTestResult>((resolve) => {
+            release = resolve;
+          })
+      ),
+    });
+    renderAdd({ checks, admin: false });
+    const url = screen.getByLabelText('Connector URL');
+    await user.type(url, 'https://mcp.acme.example/mcp');
+    await user.click(screen.getByRole('button', { name: 'None' }));
+    await user.type(screen.getByLabelText('Description'), 'Public tools.');
+    await pickCategory(user, 'CRM');
+
+    await user.click(screen.getByRole('button', { name: 'Test connector' }));
+    await user.clear(url);
+    await user.type(url, 'https://mcp.other.example/mcp');
+    release({ tools: [], sign_in_ready: null });
+
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Test connector' }) as HTMLButtonElement).disabled
+      ).toBe(false)
+    );
+    expect(screen.queryByText(/Connector works/)).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Add connector' }) as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
+
+  it('shows what adding it threw, and lets an admin share it with the workspace', async () => {
+    const user = userEvent.setup();
+    const onAdd = vi.fn(async () => {
+      throw new Error('That address is already added.');
+    });
+    renderAdd({ checks: checksWith(), admin: true, onAdd });
+    await user.type(screen.getByLabelText('Connector URL'), 'https://mcp.acme.example/mcp');
+    await user.click(screen.getByRole('button', { name: 'None' }));
+    await user.type(screen.getByLabelText('Description'), 'Public tools.');
+    await pickCategory(user, 'Data');
+    await user.click(screen.getByRole('radio', { name: 'Everyone in Acme' }));
+    await user.click(screen.getByRole('button', { name: 'Test connector' }));
+    await user.click(await screen.findByRole('button', { name: 'Add connector' }));
+
+    expect(await screen.findByText('That address is already added.')).toBeTruthy();
+    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ audience: 'workspace' }));
+  });
+
+  it('refuses an icon that is too big, before anything is sent', async () => {
+    renderAdd({ checks: checksWith(), admin: true });
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const big = new File([new Uint8Array(64 * 1024 + 1)], 'icon.png', { type: 'image/png' });
+    await userEvent.upload(input, big);
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'That image is 65 KB. Use one of 64 KB or less.'
+    );
+  });
+});
+
+describe('editing a custom connector', () => {
+  afterEach(() => cleanup());
+
+  it('saves what reads, and leaves the audience to an admin', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(async () => {});
+    render(
+      <Dialog open>
+        <DialogContent>
+          <EditCustomConnectorForm
+            Icon={Icon}
+            connector={{
+              slug: 'custom-0a1b2c3d',
+              name: 'Acme CRM',
+              description: 'Accounts and deals.',
+              category: 'CRM',
+              links: null,
+              auth_type: 'none',
+              custom: CUSTOM,
+            }}
+            workspaceName="Acme"
+            siteIcon={async () => null}
+            onSave={onSave}
+            onClose={() => {}}
+            onBusyChange={() => {}}
+          />
+        </DialogContent>
+      </Dialog>
+    );
+    expect(screen.getByText('Only me')).toBeTruthy();
+    expect(screen.queryByRole('radio')).toBeNull();
+    const name = screen.getByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'Acme');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith({
+        name: 'Acme',
+        description: 'Accounts and deals.',
+        category: 'CRM',
+        links: null,
+        icon_data_url: null,
+      })
+    );
+  });
+});
+
+describe("a custom connector's tools", () => {
+  afterEach(() => cleanup());
+
+  it('lists them once connected, marking the ones that change data', async () => {
+    const listTools = vi.fn(async () => [
+      { name: 'search', description: '', changes_data: false },
+      { name: 'update_deal', description: '', changes_data: true },
+    ]);
+    const { rerender } = render(
+      <CustomConnectorTools slug="custom-1" name="Acme" connected={false} listTools={listTools} />
+    );
+    expect(screen.getByText('Connect Acme to see its tools.')).toBeTruthy();
+    expect(listTools).not.toHaveBeenCalled();
+    rerender(<CustomConnectorTools slug="custom-1" name="Acme" connected listTools={listTools} />);
+    expect(await screen.findByText('update_deal')).toBeTruthy();
+    expect(screen.getByText('1 tool changes data. They are marked.')).toBeTruthy();
+    expect(listTools).toHaveBeenCalledWith('custom-1');
+  });
+});

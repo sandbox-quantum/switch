@@ -8,7 +8,9 @@ import {
   Fact,
 } from "@switch-console/chat-ui/components/connector-profile";
 import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components/github-repositories";
+import { CustomConnectorTools } from "@switch-console/chat-ui/components/custom-connector-form";
 import { FIX_LABEL, audienceLabel } from "@switch-console/chat-ui/contracts/connectors";
+import { LINK_LABEL } from "@switch-console/chat-ui/model/custom-connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@switch-console/chat-ui/primitives/alert";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
@@ -23,7 +25,6 @@ import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
   ApiError,
   type ConnectedPerson,
-  type CustomTool,
   type GitHubAppUsed,
   type GitHubConnection,
   type ServiceAgent,
@@ -54,8 +55,7 @@ import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import { useLoad } from "../workspace/useLoad";
 import ConnectorAgents, { type AgentLook } from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
-import CustomConnectorEditDialog from "./CustomConnectorEditDialog";
-import { LINK_LABEL, ToolChips, changesDataNote } from "./CustomConnectorFields";
+import { CustomConnectorEditDialog } from "./CustomConnectorDialog";
 import GitHubSetupSteps, { setupUnfinished } from "./GitHubSetupSteps";
 import {
   CONSOLE_CONNECT_NOTE,
@@ -289,9 +289,6 @@ export default function ConnectorPage() {
   const [removing, setRemoving] = useState(false);
   // What Switch could not revoke at the server once the connector was removed.
   const [leftToRevoke, setLeftToRevoke] = useState<string[] | null>(null);
-  // A custom connector's tools, read from its server while connected.
-  const [tools, setTools] = useState<CustomTool[] | null>(null);
-  const [toolsError, setToolsError] = useState<string | null>(null);
   const { leaving, leave } = useLeaveToSignIn();
   const [signInError, setSignInError] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
@@ -365,21 +362,6 @@ export default function ConnectorPage() {
   useEffect(() => {
     shown.current = connectorId;
   }, [connectorId]);
-
-  const toolsOf = connection?.custom && connection.status === "active" ? connection.slug : null;
-  useEffect(() => {
-    setTools(null);
-    setToolsError(null);
-    if (toolsOf === null) return;
-    let current = true;
-    fetchCustomConnectorTools(toolsOf).then(
-      (listed) => current && setTools(listed),
-      (err: unknown) => current && setToolsError(err instanceof Error ? err.message : String(err)),
-    );
-    return () => {
-      current = false;
-    };
-  }, [toolsOf]);
 
   useEffect(() => {
     // Read once this connector is, so what is said names it.
@@ -822,26 +804,12 @@ export default function ConnectorPage() {
       )}
 
       {custom && (
-        <section aria-label="Tools" className="flex flex-col gap-3">
-          <h2 className="flex items-baseline gap-2 text-sm font-semibold text-foreground">
-            Tools
-            {tools && <span className="font-normal text-foreground-muted">{tools.length}</span>}
-          </h2>
-          {!connected ? (
-            <p className="text-sm text-foreground-muted">Connect {connection.name} to see its tools.</p>
-          ) : toolsError ? (
-            <p className="text-sm text-destructive">Couldn&apos;t list its tools: {toolsError}</p>
-          ) : tools === null ? (
-            <Spinner />
-          ) : (
-            <>
-              {changesDataNote(tools) && (
-                <p className="text-sm text-foreground-muted">{changesDataNote(tools)} They are marked.</p>
-              )}
-              <ToolChips tools={tools} />
-            </>
-          )}
-        </section>
+        <CustomConnectorTools
+          slug={connection.slug}
+          name={connection.name}
+          connected={connection.status === "active"}
+          listTools={fetchCustomConnectorTools}
+        />
       )}
 
       {connection.enabled && listsLoaded && (
@@ -971,8 +939,7 @@ export default function ConnectorPage() {
       )}
       {editing && custom && (
         <CustomConnectorEditDialog
-          connection={connection}
-          custom={custom}
+          connector={{ ...connection, custom }}
           workspaceName={workspaceName}
           onClose={() => setEditing(false)}
           onSaved={() => {

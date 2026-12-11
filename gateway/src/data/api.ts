@@ -11,6 +11,15 @@ import {
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
 import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
 import type {
+  CustomConnectorAuth,
+  CustomConnectorEdit,
+  CustomInspection,
+  CustomLinks,
+  CustomTestResult,
+  CustomTool,
+  NewCustomConnector,
+} from "@switch-console/chat-ui/model/custom-connectors";
+import type {
   DecisionSaveResult,
   DecisionSettings,
   DecisionSettingsInput,
@@ -5028,46 +5037,14 @@ export async function connectServiceWithKey(
 
 // ── Custom connectors: a remote MCP server someone adds by its address ────
 
-/** A custom connector's own pages, each optional. */
-export interface CustomLinks {
-  documentation?: string;
-  support?: string;
-  privacy?: string;
-}
-
-/** A tool the server lists; `changes_data` unless its MCP annotations mark it read-only. */
-export interface CustomTool {
-  name: string;
-  description: string;
-  changes_data: boolean;
-}
-
-/** What an address answers before anything is saved. `auth_type` null:
- * it could not tell, likely a key, which the person picks. */
-export interface CustomInspection {
-  url: string;
-  suggested_name: string;
-  auth_type: "oauth" | "none" | null;
-  icon_data_url: string | null;
-}
-
 export async function inspectCustomConnector(url: string): Promise<CustomInspection> {
   return jsonRequest("/custom-connectors/inspect", "POST", { url });
-}
-
-/** How Switch reaches a custom connector's server; the key is used for one call and never stored. */
-export interface CustomConnectorAuth {
-  url: string;
-  auth_type: ServiceConnection["auth_type"];
-  header_name: string | null;
-  header_prefix: string | null;
-  api_key: string | null;
 }
 
 /** A key or no credentials: its tools. A sign-in: whether it can start (`sign_in_ready`). */
 export async function testCustomConnector(
   auth: CustomConnectorAuth,
-): Promise<{ tools: CustomTool[] | null; sign_in_ready: boolean | null }> {
+): Promise<CustomTestResult> {
   return jsonRequest("/custom-connectors/test", "POST", auth);
 }
 
@@ -5076,20 +5053,8 @@ export async function fetchCustomConnectorIcon(url: string): Promise<{ icon_data
   return jsonRequest("/custom-connectors/icon", "POST", { url });
 }
 
-/** What a person may change about a custom connector; `audience` only as a workspace admin. */
-export interface CustomConnectorEdit {
-  name: string;
-  description: string;
-  category: string;
-  links: CustomLinks | null;
-  icon_data_url: string | null;
-  audience?: CustomConnectorFacts["audience"];
-}
-
 /** Add one; with a key or no credentials the person adding it is connected. The new entry, as listed. */
-export async function createCustomConnector(
-  connector: CustomConnectorAuth & CustomConnectorEdit & { audience: CustomConnectorFacts["audience"] },
-): Promise<ServiceConnection> {
+export async function createCustomConnector(connector: NewCustomConnector): Promise<ServiceConnection> {
   return jsonRequest("/custom-connectors", "POST", connector);
 }
 

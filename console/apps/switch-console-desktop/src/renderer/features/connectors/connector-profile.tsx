@@ -4,6 +4,7 @@ import {
   ConnectorProfileHeader,
   Fact,
 } from '@switch-console/chat-ui/components/connector-profile';
+import { CustomConnectorTools } from '@switch-console/chat-ui/components/custom-connector-form';
 import {
   FIX_LABEL,
   audienceLabel,
@@ -13,9 +14,10 @@ import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/pri
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { CirclePause, ExternalLink, TriangleAlert } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { DescribedFailure } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -82,6 +84,18 @@ export function ConnectorProfile({
   const { navigate } = useNavigate();
   const connect = useConnectService(serverId, workspaceId);
   const showDisconnect = useShowModal('disconnectServiceModal');
+  const showEdit = useShowModal('editCustomConnectorModal');
+  const showRemove = useShowModal('removeCustomConnectorModal');
+  const listTools = useCallback(
+    async (service: string) => {
+      try {
+        return await rpc.workspaces.getCustomConnectorTools({ workspaceId, service });
+      } catch (cause) {
+        throw new DescribedFailure(cause, 'Switch could not reach its server.');
+      }
+    },
+    [workspaceId]
+  );
   const [enabling, setEnabling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(justConnected !== null);
@@ -184,6 +198,22 @@ export function ConnectorProfile({
                 Disconnect
               </Button>
             )}
+            {custom?.can_edit && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => showEdit({ workspaceId, connection: { ...connection, custom } })}
+                >
+                  Edit
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => showRemove({ workspaceId, connection, onSuccess: onBack })}
+                >
+                  Remove
+                </Button>
+              </>
+            )}
           </>
         }
       >
@@ -268,6 +298,15 @@ export function ConnectorProfile({
           </>
         }
       />
+
+      {custom && (
+        <CustomConnectorTools
+          slug={connection.slug}
+          name={connection.name}
+          connected={connection.status === 'connected'}
+          listTools={listTools}
+        />
+      )}
 
       <ConnectorAgentsSection
         serverId={serverId}

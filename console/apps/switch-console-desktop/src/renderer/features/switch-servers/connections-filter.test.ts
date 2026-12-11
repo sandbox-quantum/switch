@@ -75,6 +75,23 @@ describe('filtering the connections grid', () => {
     ]);
   });
 
+  it('lists custom connectors before the built-in ones', () => {
+    const custom = {
+      ...entry('Acme', 'Data'),
+      enabled: true,
+      custom: {} as ConnectionCatalogEntry['custom'],
+    };
+    const withCustom = [{ ...entry('Vercel', 'Deployment'), enabled: true }, ...catalog, custom];
+    expect(filterConnections(withCustom, '').map((c) => c.name)).toEqual([
+      'Acme',
+      'Vercel',
+      'GitHub',
+      'GitLab',
+      'Jira',
+      'Datadog',
+    ]);
+  });
+
   it('shows nothing when no name or category matches', () => {
     expect(filterConnections(catalog, 'salesforce')).toEqual([]);
   });

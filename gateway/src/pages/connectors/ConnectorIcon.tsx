@@ -1,7 +1,7 @@
 import type { ConnectorIconSize } from "@switch-console/chat-ui/contracts/connectors";
 import { Plug } from "lucide-react";
 import BrandTile from "../../components/connectors/BrandTile";
-import { isCustomSlug } from "./customConnectors";
+import { isCustomSlug } from "@switch-console/chat-ui/model/custom-connectors";
 
 /** Pixels for each tile size Switch Console's connector pages draw. */
 const PIXELS: Record<ConnectorIconSize, number> = { md: 36, lg: 44, xl: 64 };
