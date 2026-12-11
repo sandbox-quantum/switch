@@ -4,6 +4,7 @@ import {
   type ConsoleGatewaySide,
   THIS_CONSOLE,
   gatewayCompatibility,
+  serverSupportsSkillImport,
 } from './gateway-compatibility';
 
 const app: ConsoleGatewaySide = { version: '0.41.0', range: { speaks: 3, accepts: 2 } };
@@ -72,5 +73,16 @@ describe('gatewayCompatibility', () => {
     expect(
       gatewayCompatibility('Local', declared(core.speaks, core.accepts), THIS_CONSOLE).kind
     ).toBe('compatible');
+  });
+});
+
+describe('serverSupportsSkillImport', () => {
+  it('hides skill import for revisions 14 and 15, shows it for 16 and 17, and hides it when undeclared', () => {
+    expect(serverSupportsSkillImport(declared(14, 2))).toBe(false);
+    expect(serverSupportsSkillImport(declared(15, 2))).toBe(false);
+    expect(serverSupportsSkillImport(declared(16, 2))).toBe(true);
+    expect(serverSupportsSkillImport(declared(17, 2))).toBe(true);
+    expect(serverSupportsSkillImport(null)).toBe(false);
+    expect(serverSupportsSkillImport({ version: '0.33.0', contracts: {} })).toBe(false);
   });
 });

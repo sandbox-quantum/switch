@@ -71,7 +71,7 @@ export function SkillsPanel({
   createNonce: number;
   /** Incremented by the Resources page header's "Import…" menu item. */
   importNonce?: number;
-  /** Whether the connected server speaks gateway-api >= 15. */
+  /** Whether the connected server speaks gateway-api >= 16. */
   importSupported?: boolean;
   /** Incremented when clicking the active Skills tab to return to the list. */
   resetNonce?: number;
