@@ -16,13 +16,19 @@ auth:
   # OAuth tokens.
   refresh: rotating
   oauth:
-    # Live-probed 2026-12-10:
+    # Live-probed 2026-12-11:
     # https://mcp.canva.com/.well-known/oauth-protected-resource/mcp points to
     # https://mcp.canva.com, whose AS metadata advertises dynamic client
     # registration (https://mcp.canva.com/register), PKCE S256, and revocation
-    # (https://mcp.canva.com/token).
+    # (https://mcp.canva.com/token). While /register accepts HTTPS URIs,
+    # /authorize rejects non-allowlisted HTTPS redirect URIs (`400 Invalid
+    # redirect URI.`) for both DCR and CIMD, whereas loopback callbacks
+    # redirect cleanly to Canva sign-in. Using loopback + manual_sign_in
+    # supports direct Console sign-in and web paste-back sign-in with zero
+    # static secrets.
     registration: dynamic
-    redirect: [core, loopback]
+    redirect: [loopback]
+    manual_sign_in: true
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
     revocation_discovered: true
     revocation_ends_tokens: true

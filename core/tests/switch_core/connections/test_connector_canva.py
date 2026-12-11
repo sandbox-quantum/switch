@@ -49,6 +49,10 @@ def test_canva_catalog_gating_and_minimal_scopes() -> None:
     defn = CATALOG["canva"].definition
     assert defn.enabled is True
     assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.auth.oauth is not None
+    assert defn.auth.oauth.registration == "dynamic"
+    assert defn.auth.oauth.redirect == ["loopback"]
+    assert defn.auth.oauth.manual_sign_in is True
     assert defn.tools is not None and defn.tools.mode == "classified"
     assert defn.access is not None and defn.access.write is not None
     assert "brandtemplate:content:write" not in defn.access.write.scopes

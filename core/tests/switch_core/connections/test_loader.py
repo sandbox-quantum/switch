@@ -2092,7 +2092,10 @@ def test_the_vendors_whose_admin_allows_the_web_callback_say_so():
         if connection.definition.auth.oauth is not None
         and connection.definition.auth.oauth.manual_sign_in
     }
-    assert manual == allowing
+    # Canva's hosted MCP server rejects unapproved non-loopback HTTPS redirects
+    # without an org admin allow-list UI, so it offers manual loopback sign-in
+    # without `allow_list`.
+    assert manual == allowing | {"canva"}
 
 
 GET_IDENTITY = (
