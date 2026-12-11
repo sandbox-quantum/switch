@@ -2004,9 +2004,15 @@ class ServiceBroker:
         for adapter in (
             (here, server) if oauth_client_id is not None else (server, here)
         ):
-            if adapter is not None and (
-                oauth_client_id is None
-                or adapter.current_client_id(choices) in (None, oauth_client_id)
+            if adapter is None:
+                continue
+            if oauth_client_id is not None and isinstance(adapter, OAuthAdapter):
+                registered = await adapter.through_registered(oauth_client_id, choices)
+                if registered is not None:
+                    return registered
+            if oauth_client_id is None or adapter.current_client_id(choices) in (
+                None,
+                oauth_client_id,
             ):
                 return adapter
         raise ServiceUnavailableError(

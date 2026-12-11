@@ -1397,7 +1397,7 @@ def test_the_shipped_stripe_entry_signs_in_as_its_mcp_server_requires():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
     assert oauth.revocation_discovered is True
