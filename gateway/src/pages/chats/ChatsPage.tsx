@@ -1,4 +1,4 @@
-import { Alert, Box, Button, Snackbar, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, CircularProgress, Snackbar, Stack, Typography } from "@mui/material";
 import {
   AgentProfileHeader,
   type AgentLine,
@@ -864,12 +864,22 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           />
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
-        ) : section === "skills" && own && managedAgent.data ? (
+        ) : section === "skills" && own && (managedAgent.isLoading || managedAgent.data) ? (
           <Box sx={{ p: 3, maxWidth: 840, width: "100%", mx: "auto", overflow: "auto" }}>
             <Typography variant="h6" sx={{ mb: 2 }}>
               Skills
             </Typography>
-            <AgentSkillsSection agentId={agentId} managedAgent={managedAgent.data} />
+            {managedAgent.data ? (
+              <AgentSkillsSection
+                key={agentId}
+                agentId={agentId}
+                managedAgent={managedAgent.data}
+              />
+            ) : (
+              <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
+                <CircularProgress size={24} />
+              </Box>
+            )}
           </Box>
         ) : shownRoom ? (
           shownChat && isConsoleGroupChatSummary(shownChat) ? (

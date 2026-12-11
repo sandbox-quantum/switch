@@ -13,7 +13,7 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router";
 import {
   type SkillSummary,
@@ -67,7 +67,10 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const requestSeqRef = useRef(0);
+
   const refresh = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -75,16 +78,22 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
         loadAgentSkills(agentId),
         loadSkills(),
       ]);
+      if (seq !== requestSeqRef.current) return;
       setAttached(agentSkills);
       setLibrary(mySkills);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       setError(err instanceof Error ? err.message : "Could not load skills.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [agentId]);
 
   useEffect(() => {
+    setSelectedId("");
+    setAttached(null);
     void refresh();
   }, [refresh]);
 

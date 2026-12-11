@@ -104,7 +104,6 @@ export default function SkillDetailPage() {
   };
 
   const handleBack = () => {
-    if (dirty && !window.confirm("Discard unsaved changes to this skill?")) return;
     navigate("/resources?tab=skills");
   };
 
@@ -142,6 +141,12 @@ export default function SkillDetailPage() {
       (currentLocation.pathname !== nextLocation.pathname ||
         currentLocation.search !== nextLocation.search),
   );
+
+  useEffect(() => {
+    if (blocker.state === "blocked" && !dirty) {
+      blocker.proceed?.();
+    }
+  }, [blocker, dirty]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -329,7 +334,14 @@ export default function SkillDetailPage() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={deleteOpen} onClose={() => setDeleteOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog
+        open={deleteOpen}
+        onClose={() => {
+          if (!deleting) setDeleteOpen(false);
+        }}
+        maxWidth="xs"
+        fullWidth
+      >
         <DialogTitle>Delete skill</DialogTitle>
         <DialogContent>
           <Typography variant="body2">

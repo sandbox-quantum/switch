@@ -30,13 +30,14 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
   const [description, setDescription] = useState("");
+  const [descTouched, setDescTouched] = useState(false);
   const [content, setContent] = useState("");
-  const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const nameError = slug || touched ? validateSkillNameInput(slug) : null;
-  const descriptionError = description || touched ? validateSkillDescriptionInput(description) : null;
+  const nameError = slug || slugTouched ? validateSkillNameInput(slug) : null;
+  const descriptionError =
+    description || descTouched ? validateSkillDescriptionInput(description) : null;
   const formValid =
     !validateSkillNameInput(slug) &&
     !validateSkillDescriptionInput(description) &&
@@ -44,7 +45,6 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
 
   const handleTitleChange = (next: string) => {
     setTitle(next);
-    setTouched(true);
     if (!slugTouched) {
       const nextSlug = slugifySkillTitle(next);
       setSlug(nextSlug);
@@ -56,7 +56,6 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
 
   const handleSlugChange = (next: string) => {
     setSlugTouched(true);
-    setTouched(true);
     setSlug(next);
     if (next.trim()) {
       setContent((prev) => (prev ? setFrontmatterKeyInPlace(prev, "name", next.trim()) : prev));
@@ -64,7 +63,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
   };
 
   const handleDescriptionChange = (next: string) => {
-    setTouched(true);
+    setDescTouched(true);
     setDescription(next);
     if (next.trim()) {
       setContent((prev) =>
@@ -74,19 +73,16 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
   };
 
   const handleContentChange = (next: string) => {
-    setTouched(true);
     setContent(next);
     const parsed = parseSkillFrontmatter(next);
     if (parsed.hasFrontmatter) {
       if (parsed.name !== null) {
         setSlug(parsed.name);
         setSlugTouched(true);
-        if (!title.trim() && parsed.name) {
-          setTitle(parsed.name);
-        }
       }
       if (parsed.description !== null) {
         setDescription(parsed.description);
+        setDescTouched(true);
       }
     }
   };
@@ -114,7 +110,9 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
       maxWidth="md"
       fullWidth
       slotProps={{
@@ -138,7 +136,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
           flexDirection: "column",
           flex: 1,
           minHeight: 0,
-          overflow: "hidden",
+          overflow: "auto",
         }}
       >
         <Stack spacing={2} sx={{ flex: 1, minHeight: 0 }}>

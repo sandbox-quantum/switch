@@ -126,7 +126,16 @@ export function AgentSkillsTab({
         )}
 
         <div className="bg-card flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
-          {available.length > 0 ? (
+          {library.isError ? (
+            <div className="flex w-full items-center justify-between gap-3 text-xs text-destructive">
+              <span>{failureText(library.error, 'Could not load your Library skills.')}</span>
+              <Button variant="outline" size="sm" onClick={() => void library.refetch()}>
+                Try again
+              </Button>
+            </div>
+          ) : library.isLoading ? (
+            <span className="text-muted-foreground text-xs">Loading your Library skills…</span>
+          ) : available.length > 0 ? (
             <>
               <select
                 value={selectedSkillId}
@@ -183,18 +192,17 @@ export function AgentSkillsTab({
             {attachedList.map((skill) => (
               <div
                 key={skill.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    navigate('library', { serverId, kind: 'skills', skillId: skill.id });
-                  }
-                }}
-                className="hover:bg-muted/40 flex cursor-pointer items-start justify-between gap-4 px-4 py-3 transition-colors"
+                className="hover:bg-muted/40 relative flex items-start justify-between gap-4 px-4 py-3 transition-colors"
               >
-                <div className="min-w-0">
+                <button
+                  type="button"
+                  aria-label={`Open ${skill.title}`}
+                  onClick={() =>
+                    navigate('library', { serverId, kind: 'skills', skillId: skill.id })
+                  }
+                  className="focus-visible:ring-ring absolute inset-0 cursor-pointer rounded-none focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+                />
+                <div className="pointer-events-none relative min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-foreground">{skill.title}</span>
                     <span className="text-muted-foreground font-mono text-xs">{skill.slug}</span>
@@ -206,11 +214,9 @@ export function AgentSkillsTab({
                 <Button
                   variant="ghost"
                   size="sm"
+                  className="relative z-10 shrink-0"
                   disabled={detach.isPending}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    detach.mutate(skill.id);
-                  }}
+                  onClick={() => detach.mutate(skill.id)}
                   title="Detach skill"
                 >
                   <X className="size-4" />
