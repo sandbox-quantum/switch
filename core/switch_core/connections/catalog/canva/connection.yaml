@@ -74,14 +74,17 @@ access:
       - asset:write
       - brandkit:read
 tools:
-  # Follow Canva MCP tool annotations with explicit destructive and never
-  # overrides; unlabeled tools safely default to `write`.
+  # Follow live-verified Canva MCP tool annotations (43 tools measured live
+  # 2026-12-11 from https://mcp.canva.com/mcp) with explicit destructive and
+  # never overrides; unlabeled tools safely default to `write`.
   mode: classified
   destructive:
+    - edit-design
+    - merge-designs
     - move-item-to-folder
+    - resize-design
     - delete-asset
     - delete-comment
-    - resize-design
   never:
     # Organization folder/template deletion and brand template publishing are
     # withheld from every grant.
