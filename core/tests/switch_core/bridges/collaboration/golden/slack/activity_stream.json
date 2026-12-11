@@ -7,7 +7,7 @@
       "recipient_user_id": "U0ASKER",
       "task_display_mode": "plan",
       "thread_ts": "1700000000.000100",
-      "username": "Scout (AI agent)"
+      "username": "Scout"
     },
     "method": "chat.startStream"
   },
