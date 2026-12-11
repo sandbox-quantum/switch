@@ -3653,6 +3653,8 @@ export interface SkillAttachedAgent {
   controller_supports_skills?: boolean | null;
 }
 
+export type SkillTrustStatus = "clean" | "alerted" | "errored";
+
 export interface SkillSummary {
   id: string;
   slug: string;
@@ -3662,6 +3664,10 @@ export interface SkillSummary {
   owner_name?: string | null;
   attached_agents_count: number;
   file_count: number;
+  source_url?: string | null;
+  source_kind?: string | null;
+  trust_status?: SkillTrustStatus | null;
+  trust_note?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -3670,6 +3676,7 @@ export interface SkillDetail extends SkillSummary {
   content: string;
   files: Record<string, string>;
   attached_agents: SkillAttachedAgent[];
+  edited_since_import?: boolean;
 }
 
 export interface SkillCreateInput {
@@ -3677,6 +3684,7 @@ export interface SkillCreateInput {
   title?: string;
   description: string;
   content: string;
+  files?: Record<string, string>;
 }
 
 export interface SkillUpdateInput {
@@ -3684,7 +3692,80 @@ export interface SkillUpdateInput {
   title?: string;
   description?: string;
   content?: string;
+  files?: Record<string, string>;
 }
+
+export interface WorkspaceSkillsSettings {
+  github_import_enabled: boolean;
+  workspace_github_import_enabled: boolean;
+  org_github_import_enabled: boolean;
+  server_flag_enabled: boolean;
+  disabled_by: "server_flag" | "organization" | "workspace" | null;
+}
+
+export interface OrgSkillsSettings {
+  github_import_enabled: boolean;
+  server_flag_enabled: boolean;
+}
+
+export interface SkippedImportFile {
+  path: string;
+  reason: string;
+}
+
+export interface SkillDiff {
+  changed: number;
+  added: number;
+  removed: number;
+}
+
+export interface SkillImportResponse {
+  status: "imported" | "confirmation_required";
+  slug: string;
+  title: string;
+  description: string;
+  renamed_from?: string | null;
+  skipped_files: SkippedImportFile[];
+  file_count: number;
+  source_url?: string | null;
+  source_kind: string;
+  preview_sha256: string;
+  skill?: SkillDetail | null;
+}
+
+export interface SkillReimportResponse {
+  status: "reimported" | "confirmation_required";
+  diff: SkillDiff;
+  edited_since_import: boolean;
+  renamed_from?: string | null;
+  skipped_files: SkippedImportFile[];
+  source_url?: string | null;
+  source_kind: string;
+  preview_sha256: string;
+  skill?: SkillDetail | null;
+}
+
+export type WebSkillImportInput =
+  | { source: "github"; url: string; confirm?: boolean; previewSha256?: string }
+  | {
+      source: "folder";
+      files: Record<string, string>;
+      folderName?: string;
+      confirm?: boolean;
+      previewSha256?: string;
+    }
+  | { source: "zip"; file: File; confirm?: boolean; previewSha256?: string };
+
+export type WebSkillReimportInput =
+  | { source?: "github"; url?: string; confirm?: boolean; previewSha256?: string }
+  | {
+      source: "folder";
+      files: Record<string, string>;
+      folderName?: string;
+      confirm?: boolean;
+      previewSha256?: string;
+    }
+  | { source: "zip"; file: File; confirm?: boolean; previewSha256?: string };
 
 export async function loadSkills(): Promise<SkillSummary[]> {
   return jsonRequest<SkillSummary[]>("/skills", "GET");
@@ -3708,6 +3789,96 @@ export async function deleteSkill(id: string): Promise<void> {
     credentials: "include",
   });
   if (!res.ok) throw await failure(res);
+}
+
+export async function loadWorkspaceSkillsSettings(): Promise<WorkspaceSkillsSettings> {
+  return jsonRequest<WorkspaceSkillsSettings>("/workspace/skills-settings", "GET");
+}
+
+export async function updateWorkspaceSkillsSettings(
+  githubImportEnabled: boolean,
+): Promise<WorkspaceSkillsSettings> {
+  return jsonRequest<WorkspaceSkillsSettings>("/workspace/skills-settings", "PATCH", {
+    github_import_enabled: githubImportEnabled,
+  });
+}
+
+export async function loadOrgSkillsSettings(): Promise<OrgSkillsSettings> {
+  return jsonRequest<OrgSkillsSettings>("/organizations/current/skills-settings", "GET");
+}
+
+export async function updateOrgSkillsSettings(
+  githubImportEnabled: boolean,
+): Promise<OrgSkillsSettings> {
+  return jsonRequest<OrgSkillsSettings>("/organizations/current/skills-settings", "PATCH", {
+    github_import_enabled: githubImportEnabled,
+  });
+}
+
+export async function importSkill(input: WebSkillImportInput): Promise<SkillImportResponse> {
+  if (input.source === "zip") {
+    const form = new FormData();
+    form.set("confirm", input.confirm ? "true" : "false");
+    if (input.previewSha256) form.set("preview_sha256", input.previewSha256);
+    form.set("file", input.file, input.file.name);
+    const res = await gatewayFetch(`${BASE}/skills/import`, {
+      method: "POST",
+      credentials: "include",
+      body: form,
+    });
+    if (!res.ok) throw await failure(res);
+    return (await res.json()) as SkillImportResponse;
+  }
+  if (input.source === "folder") {
+    return jsonRequest<SkillImportResponse>("/skills/import", "POST", {
+      source: "folder",
+      files: input.files,
+      ...(input.folderName ? { folder_name: input.folderName } : {}),
+      confirm: Boolean(input.confirm),
+      ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
+    });
+  }
+  return jsonRequest<SkillImportResponse>("/skills/import", "POST", {
+    source: "github",
+    url: input.url,
+    confirm: Boolean(input.confirm),
+    ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
+  });
+}
+
+export async function reimportSkill(
+  skillId: string,
+  input: WebSkillReimportInput,
+): Promise<SkillReimportResponse> {
+  const path = `/skills/${encodeURIComponent(skillId)}/reimport`;
+  if (input.source === "zip") {
+    const form = new FormData();
+    form.set("confirm", input.confirm ? "true" : "false");
+    if (input.previewSha256) form.set("preview_sha256", input.previewSha256);
+    form.set("file", input.file, input.file.name);
+    const res = await gatewayFetch(`${BASE}${path}`, {
+      method: "POST",
+      credentials: "include",
+      body: form,
+    });
+    if (!res.ok) throw await failure(res);
+    return (await res.json()) as SkillReimportResponse;
+  }
+  if (input.source === "folder") {
+    return jsonRequest<SkillReimportResponse>(path, "POST", {
+      source: "folder",
+      files: input.files,
+      ...(input.folderName ? { folder_name: input.folderName } : {}),
+      confirm: Boolean(input.confirm),
+      ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
+    });
+  }
+  return jsonRequest<SkillReimportResponse>(path, "POST", {
+    ...(input.source ? { source: input.source } : {}),
+    ...(input.url ? { url: input.url } : {}),
+    confirm: Boolean(input.confirm),
+    ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
+  });
 }
 
 export async function loadAgentSkills(agentId: string): Promise<SkillSummary[]> {
