@@ -53,6 +53,15 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Everything new for the experimental providers stays behind
+  `additional_agent_providers`.** With the flag off, a machine can't be given a
+  login for one or asked to check one, and GitHub Copilot's and Kiro's browser
+  sign-in is refused as before they had one. A controller's status answer
+  names the providers the deployment's flags offer (`offered_providers`), so a
+  Switch Cloud box offers an experimental provider only where the flag is on.
+  The hosted egress lists open the hosts of Copilot, Factory Droid, Cline and
+  Junie to a box's agents only where the egress-lists deployment names the
+  flag in `FEATURE_FLAGS_ENABLED`.
 - **DeepSeek Harness takes a login given through Switch:** a DeepSeek API key,
   or a model provider's key of your own (Anthropic or OpenAI, each maybe at
   another endpoint, or an Amazon Bedrock API key) with the model to use. It
@@ -6918,6 +6927,12 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Everything new for the experimental providers shows only where a server
+  turns on `additional_agent_providers`:** the key form on This computer and
+  Meet switch-buddy, a login given to This computer (its controller is given
+  a sealing key only then), Give login and Sign in with browser for an
+  experimental provider a machine reports, and its warning beside "Signed in".
+  With the flag off on every server, Console behaves as before.
 - **DeepSeek Harness signs in without a terminal.** `dsh web` serves its Web UI
   until stopped, so Console offers the key form instead: a DeepSeek API key,
   or a model provider's key and model, which then runs DeepSeek Harness on
@@ -10237,6 +10252,13 @@ tags; see RELEASING.md.
 ### [Unreleased]
 
 #### Added
+- **A Switch Cloud box offers the experimental providers only where its server
+  turns on `additional_agent_providers`.** The box image carries GitHub
+  Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi, but the box
+  checks, reports and runs one, and takes up a login for it, only once its
+  server's status answer names it (`offered_providers`). Until then, and with a
+  server that predates saying, it offers Claude Code, Codex, OpenCode, Cursor
+  and Antigravity, as before.
 - **A given login's warning shows beside "Signed in".** What a provider's
   check warns of with the login Switch gave (a key saved on the machine used
   instead of the given one, a Node older than the CLI asks for) is now
