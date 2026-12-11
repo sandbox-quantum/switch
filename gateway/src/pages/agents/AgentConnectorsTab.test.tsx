@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServiceConnection, ServiceGrants } from "../../data/api";
 import { serviceConnection } from "../../test/serviceConnection";
@@ -45,6 +45,7 @@ function renderTab() {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
 describe("AgentConnectorsTab", () => {
@@ -114,6 +115,200 @@ describe("AgentConnectorsTab", () => {
     await waitFor(() =>
       expect(calls.some((call) => call.path === "/gateway/agents/a1/service-grants/github/check")).toBe(true),
     );
+  });
+
+  it("opens a not-connected service from its chip, with a way back to the agent", async () => {
+    mockServer({ grants: [], addressing_open: false }, [
+      serviceConnection({ status: "active", slug: "linear", name: "Linear" }),
+      serviceConnection({ status: "not_connected" }),
+    ]);
+    function Opened() {
+      const location = useLocation();
+      return (
+        <p>{`${location.pathname} back to ${JSON.stringify(location.state)}`}</p>
+      );
+    }
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/agents/a1?tab=connectors"]}>
+          <Routes>
+            <Route
+              path="/agents/a1"
+              element={
+                <AgentConnectorsTab
+                  agentId="a1"
+                  agentName="helper"
+                  onAgentUpdated={vi.fn()}
+                />
+              }
+            />
+            <Route path="/connectors/:connectorId" element={<Opened />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const chips = await screen.findByRole("list", { name: "Not connected" });
+    fireEvent.click(within(chips).getByRole("button", { name: "Example" }));
+
+    expect(
+      await screen.findByText(
+        '/connectors/example back to {"back":{"label":"helper","to":"/agents/a1?tab=connectors"}}',
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says a connection made at Read holds the agent to Read, and opens its page to change it", async () => {
+    mockServer(
+      {
+        grants: [
+          {
+            service: "example",
+            name: "Example",
+            access: "read",
+            tool_mode: "deny",
+            tools: [],
+            effective_tools: [],
+            account_changed: false,
+            resources: {},
+            reach: null,
+            summary: "On.",
+          },
+        ],
+        addressing_open: false,
+      },
+      [
+        serviceConnection({
+          status: "active",
+          consent: "read",
+          connect_levels: ["read", "write"],
+        }),
+      ],
+    );
+    function Opened() {
+      const location = useLocation();
+      return (
+        <p>{`${location.pathname} with ${JSON.stringify(location.state)}`}</p>
+      );
+    }
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/agents/a1?tab=connectors"]}>
+          <Routes>
+            <Route
+              path="/agents/a1"
+              element={
+                <AgentConnectorsTab
+                  agentId="a1"
+                  agentName="helper"
+                  onAgentUpdated={vi.fn()}
+                />
+              }
+            />
+            <Route path="/connectors/:connectorId" element={<Opened />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Example/ }));
+    const drawer = await screen.findByRole("dialog", { name: "Example" });
+    expect(drawer.textContent).toContain(
+      "Your Example connection allows only Read.",
+    );
+    expect(
+      within(drawer).queryByRole("button", {
+        name: "Reconnect with Read and write",
+      }),
+    ).toBeNull();
+    fireEvent.click(
+      within(drawer).getByRole("button", {
+        name: "Change it on the Example page",
+      }),
+    );
+
+    expect(
+      await screen.findByText(
+        '/connectors/example with {"back":{"label":"helper","to":"/agents/a1?tab=connectors"}}',
+      ),
+    ).toBeTruthy();
+  });
+
+  it("opens no drawer for a service followed from the tab long ago", async () => {
+    mockServer({ grants: [], addressing_open: false }, [
+      serviceConnection({ status: "active" }),
+    ]);
+    sessionStorage.setItem(
+      "switch.agent-connections.followed-chip",
+      JSON.stringify({
+        agent: "a1",
+        slug: "example",
+        at: Date.now() - 11 * 60 * 1000,
+      }),
+    );
+    renderTab();
+
+    await screen.findByRole("button", { name: /Example/ });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      sessionStorage.getItem("switch.agent-connections.followed-chip"),
+    ).toBeNull();
+  });
+
+  it("keeps a followed service until it is a card, then opens its drawer", async () => {
+    let connected = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        const json = (body: unknown) => new Response(JSON.stringify(body));
+        if (path === "/gateway/agents/a1/service-grants")
+          return json({ grants: [], addressing_open: false });
+        if (path === "/gateway/service-connections")
+          return json({
+            connections: [
+              serviceConnection({
+                status: "active",
+                slug: "linear",
+                name: "Linear",
+              }),
+              serviceConnection({
+                status: connected ? "active" : "not_connected",
+              }),
+            ],
+          });
+        return new Response(JSON.stringify({ detail: "Not Found" }), {
+          status: 404,
+        });
+      }),
+    );
+    sessionStorage.setItem(
+      "switch.agent-connections.followed-chip",
+      JSON.stringify({ agent: "a1", slug: "example", at: Date.now() }),
+    );
+    // The list read before connecting it leaves it kept.
+    renderTab();
+    await screen.findByRole("list", { name: "Not connected" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      sessionStorage.getItem("switch.agent-connections.followed-chip"),
+    ).not.toBeNull();
+    cleanup();
+
+    connected = true;
+    renderTab();
+    expect(
+      (await screen.findByRole("dialog", { name: "Example" })).textContent,
+    ).toContain("Example");
+    expect(
+      sessionStorage.getItem("switch.agent-connections.followed-chip"),
+    ).toBeNull();
   });
 
   it("shows nothing of another person's agent", async () => {

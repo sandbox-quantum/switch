@@ -37,9 +37,11 @@ auth:
     authorization_url: https://accounts.google.com/o/oauth2/v2/auth
     token_url: https://oauth2.googleapis.com/token
     revocation_url: https://oauth2.googleapis.com/revoke
-    # Google revokes the account's whole grant to the client, not one token:
-    # revoking the sign-in a reconnect to the same account replaced would end
-    # the new one.
+    # Google revokes the account's whole grant to the client's project, not
+    # one token: every product connected for the same account through a
+    # client in that project, Google Drive, Docs, Sheets, Slides and Calendar
+    # included. Revoking the sign-in a reconnect to the same account replaced
+    # would also end the new one.
     revocation_ends_grant: true
     # Revoking the refresh token ends every token of the person's sign-in to
     # the app, the access tokens already handed to agents included.

@@ -193,6 +193,24 @@ describe("WorkspaceConnectorsPage", () => {
     expect(screen.queryByText(/\d+ (person|people)/)).toBeNull();
   });
 
+  it("says a replaced connector's switch reaches only its own connections", async () => {
+    asMember([
+      service({ slug: "google-workspace", name: "Google Workspace", replaced_by: ["google-drive", "google-docs"] }),
+      service({ slug: "google-drive", name: "Google Drive" }),
+      service({ slug: "google-docs", name: "Google Docs" }),
+    ]);
+    serve();
+    renderPage();
+    await loaded();
+
+    expect(
+      screen.getByText(
+        "Turning this off affects only people already connected to Google Workspace. Turn Google Drive and Docs on or off separately.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getAllByText(/^Turning this off/)).toHaveLength(1);
+  });
+
   it.each([
     ["an admin", asAdmin],
     ["a member", asMember],

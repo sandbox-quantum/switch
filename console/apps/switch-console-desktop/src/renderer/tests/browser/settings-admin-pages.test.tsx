@@ -181,6 +181,7 @@ function service(overrides: Partial<WorkspaceService>): WorkspaceService {
     unavailable_reason: null,
     can_change: true,
     organization_locked: false,
+    replaced_by: [],
     ...overrides,
   };
 }
@@ -346,6 +347,26 @@ it('holds a switch the organization locked, and says so', async () => {
   expect(switchFor(page, 'Atlassian')!.hasAttribute('data-disabled')).toBe(true);
   expect(figma!.textContent).not.toContain('Set by your organization.');
   expect(switchFor(page, 'Figma')!.hasAttribute('data-disabled')).toBe(false);
+});
+
+it("says a replaced service's switch reaches only its own connections", async () => {
+  workspaces.getWorkspaceServices.mockResolvedValue([
+    service({
+      slug: 'google-workspace',
+      name: 'Google Workspace',
+      replaced_by: ['google-drive', 'google-calendar'],
+    }),
+    service({ slug: 'google-drive', name: 'Google Drive' }),
+    service({ slug: 'google-calendar', name: 'Google Calendar' }),
+  ]);
+  const page = await render();
+  await vi.waitFor(() => expect(tiles(page)).not.toBeNull());
+
+  const [workspace, drive] = [...tiles(page)!.children];
+  expect(workspace!.textContent).toContain(
+    'Turning this off affects only existing Google Workspace connections. Turn Google Drive and Calendar on or off separately.'
+  );
+  expect(drive!.textContent).not.toContain('Turning this off');
 });
 
 it('searches the tiles by name', async () => {
@@ -563,6 +584,7 @@ function connectorApp(overrides: Partial<ConnectorApp>): ConnectorApp {
     redirect_uris: ['https://switch.example.test/callback'],
     needs_public_url: true,
     scopes: [],
+    serves: [],
     setup_blocked: null,
     read_only: false,
     lacks_write: [],
@@ -688,6 +710,40 @@ it("opens an app's profile from its tile, and a failed check stays on the tile a
   await vi.waitFor(() => expect(appTiles(page)).not.toBeNull());
   expect(appTiles(page)!.textContent).toContain('Needs attention');
   expect(appTiles(page)!.textContent).toContain('Google refused the secret.');
+});
+
+it('names the other connectors that sign in through an app on its profile', async () => {
+  admin.operator = true;
+  switchServers.getConnectorApps.mockResolvedValue({
+    public_url: 'https://switch.example.test',
+    apps: [connectorApp({ serves: ['Google Docs', 'Google Sheets'] })],
+  });
+  navigation.navigate('settings', { tab: 'connector-apps', app: 'google-workspace' });
+  const page = await render();
+
+  const serves = await vi.waitFor(() => {
+    const found = page.querySelector<HTMLElement>('section[aria-label="Also used by"]');
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  expect([...serves.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+    'Google Docs',
+    'Google Sheets',
+  ]);
+  expect(serves.textContent).toContain('Saving, replacing or removing it changes all of them.');
+});
+
+it('names no other connectors for an app only one uses', async () => {
+  admin.operator = true;
+  switchServers.getConnectorApps.mockResolvedValue({
+    public_url: 'https://switch.example.test',
+    apps: [GOOGLE],
+  });
+  navigation.navigate('settings', { tab: 'connector-apps', app: 'google-workspace' });
+  const page = await render();
+
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Google Workspace'));
+  expect(page.querySelector('section[aria-label="Also used by"]')).toBeNull();
 });
 
 it('says what is missing before an app can be set up, and holds the button', async () => {

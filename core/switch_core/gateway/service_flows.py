@@ -50,9 +50,10 @@ from switch_core.connections.flows import (
     ServiceFlow,
     ServiceFlows,
     SignInRefusedError,
+    connect_level,
     get_service_flows,
 )
-from switch_core.connections.loader import ChoicesError
+from switch_core.connections.loader import AccessLevel, ChoicesError, app_owner
 from switch_core.db.models import ServiceConnection, Tenant, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
@@ -172,6 +173,9 @@ class StartFlow(BaseModel):
     # What the person picked before signing in, for an entry that asks
     # (`auth.oauth.choices`); a Console from before them sends none.
     choices: dict[str, str] | None = None
+    # The level to connect at (`connect_levels`); a Console from before
+    # levels sends none, and connects at the highest the entry offers.
+    level: AccessLevel | None = None
 
 
 class StartWebFlow(BaseModel):
@@ -183,6 +187,9 @@ class StartWebFlow(BaseModel):
     choices: dict[
         Annotated[str, Field(max_length=64)], Annotated[str, Field(max_length=256)]
     ] = Field(default_factory=dict, max_length=4)
+    # The level to connect at (`connect_levels`); a page from before levels
+    # sends none, and connects at the highest the entry offers.
+    level: AccessLevel | None = None
 
 
 class PastedAddress(BaseModel):
@@ -283,6 +290,7 @@ async def start_web(
     comes back to the connector's page with the flow's id."""
     try:
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
         return service_refusal(error)
@@ -304,6 +312,7 @@ async def start_web(
             user_id=user.id,
             owner_label=f"{user.name} ({user.email}) in {tenant.name}",
             choices=choices,
+            level=connect_level(definition, body.level),
         )
     except FlowError as error:
         raise HTTPException(409, str(error)) from None
@@ -324,6 +333,7 @@ async def start_paste(
     that address to `…/{id}/paste`. Needs no admin at the vendor."""
     try:
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
         return service_refusal(error)
@@ -341,6 +351,7 @@ async def start_paste(
             user_id=user.id,
             owner_label=f"{user.name} ({user.email}) in {tenant.name}",
             choices=choices,
+            level=connect_level(definition, body.level),
         )
     except FlowError as error:
         raise HTTPException(409, str(error)) from None
@@ -434,6 +445,7 @@ async def start(
     case the vendor refuses it."""
     try:
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
         return service_refusal(error)
@@ -454,6 +466,7 @@ async def start(
             completion_secret=body.completion_secret,
             owner_label=f"{user.name} ({user.email}) in {tenant.name}",
             choices=choices,
+            level=connect_level(definition, body.level),
         )
     except FlowError as error:
         raise HTTPException(409, str(error)) from None
@@ -472,6 +485,7 @@ async def start(
         "url": url,
         "mode": flow.mode,
         "callback_url": flow.callback_url,
+        "callback_service": flow.callback_service,
     }
 
 
@@ -539,7 +553,7 @@ async def authorize(
         secure=secure_cookie(flow.stored.redirect_uri),
         httponly=True,
         samesite="lax",
-        path=_cookie_path(service),
+        path=_cookie_path(flow.callback_service),
     )
     return response
 
@@ -562,7 +576,7 @@ async def callback(
     state = request.query_params.get("state", "")
     try:
         flow = await flows.flow(state)
-        if flow.service != service:
+        if flow.callback_service != service:
             raise FlowError(INTERRUPTED)
     except FlowError:
         return _page("Connections", LOST, 400)
@@ -600,7 +614,7 @@ def _returned(flow: ServiceFlow, target: str) -> Response:
     )
     response.delete_cookie(
         _cookie(flow.state),
-        path=_cookie_path(flow.service),
+        path=_cookie_path(flow.callback_service),
         secure=secure_cookie(flow.stored.redirect_uri),
         httponly=True,
         samesite="lax",
@@ -745,22 +759,39 @@ async def _connect(
         await flows.failed(exchange.flow, str(error))
         return JSONResponse(status_code=400, content={"detail": str(error)})
     account, signed_in = exchange.account, exchange.signed_in
+    # The entries that sign in through the same app reach the same account
+    # at the vendor (and, at Google, the same grant): one Switch user holds it.
+    app = app_owner(broker.catalog[service].definition)
+    same_app = [
+        slug
+        for slug, entry in broker.catalog.items()
+        if app_owner(entry.definition) == app
+    ]
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"service-link:{require_tenant_id()}:{service}"},
+        {"key": f"service-link:{require_tenant_id()}:{app}"},
     )
     holder = await session.scalar(
-        select(ServiceConnection).where(
+        select(ServiceConnection)
+        .where(
             ServiceConnection.tenant_id == require_tenant_id(),
-            ServiceConnection.service == service,
+            ServiceConnection.service.in_(same_app),
             ServiceConnection.user_id != user_id,
             ServiceConnection.account_id == account.account_id,
         )
+        .order_by(ServiceConnection.service != service, ServiceConnection.service)
+        .limit(1)
     )
     if holder is not None:
         linked = (
             f"This {flow.name} account is already linked to another Switch "
-            "user in this Switch workspace. Remove that link first."
+            "user in this Switch workspace"
+            + (
+                ""
+                if holder.service == service
+                else f", through {broker.catalog[holder.service].definition.name}"
+            )
+            + ". Remove that link first."
         )
         try:
             note = await broker.discard_sign_in(

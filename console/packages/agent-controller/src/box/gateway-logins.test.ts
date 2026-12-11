@@ -1,3 +1,8 @@
+import {
+  GIVEN_LOGIN_KINDS,
+  modelKeyLoginCredential,
+  PROVIDER_RUNTIMES,
+} from '@switch-console/agent-providers';
 import { describe, expect, it } from 'vitest';
 import type { GivenLogin } from '../sealed-logins';
 import { fakeChatgptSignIn, fakeOpenCodeSignIn } from '../testing/chatgpt-sign-in';
@@ -99,7 +104,7 @@ describe('the CLI never gets the login', () => {
 describe('a browser sign-in on a box', () => {
   it('is offered for every provider the box carries but OpenCode; the gateway fronts the logins two of them end with', () => {
     // OpenCode is given an OpenCode Go key on a box instead.
-    expect(BOX_BROWSER_SIGN_IN).toEqual(['claude', 'codex', 'cursor', 'antigravity']);
+    expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual(['antigravity', 'claude', 'codex', 'cursor']);
     // What `claude setup-token` and `codex login --device-auth` end with.
     expect(
       gatewayPlanFor(login({ kind: 'setup-token', credential: 'sk-ant-oat01-x' }), quietCache())
@@ -277,6 +282,124 @@ describe('each login', () => {
     ).toBe(false);
   });
 
+  it('a Goose model key: the gateway calls Anthropic or OpenAI, Goose is pointed at the gateway with the token', async () => {
+    const anthropic = gatewayPlanFor(
+      login({
+        provider: 'goose',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({
+          provider: 'anthropic',
+          key: 'sk-ant-api03-REAL',
+          model: 'claude-sonnet-5',
+        }),
+      }),
+      quietCache()
+    )!;
+    expect(anthropic.route.provider).toBe('anthropic');
+    expect(await anthropic.route.credential()).toEqual({
+      header: 'x-api-key',
+      value: 'sk-ant-api03-REAL',
+    });
+    expect(anthropic.env(ENDPOINT, TOKEN)).toEqual({
+      GOOSE_PROVIDER: 'anthropic',
+      GOOSE_MODEL: 'claude-sonnet-5',
+      GOOSE_DISABLE_KEYRING: '1',
+      ANTHROPIC_API_KEY: TOKEN,
+      ANTHROPIC_HOST: ENDPOINT,
+    });
+    const openai = gatewayPlanFor(
+      login({
+        provider: 'goose',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({
+          provider: 'openai',
+          key: 'sk-proj-REAL',
+          model: 'gpt-5',
+        }),
+      }),
+      quietCache()
+    )!;
+    expect(openai.route.provider).toBe('openai');
+    expect(await openai.route.credential()).toEqual({
+      header: 'authorization',
+      value: 'Bearer sk-proj-REAL',
+    });
+    expect(openai.env(ENDPOINT, TOKEN)).toMatchObject({
+      GOOSE_PROVIDER: 'openai',
+      OPENAI_API_KEY: TOKEN,
+      OPENAI_HOST: ENDPOINT,
+      OPENAI_BASE_PATH: 'v1/chat/completions',
+    });
+    expect(JSON.stringify(openai.env(ENDPOINT, TOKEN))).not.toContain('REAL');
+  });
+
+  it('a Qwen Code model key: its own endpoint variable on the gateway, the token as its key', () => {
+    const plan = gatewayPlanFor(
+      login({
+        provider: 'qwen',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({ provider: 'openai', key: 'sk-proj-REAL' }),
+      }),
+      quietCache()
+    )!;
+    expect(plan.env(ENDPOINT, TOKEN)).toEqual({
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: TOKEN,
+      OPENAI_BASE_URL: `${ENDPOINT}/v1`,
+    });
+  });
+
+  it('a Pi model key: the gateway calls Anthropic or OpenAI, and Pi gets the gateway as that provider’s base URL through the Switch extension', async () => {
+    const piLogin = (provider: 'anthropic' | 'openai', key: string) =>
+      login({
+        provider: 'pi',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({ provider, key, model: 'some-model' }),
+      });
+    const anthropic = gatewayPlanFor(piLogin('anthropic', 'sk-ant-api03-REAL'), quietCache())!;
+    expect(await anthropic.route.credential()).toEqual({
+      header: 'x-api-key',
+      value: 'sk-ant-api03-REAL',
+    });
+    expect(anthropic.env(ENDPOINT, TOKEN)).toMatchObject({
+      ANTHROPIC_API_KEY: TOKEN,
+      OPENAI_API_KEY: '',
+      SWITCH_PI_ANTHROPIC_BASE_URL: ENDPOINT,
+      SWITCH_PI_OPENAI_BASE_URL: '',
+      SWITCH_PI_LOGIN_MODEL: 'anthropic/some-model',
+    });
+    const openai = gatewayPlanFor(piLogin('openai', 'sk-proj-REAL'), quietCache())!;
+    expect(openai.route.provider).toBe('openai');
+    expect(openai.env(ENDPOINT, TOKEN)).toMatchObject({
+      OPENAI_API_KEY: TOKEN,
+      SWITCH_PI_OPENAI_BASE_URL: `${ENDPOINT}/v1`,
+    });
+    for (const plan of [anthropic, openai])
+      expect(JSON.stringify(plan.env(ENDPOINT, TOKEN))).not.toContain('REAL');
+  });
+
+  it('a model key the gateway does not front: another model provider, an endpoint of its own, a CLI it cannot point', () => {
+    const modelKey = (provider: string, fields: Record<string, string>) =>
+      login({
+        provider,
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({ key: 'k', model: 'm', ...fields } as never),
+      });
+    expect(gatewayPlanFor(modelKey('goose', { provider: 'google' }), quietCache())).toBeNull();
+    expect(
+      gatewayPlanFor(
+        modelKey('goose', { provider: 'openai', baseUrl: 'https://llm.example.test/v1' }),
+        quietCache()
+      )
+    ).toBeNull();
+    expect(
+      gatewayPlanFor(
+        modelKey('pi', { provider: 'amazon-bedrock', region: 'eu-central-1' }),
+        quietCache()
+      )
+    ).toBeNull();
+  });
+
   it('a login the gateway can’t front is not gateway-backed', () => {
     expect(
       gatewayPlanFor(login({ provider: 'cursor', kind: 'api-key', credential: 'k' }), quietCache())
@@ -349,5 +472,32 @@ describe('Vertex token cache', () => {
     expect(
       gatewayPlanFor(login({ kind: 'vertex', credential: JSON.stringify(odd) }), quietCache())
     ).toBeNull();
+  });
+});
+
+describe("each box provider's logins", () => {
+  /** A login of `kind` for `provider` that the gateway would front, if it fronts that kind at all. */
+  function sample(provider: string, kind: GivenLogin['kind']): GivenLogin {
+    const credential =
+      kind === 'model-key'
+        ? modelKeyLoginCredential({ provider: 'anthropic', key: 'given-key', model: 'm' })
+        : kind === 'vertex'
+          ? VERTEX
+          : kind === 'auth-json'
+            ? provider === 'opencode'
+              ? OPENCODE_SIGN_IN
+              : CODEX_SIGN_IN
+            : 'given-credential';
+    return login({ provider, kind, credential });
+  }
+
+  it("are fronted by the gateway where the runtime's box says so, and only there", () => {
+    for (const { id, box } of PROVIDER_RUNTIMES)
+      for (const kind of GIVEN_LOGIN_KINDS) {
+        const plan = gatewayPlanFor(sample(id, kind), quietCache());
+        if (box?.login === 'gateway' && box.loginKinds.includes(kind))
+          expect(plan, `${id} ${kind}`).not.toBeNull();
+        if (box?.login !== 'gateway') expect(plan, `${id} ${kind}`).toBeNull();
+      }
   });
 });

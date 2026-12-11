@@ -51,6 +51,7 @@ from switch_core.gateway.cloud_controllers import (
     set_cloud_enrollment,
     set_pending_replies,
 )
+from switch_core.gateway.skills import set_skills_change_notifier
 from switch_core.management.agent_operations import ManagementAgentOperations
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.bindings import load_bindings
@@ -109,6 +110,7 @@ class Management:
         mount_gateway_routes(gateway_app)
         protocol.set_agent_removal_listener(self.agent_removed)
         protocol.set_agent_rename_listener(self.agent_renamed)
+        set_skills_change_notifier(self.service)
         enable_agent_management(
             self.agent_operations,
             self.authenticator.workspace_allowed,

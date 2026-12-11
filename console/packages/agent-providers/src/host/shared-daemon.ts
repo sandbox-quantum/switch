@@ -4,7 +4,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { hostBoxMode, insideBox } from '../box-mode';
 import { stopProvidersOnTermination } from '../provider-process';
-import { isProviderRuntime, providerRuntime } from '../providers/registry';
+import { isProviderRuntime, providerRuntime, withSelfUpdateOff } from '../providers/registry';
 import { loginCommandOf } from '../readiness';
 import { startFailure } from '../sign-in-guidance';
 import { loadCredentialEnvironment } from './agent-env';
@@ -57,7 +57,7 @@ let boxMode = false;
  * `main` has read the configuration: what a failure to start for want of a
  * sign-in tells the room to do. Null until then.
  */
-let hosted: { provider: string; loginCommand: string } | null = null;
+let hosted: { provider: string; loginCommand: string | null } | null = null;
 // In a box, the supervisors and hosts that write supervisor.log and
 // worker.log put the time on every line; a helper whose output its caller
 // parses never does. Keyed on the image's marker, not box mode: this runs
@@ -85,9 +85,12 @@ async function main(): Promise<void> {
             runtimeMode: 'approval-required',
             mcpServers: {},
             connectorMcpServers: [],
-            env: Object.fromEntries(
-              Object.entries(process.env).filter(
-                (entry): entry is [string, string] => entry[1] !== undefined
+            env: withSelfUpdateOff(
+              provider,
+              Object.fromEntries(
+                Object.entries(process.env).filter(
+                  (entry): entry is [string, string] => entry[1] !== undefined
+                )
               )
             ),
           });
@@ -360,7 +363,8 @@ async function main(): Promise<void> {
           config.start.provider,
           config.execution?.binaryPath,
           config.execution?.skill ?? '',
-          grantedSkills(services.grants)
+          grantedSkills(services.grants),
+          config.execution?.skills ?? []
         ),
         services,
         servicesChange,

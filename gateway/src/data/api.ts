@@ -1169,6 +1169,12 @@ export interface BridgeTypeInfo {
   docs_slug: string | null;
   // Whether its people can be searched, which linking an account needs.
   directory_search_supported: boolean;
+  // Whether its connections receive the platform's events on an address of their own.
+  receives_webhooks: boolean;
+  // For a platform that receives webhooks, whether Switch has a public address
+  // for it to send them to; null for one that receives none. Absent on an
+  // older server.
+  public_address?: boolean | null;
 }
 
 export async function fetchBridges(): Promise<BridgeDetail[] | null> {
@@ -2523,6 +2529,12 @@ export interface OrganizationService {
   workspaces_set_own: number;
   /** People across the organization's workspaces with it connected, each once. */
   connected_members: number;
+  /** The connector whose app it signs in through, which the organization
+   * sets up for it (Google Workspace's, for Google Docs); absent from older
+   * servers. */
+  app_slug?: string;
+  /** The connectors that replace it, each set on its own; absent from older servers. */
+  replaced_by?: string[];
 }
 
 export interface OrganizationServices {
@@ -3647,6 +3659,94 @@ export async function fetchDocumentRooms(id: string): Promise<ResourceRoom[] | n
   return fetchJson<ResourceRoom[]>(`/documents/${id}/rooms`);
 }
 
+// ── Skills (MVP) ────────────────────────────────────────────────────────────
+
+export interface SkillAttachedAgent {
+  id: string;
+  name: string;
+  display_name?: string | null;
+  controller_supports_skills?: boolean | null;
+}
+
+export interface SkillSummary {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  owner_id: string;
+  owner_name?: string | null;
+  attached_agents_count: number;
+  file_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SkillDetail extends SkillSummary {
+  content: string;
+  files: Record<string, string>;
+  attached_agents: SkillAttachedAgent[];
+}
+
+export interface SkillCreateInput {
+  slug: string;
+  title?: string;
+  description: string;
+  content: string;
+}
+
+export interface SkillUpdateInput {
+  slug?: string;
+  title?: string;
+  description?: string;
+  content?: string;
+}
+
+export async function loadSkills(): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>("/skills", "GET");
+}
+
+export async function loadSkill(id: string): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "GET");
+}
+
+export async function createSkill(input: SkillCreateInput): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>("/skills", "POST", input);
+}
+
+export async function updateSkill(id: string, input: SkillUpdateInput): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "PATCH", input);
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+  const res = await gatewayFetch(`${BASE}/skills/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) throw await failure(res);
+}
+
+export async function loadAgentSkills(agentId: string): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>(`/agents/${encodeURIComponent(agentId)}/skills`, "GET");
+}
+
+export async function attachAgentSkill(agentId: string, skillId: string): Promise<SkillSummary> {
+  return jsonRequest<SkillSummary>(
+    `/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    "POST",
+  );
+}
+
+export async function detachAgentSkill(agentId: string, skillId: string): Promise<void> {
+  const res = await gatewayFetch(
+    `${BASE}/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    {
+      method: "DELETE",
+      credentials: "include",
+    },
+  );
+  if (!res.ok) throw await failure(res);
+}
+
 export async function loadDocumentRooms(id: string): Promise<ResourceRoom[]> {
   return jsonRequest<ResourceRoom[]>(`/documents/${id}/rooms`, "GET");
 }
@@ -4309,6 +4409,9 @@ export interface WebAllowList {
   callback_url: string;
 }
 
+/** The level a person connects a service at. */
+export type ConnectLevel = "read" | "write";
+
 export interface ServiceConnection {
   slug: string;
   name: string;
@@ -4399,6 +4502,21 @@ export interface ServiceConnection {
   reconnect_reason: string | null;
   /** The level the person allowed when connecting; null while not connected. */
   consent: "read" | "write" | null;
+  /** The levels it can be connected at, lowest first; a sign-in naming none
+   * asks for the highest. Absent from older servers. */
+  connect_levels?: ConnectLevel[];
+  /** The connectors that replace this one: it is no longer connected anew,
+   * and its connection keeps working until disconnected. Absent from older
+   * servers. */
+  replaced_by?: string[];
+  /** What its levels leave out, in one line for people to read (the server's
+   * access profile, such as Drive's own files only); null for most, absent
+   * from older servers. */
+  access_limit?: string | null;
+  /** The connector app it signs in through, as Connector apps lists it: its
+   * own, or the one it shares (Google Docs signs in through Google
+   * Workspace's). Absent from older servers. */
+  app?: { slug: string; name: string };
   /** The account connected, as the vendor names it. */
   external_identity: string | null;
   /** Whether the person may disconnect it: their own, while they have one. */
@@ -4499,6 +4617,8 @@ export interface WorkspaceService {
   /** How many people have connected it and agents are granted it; null for anyone but an admin. */
   connected_members: number | null;
   granted_agents: number | null;
+  /** The connectors that replace it, each switched on its own; absent from older servers. */
+  replaced_by?: string[];
 }
 
 export interface WorkspaceServices {
@@ -4706,8 +4826,12 @@ export interface ConnectorApp {
   redirect_uris: string[];
   /** Whether the vendor sends people back to the server, so it needs GATEWAY_PUBLIC_URL. */
   needs_public_url: boolean;
-  /** The scopes a sign-in asks for, where the vendor's app must list them. */
+  /** The scopes a sign-in asks for, where the vendor's app must list them:
+   * those of every connector that signs in through it. */
   scopes: string[];
+  /** The other connectors, by name, that sign in through this app. Absent
+   * from older servers. */
+  serves?: string[];
   /** Why it can't be set up here, before any vendor is asked; null when nothing stops it. */
   setup_blocked: string | null;
   /**
@@ -4981,13 +5105,21 @@ function signInFlows(service: string): string {
   return service === "github" ? "/provider-connections/github/flows" : `/service-connections/${service}/flows`;
 }
 
+/** What starts a sign-in: the choices, and the level where the person
+ * picked one. An older server takes no level, so none is sent unpicked. */
+function signInBody(choices: Record<string, string>, level: ConnectLevel | null): Record<string, unknown> {
+  return level === null ? { choices } : { choices, level };
+}
+
 /** Start a sign-in here with what the person picked for the service's
- * choices (a site), or none where it asks nothing. */
+ * choices (a site), or none where it asks nothing, at `level`, or the
+ * highest the service offers where null. */
 export async function startWebSignIn(
   service: string,
   choices: Record<string, string>,
+  level: ConnectLevel | null,
 ): Promise<{ id: string; url: string }> {
-  return jsonRequest(`${signInFlows(service)}/web`, "POST", { choices });
+  return jsonRequest(`${signInFlows(service)}/web`, "POST", signInBody(choices, level));
 }
 
 /** Begin a manual-step sign-in: the vendor's page to open, which comes back
@@ -4995,8 +5127,9 @@ export async function startWebSignIn(
 export async function startManualSignIn(
   service: string,
   choices: Record<string, string>,
+  level: ConnectLevel | null,
 ): Promise<{ id: string; url: string }> {
-  return jsonRequest(`${signInFlows(service)}/paste`, "POST", { choices });
+  return jsonRequest(`${signInFlows(service)}/paste`, "POST", signInBody(choices, level));
 }
 
 /** Finish a manual-step sign-in with the address the browser landed on. */

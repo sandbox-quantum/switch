@@ -10,6 +10,7 @@ import {
   withWindowsGitBashDir,
   withWindowsInstallerBinDirs,
 } from '@switch-console/plugins/agents';
+import { grokBuildEnabled } from '@switch-console/shared';
 import { log } from '@main/lib/logger';
 import { buildExternalToolEnv } from './childProcessEnv';
 import { getWindowsPathEnvKey, prependWindowsPathEntry } from './windows-env';
@@ -43,10 +44,16 @@ export const SHELL_ENV_CAPTURE_GUARD: Record<string, string> = {
   DISABLE_AUTO_UPDATE: 'true',
 };
 
-const USER_BIN_DIRS = [
-  path.join(os.homedir(), '.local', 'bin'),
-  path.join(os.homedir(), '.opencode', 'bin'),
-];
+/** The user's own bin folders installers put CLIs in, read when used: one follows a feature flag. */
+function userBinDirs(): string[] {
+  return [
+    path.join(os.homedir(), '.local', 'bin'),
+    path.join(os.homedir(), '.opencode', 'bin'),
+    // Grok Build's installer (`grok`, and `agent` for Cursor's name), where
+    // the `cursor` provider is Grok Build (`grok_build`).
+    ...(grokBuildEnabled() ? [path.join(os.homedir(), '.grok', 'bin')] : []),
+  ];
+}
 
 function pathEntryExists(entry: string): boolean {
   try {
@@ -81,7 +88,7 @@ function mergePath(shellPath: string, currentPath: string): string {
   return [...shellEntries, ...extra].join(sep);
 }
 
-export function ensureUserBinDirsInPath(candidates: string[] = USER_BIN_DIRS): string[] {
+export function ensureUserBinDirsInPath(candidates: string[] = userBinDirs()): string[] {
   const currentPath = process.env.PATH ?? '';
   const entries = currentPath.split(path.delimiter).filter(Boolean);
   const existing = new Set(entries);
@@ -160,7 +167,7 @@ export function ensureWindowsGitBashInPath(
 /**
  * Brings this process's PATH up to date with what was installed since it
  * started: the PATH the registry now gives a new process (the machine's, then
- * the user's), the user's `.local\\bin` and `.opencode\\bin`, and the provider folders above. An
+ * the user's), the user's `.local\\bin` and `.opencode\\bin` (and with `grok_build` on `.grok\\bin`), and the provider folders above. An
  * installer adds its folder to the registry and to nothing already running, so
  * without this a CLI installed from Console reads as not installed until
  * Console restarts. Keeps the current PATH when the registry cannot be read,
@@ -181,6 +188,7 @@ export async function refreshWindowsPath(env: NodeJS.ProcessEnv = process.env): 
     for (const relative of [
       path.win32.join('.local', 'bin'),
       path.win32.join('.opencode', 'bin'),
+      ...(grokBuildEnabled() ? [path.win32.join('.grok', 'bin')] : []),
     ]) {
       const folder = path.win32.join(userProfile, relative);
       if (pathEntryExists(folder))

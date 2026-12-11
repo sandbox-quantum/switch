@@ -191,7 +191,14 @@ jobs:
           index=$(docker buildx imagetools inspect "$repo:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
           [[ "$index" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest for $repo:$VERSION" >&2; exit 1; }
           # Signed by digest, never by tag: the index and each architecture's image under it.
-          cosign sign --yes --recursive "$repo@$index"
+          # Rekor now and then answers 500 for minutes at a time, and cosign gives up
+          # after two tries, so the signing is tried again a few times first.
+          for attempt in 1 2 3 4; do
+            cosign sign --yes --recursive "$repo@$index" && break
+            [ "$attempt" = 4 ] && { echo "cosign sign failed $attempt times" >&2; exit 1; }
+            echo "cosign sign failed (attempt $attempt); trying again in $((attempt * 30)) s" >&2
+            sleep $((attempt * 30))
+          done
           # Only a signed index gets the moving dev tag.
           docker buildx imagetools create -t "$repo:dev" "$repo@$index"
           {

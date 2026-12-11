@@ -26,11 +26,11 @@ export type SealedLogin = {
 
 /**
  * What a login is, as the machine's provider takes it; a `vertex` credential
- * is `vertexLoginCredential`'s JSON, and an `auth-json` one the provider's own
+ * is `vertexLoginCredential`'s JSON, a `model-key` one `modelKeyLoginCredential`'s, and an `auth-json` one the provider's own
  * sign-in file (Codex's `auth.json`), checked by `signInFileCredential`.
  */
 export type ProviderLogin = {
-  kind: 'api-key' | 'setup-token' | 'auth-json' | 'vertex';
+  kind: 'api-key' | 'setup-token' | 'auth-json' | 'vertex' | 'model-key';
   credential: string;
 };
 

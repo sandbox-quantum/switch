@@ -409,6 +409,8 @@ export function withDefinitionOf(
     if (template.execution.instructions === undefined) delete next.execution.instructions;
     else next.execution.instructions = template.execution.instructions;
     next.execution.skill = template.execution.skill;
+    if (template.execution.skills === undefined) delete next.execution.skills;
+    else next.execution.skills = structuredClone(template.execution.skills);
     next.execution.codexConfig = template.execution.codexConfig;
     if (template.execution.defaultCodexSandbox === undefined)
       delete next.execution.defaultCodexSandbox;

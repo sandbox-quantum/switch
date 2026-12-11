@@ -50,6 +50,32 @@ describe('machineProvider', () => {
     });
   });
 
+  it('keeps what the machine warns of a ready provider, still ready', () => {
+    const warning =
+      'Signed in to Kiro CLI with the login stored on this device, which Kiro uses instead of the KIRO_API_KEY it was given. Run kiro-cli logout on this device to use the key.';
+    expect(
+      machineProvider({
+        provider: 'kiro',
+        installed: true,
+        auth: 'ok',
+        problem: warning,
+        loginHelps: true,
+      })
+    ).toEqual({ provider: 'kiro', ready: true, problem: null, detail: warning, loginHelps: true });
+  });
+
+  it('says nothing more of a ready GA provider than that it is ready, as before', () => {
+    expect(
+      machineProvider({
+        provider: 'claude',
+        installed: true,
+        auth: 'ok',
+        problem: 'The claude login given to this machine is not used.',
+        loginHelps: true,
+      })
+    ).toEqual({ provider: 'claude', ready: true, problem: null, detail: null, loginHelps: true });
+  });
+
   it('says why a provider is not ready', () => {
     const problem = (installed: boolean, auth: 'ok' | 'expired' | 'missing' | 'unknown') =>
       machineProvider({ provider: 'codex', installed, auth, problem: null, loginHelps: true });
@@ -67,6 +93,24 @@ describe('machineProvider', () => {
       ready: false,
       problem: 'login not checked yet',
       detail: null,
+      loginHelps: true,
+    });
+  });
+
+  it('says a login the machine could not confirm is not confirmed, not ready, with its reason', () => {
+    expect(
+      machineProvider({
+        provider: 'copilot',
+        installed: true,
+        auth: 'unconfirmed',
+        problem: 'Its token is in the system keychain, which this check can’t read.',
+        loginHelps: true,
+      })
+    ).toEqual({
+      provider: 'copilot',
+      ready: false,
+      problem: 'login not confirmed',
+      detail: 'Its token is in the system keychain, which this check can’t read.',
       loginHelps: true,
     });
   });
@@ -173,7 +217,20 @@ describe('ownedMachines', () => {
     ]);
   });
 
-  it('offers no login to this computer, whatever key Switch reports for it', () => {
+  it('offers this computer a login once its controller registered the key Console keeps for it', () => {
+    const [laptop] = ownedMachines(
+      [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
+      { thisComputer: 'laptop', sshHosts: [], thisComputerKeyed: true }
+    );
+    expect(laptop?.acceptsLogins).toBe(true);
+    const [fresh] = ownedMachines([controller({ id: 'laptop', kind: 'console' })], {
+      thisComputer: 'laptop',
+      sshHosts: [],
+    });
+    expect(fresh?.acceptsLogins).toBe(false);
+  });
+
+  it('without a key Console keeps for this computer (additional_agent_providers off), offers it no login, whatever key Switch reports', () => {
     const [laptop] = ownedMachines(
       [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
       { thisComputer: 'laptop', sshHosts: [] }

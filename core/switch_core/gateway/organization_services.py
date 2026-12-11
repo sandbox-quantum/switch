@@ -39,7 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.broker import ServiceBroker, get_service_broker
-from switch_core.connections.loader import CATALOG
+from switch_core.connections.loader import app_owner
 from switch_core.db.audit import (
     OrganizationAuditAction,
     record_organization_audit_event,
@@ -86,13 +86,13 @@ WORKSPACES = WorkspaceServiceStore()
 def _services(broker: ServiceBroker) -> list[str]:
     return [
         entry.definition.slug
-        for entry in CATALOG.values()
+        for entry in broker.catalog.values()
         if broker.is_enabled(entry.definition.slug)
     ]
 
 
 def _definition_name(broker: ServiceBroker, service: str) -> str:
-    entry = CATALOG.get(service)
+    entry = broker.catalog.get(service)
     if entry is None or not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     return entry.definition.name
@@ -128,10 +128,11 @@ async def _reach(
     broker: ServiceBroker,
     workspaces: list[Tenant],
     settings: dict[str, OrganizationSetting],
-) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+) -> tuple[dict[str, int], dict[str, int], dict[str, int], set[str]]:
     """For each service: in how many of the workspaces it is on, in how many
     their admin set it themselves, and how many people, each once, have it
-    connected across them, counted as the workspace's own page counts them.
+    connected across them, counted as the workspace's own page counts them;
+    and the services anyone across them has a connection to, working or not.
     A workspace's rows are readable only bound to it, so each is read on its
     own short session, a few at a time, after the request's has let its
     connection go."""
@@ -139,7 +140,7 @@ async def _reach(
 
     async def visit(
         workspace: Tenant,
-    ) -> tuple[dict[str, tuple[ServiceSwitch, bool]], list[tuple[str, str]]]:
+    ) -> tuple[dict[str, tuple[ServiceSwitch, bool]], list[tuple[str, str]], set[str]]:
         async with tenant_session(session_factory, workspace.id) as session:
             switches = await WORKSPACES.switches_under(session, services, settings)
             connections = list(
@@ -159,12 +160,14 @@ async def _reach(
                 if broker.connection_status(standings[connection.service], connection)
                 == "active"
             ]
-            return switches, connected
+            return switches, connected, set(standings)
 
     on: dict[str, int] = {}
     own: dict[str, int] = {}
     people: dict[str, set[str]] = {}
-    for switches, connected in await _each_workspace(workspaces, visit):
+    held: set[str] = set()
+    for switches, connected, holding in await _each_workspace(workspaces, visit):
+        held |= holding
         for service, user_id in connected:
             people.setdefault(service, set()).add(user_id)
         for service, (switch, set_here) in switches.items():
@@ -172,7 +175,12 @@ async def _reach(
                 on[service] = on.get(service, 0) + 1
             if set_here:
                 own[service] = own.get(service, 0) + 1
-    return on, own, {service: len(users) for service, users in people.items()}
+    return (
+        on,
+        own,
+        {service: len(users) for service, users in people.items()},
+        held,
+    )
 
 
 async def _each_workspace[T](
@@ -326,16 +334,24 @@ async def list_organization_services(
     workspaces = await organization_workspaces(
         session_factory, user.id, organization_id
     )
-    on, own, connected = await _reach(
+    on, own, connected, held = await _reach(
         session_factory,
         broker,
         workspaces,
         {service: _setting_of(row) for service, row in settings.items()},
     )
     services = []
-    for entry in CATALOG.values():
+    for entry in broker.catalog.values():
         definition = entry.definition
         if not broker.is_enabled(definition.slug):
+            continue
+        # One others replace is listed only while it still has something to
+        # manage: a member connected to it, or the organization's setting.
+        if (
+            definition.replaced_by
+            and definition.slug not in settings
+            and definition.slug not in held
+        ):
             continue
         setting = settings.get(definition.slug)
         updated_at: datetime | None = None if setting is None else setting.updated_at
@@ -362,6 +378,12 @@ async def list_organization_services(
                 # setting does not reach them.
                 "workspaces_set_own": own.get(definition.slug, 0),
                 "connected_members": connected.get(definition.slug, 0),
+                # The connector whose app it signs in through (`shares_app`),
+                # which is the one an organization sets up for it.
+                "app_slug": app_owner(definition),
+                # The connectors that replace it, each set on its own: its
+                # setting reaches only connections made to it before them.
+                "replaced_by": list(definition.replaced_by),
             }
         )
     return {"workspaces": len(workspaces), "services": services}

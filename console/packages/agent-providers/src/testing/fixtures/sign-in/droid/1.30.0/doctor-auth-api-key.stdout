@@ -1,0 +1,49 @@
+{
+  "generatedAt": "2026-12-09T18:07:19.456Z",
+  "timeoutMs": 10000,
+  "ok": true,
+  "results": [
+    {
+      "id": "env.info",
+      "category": "environment",
+      "label": "Droid environment",
+      "status": "pass",
+      "detail": "v1.30.0 on darwin arm64 (bun 1.4.5)",
+      "data": {
+        "cliVersion": "1.30.0",
+        "platform": "darwin arm64",
+        "osRelease": "Darwin 25.6.0",
+        "runtime": "bun 1.4.5",
+        "deploymentEnv": "production",
+        "apiBaseUrl": "https://api.factory.ai",
+        "appBaseUrl": "https://app.factory.ai",
+        "factoryDir": "~/.factory",
+        "logsDir": "~/.factory/logs"
+      }
+    },
+    {
+      "id": "auth.credentials",
+      "category": "auth",
+      "label": "Credential storage read",
+      "status": "pass",
+      "detail": "using FACTORY_API_KEY (overrides any stored login session)",
+      "durationMs": 1
+    },
+    {
+      "id": "auth.workosRefresh",
+      "category": "auth",
+      "label": "WorkOS token refresh endpoint",
+      "status": "skip",
+      "detail": "Skipped because FACTORY_API_KEY auth does not use WorkOS."
+    },
+    {
+      "id": "auth.verify",
+      "category": "auth",
+      "label": "Auth verification",
+      "durationMs": 441,
+      "status": "warn",
+      "detail": "FACTORY_API_KEY validation was inconclusive because connectivity was not checked",
+      "remediation": "Run `droid doctor` with connectivity checks before replacing the API key."
+    }
+  ]
+}

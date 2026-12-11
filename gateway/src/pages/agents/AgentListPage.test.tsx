@@ -12,6 +12,7 @@ import { clickOutsideDialog } from "../../test/clickOutsideDialog";
 import { expectedBuddyName } from "@switch-console/chat-ui/model/buddy";
 import { providersQueryClient } from "../ai-providers/DeviceProviders";
 import AgentListPage, { deviceLabels, pendingBuddyMatches } from "./AgentListPage";
+import { servedProvider } from "../../test/servedProviders";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -588,8 +589,8 @@ describe("AgentListPage", () => {
     };
     const providers = {
       providers: [
-        { id: "claude", label: "Claude", advanced_fields: [] },
-        { id: "codex", label: "Codex", advanced_fields: [] },
+        servedProvider("claude", "Claude"),
+        servedProvider("codex", "Codex"),
       ],
     };
 
@@ -815,7 +816,7 @@ describe("AgentListPage", () => {
       state: "online",
       status: { providers: providers.map((each) => ({ ...each, installed: true })) },
     });
-    const providers = { providers: [{ id: "claude", label: "Claude Code", advanced_fields: [] }] };
+    const providers = { providers: [servedProvider("claude", "Claude Code")] };
 
     /** Ada's list, her own managed agents, and what her Switch Cloud device reports. */
     function serve({

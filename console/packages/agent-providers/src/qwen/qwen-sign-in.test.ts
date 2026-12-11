@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { checkAcpSignIn } from '../acp/acp-adapter';
 import { writeNodeCli } from '../testing/node-cli';
 import { JsonRpcError } from '../transport/stdio-json-rpc';
-import { parseQwenSessionNew, qwenAcp } from './qwen-acp';
+import { parseQwenSessionNew, QWEN_OAUTH_ENDED, QWEN_SIGN_IN, qwenAcp } from './qwen-acp';
 
 /** What qwen-code 0.26.1 answers `session/new` with when no provider is set up. */
 const SIGNED_OUT = {
@@ -36,22 +36,33 @@ describe('parseQwenSessionNew', () => {
       models: [],
     });
   });
-  it('reads "Authentication required" as signed out, with the command that signs it in', () => {
+  it('reads "Authentication required" as signed out, pointing at a model provider key', () => {
     expect(
       parseQwenSessionNew(new JsonRpcError(SIGNED_OUT.code, SIGNED_OUT.message, SIGNED_OUT.data))
+    ).toEqual({ status: 'unauthenticated', message: QWEN_SIGN_IN, models: [] });
+    expect(QWEN_SIGN_IN).toBe(
+      'Give Qwen Code a model provider key (OpenAI-compatible or Anthropic), or run qwen on this device and connect a provider with an API key.'
+    );
+  });
+  it("passes on Qwen's reason when the configured sign-in failed", () => {
+    expect(
+      parseQwenSessionNew(
+        new JsonRpcError(
+          -32000,
+          'Authentication required: Authentication failed: Missing API key for OpenAI-compatible auth. Set the OPENAI_API_KEY environment variable.'
+        )
+      )
     ).toEqual({
       status: 'unauthenticated',
-      message: 'Run qwen on this device to sign in.',
+      message: `${QWEN_SIGN_IN} Qwen Code said: Missing API key for OpenAI-compatible auth. Set the OPENAI_API_KEY environment variable.`,
       models: [],
     });
   });
-  it("passes on Qwen's reason when the configured sign-in failed", () => {
-    expect(parseQwenSessionNew(new JsonRpcError(EXPIRED.code, EXPIRED.message))).toEqual({
-      status: 'unauthenticated',
-      message:
-        'Run qwen on this device to sign in. Qwen Code said: Qwen OAuth credentials expired. Please use /auth to re-authenticate with qwen-oauth.',
-      models: [],
-    });
+  it('says Qwen OAuth has ended instead of passing on its advice to sign in there again', () => {
+    const result = parseQwenSessionNew(new JsonRpcError(EXPIRED.code, EXPIRED.message));
+    expect(result).toEqual({ status: 'unauthenticated', message: QWEN_OAUTH_ENDED, models: [] });
+    expect(result.message).toContain('free tier ended on 2026-04-15');
+    expect(result.message).not.toMatch(/\/auth|re-authenticate/);
   });
   it.each([
     ['another protocol error', new JsonRpcError(-32603, 'Internal error')],

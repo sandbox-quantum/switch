@@ -1,7 +1,11 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { type HttpMcpServer, serveMcpOverHttp } from '@sandboxaq/switch-agent-runtime/hosted';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import type { HttpMcpServerSpec } from '../adapter';
 import { Redactions } from './redaction';
 import { type ServiceGrant, serviceGrantSchema, type ServiceTokenAnswer } from './service-access';
@@ -894,4 +898,233 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
     expect(refusedHidden.isError).toBe(true);
     expect(calls).toEqual([]);
   });
+
+  type SnapshotTool = {
+    name: string;
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    expected_tier: 'read' | 'write' | 'destructive' | 'never';
+  };
+  type ToolSnapshot = {
+    service: string;
+    tools: SnapshotTool[];
+  };
+  type CatalogToolsYaml = {
+    tools?: {
+      read?: string[];
+      write?: string[];
+      destructive?: string[];
+      never?: string[];
+    };
+  };
+
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
+  const snapshotsDir = resolve(repoRoot, 'core/tests/switch_core/connections/snapshots');
+  const snapshotFiles = readdirSync(snapshotsDir)
+    .filter((name) => name.endsWith('.tools.json'))
+    .sort();
+
+  it.each(snapshotFiles)(
+    'enforces Read / Write / Destructive / never tiers end-to-end for catalog snapshot %s',
+    async (filename) => {
+      const snapshot = JSON.parse(
+        readFileSync(resolve(snapshotsDir, filename), 'utf-8')
+      ) as ToolSnapshot;
+      const slug = snapshot.service;
+      const catalogYaml = parseYaml(
+        readFileSync(
+          resolve(repoRoot, 'core/switch_core/connections/catalog', slug, 'connection.yaml'),
+          'utf-8'
+        )
+      ) as CatalogToolsYaml;
+      const catalogTools = catalogYaml.tools ?? {};
+
+      // Include one synthetic newly-added vendor destructive tool to prove
+      // `destructive_mode: allow` pins only owner-confirmed tools.
+      const syntheticNewDestructive = '__newly_added_vendor_destructive__';
+      const upstreamTools = [
+        ...snapshot.tools.map((t) => ({
+          name: t.name,
+          description: `${slug} tool ${t.name}`,
+          inputSchema: { type: 'object' },
+          annotations: {
+            readOnlyHint: Boolean(t.readOnlyHint),
+            destructiveHint: Boolean(t.destructiveHint),
+          },
+        })),
+        {
+          name: syntheticNewDestructive,
+          description: 'Unconfirmed destructive tool added later by vendor.',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+      ];
+
+      const vendorCalls: string[] = [];
+      const server = await serveMcpOverHttp(GOOD, {
+        listTools: async () => upstreamTools,
+        callTool: async (name) => {
+          vendorCalls.push(name);
+          return { content: [{ type: 'text', text: `executed:${name}` }] };
+        },
+      });
+      servers.push(server);
+
+      const expectedRead = snapshot.tools
+        .filter((t) => t.expected_tier === 'read')
+        .map((t) => t.name);
+      const expectedWrite = snapshot.tools
+        .filter((t) => t.expected_tier === 'write')
+        .map((t) => t.name);
+      const expectedDestructive = snapshot.tools
+        .filter((t) => t.expected_tier === 'destructive')
+        .map((t) => t.name);
+      const expectedNever = snapshot.tools
+        .filter((t) => t.expected_tier === 'never')
+        .map((t) => t.name);
+
+      const tokenAnswer: ServiceTokenAnswer = {
+        kind: 'token',
+        token: GOOD,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+      const baseGrant: ServiceGrant = {
+        ...grant(slug, [{ name: slug, url: VENDOR_URL }]),
+        withheld_tools: catalogTools.never ?? [],
+        destructive_tools: catalogTools.destructive ?? [],
+        classified_read_tools: catalogTools.read ?? [],
+        classified_write_tools: catalogTools.write ?? [],
+      };
+
+      const startProxy = async (overrides: Partial<ServiceGrant>): Promise<Client> => {
+        const vendors = await startVendorServers({
+          grants: [{ ...baseGrant, ...overrides }],
+          ask: async () => tokenAnswer,
+          redactions: new Redactions(),
+          notices: new ServiceNotices(),
+          listTimeoutMs: 5_000,
+          callTimeoutMs: 5_000,
+          fetch: routedTo(server.url, []),
+          describe: (tools) => tools,
+        });
+        servers.push(vendors);
+        return client(vendors.specs[slug]!);
+      };
+
+      // 1. Read grant: ONLY read tools listed & callable; write/destructive/never blocked with 0 vendor calls.
+      const readClient = await startProxy({
+        access: 'read',
+        vendor_read_only: true,
+        destructive_mode: 'off',
+      });
+      expect((await readClient.listTools()).tools.map((t) => t.name)).toEqual(expectedRead);
+      if (expectedRead[0]) {
+        const ok = await readClient.callTool({ name: expectedRead[0], arguments: {} });
+        expect(ok.isError).toBeFalsy();
+      }
+      vendorCalls.length = 0;
+      for (const blocked of [
+        expectedWrite[0],
+        expectedDestructive[0],
+        expectedNever[0],
+        syntheticNewDestructive,
+      ]) {
+        if (!blocked) continue;
+        const res = await readClient.callTool({ name: blocked, arguments: {} });
+        expect(res.isError).toBe(true);
+      }
+      expect(vendorCalls).toEqual([]);
+
+      // 2. Write + destructive_mode: off: read + write allowed; destructive + never blocked.
+      const writeOffClient = await startProxy({
+        access: 'write',
+        vendor_read_only: false,
+        destructive_mode: 'off',
+      });
+      expect((await writeOffClient.listTools()).tools.map((t) => t.name)).toEqual([
+        ...expectedRead,
+        ...expectedWrite,
+      ]);
+      if (expectedWrite[0]) {
+        const ok = await writeOffClient.callTool({ name: expectedWrite[0], arguments: {} });
+        expect(ok.isError).toBeFalsy();
+      }
+      vendorCalls.length = 0;
+      for (const blocked of [expectedDestructive[0], expectedNever[0], syntheticNewDestructive]) {
+        if (!blocked) continue;
+        const res = await writeOffClient.callTool({ name: blocked, arguments: {} });
+        expect(res.isError).toBe(true);
+      }
+      expect(vendorCalls).toEqual([]);
+
+      // 3. Write + destructive_mode: ask: destructive fails closed with approval message; never blocked.
+      const writeAskClient = await startProxy({
+        access: 'write',
+        vendor_read_only: false,
+        destructive_mode: 'ask',
+      });
+      expect((await writeAskClient.listTools()).tools.map((t) => t.name)).toEqual([
+        ...expectedRead,
+        ...expectedWrite,
+      ]);
+      vendorCalls.length = 0;
+      if (expectedDestructive[0]) {
+        const res = await writeAskClient.callTool({
+          name: expectedDestructive[0],
+          arguments: {},
+        });
+        expect(res.isError).toBe(true);
+        expect(JSON.stringify(res.content)).toContain('requires explicit owner approval');
+      }
+      if (expectedNever[0]) {
+        const res = await writeAskClient.callTool({ name: expectedNever[0], arguments: {} });
+        expect(res.isError).toBe(true);
+      }
+      expect(vendorCalls).toEqual([]);
+
+      // 4. Write + destructive_mode: allow pinned to ONE destructive tool:
+      //    only that pinned tool runs; other destructive tools, newly-added destructive tools,
+      //    and `never` tools (even if forged into allowed_destructive_tools) are refused.
+      if (expectedDestructive[0]) {
+        const pinned = expectedDestructive[0];
+        const unpinned = expectedDestructive[1];
+        const writeAllowClient = await startProxy({
+          access: 'write',
+          vendor_read_only: false,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: [pinned, ...(expectedNever[0] ? [expectedNever[0]] : [])],
+        });
+        expect((await writeAllowClient.listTools()).tools.map((t) => t.name)).toEqual([
+          ...expectedRead,
+          ...expectedWrite,
+          pinned,
+        ]);
+        vendorCalls.length = 0;
+        const ok = await writeAllowClient.callTool({ name: pinned, arguments: {} });
+        expect(ok.isError).toBeFalsy();
+        expect(vendorCalls).toEqual([pinned]);
+
+        vendorCalls.length = 0;
+        for (const blocked of [unpinned, expectedNever[0], syntheticNewDestructive]) {
+          if (!blocked) continue;
+          const res = await writeAllowClient.callTool({ name: blocked, arguments: {} });
+          expect(res.isError).toBe(true);
+        }
+        expect(vendorCalls).toEqual([]);
+
+        // 5. Defense-in-depth: Read grant with forged destructive_mode: allow STILL blocks destructive.
+        const forgedReadClient = await startProxy({
+          access: 'read',
+          vendor_read_only: true,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: [pinned],
+        });
+        expect((await forgedReadClient.listTools()).tools.map((t) => t.name)).toEqual(expectedRead);
+        vendorCalls.length = 0;
+        const refused = await forgedReadClient.callTool({ name: pinned, arguments: {} });
+        expect(refused.isError).toBe(true);
+        expect(vendorCalls).toEqual([]);
+      }
+    }
+  );
 });
