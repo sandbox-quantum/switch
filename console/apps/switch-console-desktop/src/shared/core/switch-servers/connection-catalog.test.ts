@@ -14,6 +14,36 @@ const entry = {
 };
 
 describe('the service connections answer', () => {
+  it('reads a custom connector that takes no credentials, and none on a catalogue one', () => {
+    const custom = {
+      audience: 'workspace',
+      added_by: { id: 'u2', name: 'Grace' },
+      added_at: '2026-12-01T10:00:00Z',
+      url: 'https://mcp.acme.example/mcp',
+      header_name: null,
+      header_prefix: null,
+      icon_data_url: 'data:image/png;base64,AAAA',
+      can_edit: false,
+      can_change_audience: false,
+    };
+    const [added, catalogue] = serviceConnectionsSchema.parse({
+      connections: [
+        {
+          ...entry,
+          slug: 'custom-0a1b2c3d',
+          auth_type: 'none',
+          links: { documentation: 'https://docs.acme.example' },
+          custom,
+        },
+        entry,
+      ],
+    }).connections;
+    expect(added.auth_type).toBe('none');
+    expect(added.custom).toEqual(custom);
+    expect(added.links).toEqual({ documentation: 'https://docs.acme.example' });
+    expect(catalogue.custom).toBeNull();
+  });
+
   it('reads how a connection was made and what was picked to make it', () => {
     const [connection] = serviceConnectionsSchema.parse({
       connections: [{ ...entry, method: 'oauth', choices: { site: 'eu.example.com' } }],

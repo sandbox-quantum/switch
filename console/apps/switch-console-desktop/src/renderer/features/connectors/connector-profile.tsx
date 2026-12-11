@@ -4,14 +4,20 @@ import {
   ConnectorProfileHeader,
   Fact,
 } from '@switch-console/chat-ui/components/connector-profile';
-import { FIX_LABEL } from '@switch-console/chat-ui/contracts/connectors';
+import { CustomConnectorTools } from '@switch-console/chat-ui/components/custom-connector-form';
+import {
+  FIX_LABEL,
+  audienceLabel,
+  customSignInLabel,
+} from '@switch-console/chat-ui/contracts/connectors';
 import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { CirclePause, ExternalLink, TriangleAlert } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { DescribedFailure } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -23,7 +29,11 @@ import {
 import { pastedConnection } from './connect-flow';
 import { ConnectorAgentsSection } from './connector-agents-section';
 import { openConnectorAppSetUp } from './connector-app-set-up';
-import { type ConnectorViewer, connectorCardState } from './connector-card-state';
+import {
+  type ConnectorViewer,
+  connectorCardState,
+  connectorCardView,
+} from './connector-card-state';
 import {
   connectedAsLine,
   isYours,
@@ -74,6 +84,18 @@ export function ConnectorProfile({
   const { navigate } = useNavigate();
   const connect = useConnectService(serverId, workspaceId);
   const showDisconnect = useShowModal('disconnectServiceModal');
+  const showEdit = useShowModal('editCustomConnectorModal');
+  const showRemove = useShowModal('removeCustomConnectorModal');
+  const listTools = useCallback(
+    async (service: string) => {
+      try {
+        return await rpc.workspaces.getCustomConnectorTools({ workspaceId, service });
+      } catch (cause) {
+        throw new DescribedFailure(cause, 'Switch could not reach its server.');
+      }
+    },
+    [workspaceId]
+  );
   const [enabling, setEnabling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(justConnected !== null);
@@ -85,6 +107,8 @@ export function ConnectorProfile({
   };
 
   const state = connectorCardState(connection, viewer);
+  const card = connectorCardView(connection, viewer, false);
+  const { custom } = connection;
   const offNotice = workspaceOffNotice(connection, viewer.administers);
   // Whatever the server or workspace says, a connection the person has can be disconnected.
   const hasConnection = isYours(connection);
@@ -135,12 +159,9 @@ export function ConnectorProfile({
         Icon={ConnectionIcon}
         slug={connection.slug}
         name={connection.name}
-        badge={
-          state.kind !== 'connect' && state.kind !== 'connected'
-            ? { label: state.label, tone: state.tone }
-            : null
-        }
-        description={connection.description}
+        iconUrl={card.iconUrl}
+        badge={card.badge}
+        description={card.description}
         back={{ label: 'Connectors', onBack }}
         actions={
           <>
@@ -176,6 +197,22 @@ export function ConnectorProfile({
               <Button variant="outline" onClick={() => showDisconnect({ workspaceId, connection })}>
                 Disconnect
               </Button>
+            )}
+            {custom?.can_edit && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => showEdit({ workspaceId, connection: { ...connection, custom } })}
+                >
+                  Edit
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => showRemove({ workspaceId, connection, onSuccess: onBack })}
+                >
+                  Remove
+                </Button>
+              </>
             )}
           </>
         }
@@ -239,12 +276,17 @@ export function ConnectorProfile({
       <ConnectorGeneral
         category={connection.category}
         facts={
-          connection.unavailable_code === 'key_never_expires'
-            ? []
-            : [
-                { label: 'Sign-in', value: signInLabel(connection) },
-                { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
+          custom
+            ? [
+                { label: 'Sign-in', value: customSignInLabel(connection.auth_type, custom) },
+                { label: 'Who can use it', value: audienceLabel(custom, 'this workspace') },
               ]
+            : connection.unavailable_code === 'key_never_expires'
+              ? []
+              : [
+                  { label: 'Sign-in', value: signInLabel(connection) },
+                  { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
+                ]
         }
         note={connection.agent_access_note}
         more={
@@ -256,6 +298,15 @@ export function ConnectorProfile({
           </>
         }
       />
+
+      {custom && (
+        <CustomConnectorTools
+          slug={connection.slug}
+          name={connection.name}
+          connected={connection.status === 'connected'}
+          listTools={listTools}
+        />
+      )}
 
       <ConnectorAgentsSection
         serverId={serverId}
@@ -284,20 +335,43 @@ function OutLink({ href, label }: { href: string; label: string }) {
   );
 }
 
-/** Who makes it and its own pages, under its facts. */
+const LINK_LABELS = {
+  documentation: 'Documentation',
+  support: 'Support',
+  privacy: 'Privacy policy',
+} as const;
+
+/** Who makes it, who added a custom one, its own pages and a custom one's address, under its facts. */
 function MoreAbout({ connection }: { connection: ConnectionCatalogEntry }) {
-  if (!connection.publisher && !connection.links) return null;
+  const { custom } = connection;
+  const links = (Object.keys(LINK_LABELS) as (keyof typeof LINK_LABELS)[]).flatMap((field) => {
+    const href = connection.links?.[field];
+    return href ? [{ href, label: LINK_LABELS[field] }] : [];
+  });
+  if (!connection.publisher && links.length === 0 && !custom) return null;
   return (
     <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
       {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
-      {connection.links && (
-        <div className="col-span-2">
+      {custom && (
+        <Fact label="Added by">
+          {custom.added_by.name} · {new Date(custom.added_at).toLocaleDateString()}
+        </Fact>
+      )}
+      {links.length > 0 && (
+        <div className={custom ? undefined : 'col-span-2'}>
           <Fact label="More info">
             <span className="flex flex-wrap gap-4">
-              <OutLink href={connection.links.documentation} label="Documentation" />
-              <OutLink href={connection.links.support} label="Support" />
-              <OutLink href={connection.links.privacy} label="Privacy policy" />
+              {links.map((link) => (
+                <OutLink key={link.label} {...link} />
+              ))}
             </span>
+          </Fact>
+        </div>
+      )}
+      {custom && (
+        <div className="col-span-3">
+          <Fact label="Connector URL">
+            <p className="font-mono text-xs break-all text-foreground-muted">{custom.url}</p>
           </Fact>
         </div>
       )}

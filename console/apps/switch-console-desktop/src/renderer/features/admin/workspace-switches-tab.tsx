@@ -140,6 +140,7 @@ export function WorkspaceSwitchesTab({
             key={service.slug}
             slug={service.slug}
             name={service.name}
+            iconUrl={null}
             inert={false}
             onOpen={null}
             control={

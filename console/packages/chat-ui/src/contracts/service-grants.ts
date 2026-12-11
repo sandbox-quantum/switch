@@ -1,3 +1,5 @@
+import type { CustomConnectorFacts } from './connectors';
+
 /**
  * What an agent's Connectors page reads of its owner's services and of the
  * agent's grants on them. Each app parses its own wire shape and hands these
@@ -66,6 +68,8 @@ export type GrantableService = {
   key: object | null;
   /** Whether the workspace has it switched on; null where workspaces have no switch. */
   workspace_enabled: boolean | null;
+  /** A remote MCP server added in the workspace; null for a catalogue connector. */
+  custom: CustomConnectorFacts | null;
 };
 
 /** The owner's GitHub connection, as far as naming a grant's repositories needs. */

@@ -128,6 +128,7 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     consent: null,
     workspace_enabled: true,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }

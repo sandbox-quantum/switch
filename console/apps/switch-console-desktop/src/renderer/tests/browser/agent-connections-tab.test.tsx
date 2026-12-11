@@ -77,6 +77,7 @@ function entry(slug: string, overrides: Partial<ConnectionCatalogEntry>): Connec
     choices: null,
     workspace_enabled: null,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }

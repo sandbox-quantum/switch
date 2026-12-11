@@ -29,6 +29,7 @@ function service(slug: string, overrides: Partial<GrantableService> = {}): Grant
     token_lifetime: null,
     key: null,
     workspace_enabled: null,
+    custom: null,
     ...overrides,
   };
 }

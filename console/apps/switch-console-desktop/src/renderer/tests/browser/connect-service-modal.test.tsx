@@ -1,7 +1,8 @@
 /**
  * Connecting from a Connectors profile, in the profile's workspace: the modal
  * opens the step the catalog entry calls for, a key form for a key service,
- * GitHub's own step for GitHub, and the generic sign-in otherwise. A service
+ * GitHub's own step for GitHub, one confirmation for a custom connector that
+ * takes no credentials, and the generic sign-in otherwise. A service
  * whose agents are added from its page closes the dialog as soon as the server
  * has kept the sign-in, handing the warning on; a refusal keeps the dialog open
  * with the reason.
@@ -21,6 +22,7 @@ const workspaces = vi.hoisted(() => ({
   startServiceConnection: vi.fn(),
   getServiceFlow: vi.fn(),
   connectServiceWithPaste: vi.fn(),
+  connectCustomConnector: vi.fn(),
 }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -70,6 +72,7 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     consent: null,
     workspace_enabled: true,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }
@@ -163,6 +166,26 @@ it('opens any other service on the sign-in', async () => {
   expect(button(/^connect example/i, modal)).toBeDefined();
   expect(modal.querySelector('[aria-label="Example key"]')).toBeNull();
   expect(switchServers.getGitHubConnection).not.toHaveBeenCalled();
+});
+
+it('connects a custom connector that takes no credentials in one step, then closes', async () => {
+  workspaces.connectCustomConnector.mockResolvedValue(undefined);
+  const onConnected = vi.fn();
+  const onClose = vi.fn();
+  const modal = await render(
+    entry({ slug: 'custom-0a1b2c3d', name: 'Acme CRM', auth_type: 'none' }),
+    onConnected,
+    onClose
+  );
+
+  expect(workspaces.startServiceConnection).not.toHaveBeenCalled();
+  await act(async () => button(/^connect acme crm/i, modal)!.click());
+  expect(workspaces.connectCustomConnector).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    service: 'custom-0a1b2c3d',
+  });
+  expect(onConnected).toHaveBeenCalledWith(null);
+  expect(onClose).toHaveBeenCalledOnce();
 });
 
 /** Signs in through the browser; the flow then reads whatever `getServiceFlow` answers. */

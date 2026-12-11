@@ -9,6 +9,16 @@ import {
   defaultRoutingFromJson,
 } from "@switch-console/chat-ui/client/decision-routing-wire";
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
+import type {
+  CustomConnectorAuth,
+  CustomConnectorEdit,
+  CustomInspection,
+  CustomLinks,
+  CustomTestResult,
+  CustomTool,
+  NewCustomConnector,
+} from "@switch-console/chat-ui/model/custom-connectors";
 import type {
   DecisionSaveResult,
   DecisionSettings,
@@ -4293,7 +4303,8 @@ export interface WebAllowList {
 export interface ServiceConnection {
   slug: string;
   name: string;
-  category: string;
+  /** Null for a custom connector filed under none. */
+  category: string | null;
   description: string;
   enabled: boolean;
   connectable: boolean;
@@ -4341,13 +4352,14 @@ export interface ServiceConnection {
   /** What a person pastes to connect a service connected with a key, and
    * where they make one; null for any other. */
   key: ServiceKeyForm | null;
-  auth_type: "oauth" | "api_key";
+  /** `none`: a custom connector to a server that takes no credentials. */
+  auth_type: "oauth" | "api_key" | "none";
   /** Whether the server can grant it here; `unavailable_reason` says why not. */
   configured: boolean;
   unavailable_code: string | null;
-  /** Who makes it, and its own pages; null for one not built yet. */
+  /** Who makes it, and its own pages; null for one not built yet. A custom one may name only some pages. */
   publisher: string | null;
-  links: { documentation: string; support: string; privacy: string } | null;
+  links: CustomLinks | null;
   /** The vendor's MCP servers its agents' sessions call, if any. */
   mcp_urls: string[];
   /** Whether it is on in this workspace. */
@@ -4390,6 +4402,8 @@ export interface ServiceConnection {
   /** What a pasted credential reaches, said in place of an access level;
    * null for a sign-in. */
   access_note: string | null;
+  /** A remote MCP server added in the workspace; null for a catalogue connector. */
+  custom: CustomConnectorFacts | null;
 }
 
 /** A credential a person may paste in place of signing in: its fields, and
@@ -4458,7 +4472,7 @@ export interface WorkspaceService {
   name: string;
   category: string;
   description: string;
-  auth_type: "oauth" | "api_key";
+  auth_type: ServiceConnection["auth_type"];
   enabled: boolean;
   decided_by: WorkspaceServiceDecider;
   organization_locked: boolean;
@@ -5023,4 +5037,48 @@ export async function connectServiceWithKey(
   fields: Record<string, string>,
 ): Promise<{ warning: string | null; external_identity: string }> {
   return jsonRequest(`/service-connections/${service}/key`, "PUT", { fields });
+}
+
+// ── Custom connectors: a remote MCP server someone adds by its address ────
+
+export async function inspectCustomConnector(url: string): Promise<CustomInspection> {
+  return jsonRequest("/custom-connectors/inspect", "POST", { url });
+}
+
+/** A key or no credentials: its tools. A sign-in: whether it can start (`sign_in_ready`). */
+export async function testCustomConnector(
+  auth: CustomConnectorAuth,
+): Promise<CustomTestResult> {
+  return jsonRequest("/custom-connectors/test", "POST", auth);
+}
+
+/** A custom connector's server's own icon, fetched by Switch (never a third party), as a `data:` URL. */
+export async function fetchCustomConnectorIcon(url: string): Promise<{ icon_data_url: string | null }> {
+  return jsonRequest("/custom-connectors/icon", "POST", { url });
+}
+
+/** Add one; with a key or no credentials the person adding it is connected. The new entry, as listed. */
+export async function createCustomConnector(connector: NewCustomConnector): Promise<ServiceConnection> {
+  return jsonRequest("/custom-connectors", "POST", connector);
+}
+
+export async function updateCustomConnector(slug: string, edit: CustomConnectorEdit): Promise<ServiceConnection> {
+  return jsonRequest(`/custom-connectors/${encodeURIComponent(slug)}`, "PATCH", edit);
+}
+
+/** Remove it: every person's connection and every agent's grant on it go too.
+ * `warnings` says what Switch could not revoke at the server. */
+export async function removeCustomConnector(slug: string): Promise<{ warnings: string[] }> {
+  return jsonRequest(`/custom-connectors/${encodeURIComponent(slug)}`, "DELETE");
+}
+
+/** Its tools, listed live with the person's own connection. */
+export async function fetchCustomConnectorTools(slug: string): Promise<CustomTool[]> {
+  return (await jsonRequest<{ tools: CustomTool[] }>(`/custom-connectors/${encodeURIComponent(slug)}/tools`, "GET"))
+    .tools;
+}
+
+/** Connect one that takes no credentials. */
+export async function connectCustomConnector(slug: string): Promise<void> {
+  return noContentRequest(`/custom-connectors/${encodeURIComponent(slug)}/connect`, "POST");
 }

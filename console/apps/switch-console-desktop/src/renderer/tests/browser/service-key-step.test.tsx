@@ -73,6 +73,7 @@ function keyed(
     consent: null,
     workspace_enabled: null,
     organization_locked: false,
+    custom: null,
     key: {
       fields: [
         {

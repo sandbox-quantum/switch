@@ -237,6 +237,7 @@ async def start_web(
     """Begin signing in from the gateway: the browser goes to `url`, and
     comes back to the connector's page with the flow's id."""
     try:
+        broker.require_usable(service, user.id)
         await broker.require_workspace_enabled(session, service)
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
@@ -278,6 +279,7 @@ async def start_paste(
     vendor's `url`, comes back to the loopback address, and the person pastes
     that address to `…/{id}/paste`. Needs no admin at the vendor."""
     try:
+        broker.require_usable(service, user.id)
         await broker.require_workspace_enabled(session, service)
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:
@@ -388,6 +390,7 @@ async def start(
     and, in core mode, Core's callback it returns to, for Console to show in
     case the vendor refuses it."""
     try:
+        broker.require_usable(service, user.id)
         await broker.require_workspace_enabled(session, service)
         definition, adapter = await broker.sign_in(session, service)
     except ServiceError as error:

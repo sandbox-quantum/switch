@@ -242,6 +242,7 @@ export default function WorkspaceConnectorsPage() {
                         Icon={ConnectorIcon}
                         slug={service.slug}
                         name={service.name}
+                        iconUrl={null}
                         inert={false}
                         onOpen={() =>
                           navigate(`/connectors/${service.slug}`, {

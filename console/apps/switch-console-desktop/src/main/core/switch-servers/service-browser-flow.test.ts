@@ -71,6 +71,7 @@ function listed(ports: number[] | null): ConnectionCatalogEntry[] {
       consent: null,
       workspace_enabled: null,
       organization_locked: false,
+      custom: null,
     },
   ];
 }

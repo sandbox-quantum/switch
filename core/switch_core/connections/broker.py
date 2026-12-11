@@ -33,6 +33,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -73,6 +74,12 @@ from switch_core.connections.app_credentials import (
     not_set_up,
     reads_only,
 )
+from switch_core.connections.custom import (
+    SLUG_PREFIX,
+    CustomConnectors,
+    WithCustom,
+    keyless,
+)
 from switch_core.connections.loader import (
     TOKEN_PLACEHOLDER,
     AccessLevel,
@@ -103,6 +110,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import stands_in
+from switch_core.db.stores.custom_connector_store import CustomConnectorStore
 from switch_core.db.stores.service_connection_store import (
     ServiceConnectionBusy,
     ServiceConnectionStore,
@@ -604,6 +612,7 @@ def _hands_out_keys(entry: Connection) -> bool:
     token = entry.definition.token
     return (
         entry.definition.adapter == "api_key"
+        and not keyless(entry.definition)
         and token is not None
         and token.issued_to_agents
     )
@@ -626,7 +635,11 @@ def _issued_to_agents(entry: Connection, allow_non_expiring_keys: bool) -> bool:
     token = entry.definition.token
     if token is None or not token.issued_to_agents:
         return False
-    return entry.definition.adapter != "api_key" or allow_non_expiring_keys
+    return (
+        entry.definition.adapter != "api_key"
+        or keyless(entry.definition)
+        or allow_non_expiring_keys
+    )
 
 
 def _server_url(
@@ -855,9 +868,13 @@ class ServiceBroker:
             )
         self._session_factory = session_factory
         self._keyring = keyring
-        self._catalog = catalog
+        # The catalog's entries, and with `use_custom_connectors` the
+        # workspaces' own connectors beside them.
+        self._catalog: MutableMapping[str, Connection] = catalog
+        self._shipped = catalog
         # The server's adapters, by service.
-        self._adapters = adapters
+        self._adapters: MutableMapping[str, ServiceAdapter] = adapters
+        self._custom: CustomConnectors | None = None
         # GitHub without an App, for a workspace whose organization saved one
         # that can't be used: a pasted token goes through no App, so it still
         # connects GitHub there, while signing in is refused with the reason.
@@ -897,6 +914,49 @@ class ServiceBroker:
         # The access token being fetched for each connection, by (tenant,
         # owner, service), for callers that ask while it is.
         self._fetching: dict[tuple[str, str, str], asyncio.Task[AccessToken]] = {}
+
+    def use_custom_connectors(self, custom: CustomConnectors) -> None:
+        """Answer each workspace's own connectors by slug, beside the
+        catalog's (`connections/custom.py`)."""
+        self._custom = custom
+        self._catalog = WithCustom(self._shipped, custom, lambda e: e.connection)
+        self._adapters = WithCustom(self._adapters, custom, lambda e: e.adapter)
+
+    @property
+    def custom_connectors(self) -> CustomConnectors | None:
+        return self._custom
+
+    def catalog_entry(self, service: str) -> Connection | None:
+        """`service`'s entry: the catalog's, or a custom connector's in the
+        bound workspace; None for neither."""
+        return self._catalog.get(service)
+
+    def definition(self, service: str) -> ConnectionDefinition:
+        """`service`'s definition, or the refusal that there is none."""
+        return self._entry(service).definition
+
+    def require_usable(self, service: str, user_id: str) -> None:
+        """Refuse `service` to `user_id` where it is someone else's personal
+        connector, as if there were none."""
+        entry = None if self._custom is None else self._custom.get(service)
+        if entry is not None and not entry.visible_to(user_id):
+            raise ServiceError(
+                404, NOT_FOUND, f"No service named {service!r}.", retryable=False
+            )
+
+    async def _require_usable_row(
+        self, session: AsyncSession, service: str, user_id: str, *, lock: bool
+    ) -> None:
+        """`require_usable` against a custom connector's row rather than this
+        process's copy, which a change in another process reaches late."""
+        if service in self._shipped:
+            return
+        if not await CustomConnectorStore().usable_by(
+            session, service, user_id, lock=lock
+        ):
+            raise ServiceError(
+                404, NOT_FOUND, f"No service named {service!r}.", retryable=False
+            )
 
     def require_level_enforcement(self, service: str, *, enforces: bool) -> None:
         """Refuse a token for `service` to a session host that does not say it
@@ -966,7 +1026,8 @@ class ServiceBroker:
         checked first, so its reason is the one people see when both apply."""
         name = self._entry(service).definition.name
         self._require_switched_on(service)
-        if not self._workspace_gate:
+        # A workspace's own connector is on in it: it has no switch.
+        if not self._workspace_gate or service not in self._shipped:
             return
         switch = (
             await self._workspace_services.switches(
@@ -991,7 +1052,7 @@ class ServiceBroker:
         if not self._workspace_gate:
             return set()
         return await self._workspace_services.disabled_services(
-            session, self._catalog, organizations=self._organization_settings
+            session, self._shipped, organizations=self._organization_settings
         )
 
     async def workspace_switches(
@@ -1002,7 +1063,7 @@ class ServiceBroker:
         if not self._workspace_gate:
             return None
         return await self._workspace_services.switches(
-            session, self._catalog, organizations=self._organization_settings
+            session, self._shipped, organizations=self._organization_settings
         )
 
     async def _choose(self, session: AsyncSession, service: str) -> _Choice:
@@ -1070,7 +1131,11 @@ class ServiceBroker:
         return choice.adapter
 
     def _keys_allowed(self, service: str) -> bool:
-        """Whether `service`'s credentials that never expire are taken here."""
+        """Whether `service`'s credentials that never expire are taken here.
+        A custom connector's always are: a key is the only way some servers
+        take, and the person adding one chose it."""
+        if service.startswith(SLUG_PREFIX):
+            return True
         allowed = self._allow_non_expiring_keys
         return allowed if isinstance(allowed, bool) else service in allowed
 
@@ -1161,6 +1226,9 @@ class ServiceBroker:
                 "This agent's owner is no longer a member of the workspace.",
                 retryable=False,
             )
+        # Not locked: `_record` asks again under the connection's lock, which
+        # a removal takes after the connector's row.
+        await self._require_usable_row(session, service, owner_id, lock=False)
         grant = await (
             self._store.get_grant_to_record if to_record else self._store.get_grant
         )(session, agent_id, service)
@@ -2113,8 +2181,11 @@ class ServiceBroker:
                                 ),
                                 "headers": dict(paste.headers)
                                 if paste is not None
-                                else server.headers
-                                or {"Authorization": f"Bearer {{{TOKEN_PLACEHOLDER}}}"},
+                                else dict(server.headers)
+                                if server.headers is not None
+                                else {
+                                    "Authorization": f"Bearer {{{TOKEN_PLACEHOLDER}}}"
+                                },
                             }
                             for server in mcp.servers
                         ]
@@ -2878,6 +2949,7 @@ class ServiceBroker:
             terms.tools,
         )
 
+        await self._require_usable_row(session, service, actor_id, lock=False)
         try:
             await self._store.lock_connection(session, actor_id, service)
         except ServiceConnectionBusy as error:
@@ -2969,7 +3041,15 @@ class ServiceBroker:
         """
         entry = self._entry(service)
         name = entry.definition.name
+        if service not in self._shipped:
+            # Nothing generic names a custom connector's account: each person
+            # holds their own connection to it.
+            account_id = user_id
         try:
+            self.require_usable(service, user_id)
+            # Held until the connection is saved: `_placer` commits only for
+            # GitHub, never a custom connector.
+            await self._require_usable_row(session, service, user_id, lock=True)
             self._require_switched_on(service)
             if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
                 raise ServiceError(
@@ -3426,7 +3506,7 @@ class ServiceBroker:
         entry = self._entry(service)
         definition = entry.definition
         self._require_switched_on(service)
-        if definition.adapter != "api_key":
+        if definition.adapter != "api_key" or keyless(definition):
             raise ServiceError(
                 404,
                 NOT_FOUND,
@@ -3999,6 +4079,29 @@ class ServiceBroker:
                 removed.append((service, signed_in))
         return removed
 
+    async def remove_everyone(
+        self, session: AsyncSession, service: str, *, keep: str | None
+    ) -> dict[str, SignIn]:
+        """Delete every connection to `service` in the bound workspace but
+        `keep`'s, with the grants on them, in the caller's transaction, and
+        queue what was issued on them. For a custom connector removed, or
+        made personal: the caller commits, then hands each to
+        `finish_disconnect`."""
+        removed: dict[str, SignIn] = {}
+        for user_id in list(
+            await session.scalars(
+                select(ServiceConnection.user_id).where(
+                    ServiceConnection.tenant_id == require_tenant_id(),
+                    ServiceConnection.service == service,
+                    ServiceConnection.user_id != keep if keep is not None else true(),
+                )
+            )
+        ):
+            signed_in = await self._remove_connection(session, user_id, service)
+            if signed_in is not None:
+                removed[user_id] = signed_in
+        return removed
+
     async def connections(self, session: AsyncSession, user_id: str) -> list[str]:
         """The services `user_id` is connected to here: what
         `remove_connections` removes."""
@@ -4119,7 +4222,9 @@ class ServiceBroker:
         unrevocable = sorted(
             slug
             for slug, entry in self._catalog.items()
-            if _passes_through(entry) and slug not in ended
+            if _passes_through(entry)
+            and not keyless(entry.definition)
+            and slug not in ended
         )
         try:
             async with tenant_session(

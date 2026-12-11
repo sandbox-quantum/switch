@@ -1,5 +1,5 @@
 import { Box } from "@mui/material";
-import { useId } from "react";
+import { type ReactNode, useId } from "react";
 import { brandSvg, MARK_COLOR, monogram } from "./brandMarks";
 
 /**
@@ -13,17 +13,20 @@ import { brandSvg, MARK_COLOR, monogram } from "./brandMarks";
  * `logoUrl` is a logo to draw as an image instead, for marks this list does
  * not carry: a messaging platform's own, as Switch serves it. An image rather
  * than inline markup, because it is the server's markup, not ours.
+ * `fallback` replaces the initials when there is no logo.
  */
 export default function BrandTile({
   slug,
   name,
   size,
   logoUrl,
+  fallback,
 }: {
   slug: string;
   name: string;
   size: number;
   logoUrl?: string | null;
+  fallback?: ReactNode;
 }) {
   // A full-colour logo names its gradients by id, and an id must be unique
   // in the page, so each tile gives its copy's ids its own suffix: two tiles
@@ -74,7 +77,7 @@ export default function BrandTile({
           dangerouslySetInnerHTML={{ __html: svg }}
         />
       ) : (
-        monogram(name)
+        (fallback ?? monogram(name))
       )}
     </Box>
   );

@@ -105,24 +105,44 @@ export function knownUnavailableCode(code: string | null): UnavailableCode | nul
   return UNAVAILABLE_CODES.find((known) => known === code) ?? null;
 }
 
-/** The vendor's own pages a connector's profile points people to. */
+/** The vendor's own pages a connector's profile points people to; a custom connector may name only some. */
 export const connectionLinksSchema = z.object({
-  documentation: z.string(),
-  support: z.string(),
-  privacy: z.string(),
+  documentation: z.string().optional(),
+  support: z.string().optional(),
+  privacy: z.string().optional(),
+});
+
+/** How a person connects: a sign-in, a key, or nothing (a custom connector to a public server). */
+const AUTH_TYPES = ['oauth', 'api_key', 'none'] as const;
+
+/**
+ * A remote MCP server someone added to the workspace themselves, on its
+ * entry in place of null. Its icon is a `data:` URL, drawn without a request.
+ */
+export const customConnectorSchema = z.object({
+  audience: z.enum(['personal', 'workspace']),
+  added_by: z.object({ id: z.string(), name: z.string() }),
+  added_at: z.string(),
+  url: z.string(),
+  header_name: z.string().nullable(),
+  header_prefix: z.string().nullable(),
+  icon_data_url: z.string().nullable(),
+  can_edit: z.boolean(),
+  can_change_audience: z.boolean(),
 });
 
 export const connectionCatalogEntrySchema = z.object({
   slug: z.string(),
   name: z.string(),
-  category: z.string(),
+  /** Null for a custom connector filed under none. */
+  category: z.string().nullable(),
   description: z.string(),
   /** Who makes the service (Atlassian for Jira); null when the catalog does not say. */
   publisher: z.string().nullable(),
   /** The vendor's documentation, support and privacy pages; null when the catalog has none. */
   links: connectionLinksSchema.nullable(),
   enabled: z.boolean(),
-  auth_type: z.enum(['oauth', 'api_key']),
+  auth_type: z.enum(AUTH_TYPES),
   /** Whether it can be connected on this server: there is something to connect it to. */
   connectable: z.boolean(),
   status: z.enum(['connected', 'not_connected', 'needs_reauthorization', 'coming_soon']),
@@ -242,8 +262,15 @@ export const connectionCatalogEntrySchema = z.object({
    * the workspace admin's reach. False from a server without the lock.
    */
   organization_locked: z.boolean(),
+  /** A remote MCP server added in the workspace; null for a catalogue connector. */
+  custom: customConnectorSchema.nullable(),
 });
 export type ConnectionCatalogEntry = z.infer<typeof connectionCatalogEntrySchema>;
+
+/** An entry that is a custom connector. */
+export type CustomConnectionCatalogEntry = ConnectionCatalogEntry & {
+  custom: NonNullable<ConnectionCatalogEntry['custom']>;
+};
 
 /**
  * Whether the service is GitHub reached through the Switch GitHub App, whose
@@ -291,67 +318,93 @@ export const connectionCatalogSchema = z.object({
         consent: true,
         workspace_enabled: true,
         organization_locked: true,
+        custom: true,
       })
       .extend({ status: z.enum(['connected', 'not_connected', 'coming_soon']) })
   ),
 });
 
+/** One entry of `GET /service-connections`, as Switch sends it; `POST /custom-connectors` answers one too. */
+export const serviceConnectionWireSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  category: z.string().nullable(),
+  description: z.string(),
+  enabled: z.boolean(),
+  auth_type: z.enum(AUTH_TYPES),
+  connectable: z.boolean(),
+  unavailable_reason: z.string().nullable(),
+  // Absent from a Switch that predates them.
+  publisher: z.string().nullable().default(null),
+  links: connectionLinksSchema.nullable().default(null),
+  unavailable_code: z.string().nullable().default(null),
+  sign_in_unavailable_reason: z.string().nullable().default(null),
+  server_setup_needed: z.boolean().default(false),
+  app_source: z.enum(['organization', 'server']).nullable().default(null),
+  github_app_slug: z.string().nullable().default(null),
+  sign_in_app: z.enum(['organization', 'server']).nullable().default(null),
+  app_in_review: z.boolean().default(false),
+  read_only_reason: z.string().nullable().default(null),
+  pass_through: z.boolean().default(false),
+  grant_levels: z.boolean().default(false),
+  levels_from_vendor: z.boolean().default(false),
+  token_lifetime: z.number().nullable().default(null),
+  agent_access_note: z.string().nullable().default(null),
+  loopback_ports: z.array(z.number().int()).nullable().default(null),
+  key: serviceKeyFormSchema.nullable().default(null),
+  /** What a person picks before signing in (a vendor's site); null when nothing. */
+  sign_in_choices: z.array(serviceKeyFieldSchema).nullable().default(null),
+  /** What a person may paste in place of signing in; empty when nothing. */
+  paste: z.array(servicePasteWireSchema).default([]),
+  external_identity: z.string().nullable().default(null),
+  consent: z.enum(['read', 'write']).nullable().default(null),
+  workspace_enabled: z.boolean().nullable().default(null),
+  organization_locked: z.boolean().default(false),
+  /**
+   * How the person connected: `oauth` (a sign-in), `token` (a pasted
+   * token) or `keys` (pasted keys). Null when not connected.
+   */
+  method: z.string().nullable().default(null),
+  /**
+   * What the person picked from the service's lists to connect (a site),
+   * by name. Null when not connected.
+   */
+  choices: z.record(z.string(), z.string()).nullable().default(null),
+  /** What a pasted connection reaches; null for any other. */
+  access_note: z.string().nullable().default(null),
+  /** Why the connection must be reconnected, where its status says so. */
+  reconnect_code: z.string().nullable().default(null),
+  reconnect_reason: z.string().nullable().default(null),
+  custom: customConnectorSchema.nullable().default(null),
+  status: z.enum(['not_connected', 'active', 'needs_reauthorization']),
+});
+export type ServiceConnectionWire = z.infer<typeof serviceConnectionWireSchema>;
+
 /** `GET /service-connections`: every catalog service, with the person's connection to it. */
 export const serviceConnectionsSchema = z.object({
-  connections: z.array(
-    z.object({
-      slug: z.string(),
-      name: z.string(),
-      category: z.string(),
-      description: z.string(),
-      enabled: z.boolean(),
-      auth_type: z.enum(['oauth', 'api_key']),
-      connectable: z.boolean(),
-      unavailable_reason: z.string().nullable(),
-      // Absent from a Switch that predates them.
-      publisher: z.string().nullable().default(null),
-      links: connectionLinksSchema.nullable().default(null),
-      unavailable_code: z.string().nullable().default(null),
-      sign_in_unavailable_reason: z.string().nullable().default(null),
-      server_setup_needed: z.boolean().default(false),
-      app_source: z.enum(['organization', 'server']).nullable().default(null),
-      github_app_slug: z.string().nullable().default(null),
-      sign_in_app: z.enum(['organization', 'server']).nullable().default(null),
-      app_in_review: z.boolean().default(false),
-      read_only_reason: z.string().nullable().default(null),
-      pass_through: z.boolean().default(false),
-      grant_levels: z.boolean().default(false),
-      levels_from_vendor: z.boolean().default(false),
-      token_lifetime: z.number().nullable().default(null),
-      agent_access_note: z.string().nullable().default(null),
-      loopback_ports: z.array(z.number().int()).nullable().default(null),
-      key: serviceKeyFormSchema.nullable().default(null),
-      /** What a person picks before signing in (a vendor's site); null when nothing. */
-      sign_in_choices: z.array(serviceKeyFieldSchema).nullable().default(null),
-      /** What a person may paste in place of signing in; empty when nothing. */
-      paste: z.array(servicePasteWireSchema).default([]),
-      external_identity: z.string().nullable().default(null),
-      consent: z.enum(['read', 'write']).nullable().default(null),
-      workspace_enabled: z.boolean().nullable().default(null),
-      organization_locked: z.boolean().default(false),
-      /**
-       * How the person connected: `oauth` (a sign-in), `token` (a pasted
-       * token) or `keys` (pasted keys). Null when not connected.
-       */
-      method: z.string().nullable().default(null),
-      /**
-       * What the person picked from the service's lists to connect (a site),
-       * by name. Null when not connected.
-       */
-      choices: z.record(z.string(), z.string()).nullable().default(null),
-      /** What a pasted connection reaches; null for any other. */
-      access_note: z.string().nullable().default(null),
-      /** Why the connection must be reconnected, where its status says so. */
-      reconnect_code: z.string().nullable().default(null),
-      reconnect_reason: z.string().nullable().default(null),
-      status: z.enum(['not_connected', 'active', 'needs_reauthorization']),
-    })
-  ),
+  connections: z.array(serviceConnectionWireSchema),
+});
+
+/** A tool a custom connector's server lists; `changes_data` unless it marks itself read-only. */
+export const customToolSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  changes_data: z.boolean(),
+});
+
+/** `POST /custom-connectors/inspect`: what an address answers before anything is saved. */
+export const customInspectionSchema = z.object({
+  url: z.string(),
+  suggested_name: z.string(),
+  auth_type: z.enum(['oauth', 'none']).nullable(),
+  suggested_description: z.string().nullable(),
+  icon_data_url: z.string().nullable(),
+});
+
+/** `POST /custom-connectors/test`: a key or no credentials lists tools; a sign-in says whether it can start. */
+export const customTestResultSchema = z.object({
+  tools: z.array(customToolSchema).nullable(),
+  sign_in_ready: z.boolean().nullable(),
 });
 
 /** `GET /service-connections/{service}/agents`: the person's own agents in the workspace. */

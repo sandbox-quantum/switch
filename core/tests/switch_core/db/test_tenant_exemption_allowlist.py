@@ -254,6 +254,12 @@ _ALLOWED_MODULES = {
     # that workspace bound (`tenant_session`). Reached only from the operator's
     # command, run where switch-core runs.
     "switch_core.visibility.hosted_migration",
+    # Every process keeps each workspace's custom connectors in memory, so a
+    # service looked up by slug answers without a read: on boot, reconnect
+    # and each re-check it enumerates the workspaces that have one, then reads
+    # each one's connectors under its own policy, the same shape as the
+    # bindings above.
+    "switch_core.connections.custom",
     # Making the first workspace asks whether the organization has any, before one is bound.
     "switch_core.gateway.workspace_creation",
     # An organization invite link stops when its maker stops being the

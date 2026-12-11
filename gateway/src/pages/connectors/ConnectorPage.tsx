@@ -1,5 +1,5 @@
 import "@switch-console/chat-ui/theme.css";
-import { CircularProgress } from "@mui/material";
+import { CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle } from "@mui/material";
 import {
   ConnectorGeneral,
   ConnectorNotice,
@@ -8,7 +8,9 @@ import {
   Fact,
 } from "@switch-console/chat-ui/components/connector-profile";
 import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components/github-repositories";
-import { FIX_LABEL } from "@switch-console/chat-ui/contracts/connectors";
+import { CustomConnectorTools } from "@switch-console/chat-ui/components/custom-connector-form";
+import { FIX_LABEL, audienceLabel } from "@switch-console/chat-ui/contracts/connectors";
+import { LINK_LABEL } from "@switch-console/chat-ui/model/custom-connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@switch-console/chat-ui/primitives/alert";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
@@ -28,8 +30,10 @@ import {
   type ServiceAgent,
   type ServiceConnection,
   type ServiceInWorkspace,
+  connectCustomConnector,
   disconnectService,
   dropSignIn,
+  fetchCustomConnectorTools,
   fetchGitHubConnection,
   fetchAvatarSettings,
   fetchServiceAgents,
@@ -37,18 +41,21 @@ import {
   fetchServiceInWorkspace,
   fetchSignInOutcome,
   loadAgents,
+  removeCustomConnector,
   revokeServiceConnection,
   setWorkspaceService,
   githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { formatDate } from "../../theme/format";
+import UserAvatar from "../workspace/UserAvatar";
 import { AllowListAfterFailure } from "./AllowListSteps";
 import ConnectWayDialog, { pendingManualSignIn } from "./ConnectWayDialog";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import { useLoad } from "../workspace/useLoad";
 import ConnectorAgents, { type AgentLook } from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
+import { CustomConnectorEditDialog } from "./CustomConnectorDialog";
 import GitHubSetupSteps, { setupUnfinished } from "./GitHubSetupSteps";
 import {
   CONSOLE_CONNECT_NOTE,
@@ -98,20 +105,56 @@ function OutLink({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
-/** Who makes it, its own pages and the vendor's connector addresses, under its facts. */
-function MoreAbout({ connection }: { connection: ServiceConnection }) {
-  if (!connection.publisher && !connection.links && connection.mcp_urls.length === 0) return null;
+/** Who makes it, who added a custom one, its own pages and the connector
+ * addresses, under its facts. A custom one with no pages offers whoever may
+ * edit it to add them. */
+function MoreAbout({ connection, onAddLinks }: { connection: ServiceConnection; onAddLinks: (() => void) | null }) {
+  const { custom } = connection;
+  const links = (Object.keys(LINK_LABEL) as (keyof typeof LINK_LABEL)[]).flatMap((field) => {
+    const href = connection.links?.[field];
+    return href ? [{ field, href }] : [];
+  });
+  if (!connection.publisher && links.length === 0 && connection.mcp_urls.length === 0 && !custom) return null;
   return (
     <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
       {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
-      {connection.links && (
-        <div className="col-span-2">
-          <Fact label="More info">
-            <span className="flex flex-wrap gap-4">
-              <OutLink href={connection.links.documentation}>Documentation</OutLink>
-              <OutLink href={connection.links.support}>Support</OutLink>
-              <OutLink href={connection.links.privacy}>Privacy policy</OutLink>
+      {custom && (
+        <Fact label="Added by">
+          <span className="flex items-center gap-2">
+            <UserAvatar name={custom.added_by.name} email="" />
+            <span>
+              <span className="block">{custom.added_by.name}</span>
+              <span className="block text-xs text-foreground-muted">Added {formatDate(custom.added_at)}</span>
             </span>
+          </span>
+        </Fact>
+      )}
+      {(links.length > 0 || custom) && (
+        <div className={custom ? undefined : "col-span-2"}>
+          <Fact label="More info">
+            {links.length > 0 ? (
+              <span className="flex flex-wrap gap-x-4 gap-y-1">
+                {links.map(({ field, href }) => (
+                  <OutLink key={field} href={href}>
+                    {LINK_LABEL[field]}
+                  </OutLink>
+                ))}
+              </span>
+            ) : (
+              <span className="flex flex-wrap items-center gap-2 text-foreground-muted">
+                No links yet.
+                {onAddLinks && (
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="h-auto p-0 text-foreground underline underline-offset-2"
+                    onClick={onAddLinks}
+                  >
+                    Add links
+                  </Button>
+                )}
+              </span>
+            )}
           </Fact>
         </div>
       )}
@@ -241,6 +284,11 @@ export default function ConnectorPage() {
   const [disconnecting, setDisconnecting] = useState(false);
   const [revoking, setRevoking] = useState<ConnectedPerson | null>(null);
   const [turningOn, setTurningOn] = useState(false);
+  const [connectingNone, setConnectingNone] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  // What Switch could not revoke at the server once the connector was removed.
+  const [leftToRevoke, setLeftToRevoke] = useState<string[] | null>(null);
   const { leaving, leave } = useLeaveToSignIn();
   const [signInError, setSignInError] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
@@ -379,6 +427,18 @@ export default function ConnectorPage() {
     void load();
   };
 
+  const connectNone = async (name: string) => {
+    setConnectingNone(true);
+    try {
+      await connectCustomConnector(connectorId);
+      changed(`Connected ${name}.`, null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setConnectingNone(false);
+    }
+  };
+
   // The page is read again either way, so a refusal shows against what is true now.
   const turnOn = async (name: string) => {
     setTurningOn(true);
@@ -427,6 +487,7 @@ export default function ConnectorPage() {
     );
   if (connection === null) return <CircularProgress />;
 
+  const { custom } = connection;
   const connectedAs = connectedAsLine(connection);
   const way = connectWay(connection);
   // One not built yet is not off anywhere: there is nothing to turn on.
@@ -436,7 +497,7 @@ export default function ConnectorPage() {
   const state = connectorCardView(
     connection,
     viewer,
-    connection.category,
+    connection.category ?? "",
     false,
   );
   // A connector this server's policy keeps off offers nothing to press here.
@@ -499,8 +560,9 @@ export default function ConnectorPage() {
         Icon={ConnectorIcon}
         slug={connection.slug}
         name={connection.name}
+        iconUrl={state.iconUrl}
         badge={state.badge}
-        description={connection.description}
+        description={state.description}
         back={{ label: back.label, onBack: () => navigate(back.to) }}
         actions={
           <>
@@ -510,6 +572,12 @@ export default function ConnectorPage() {
               </RouterLink>
             )}
             {!connected && way === "key" && <Button onClick={() => setKeyDialog("add")}>Add keys</Button>}
+            {!connected && way === "none" && (
+              <Button onClick={() => void connectNone(connection.name)} disabled={connectingNone}>
+                {connectingNone && <Spinner />}
+                Connect {connection.name}
+              </Button>
+            )}
             {connected && keyBased && connection.key && (
               <Button variant="outline" onClick={() => setKeyDialog("replace")}>
                 Replace keys
@@ -568,6 +636,16 @@ export default function ConnectorPage() {
               <Button variant="outline" onClick={() => setDisconnecting(true)}>
                 Disconnect
               </Button>
+            )}
+            {custom?.can_edit && (
+              <>
+                <Button variant="outline" onClick={() => setEditing(true)}>
+                  Edit
+                </Button>
+                <Button variant="outline" onClick={() => setRemoving(true)}>
+                  Remove
+                </Button>
+              </>
             )}
           </>
         }
@@ -668,7 +746,12 @@ export default function ConnectorPage() {
         category={connection.category}
         // How one not built yet signs in, and for how long, is not known.
         facts={
-          connection.enabled && !disabledByPolicy
+          custom
+            ? [
+                { label: "Sign-in", value: signInLabel(connection) },
+                { label: "Who can use it", value: audienceLabel(custom, workspaceName) },
+              ]
+            : connection.enabled && !disabledByPolicy
             ? [
                 {
                   label: "Sign-in",
@@ -711,13 +794,22 @@ export default function ConnectorPage() {
                 }
               />
             )}
-            <MoreAbout connection={connection} />
+            <MoreAbout connection={connection} onAddLinks={custom?.can_edit ? () => setEditing(true) : null} />
           </>
         }
       />
 
       {connected && connection.auth_type === "api_key" && connection.key && (
         <KeysSaved connection={connection} />
+      )}
+
+      {custom && (
+        <CustomConnectorTools
+          slug={connection.slug}
+          name={connection.name}
+          connected={connection.status === "active"}
+          listTools={fetchCustomConnectorTools}
+        />
       )}
 
       {connection.enabled && listsLoaded && (
@@ -845,6 +937,43 @@ export default function ConnectorPage() {
           onClose={() => setRevoking(null)}
         />
       )}
+      {editing && custom && (
+        <CustomConnectorEditDialog
+          connector={{ ...connection, custom }}
+          workspaceName={workspaceName}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            changed("Saved.", null);
+          }}
+        />
+      )}
+      <ConfirmDialog
+        open={removing}
+        title={`Remove ${connection.name}?`}
+        description={`Everyone's connection to ${connection.name} and every agent's access to it are removed. Switch forgets its address and credentials. You can add it again later.`}
+        confirmLabel="Remove"
+        tone="destructive"
+        onConfirm={async () => {
+          const { warnings } = await removeCustomConnector(connection.slug);
+          if (warnings.length > 0) setLeftToRevoke(warnings);
+          else navigate(back.to);
+        }}
+        onClose={() => setRemoving(false)}
+      />
+      <Dialog open={leftToRevoke !== null} onClose={() => navigate(back.to)} maxWidth="xs" fullWidth>
+        <DialogTitle>{connection.name} is removed</DialogTitle>
+        <DialogContent>
+          {leftToRevoke?.map((warning, index) => (
+            <DialogContentText key={index} sx={{ mt: index > 0 ? 1.5 : 0 }}>
+              <LinkedText text={warning} />
+            </DialogContentText>
+          ))}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => navigate(back.to)}>Done</Button>
+        </DialogActions>
+      </Dialog>
       <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
     </div>,
   );

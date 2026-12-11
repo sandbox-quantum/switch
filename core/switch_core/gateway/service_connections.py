@@ -34,6 +34,7 @@ from switch_core.connections.broker import (
     effective_tools,
     get_service_broker,
 )
+from switch_core.connections.custom import CustomEntry, icon_data_url
 from switch_core.connections.flows import ServiceFlows, get_service_flows
 from switch_core.connections.loader import (
     CATALOG,
@@ -49,12 +50,18 @@ from switch_core.db.models import (
     Agent,
     ServiceConnection,
     ServiceGrant,
+    Tenant,
     User,
     require_tenant_id,
 )
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
-from switch_core.gateway.auth import get_current_user, require_tenant_admin
+from switch_core.db.stores.workspace_service_store import ServiceSwitch
+from switch_core.gateway.auth import (
+    get_current_user,
+    get_tenant_is_admin,
+    require_tenant_admin,
+)
 from switch_core.gateway.dependencies import current_telemetry, get_session
 from switch_core.gateway.known_agents import known_agent_for
 from switch_core.telemetry import emit_safely
@@ -93,7 +100,7 @@ async def _owned_agent(session: AsyncSession, agent_id: str, user: User) -> Agen
 async def _grant_view(
     session: AsyncSession, broker: ServiceBroker, agent: Agent, grant: ServiceGrant
 ) -> dict:
-    entry = CATALOG.get(grant.service)
+    entry = broker.catalog_entry(grant.service)
     access: AccessLevel = "write" if grant.access == "write" else "read"
     connection = await STORE.get_connection(session, grant.owner_id, grant.service)
     return {
@@ -151,11 +158,13 @@ def _reach_view(grant: ServiceGrant) -> dict[str, Any] | None:
 @router.get("/service-connections")
 async def list_service_connections(
     user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     flows: Annotated[ServiceFlows, Depends(get_service_flows)],
 ) -> dict[str, Any]:
-    """Every catalog service, with the person's connection to it."""
+    """Every catalog service, and every custom connector the person may
+    see, with the person's connection to each."""
     connections = {
         connection.service: connection
         for connection in await STORE.list_connections(session, user.id)
@@ -164,196 +173,281 @@ async def list_service_connections(
     entries = []
     for entry in CATALOG.values():
         definition = entry.definition
-        connection = connections.get(definition.slug)
-        standing = await broker.standing(session, definition.slug)
-        unavailable = standing.unavailable
-        reconnect = (
-            None
-            if connection is None
-            else broker.reconnect_reason(standing, connection)
-        )
-        web_sign_in = (
-            standing.connectable
-            and standing.sign_in_unavailable is None
-            and flows.web_ready(definition)
-        )
         entries.append(
             {
-                "slug": definition.slug,
-                "name": definition.name,
-                "category": definition.category,
-                "description": definition.description,
-                "publisher": definition.publisher,
-                "links": None
-                if definition.links is None
-                else definition.links.model_dump(),
-                # The vendor's MCP servers its agents' sessions call, if any.
-                "mcp_urls": []
-                if definition.mcp is None
-                else [server.url for server in definition.mcp.servers],
-                "enabled": definition.enabled,
-                "auth_type": definition.auth.type,
-                "connectable": standing.connectable,
-                "configured": unavailable is None,
-                "unavailable_reason": None
-                if unavailable is None
-                else unavailable.reason,
-                # Why, for a client to say what each person can do about it:
-                # `UnavailableCode` in `connections/broker.py`.
-                "unavailable_code": None if unavailable is None else unavailable.code,
-                # Why a person cannot sign in to it here though pasting a
-                # credential connects it (GitHub with no App set up), or null.
-                "sign_in_unavailable_reason": None
-                if standing.sign_in_unavailable is None
-                else standing.sign_in_unavailable.reason,
-                # Whether it waits on the server's operator setting up its app
-                # under Connectors, so a client can offer them that.
-                "server_setup_needed": standing.server_setup_needed,
-                # Whose app it signs in through here: "organization" where the
-                # workspace's organization saved its own, else "server".
-                "app_source": standing.source,
-                # Whose registered app a sign-in goes through, for an entry
-                # whose app the server's operator or an organization
-                # registers at the vendor: "organization" or "server"; null
-                # for any other (GitHub says its App in `github_app_slug`).
-                # Null too while it cannot be signed in to here (no app set
-                # up, say), since no app would be gone through.
-                "sign_in_app": standing.source
-                if definition.auth.oauth is not None
-                and definition.auth.oauth.registration == "static"
-                and unavailable is None
-                and standing.sign_in_unavailable is None
-                else None,
-                # Whether that app is the server's and still awaits the
-                # vendor's review (`SERVICE_APPS_IN_REVIEW`), so the vendor's
-                # consent page will warn that it is unverified.
-                "app_in_review": standing.source == "server"
-                and unavailable is None
-                and standing.sign_in_unavailable is None
-                and flows.app_in_review(definition.slug),
-                # The GitHub App it signs in through, as its URL names it
-                # (github.com/apps/<slug>), so a person can tell which; null
-                # for any other service, or with no App.
-                "github_app_slug": standing.adapter.app_slug
-                if isinstance(standing.adapter, GitHubAdapter)
-                else None,
-                # Why it can be granted for reading only here, for a form to
-                # say beside the write choice it disables; null where writing
-                # can be granted too.
-                "read_only_reason": broker.read_only(standing, definition.slug),
-                # Whether a workspace admin left it on for this workspace.
-                "workspace_enabled": switches is None
-                or switches[definition.slug].enabled,
-                # Whether the workspace's organization locked it on or off,
-                # out of the workspace admin's reach.
-                "organization_locked": switches is not None
-                and switches[definition.slug].locked,
-                # Which setting `workspace_enabled` comes from, as the
-                # workspace's own switches name it (`Decider`); null on a
-                # server without the workspace switch.
-                "decided_by": None
-                if switches is None
-                else switches[definition.slug].decided_by,
-                # A grant hands the agent the owner's own token: it is on or
-                # off, at the connection's level, and lasts the token's life.
-                # So does one on a credential the person pasted for a service
-                # that otherwise mints its tokens (a GitHub token).
-                "pass_through": (
-                    definition.token is not None
-                    and definition.token.kind == "pass_through"
-                )
-                or (connection is not None and connection.method != "oauth"),
-                # A pass-through grant that still names Read or Write: the
-                # entry sorts its MCP tools by level, and the session host
-                # offers a grant only its level's.
-                "grant_levels": (
-                    definition.tools_by_level
-                    and definition.mcp is not None
-                    and (connection is None or connection.method == "oauth")
+                **await _listed(
+                    session,
+                    broker,
+                    flows,
+                    definition,
+                    connections.get(definition.slug),
+                    None if switches is None else switches[definition.slug],
                 ),
-                # The levels follow the vendor's own labels on its tools
-                # (MCP annotations), not lists in Switch, for people to be told.
-                "levels_from_vendor": (
-                    definition.tools is not None
-                    and definition.tools.mode == "vendor_labels"
-                ),
-                "token_lifetime": (
-                    None if definition.token is None else definition.token.max_lifetime
-                ),
-                # What limits agent access beyond that lifetime, for people
-                # to read; null for most services.
-                "agent_access_note": (
-                    None if definition.token is None else definition.token.note
-                ),
-                # Whether a sign-in can start and finish in the browser, from
-                # the gateway: false where it can't be connected here at all,
-                # where it returns only to Switch Console's listener, and for
-                # a key.
-                "web_sign_in": web_sign_in,
-                # What the vendor's admin must allow before a web sign-in can
-                # come back here, with this server's callback to allow; null
-                # where the vendor needs nothing, or the web can't sign in.
-                "web_allow_list": web_allow_list(definition, flows)
-                if web_sign_in
-                else None,
-                # Whether the dashboard can also sign in with a manual step:
-                # back to the loopback address, which the person pastes
-                # back, with no admin approval at the vendor.
-                "manual_sign_in": standing.connectable
-                and standing.sign_in_unavailable is None
-                and flows.offers_manual(definition),
-                # The ports Switch Console's listener may take a sign-in back
-                # on, for a vendor that matches them; null for any port.
-                "loopback_ports": (
-                    None
-                    if definition.auth.oauth is None
-                    else definition.auth.oauth.loopback_ports
-                ),
-                # What a person pastes to connect a service connected with a
-                # key, and where they make one; null for any other.
-                "key": _key_form(definition),
-                # What a person picks before signing in, for an OAuth entry
-                # that asks (a vendor's site), each from its fixed list; null
-                # for any other.
-                "sign_in_choices": _sign_in_choices(definition, standing.adapter),
-                # What a person may paste in place of signing in (a token,
-                # or keys), each with its fields; picked choices (a site) are
-                # the sign-in's. Empty for a service that takes none here.
-                "paste": [
-                    _paste_form(method)
-                    for method in broker.paste_methods(definition.slug)
-                ],
-                "status": broker.connection_status(standing, connection),
-                # Why the connection must be reconnected, as a code and a
-                # sentence, where its status says it must: `token_refused`
-                # asks for a new pasted credential. Null otherwise.
-                "reconnect_code": None if reconnect is None else reconnect[0],
-                "reconnect_reason": None if reconnect is None else reconnect[1],
-                "consent": None if connection is None else connection.consent,
-                "external_identity": (
-                    None if connection is None else connection.external_identity
-                ),
-                # Whether the caller may disconnect it: their own connection,
-                # the only one listed here, while they have one.
-                "can_revoke": connection is not None,
-                # How the person connected (`oauth`, `token` or `keys`), and
-                # what they picked from the entry's lists to (a site); null
-                # when not connected.
-                "method": None if connection is None else connection.method,
-                "choices": None if connection is None else dict(connection.choices),
-                # What a connection made with a credential pasted in place of
-                # a sign-in reaches, said in place of its level; null for any
-                # other, a key connection included.
-                "access_note": (
-                    None
-                    if connection is None
-                    or connection.method == "oauth"
-                    or definition.adapter == "api_key"
-                    else _pasted_reach(connection.method)
-                ),
+                "custom": None,
             }
         )
+    custom = broker.custom_connectors
+    if custom is not None:
+        entries.extend(
+            await custom_items(
+                session,
+                broker,
+                flows,
+                custom.visible_to(user.id),
+                user=user,
+                is_admin=is_admin,
+                connections=connections,
+            )
+        )
     return {"connections": entries}
+
+
+async def custom_items(
+    session: AsyncSession,
+    broker: ServiceBroker,
+    flows: ServiceFlows,
+    custom: list[CustomEntry],
+    *,
+    user: User,
+    is_admin: bool,
+    connections: dict[str, ServiceConnection],
+) -> list[dict[str, Any]]:
+    """Custom connectors as the services list shows them: as a catalog
+    entry is, and what is the connector's own under `custom`."""
+    if not custom:
+        return []
+    workspace = await session.scalar(
+        select(Tenant.name).where(Tenant.id == require_tenant_id())
+    )
+    adders = {
+        row.id: row.name
+        for row in await session.execute(
+            select(User.id, User.name).where(
+                User.id.in_({entry.owner_id for entry in custom})
+            )
+        )
+    }
+    items = []
+    for entry in custom:
+        item = await _listed(
+            session,
+            broker,
+            flows,
+            entry.connection.definition,
+            connections.get(entry.slug),
+            ServiceSwitch(True, "workspace"),
+        )
+        item.update(
+            {
+                "category": entry.category,
+                "description": entry.description,
+                "publisher": workspace,
+                # Only the links that were given: clients read a missing one as unset.
+                "links": entry.links,
+                "auth_type": entry.auth_type,
+                "decided_by": None,
+                "custom": {
+                    "audience": entry.audience,
+                    "added_by": {
+                        "id": entry.owner_id,
+                        "name": adders.get(entry.owner_id, ""),
+                    },
+                    "added_at": entry.created_at.isoformat(),
+                    "url": entry.url,
+                    "header_name": entry.header_name,
+                    "header_prefix": entry.header_prefix,
+                    "icon_data_url": icon_data_url(entry.icon, entry.icon_mime),
+                    "can_edit": is_admin or entry.owner_id == user.id,
+                    "can_change_audience": is_admin,
+                },
+            }
+        )
+        items.append(item)
+    return items
+
+
+async def _listed(
+    session: AsyncSession,
+    broker: ServiceBroker,
+    flows: ServiceFlows,
+    definition: ConnectionDefinition,
+    connection: ServiceConnection | None,
+    switch: ServiceSwitch | None,
+) -> dict[str, Any]:
+    """One service as the services list shows it, with the person's
+    connection to it and its switch in the workspace (None on a server
+    without the switch)."""
+    standing = await broker.standing(session, definition.slug)
+    unavailable = standing.unavailable
+    reconnect = (
+        None if connection is None else broker.reconnect_reason(standing, connection)
+    )
+    web_sign_in = (
+        standing.connectable
+        and standing.sign_in_unavailable is None
+        and flows.web_ready(definition)
+    )
+    return {
+        "slug": definition.slug,
+        "name": definition.name,
+        "category": definition.category,
+        "description": definition.description,
+        "publisher": definition.publisher,
+        "links": None if definition.links is None else definition.links.model_dump(),
+        # The vendor's MCP servers its agents' sessions call, if any.
+        "mcp_urls": []
+        if definition.mcp is None
+        else [server.url for server in definition.mcp.servers],
+        "enabled": definition.enabled,
+        "auth_type": definition.auth.type,
+        "connectable": standing.connectable,
+        "configured": unavailable is None,
+        "unavailable_reason": None if unavailable is None else unavailable.reason,
+        # Why, for a client to say what each person can do about it:
+        # `UnavailableCode` in `connections/broker.py`.
+        "unavailable_code": None if unavailable is None else unavailable.code,
+        # Why a person cannot sign in to it here though pasting a
+        # credential connects it (GitHub with no App set up), or null.
+        "sign_in_unavailable_reason": None
+        if standing.sign_in_unavailable is None
+        else standing.sign_in_unavailable.reason,
+        # Whether it waits on the server's operator setting up its app
+        # under Connectors, so a client can offer them that.
+        "server_setup_needed": standing.server_setup_needed,
+        # Whose app it signs in through here: "organization" where the
+        # workspace's organization saved its own, else "server".
+        "app_source": standing.source,
+        # Whose registered app a sign-in goes through, for an entry
+        # whose app the server's operator or an organization
+        # registers at the vendor: "organization" or "server"; null
+        # for any other (GitHub says its App in `github_app_slug`).
+        # Null too while it cannot be signed in to here (no app set
+        # up, say), since no app would be gone through.
+        "sign_in_app": standing.source
+        if definition.auth.oauth is not None
+        and definition.auth.oauth.registration == "static"
+        and unavailable is None
+        and standing.sign_in_unavailable is None
+        else None,
+        # Whether that app is the server's and still awaits the
+        # vendor's review (`SERVICE_APPS_IN_REVIEW`), so the vendor's
+        # consent page will warn that it is unverified.
+        "app_in_review": standing.source == "server"
+        and unavailable is None
+        and standing.sign_in_unavailable is None
+        and flows.app_in_review(definition.slug),
+        # The GitHub App it signs in through, as its URL names it
+        # (github.com/apps/<slug>), so a person can tell which; null
+        # for any other service, or with no App.
+        "github_app_slug": standing.adapter.app_slug
+        if isinstance(standing.adapter, GitHubAdapter)
+        else None,
+        # Why it can be granted for reading only here, for a form to
+        # say beside the write choice it disables; null where writing
+        # can be granted too.
+        "read_only_reason": broker.read_only(standing, definition.slug),
+        # Whether a workspace admin left it on for this workspace.
+        "workspace_enabled": switch is None or switch.enabled,
+        # Whether the workspace's organization locked it on or off,
+        # out of the workspace admin's reach.
+        "organization_locked": switch is not None and switch.locked,
+        # Which setting `workspace_enabled` comes from, as the
+        # workspace's own switches name it (`Decider`); null on a
+        # server without the workspace switch.
+        "decided_by": None if switch is None else switch.decided_by,
+        # A grant hands the agent the owner's own token: it is on or
+        # off, at the connection's level, and lasts the token's life.
+        # So does one on a credential the person pasted for a service
+        # that otherwise mints its tokens (a GitHub token).
+        "pass_through": (
+            definition.token is not None and definition.token.kind == "pass_through"
+        )
+        or (connection is not None and connection.method != "oauth"),
+        # A pass-through grant that still names Read or Write: the
+        # entry sorts its MCP tools by level, and the session host
+        # offers a grant only its level's.
+        "grant_levels": (
+            definition.tools_by_level
+            and definition.mcp is not None
+            and (connection is None or connection.method == "oauth")
+        ),
+        # The levels follow the vendor's own labels on its tools
+        # (MCP annotations), not lists in Switch, for people to be told.
+        "levels_from_vendor": (
+            definition.tools is not None and definition.tools.mode == "vendor_labels"
+        ),
+        "token_lifetime": (
+            None if definition.token is None else definition.token.max_lifetime
+        ),
+        # What limits agent access beyond that lifetime, for people
+        # to read; null for most services.
+        "agent_access_note": (
+            None if definition.token is None else definition.token.note
+        ),
+        # Whether a sign-in can start and finish in the browser, from
+        # the gateway: false where it can't be connected here at all,
+        # where it returns only to Switch Console's listener, and for
+        # a key.
+        "web_sign_in": web_sign_in,
+        # What the vendor's admin must allow before a web sign-in can
+        # come back here, with this server's callback to allow; null
+        # where the vendor needs nothing, or the web can't sign in.
+        "web_allow_list": web_allow_list(definition, flows) if web_sign_in else None,
+        # Whether the dashboard can also sign in with a manual step:
+        # back to the loopback address, which the person pastes
+        # back, with no admin approval at the vendor.
+        "manual_sign_in": standing.connectable
+        and standing.sign_in_unavailable is None
+        and flows.offers_manual(definition),
+        # The ports Switch Console's listener may take a sign-in back
+        # on, for a vendor that matches them; null for any port.
+        "loopback_ports": (
+            None
+            if definition.auth.oauth is None
+            else definition.auth.oauth.loopback_ports
+        ),
+        # What a person pastes to connect a service connected with a
+        # key, and where they make one; null for any other.
+        "key": _key_form(definition),
+        # What a person picks before signing in, for an OAuth entry
+        # that asks (a vendor's site), each from its fixed list; null
+        # for any other.
+        "sign_in_choices": _sign_in_choices(definition, standing.adapter),
+        # What a person may paste in place of signing in (a token,
+        # or keys), each with its fields; picked choices (a site) are
+        # the sign-in's. Empty for a service that takes none here.
+        "paste": [
+            _paste_form(method) for method in broker.paste_methods(definition.slug)
+        ],
+        "status": broker.connection_status(standing, connection),
+        # Why the connection must be reconnected, as a code and a
+        # sentence, where its status says it must: `token_refused`
+        # asks for a new pasted credential. Null otherwise.
+        "reconnect_code": None if reconnect is None else reconnect[0],
+        "reconnect_reason": None if reconnect is None else reconnect[1],
+        "consent": None if connection is None else connection.consent,
+        "external_identity": (
+            None if connection is None else connection.external_identity
+        ),
+        # Whether the caller may disconnect it: their own connection,
+        # the only one listed here, while they have one.
+        "can_revoke": connection is not None,
+        # How the person connected (`oauth`, `token` or `keys`), and
+        # what they picked from the entry's lists to (a site); null
+        # when not connected.
+        "method": None if connection is None else connection.method,
+        "choices": None if connection is None else dict(connection.choices),
+        # What a connection made with a credential pasted in place of
+        # a sign-in reaches, said in place of its level; null for any
+        # other, a key connection included.
+        "access_note": (
+            None
+            if connection is None
+            or connection.method == "oauth"
+            or definition.adapter == "api_key"
+            else _pasted_reach(connection.method)
+        ),
+    }
 
 
 def _pasted_reach(method: str) -> str:
@@ -389,7 +483,7 @@ async def list_service_agents(
 ) -> list[dict[str, Any]]:
     """The person's own agents in this workspace, each with its grant on
     `service` if it has one, and whether others can address it."""
-    _enabled_entry(service)
+    _enabled_entry(broker, service, user)
     agents = list(
         await session.scalars(
             select(Agent)
@@ -442,17 +536,21 @@ async def get_tool_levels(
     """What each level of the person's connection to `service` offers, where
     the vendor's own tool labels decide: `read`, the tools it marks
     read-only; `write`, the rest; `never`, those no grant is offered."""
-    _enabled_entry(service)
+    _enabled_entry(broker, service, user)
     try:
         return await broker.tool_levels(session, owner_id=user.id, service=service)
     except ServiceError as error:
         return service_refusal(error)
 
 
-def _enabled_entry(service: str) -> None:
-    entry = CATALOG.get(service)
+def _enabled_entry(broker: ServiceBroker, service: str, user: User) -> None:
+    entry = broker.catalog_entry(service)
     if entry is None or not entry.definition.enabled:
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
+    try:
+        broker.require_usable(service, user.id)
+    except ServiceError as error:
+        raise HTTPException(status_code=404, detail=error.message) from None
 
 
 @router.get("/service-connections/{service}/workspace")
@@ -465,7 +563,7 @@ async def service_in_workspace(
     """Who in this workspace uses `service`, for its admins: everyone
     connected, with how many of their agents are granted it, and every agent
     granted it, whoever owns it."""
-    _enabled_entry(service)
+    _enabled_entry(broker, service, admin)
     tenant_id = require_tenant_id()
     standing = await broker.standing(session, service)
     granted = {
@@ -638,12 +736,13 @@ async def connect_with_key(
     sent back. Re-pasting replaces it in place, keeping the grants.
     """
     try:
+        broker.require_usable(service, user.id)
         await broker.require_workspace_enabled(session, service)
         await session.commit()
         checked = await broker.check_key(service, body.fields)
     except ServiceError as error:
         return service_refusal(error)
-    name = CATALOG[service].definition.name
+    name = broker.definition(service).name
     linked = await _link_pasted(
         session,
         broker,
@@ -704,7 +803,7 @@ async def connect_with_paste(
         service,
         checked,
         method=body.method,
-        taken=f"This {CATALOG[service].definition.name} account",
+        taken=f"This {broker.definition(service).name} account",
     )
     if isinstance(linked, JSONResponse):
         return linked

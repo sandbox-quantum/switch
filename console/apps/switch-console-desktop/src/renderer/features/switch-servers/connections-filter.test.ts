@@ -37,6 +37,7 @@ function entry(name: string, category: string): ConnectionCatalogEntry {
     consent: null,
     workspace_enabled: null,
     organization_locked: false,
+    custom: null,
   };
 }
 
@@ -66,6 +67,23 @@ describe('filtering the connections grid', () => {
   it('lists enabled connections first and keeps the catalog order otherwise', () => {
     const withEnabled = [...catalog, { ...entry('Vercel', 'Deployment'), enabled: true }];
     expect(filterConnections(withEnabled, '').map((c) => c.name)).toEqual([
+      'Vercel',
+      'GitHub',
+      'GitLab',
+      'Jira',
+      'Datadog',
+    ]);
+  });
+
+  it('lists custom connectors before the built-in ones', () => {
+    const custom = {
+      ...entry('Acme', 'Data'),
+      enabled: true,
+      custom: {} as ConnectionCatalogEntry['custom'],
+    };
+    const withCustom = [{ ...entry('Vercel', 'Deployment'), enabled: true }, ...catalog, custom];
+    expect(filterConnections(withCustom, '').map((c) => c.name)).toEqual([
+      'Acme',
       'Vercel',
       'GitHub',
       'GitLab',

@@ -9,7 +9,7 @@ import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { SearchInput } from "@switch-console/chat-ui/primitives/search-input";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Plus } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { matchesQuery } from "../../components/connectors/CatalogueGrid";
@@ -17,6 +17,7 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
   type ServiceConnection,
+  connectCustomConnector,
   fetchServiceConnections,
   fetchWorkspaceServices,
   setWorkspaceService,
@@ -27,6 +28,7 @@ import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, 
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import ConnectWayDialog from "./ConnectWayDialog";
+import CustomConnectorDialog from "./CustomConnectorDialog";
 import SignInChoicesDialog from "./SignInChoicesDialog";
 import { useLeaveToSignIn } from "./signIn";
 
@@ -35,11 +37,11 @@ const CONNECTOR_REQUEST_URL = "https://github.com/sandbox-quantum/switch/issues/
 
 /** The tab's connectors, narrowed by the search: Yours holds what the person
  *  connected, working or not; Discover the whole catalogue. The ones that can
- *  be connected lead the ones not built yet. */
+ *  be connected lead the ones not built yet, and custom ones lead those. */
 function inTab(connections: ServiceConnection[], tab: ConnectorsTab, query: string): ServiceConnection[] {
   return connections
     .filter((connection) => (tab === "discover" || isConnected(connection)) && matchesQuery(connection, query))
-    .sort((a, b) => Number(b.enabled) - Number(a.enabled));
+    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || Number(b.custom !== null) - Number(a.custom !== null));
 }
 
 function errorText(err: unknown): string {
@@ -86,6 +88,7 @@ export default function ConnectorsPage() {
   const { leaving, leave } = useLeaveToSignIn();
   const [toast, setToast] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [addingCustom, setAddingCustom] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -117,6 +120,15 @@ export default function ConnectorsPage() {
   const connect = (connection: ServiceConnection, reviewed: boolean): Promise<void> | undefined => {
     setConnectError(null);
     const way = connectWay(connection);
+    if (way === "none") {
+      return connectCustomConnector(connection.slug).then(
+        () => {
+          setToast(`Connected ${connection.name}.`);
+          void load();
+        },
+        (err: unknown) => setConnectError(errorText(err)),
+      );
+    }
     if (way === "key") {
       setKeyFor(connection);
       return;
@@ -182,7 +194,8 @@ export default function ConnectorsPage() {
         connectorCardView(
           connection,
           viewer,
-          catalogueMeta(connection, admin && connection.enabled && people ? (people.get(connection.slug) ?? 0) : null),
+          // Custom connectors are not among the workspace services counted, so they show no count.
+          catalogueMeta(connection, admin && connection.enabled && people ? (people.get(connection.slug) ?? null) : null),
           leaving === connection.slug || turningOn.has(connection.slug),
         ),
       )
@@ -211,14 +224,20 @@ export default function ConnectorsPage() {
         term="connector"
         description={`The services your agents can reach in ${workspaceName}. Connect your own account, then choose which of your agents may use it.`}
         action={
-          // Turning a service on or off for everyone is in Settings; only the
-          // way there is here, for whoever may.
-          admin && (
-            <Button variant="ghost" size="sm" onClick={() => navigate("/settings/connectors")}>
-              Manage in Settings
-              <ArrowRight className="size-3.5" />
+          <>
+            <Button size="sm" onClick={() => setAddingCustom(true)}>
+              <Plus className="size-3.5" />
+              Add custom connector
             </Button>
-          )
+            {/* Turning a service on or off for everyone is in Settings; only
+                the way there is here, for whoever may. */}
+            {admin && (
+              <Button variant="ghost" size="sm" onClick={() => navigate("/settings/connectors")}>
+                Manage in Settings
+                <ArrowRight className="size-3.5" />
+              </Button>
+            )}
+          </>
         }
       >
         <ConnectorsCatalog
@@ -331,6 +350,20 @@ export default function ConnectorsPage() {
             setNotice(warning);
             setPasteFor(null);
             void load();
+          }}
+        />
+      )}
+      {addingCustom && (
+        <CustomConnectorDialog
+          admin={admin}
+          workspaceName={workspaceName}
+          onClose={() => setAddingCustom(false)}
+          onAdded={(added) => {
+            setAddingCustom(false);
+            void load();
+            // A key or no credentials connected it as it was added; a sign-in is next.
+            if (added.auth_type === "oauth" && added.status === "not_connected") connect(added, false);
+            else setToast(`Added ${added.name}.`);
           }}
         />
       )}

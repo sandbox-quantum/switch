@@ -240,6 +240,7 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
       Icon={host.Icon}
       slug={card.slug}
       name={card.name}
+      iconUrl={card.iconUrl}
       inert={card.comingSoon}
       onOpen={() => host.open(card.slug)}
       control={

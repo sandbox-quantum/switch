@@ -14,6 +14,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { userEvent } from 'vitest/browser';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import { RpcError, serializeRpcError } from '@shared/lib/ipc/rpc-error';
 
@@ -28,6 +29,13 @@ const workspaces = vi.hoisted(() => ({
   connectServiceWithPaste: vi.fn(),
   checkServiceGrant: vi.fn(),
   dropServiceGrantRepositories: vi.fn(),
+  inspectCustomConnector: vi.fn(),
+  testCustomConnector: vi.fn(),
+  fetchCustomConnectorIcon: vi.fn(),
+  createCustomConnector: vi.fn(),
+  updateCustomConnector: vi.fn(),
+  removeCustomConnector: vi.fn(),
+  getCustomConnectorTools: vi.fn(),
 }));
 const switchServers = vi.hoisted(() => ({
   openGitHubInstallation: vi.fn(),
@@ -71,6 +79,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: {
     idOnServerInScope: () => 'workspace',
     onServerInScope: () => ({ id: 'workspace', tenantId: 't1' }),
+    byId: () => ({ id: 'workspace', name: 'Acme' }),
   },
 }));
 
@@ -155,6 +164,11 @@ import {
   ConnectServiceModal,
 } from '@renderer/features/connectors/connect-service-modal';
 import { connectorsView } from '@renderer/features/connectors/connectors-view';
+import {
+  AddCustomConnectorDialog,
+  EditCustomConnectorDialog,
+  RemoveCustomConnectorDialog,
+} from '@renderer/features/connectors/custom-connector-dialogs';
 import { DisconnectServiceDialog } from '@renderer/features/connectors/disconnect-dialog';
 import { FixGitHubAccessDialog } from '@renderer/features/connectors/fix-github-access-dialog';
 import type { GrantReach } from '@shared/core/switch-servers/service-grants';
@@ -224,6 +238,61 @@ function ModalHost() {
       </Dialog>
     );
   }
+  if (shown?.id === 'addCustomConnectorModal') {
+    const add = shown.args as {
+      workspaceId: string;
+      admin: boolean;
+      onSuccess: (added: ConnectionCatalogEntry) => void;
+    };
+    return (
+      <Dialog open>
+        <DialogContent>
+          <AddCustomConnectorDialog
+            workspaceId={add.workspaceId}
+            admin={add.admin}
+            onSuccess={(added) => {
+              setShown(null);
+              add.onSuccess(added);
+            }}
+            onClose={() => setShown(null)}
+          />
+        </DialogContent>
+      </Dialog>
+    );
+  }
+  if (shown?.id === 'editCustomConnectorModal') {
+    const edit = shown.args as Parameters<typeof EditCustomConnectorDialog>[0];
+    return (
+      <Dialog open>
+        <DialogContent>
+          <EditCustomConnectorDialog
+            workspaceId={edit.workspaceId}
+            connection={edit.connection}
+            onSuccess={() => setShown(null)}
+            onClose={() => setShown(null)}
+          />
+        </DialogContent>
+      </Dialog>
+    );
+  }
+  if (shown?.id === 'removeCustomConnectorModal') {
+    const remove = shown.args as DisconnectArgs;
+    return (
+      <Dialog open>
+        <DialogContent>
+          <RemoveCustomConnectorDialog
+            workspaceId={remove.workspaceId}
+            connection={remove.connection}
+            onSuccess={(result) => {
+              setShown(null);
+              remove.onSuccess?.(result);
+            }}
+            onClose={() => setShown(null)}
+          />
+        </DialogContent>
+      </Dialog>
+    );
+  }
   if (shown?.id !== 'disconnectServiceModal') return null;
   const args = shown.args as DisconnectArgs;
   return (
@@ -278,6 +347,7 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     consent: null,
     workspace_enabled: true,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }
@@ -1349,4 +1419,174 @@ it('offers a connector request on Discover only, opening the issue form', async 
   await act(async () => page.querySelector<HTMLElement>('button[aria-label="Yours"]')!.click());
   await vi.waitFor(() => expect(pressed(page, 'Yours')).toBe('true'));
   expect(button(/^Request a connector$/, page)).toBeUndefined();
+});
+
+const CUSTOM: NonNullable<ConnectionCatalogEntry['custom']> = {
+  audience: 'personal',
+  added_by: { id: 'u1', name: 'Ada' },
+  added_at: '2026-12-01T10:00:00Z',
+  url: 'https://mcp.acme.example/mcp',
+  header_name: null,
+  header_prefix: null,
+  icon_data_url: null,
+  can_edit: true,
+  can_change_audience: false,
+};
+
+const ACME = entry({
+  slug: 'custom-0a1b2c3d',
+  name: 'Acme',
+  category: 'Data',
+  description: 'Public tools.',
+  auth_type: 'none',
+  status: 'connected',
+  custom: CUSTOM,
+});
+
+function dialog(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+}
+
+it('lists custom connectors first among the supported ones', async () => {
+  workspaces.getServiceConnections.mockResolvedValue([...CATALOG, ACME]);
+  const page = await render();
+  await vi.waitFor(() => expect(grid(page)).not.toBeNull());
+  const first = grid(page)!.querySelector('button')?.textContent ?? '';
+  expect(first).toMatch(/^Acme/);
+});
+
+it('adds a custom connector that takes no sign-in, then opens its page with its tools', async () => {
+  workspaces.getServiceConnections.mockResolvedValue(CATALOG);
+  workspaces.fetchCustomConnectorIcon.mockResolvedValue(null);
+  workspaces.testCustomConnector.mockResolvedValue({
+    tools: [{ name: 'read_wiki', description: '', changes_data: false }],
+    sign_in_ready: null,
+  });
+  workspaces.createCustomConnector.mockImplementation(async () => {
+    workspaces.getServiceConnections.mockResolvedValue([...CATALOG, ACME]);
+    return ACME;
+  });
+  workspaces.getCustomConnectorTools.mockResolvedValue([
+    { name: 'read_wiki', description: '', changes_data: false },
+    { name: 'ask_question', description: '', changes_data: true },
+  ]);
+  const page = await render();
+  await vi.waitFor(() => expect(grid(page)).not.toBeNull());
+
+  await act(async () => button(/^Add custom connector$/, page)!.click());
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain('Add a custom connector'));
+  const field = (label: string) =>
+    [...dialog()!.querySelectorAll('label')]
+      .find((each) => each.textContent === label)!
+      .closest('[data-slot="field"]')!
+      .querySelector('input')!;
+  await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
+  await act(async () => dialog()!.querySelector<HTMLElement>('button[aria-label="None"]')!.click());
+  await userEvent.fill(field('Name'), 'Acme');
+  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
+  await act(async () => button(/^Test connector$/, dialog()!)!.click());
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain('Connector works. 1 tools.'));
+  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
+  await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp/x');
+  expect(button(/^Test connector$/, dialog()!)).toBeDefined();
+  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
+  await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
+  await act(async () => button(/^Test connector$/, dialog()!)!.click());
+  await vi.waitFor(() => expect(button(/^Add connector$/, dialog()!)).toBeDefined());
+  await act(async () => button(/^Add connector$/, dialog()!)!.click());
+
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Acme'));
+  expect(workspaces.createCustomConnector).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    connector: {
+      url: 'https://mcp.acme.example/mcp',
+      auth_type: 'none',
+      header_name: null,
+      header_prefix: null,
+      api_key: null,
+      name: 'Acme',
+      description: '',
+      category: null,
+      links: null,
+      icon_data_url: null,
+      audience: 'personal',
+    },
+  });
+  const tools = () => page.querySelector<HTMLElement>('section[aria-label="Tools"]');
+  await vi.waitFor(() => expect(tools()?.textContent).toContain('ask_question'));
+  expect(tools()!.textContent).toContain('1 tool changes data. They are marked.');
+  expect(workspaces.getCustomConnectorTools).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    service: 'custom-0a1b2c3d',
+  });
+  expect(button(/^Edit$/, page)).toBeDefined();
+  expect(button(/^Remove$/, page)).toBeDefined();
+});
+
+it('edits a custom connector and saves only what reads', async () => {
+  workspaces.getServiceConnections.mockResolvedValue([ACME]);
+  workspaces.getCustomConnectorTools.mockResolvedValue([]);
+  workspaces.updateCustomConnector.mockResolvedValue(ACME);
+  navigation.navigate('connectors', { connector: ACME.slug });
+  const page = await render();
+  await vi.waitFor(() => expect(button(/^Edit$/, page)).toBeDefined());
+
+  await act(async () => button(/^Edit$/, page)!.click());
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain('Edit Acme'));
+  const name = [...dialog()!.querySelectorAll('label')]
+    .find((each) => each.textContent === 'Name')!
+    .closest('[data-slot="field"]')!
+    .querySelector('input')!;
+  await userEvent.fill(name, 'Acme Wiki');
+  await act(async () => button(/^Save$/, dialog()!)!.click());
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect(workspaces.updateCustomConnector).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    service: ACME.slug,
+    edit: {
+      name: 'Acme Wiki',
+      description: 'Public tools.',
+      category: 'Data',
+      links: null,
+      icon_data_url: null,
+    },
+  });
+});
+
+it('removes a custom connector once confirmed, saying what Switch could not revoke', async () => {
+  workspaces.getServiceConnections.mockResolvedValue([ACME]);
+  workspaces.getCustomConnectorTools.mockResolvedValue([]);
+  const warning = 'Switch has forgotten the Acme key but cannot revoke it.';
+  workspaces.removeCustomConnector.mockImplementation(async () => {
+    workspaces.getServiceConnections.mockResolvedValue([]);
+    return [warning];
+  });
+  navigation.navigate('connectors', { connector: ACME.slug });
+  const page = await render();
+  await vi.waitFor(() => expect(button(/^Remove$/, page)).toBeDefined());
+
+  await act(async () => button(/^Remove$/, page)!.click());
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain('Remove Acme?'));
+  await act(async () => button(/^Remove$/, dialog()!)!.click());
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain('Acme is removed'));
+  expect(dialog()!.textContent).toContain(warning);
+  expect(workspaces.removeCustomConnector).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    service: ACME.slug,
+  });
+  await act(async () => button(/^Done$/, dialog()!)!.click());
+  expect(navigation.params().connector).toBeUndefined();
+});
+
+it("offers no Edit or Remove on a custom connector to someone who didn't add it", async () => {
+  workspaces.getServiceConnections.mockResolvedValue([
+    { ...ACME, status: 'not_connected', custom: { ...CUSTOM, can_edit: false } },
+  ]);
+  navigation.navigate('connectors', { connector: ACME.slug });
+  const page = await render();
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Acme'));
+  expect(page.textContent).toContain('Connect Acme to see its tools.');
+  expect(button(/^Edit$/, page)).toBeUndefined();
+  expect(button(/^Remove$/, page)).toBeUndefined();
+  expect(workspaces.getCustomConnectorTools).not.toHaveBeenCalled();
 });

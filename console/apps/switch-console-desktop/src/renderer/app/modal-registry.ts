@@ -9,6 +9,11 @@ import { RenameChatModal } from '@renderer/features/chats/components/chat-modals
 import { CommandPaletteModal } from '@renderer/features/command-palette/command-palette-modal';
 import { AccountChangedDialog } from '@renderer/features/connectors/account-changed-dialog';
 import { ConnectServiceModal } from '@renderer/features/connectors/connect-service-modal';
+import {
+  AddCustomConnectorDialog,
+  EditCustomConnectorDialog,
+  RemoveCustomConnectorDialog,
+} from '@renderer/features/connectors/custom-connector-dialogs';
 import { DisconnectServiceDialog } from '@renderer/features/connectors/disconnect-dialog';
 import { FixGitHubAccessDialog } from '@renderer/features/connectors/fix-github-access-dialog';
 import {
@@ -142,6 +147,15 @@ export const modalRegistry = {
   connectChatModal: createModal(ConnectChatModal, { size: 'md' }),
   connectServiceModal: createModal(ConnectServiceModal, { size: 'md' }),
   disconnectServiceModal: createModal(DisconnectServiceDialog, { size: 'sm' }),
+  addCustomConnectorModal: createModal(AddCustomConnectorDialog, {
+    size: 'md',
+    dismissOnOutsideClick: false,
+  }),
+  editCustomConnectorModal: createModal(EditCustomConnectorDialog, {
+    size: 'md',
+    dismissOnOutsideClick: false,
+  }),
+  removeCustomConnectorModal: createModal(RemoveCustomConnectorDialog, { size: 'sm' }),
   fixGitHubAccessModal: createModal(FixGitHubAccessDialog, { size: 'md' }),
   accountChangedModal: createModal(AccountChangedDialog, { size: 'md' }),
   connectorAppSetupModal: createModal(ConnectorAppSetupDialog, {

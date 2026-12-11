@@ -47,6 +47,7 @@ export function serviceConnection(overrides: Partial<ServiceConnection> = {}): S
     method: null,
     choices: null,
     access_note: null,
+    custom: null,
     ...overrides,
   };
 }

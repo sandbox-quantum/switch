@@ -5790,6 +5790,69 @@ class ServiceConnection(TenantScoped, Base):
     )
 
 
+class CustomConnector(TenantScoped, Base):
+    """A remote MCP server someone in a workspace added as a connector of
+    its own, beside the catalog's (`connections/custom.py`).
+
+    `slug` (`custom-` and eight hex digits) is unique across the deployment,
+    so it stands for the connector wherever a catalog slug does: connections,
+    grants and sign-in flows name it in their free-text `service`. `audience`
+    is `personal` (only `owner_id` sees and uses it) or `workspace` (every
+    member, each with their own connection). `url` and `auth_type` are fixed
+    for the connector's life; `header_name` and `header_prefix` are where an
+    `api_key` connector's key goes. `icon` is a small raster image, checked to
+    be what `icon_mime` says, served inline. Goes with the person who added it.
+    """
+
+    __tablename__ = "custom_connectors"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "slug"),
+        UniqueConstraint("slug", name="uq_custom_connectors_slug"),
+        CheckConstraint(
+            "audience IN ('personal', 'workspace')",
+            name="ck_custom_connectors_audience",
+        ),
+        CheckConstraint(
+            "auth_type IN ('oauth', 'api_key', 'none')",
+            name="ck_custom_connectors_auth_type",
+        ),
+        CheckConstraint(
+            "(auth_type = 'api_key') = (header_name IS NOT NULL)",
+            name="ck_custom_connectors_header",
+        ),
+        CheckConstraint(
+            "(icon IS NULL) = (icon_mime IS NULL)", name="ck_custom_connectors_icon"
+        ),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    owner_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_custom_connectors_owner", ondelete="CASCADE"),
+        nullable=False,
+    )
+    audience: Mapped[str] = mapped_column(Text, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auth_type: Mapped[str] = mapped_column(Text, nullable=False)
+    header_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    header_prefix: Mapped[str | None] = mapped_column(Text, nullable=True)
+    links: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    icon: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    icon_mime: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
 class SignInFlow(TenantScoped, Base):
     """A person part-way through signing in to a service from Switch Console.
 

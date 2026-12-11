@@ -1,3 +1,10 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  DialogContentArea,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@switch-console/chat-ui/primitives/dialog';
 import { useState } from 'react';
 import { pasteAgainMethod } from '@renderer/features/connectors/connect-flow';
 import { GitHubTokenStep } from '@renderer/features/switch-servers/github-token-step';
@@ -5,7 +12,10 @@ import { ManagedGitHubStep } from '@renderer/features/switch-servers/managed-git
 import { workspaceServiceCalls } from '@renderer/features/switch-servers/service-calls';
 import { ServiceConnectStep } from '@renderer/features/switch-servers/service-connect-step';
 import { ServiceKeyStep } from '@renderer/features/switch-servers/service-key-step';
+import { failureText } from '@renderer/lib/errors/describe-failure';
+import { rpc } from '@renderer/lib/ipc';
 import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
+import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import { offersAddAgent } from './grant-agents';
 
@@ -87,6 +97,15 @@ export function ConnectServiceModal({
         appUnavailable={connection.sign_in_unavailable_reason}
       />
     );
+  if (connection.auth_type === 'none')
+    return (
+      <NoCredentialsStep
+        workspaceId={workspaceId}
+        connection={connection}
+        onBack={onClose}
+        onConnected={connected}
+      />
+    );
   if (connection.key)
     return (
       <ServiceKeyStep
@@ -107,5 +126,59 @@ export function ConnectServiceModal({
       onBack={onClose}
       onConnected={connected}
     />
+  );
+}
+
+/** Connecting a custom connector to a server that asks for no credentials: one confirmation. */
+function NoCredentialsStep({
+  workspaceId,
+  connection,
+  onBack,
+  onConnected,
+}: {
+  workspaceId: string;
+  connection: ConnectionCatalogEntry;
+  onBack: () => void;
+  onConnected: (warning: string | null) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useCloseGuard(busy);
+  const connect = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await rpc.workspaces.connectCustomConnector({ workspaceId, service: connection.slug });
+      onConnected(null);
+    } catch (cause) {
+      setError(failureText(cause, `Could not connect ${connection.name}.`));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <DialogHeader showCloseButton={!busy}>
+        <DialogTitle>Connect {connection.name}</DialogTitle>
+      </DialogHeader>
+      <DialogContentArea className="space-y-4 pt-0">
+        <p className="text-sm text-foreground-muted">
+          {connection.name} needs no sign-in: Switch connects to it without credentials.
+        </p>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </DialogContentArea>
+      <DialogFooter>
+        <Button variant="outline" onClick={onBack} disabled={busy}>
+          Back
+        </Button>
+        <Button disabled={busy || !connection.connectable} onClick={() => void connect()}>
+          Connect {connection.name}
+        </Button>
+      </DialogFooter>
+    </>
   );
 }

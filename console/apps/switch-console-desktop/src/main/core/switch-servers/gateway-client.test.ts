@@ -72,6 +72,10 @@ const {
   connectServiceWithKey,
   connectServiceWithPaste,
   disconnectService,
+  createCustomConnector,
+  removeCustomConnector,
+  fetchCustomConnectorTools,
+  testCustomConnector,
   acceptInvitation,
   acceptPendingInvitation,
   addBridgeTeam,
@@ -1664,6 +1668,7 @@ describe('GitHub connection transport', () => {
         // A server without the workspace switch: no workspace layer.
         workspace_enabled: null,
         organization_locked: false,
+        custom: null,
         sign_in_app: null,
         app_in_review: false,
       },
@@ -1877,6 +1882,7 @@ describe('GitHub connection transport', () => {
         consent: null,
         workspace_enabled: null,
         organization_locked: false,
+        custom: null,
         sign_in_app: null,
         app_in_review: false,
       },
@@ -2554,6 +2560,93 @@ describe('a service sign-in', () => {
     const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(url).toBe('https://switch.example.com/gateway/service-connections/example');
     expect(init.method).toBe('DELETE');
+  });
+});
+
+describe('custom connectors', () => {
+  const answer = (body: object) =>
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body)));
+  const lastCall = () => fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(7200));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const custom = {
+    audience: 'personal',
+    added_by: { id: 'u1', name: 'Ada' },
+    added_at: '2026-12-01T10:00:00Z',
+    url: 'https://mcp.acme.example/mcp',
+    header_name: null,
+    header_prefix: null,
+    icon_data_url: null,
+    can_edit: true,
+    can_change_audience: false,
+  };
+
+  it('adds one and reads back the new entry as the catalog lists it', async () => {
+    answer({
+      slug: 'custom-0a1b2c3d',
+      name: 'Acme',
+      category: 'Data',
+      description: 'Public tools.',
+      enabled: true,
+      auth_type: 'none',
+      connectable: true,
+      unavailable_reason: null,
+      status: 'active',
+      custom,
+    });
+    const connector = {
+      url: 'https://mcp.acme.example/mcp',
+      auth_type: 'none' as const,
+      header_name: null,
+      header_prefix: null,
+      api_key: null,
+      name: 'Acme',
+      description: 'Public tools.',
+      category: 'Data',
+      links: null,
+      icon_data_url: null,
+      audience: 'personal' as const,
+    };
+    expect(await createCustomConnector(SERVER, connector)).toMatchObject({
+      slug: 'custom-0a1b2c3d',
+      status: 'connected',
+      custom,
+    });
+    const [url, init] = lastCall();
+    expect(url).toBe('https://switch.example.com/gateway/custom-connectors');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(lastCall())).toEqual(connector);
+  });
+
+  it('tries a server, lists its tools, and removes one with what could not be revoked', async () => {
+    const tools = [{ name: 'read_wiki', description: 'Reads.', changes_data: false }];
+    answer({ tools, sign_in_ready: null });
+    const auth = {
+      url: 'https://mcp.acme.example/mcp',
+      auth_type: 'api_key' as const,
+      header_name: 'Authorization',
+      header_prefix: 'Bearer ',
+      api_key: 'synthetic-key',
+    };
+    expect(await testCustomConnector(SERVER, auth)).toEqual({ tools, sign_in_ready: null });
+    expect(bodyOf(lastCall())).toEqual(auth);
+
+    answer({ tools });
+    expect(await fetchCustomConnectorTools(SERVER, 'custom-0a1b2c3d')).toEqual(tools);
+    expect(lastCall()[0]).toBe(
+      'https://switch.example.com/gateway/custom-connectors/custom-0a1b2c3d/tools'
+    );
+
+    answer({ warnings: ['Revoke the key in Acme.'] });
+    expect(await removeCustomConnector(SERVER, 'custom-0a1b2c3d')).toEqual([
+      'Revoke the key in Acme.',
+    ]);
+    expect(lastCall()[1].method).toBe('DELETE');
   });
 });
 
