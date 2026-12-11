@@ -116,7 +116,11 @@ describe('browser lane', () => {
       }
       for (const line of leftovers) log(`teardown: ${line}`);
       const serverErrors = observer.errors(failure, log);
-      if (failure !== null) throw failure;
+      if (failure !== null) {
+        // What the pages did wrong often says why the scenario failed.
+        for (const line of problems) log(`page problem: ${line}`);
+        throw failure;
+      }
       expect(problems, `the pages went wrong:\n  ${problems.join('\n  ')}\n`).toEqual([]);
       if (!env.keepArtifacts) expect(leftovers, 'teardown left artefacts behind').toEqual([]);
       expectNoServerErrors(serverErrors, observer.tag, 'while this ran');
