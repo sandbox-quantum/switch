@@ -436,6 +436,12 @@ describe('runController in box mode', () => {
     // Pi offered (its server's flag on), but signed in on a box only with a key.
     core.offeredProviders = providerRuntimeIds();
     running = runController(boxDeps(), stop.signal);
+    // Asked only once the box has taken up its server's offers, which a status
+    // answer brings: before that it does not run Pi at all, and says so.
+    await waitFor(
+      () => core.statusReports.some((report) => report.providers.some((p) => p.provider === 'pi')),
+      'Pi offered'
+    );
     const refused = ['pi'];
     for (const provider of refused) {
       core.addOperation({
