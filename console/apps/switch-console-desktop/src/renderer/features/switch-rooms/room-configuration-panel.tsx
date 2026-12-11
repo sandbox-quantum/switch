@@ -8,7 +8,7 @@ import {
   RoomConfiguration,
 } from '@switch-console/chat-ui/components/room-configuration-panel';
 import { type ChatSummary } from '@switch-console/chat-ui/contracts/chats';
-import { useChatHost } from '@switch-console/chat-ui/host';
+import { AgentAvatar, useChatHost } from '@switch-console/chat-ui/host';
 import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Loader2, RefreshCw } from 'lucide-react';
@@ -22,7 +22,7 @@ import { describeFailure, failureText } from '@renderer/lib/errors/describe-fail
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { appState } from '@renderer/lib/stores/app-state';
 import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
-import { agentNameFor, useRoomDetail } from './room-participants';
+import { AgentMark, agentNameFor, useRoomDetail } from './room-participants';
 import { useRoomSettingsHost } from './room-settings-host';
 
 /**
@@ -60,10 +60,22 @@ const ChatConfiguration = observer(function ChatConfiguration({
       canSync={
         room !== null && workspaceId !== null && switchRoomsStore.canDeleteRoom(workspaceId, room)
       }
-      roomAgents={chat.agents.map((agent) => ({
-        id: agent.id,
-        name: agent.displayName ?? agent.name,
-      }))}
+      roomAgents={chat.agents.map((agent) => {
+        const name = agent.displayName ?? agent.name;
+        return {
+          id: agent.id,
+          name,
+          mark: (
+            <AgentAvatar
+              agentId={agent.id}
+              name={name}
+              iconUrl={agent.iconUrl}
+              serverId={serverId}
+              size={22}
+            />
+          ),
+        };
+      })}
       host={host}
       onLeave={() => confirmLeaveChat(serverId, chat, context, chatHost)}
     />
@@ -148,6 +160,7 @@ const LoadedRoomConfiguration = observer(function LoadedRoomConfiguration({
       roomAgents={room.agentIds.map((id) => ({
         id,
         name: agentNameFor(id, workspaceId, remoteById),
+        mark: <AgentMark agentId={id} workspaceId={workspaceId} remoteById={remoteById} />,
       }))}
       captureTemplate={
         serverId !== null ? () => navigate('templateCapture', { serverId, roomId: room.id }) : null

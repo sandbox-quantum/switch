@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { type RoomAgentSettings, roomSettingsRows } from '../model/room-agent-settings';
 
 /**
@@ -12,8 +13,8 @@ export function RoomAgentSettingsSection({
 }: {
   /** The settings by agent id; an agent that runs here as everywhere is missing. */
   settings: Record<string, RoomAgentSettings>;
-  /** The room's agents, named as this app names them. */
-  agents: { id: string; name: string }[];
+  /** The room's agents, named and drawn as this app names and draws them. */
+  agents: { id: string; name: string; mark: ReactNode }[];
 }) {
   const withSettings = agents
     .map((agent) => ({ agent, rows: roomSettingsRows(settings[agent.id]) }))
@@ -39,7 +40,10 @@ export function RoomAgentSettingsSection({
               aria-label={agent.name}
               className="flex flex-col gap-2 rounded-md border border-border px-3 py-2"
             >
-              <span className="text-sm font-medium text-foreground">{agent.name}</span>
+              <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+                {agent.mark}
+                {agent.name}
+              </span>
               <dl className="grid grid-cols-[140px_1fr] gap-x-4 gap-y-1 text-sm">
                 {rows.map(([label, value]) => (
                   <div key={label} className="contents">

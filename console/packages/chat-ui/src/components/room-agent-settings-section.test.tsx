@@ -5,8 +5,8 @@ import { RoomAgentSettingsSection } from './room-agent-settings-section';
 afterEach(cleanup);
 
 const agents = [
-  { id: 'a-1', name: 'Buddy' },
-  { id: 'a-2', name: 'Triage' },
+  { id: 'a-1', name: 'Buddy', mark: <span data-testid="mark-a-1" /> },
+  { id: 'a-2', name: 'Triage', mark: <span data-testid="mark-a-2" /> },
 ];
 
 describe('RoomAgentSettingsSection', () => {
@@ -24,6 +24,7 @@ describe('RoomAgentSettingsSection', () => {
       />
     );
     const buddy = within(screen.getByRole('listitem', { name: 'Buddy' }));
+    expect(buddy.getByTestId('mark-a-1')).toBeInTheDocument();
     expect(buddy.getByText('opus')).toBeInTheDocument();
     expect(buddy.getByText('high')).toBeInTheDocument();
     expect(buddy.getByText('Review carefully.')).toBeInTheDocument();

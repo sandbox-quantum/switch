@@ -40,8 +40,8 @@ export function ChatConfiguration({
   canManage: boolean;
   /** Whether the viewer may name the room after its channel. */
   canSync: boolean;
-  /** The chat's agents, named as this app names them. */
-  roomAgents: { id: string; name: string }[];
+  /** The chat's agents, named and drawn as this app names and draws them. */
+  roomAgents: { id: string; name: string; mark: ReactNode }[];
   host: RoomSettingsHost;
   onLeave: () => void;
 }) {
@@ -119,8 +119,8 @@ export function RoomConfiguration({
   administersWorkspace: boolean;
   /** The workspace's agents' names, by id. */
   agentNames: Map<string, string>;
-  /** The room's agents, named as this app names them, for choosing the triage agent. */
-  roomAgents: { id: string; name: string }[];
+  /** The room's agents, named and drawn as this app names and draws them. */
+  roomAgents: { id: string; name: string; mark: ReactNode }[];
   /** Starts capturing the room as a template; null where there is no way to. */
   captureTemplate: (() => void) | null;
   host: RoomSettingsHost;
