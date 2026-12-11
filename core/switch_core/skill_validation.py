@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import posixpath
 import re
+from dataclasses import dataclass
 from typing import Any
 
 import yaml
@@ -18,6 +20,87 @@ MAX_SKILL_BYTES = 64 * 1024
 MAX_SKILL_EXTRA_FILES = 20
 MAX_SKILL_TOTAL_BYTES = 256 * 1024
 MAX_SKILL_DESCRIPTION_CHARS = 1024
+
+# Strict allowlist for companion files (no scripts, binaries, or active web files).
+ALLOWED_SKILL_FILE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".md",
+        ".markdown",
+        ".txt",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".csv",
+        ".tsv",
+        ".xml",
+        ".sql",
+        ".graphql",
+        ".gql",
+        ".proto",
+        ".cfg",
+        ".ini",
+        ".conf",
+        ".rst",
+        ".adoc",
+        ".tex",
+    }
+)
+ALLOWED_SKILL_EXTENSIONLESS_NAMES: frozenset[str] = frozenset(
+    {"LICENSE", "README", "CHANGELOG", "NOTICE", "AUTHORS"}
+)
+_WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+_OS_INVALID_SEGMENT_CHARS_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
+
+
+@dataclass(frozen=True, slots=True)
+class SkillDiff:
+    """File-level diff counts between an existing skill bundle and a re-import."""
+
+    changed: int
+    added: int
+    removed: int
+
+
+def is_hidden_skill_path(rel_path: str) -> bool:
+    """Return True if any segment in `rel_path` starts with a dot (e.g. `.git/`)."""
+    return any(seg.startswith(".") for seg in rel_path.split("/"))
+
+
+def has_os_invalid_skill_segment(rel_path: str) -> bool:
+    """Return True if any segment is invalid on Windows/macOS/Linux filesystems."""
+    for seg in rel_path.split("/"):
+        if not seg:
+            return True
+        if seg.endswith((".", " ")):
+            return True
+        if _OS_INVALID_SEGMENT_CHARS_RE.search(seg):
+            return True
+        stem = seg.split(".", 1)[0].upper()
+        if stem in _WINDOWS_RESERVED_NAMES:
+            return True
+    return False
+
+
+def is_allowed_skill_file_path(rel_path: str) -> bool:
+    """Return True iff `rel_path` matches the strict companion-file allowlist."""
+    basename = posixpath.basename(rel_path)
+    if not basename:
+        return False
+    if "." not in basename:
+        return basename in ALLOWED_SKILL_EXTENSIONLESS_NAMES
+    _, ext = posixpath.splitext(basename)
+    return ext.lower() in ALLOWED_SKILL_FILE_EXTENSIONS
+
 
 _FRONTMATTER_RE = re.compile(
     r"^---[ \t]*(\r?\n)(?:([\s\S]*?)(\r?\n))?---[ \t]*(?:\r?\n|$)"
@@ -54,11 +137,17 @@ def validate_skill_content(value: str) -> str:
     return value
 
 
-def normalize_skill_file_path(rel_path: str, *, allow_main: bool = False) -> str:
+def normalize_skill_file_path(
+    rel_path: str,
+    *,
+    allow_main: bool = False,
+    allow_hidden_or_os_invalid: bool = False,
+) -> str:
     """Validate and normalize a relative path inside a skill bundle."""
     if (
         not rel_path
         or rel_path.startswith("/")
+        or rel_path.endswith("/")
         or "\\" in rel_path
         or "\x00" in rel_path
     ):
@@ -75,7 +164,39 @@ def normalize_skill_file_path(rel_path: str, *, allow_main: bool = False) -> str
         if allow_main:
             return "SKILL.md"
         raise ValueError(f"invalid skill file path: {rel_path!r}")
+    if not allow_hidden_or_os_invalid:
+        if is_hidden_skill_path(normalized):
+            raise ValueError(f"hidden skill file path is not allowed: {rel_path!r}")
+        if has_os_invalid_skill_segment(normalized):
+            raise ValueError(
+                f"skill file path contains OS-invalid characters or reserved name: {rel_path!r}"
+            )
     return normalized
+
+
+def check_skill_path_collisions(paths: list[str] | set[str]) -> None:
+    """Refuse case-insensitive duplicates and file/folder prefix collisions (`a` beside `a/b.md`)."""
+    lowered_seen: dict[str, str] = {}
+    for p in paths:
+        low = p.lower()
+        if low in lowered_seen:
+            raise ValueError(
+                f"case-colliding skill file paths: {lowered_seen[low]!r} and {p!r}"
+            )
+        lowered_seen[low] = p
+
+    dir_prefixes: dict[str, str] = {}
+    for p in paths:
+        parts = p.split("/")
+        for depth in range(1, len(parts)):
+            prefix = "/".join(parts[:depth]).lower()
+            dir_prefixes.setdefault(prefix, p)
+
+    for low, orig in lowered_seen.items():
+        if low in dir_prefixes:
+            raise ValueError(
+                f"skill file path {orig!r} collides with folder prefix of {dir_prefixes[low]!r}"
+            )
 
 
 def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
@@ -90,10 +211,53 @@ def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
         if "\x00" in file_content:
             raise ValueError(f"binary skill file {rel_path!r} is not supported yet")
         normalized = normalize_skill_file_path(rel_path, allow_main=False)
+        if not is_allowed_skill_file_path(normalized):
+            raise ValueError(f"file type is not allowed in skills: {normalized!r}")
         if normalized in normalized_files:
             raise ValueError(f"duplicate skill file path: {normalized!r}")
         normalized_files[normalized] = file_content
+    check_skill_path_collisions(list(normalized_files.keys()))
     return normalized_files
+
+
+def skill_bundle_sha256(content: str, files: dict[str, str] | None = None) -> str:
+    """Canonical SHA-256 fingerprint of a skill bundle (`SKILL.md` + sorted extra files)."""
+    h = hashlib.sha256()
+    main_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    h.update(f"SKILL.md\0{main_hash}\n".encode())
+    for path, text in sorted((files or {}).items()):
+        file_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        h.update(f"{path}\0{file_hash}\n".encode())
+    return h.hexdigest()
+
+
+def compute_skill_diff(
+    old_content: str,
+    old_files: dict[str, str],
+    new_content: str,
+    new_files: dict[str, str],
+) -> SkillDiff:
+    """Compute changed, added, and removed file counts between two skill bundles."""
+    old_map: dict[str, str] = {
+        "SKILL.md": hashlib.sha256(old_content.encode("utf-8")).hexdigest(),
+        **{
+            p: hashlib.sha256(t.encode("utf-8")).hexdigest()
+            for p, t in old_files.items()
+        },
+    }
+    new_map: dict[str, str] = {
+        "SKILL.md": hashlib.sha256(new_content.encode("utf-8")).hexdigest(),
+        **{
+            p: hashlib.sha256(t.encode("utf-8")).hexdigest()
+            for p, t in new_files.items()
+        },
+    }
+    added = sum(1 for p in new_map if p not in old_map)
+    removed = sum(1 for p in old_map if p not in new_map)
+    changed = sum(
+        1 for p, digest in new_map.items() if p in old_map and old_map[p] != digest
+    )
+    return SkillDiff(changed=changed, added=added, removed=removed)
 
 
 def validate_skill_total_bytes(content: str, files: dict[str, str] | None) -> None:

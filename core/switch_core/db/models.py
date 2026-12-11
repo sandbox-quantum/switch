@@ -136,6 +136,11 @@ class Organization(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    # Whether workspaces in this organization may import skills from GitHub.
+    # Turning this off overrides every workspace's setting without overwriting it.
+    skills_github_import_enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default="true", nullable=False
+    )
 
 
 class OrganizationMember(Base):
@@ -213,6 +218,11 @@ class Tenant(Base):
     # Whether a catalog service no workspace admin has switched on or off
     # (`WorkspaceServiceSetting`) is on.
     services_on_by_default: Mapped[bool] = mapped_column(
+        Boolean, server_default="true", nullable=False
+    )
+    # Whether this workspace allows importing skills from GitHub (also gated by
+    # the server feature flag and the parent organization's setting).
+    skills_github_import_enabled: Mapped[bool] = mapped_column(
         Boolean, server_default="true", nullable=False
     )
     # Nullable until every process writes it: a release from before
@@ -1638,6 +1648,11 @@ class Skill(TenantScoped, Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
+    imported_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    trust_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    trust_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
