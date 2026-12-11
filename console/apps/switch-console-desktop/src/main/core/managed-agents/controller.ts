@@ -97,7 +97,18 @@ async function localControllersOn(serverId: string): Promise<LocalControllers> {
   ]);
   return {
     thisComputer,
-    sshHosts: hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
+    sshHosts: await Promise.all(
+      hosts.map(async (record) => ({
+        controllerId: record.controllerId,
+        sshHost: record.sshHost,
+        build: (await hostControllerService.outdated(record))
+          ? ({
+              kind: 'older',
+              failure: agentMigrationService.controllerFailure(record.sshHost, serverId),
+            } as const)
+          : ({ kind: 'current' } as const),
+      }))
+    ),
   };
 }
 

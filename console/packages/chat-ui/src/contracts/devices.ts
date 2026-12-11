@@ -2,8 +2,18 @@ import type { ComponentType } from 'react';
 import type { MachineRest } from '../model/cloud-machine-state';
 import type { Tone } from '../primitives/tone-pill';
 
+/**
+ * Where an SSH host's controller stands against the one the app carries. The
+ * app replaces an older one itself; `failure` is why its last try did not,
+ * null when none has failed.
+ */
+export type DeviceBuild = { kind: 'current' } | { kind: 'older'; failure: string | null };
+
 /** What a device is to the app showing it: this computer, one of its SSH hosts, or neither. */
-export type DeviceLocal = { kind: 'this-computer' } | { kind: 'ssh-host'; sshHost: string } | null;
+export type DeviceLocal =
+  | { kind: 'this-computer' }
+  | { kind: 'ssh-host'; sshHost: string; build: DeviceBuild }
+  | null;
 
 /** `DeviceProvider.problem` for a provider whose CLI the device did not find. */
 export const PROVIDER_NOT_INSTALLED = 'not installed';

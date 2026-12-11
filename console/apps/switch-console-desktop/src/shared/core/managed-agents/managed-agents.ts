@@ -120,7 +120,17 @@ export type MachineSealingKey =
   | { state: 'refused'; reason: string };
 
 /** What a machine is to this Console: this computer, one of its SSH hosts, or neither. */
-export type MachineLocal = { kind: 'this-computer' } | { kind: 'ssh-host'; sshHost: string } | null;
+export type MachineLocal =
+  | { kind: 'this-computer' }
+  | { kind: 'ssh-host'; sshHost: string; build: HostControllerBuild }
+  | null;
+
+/**
+ * Where an SSH host's controller stands against the one this Console carries.
+ * Console replaces an older one itself; `failure` is why its last try did
+ * not, null when none has failed.
+ */
+export type HostControllerBuild = { kind: 'current' } | { kind: 'older'; failure: string | null };
 
 /** One of the owner's machines on a server, with what it last reported about its providers. */
 export type OwnedMachine = ManagedMachine & {

@@ -37,6 +37,7 @@ vi.mock('@main/core/embedded-controller/embedded-controllers', () => ({
 vi.mock('@main/core/host-controllers/host-controllers', () => ({
   hostControllerService: {
     recordsOn: async () => mocks.sshHosts,
+    outdated: async () => false,
     record: async (sshHost: string) => ({ sshHost }),
     sealingPublicKey: (record: { sshHost: string }) => mocks.hostKey(record.sshHost),
   },

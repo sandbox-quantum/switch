@@ -56,6 +56,7 @@ import type { AdvancedConfigField } from '@shared/core/managed-agents/managed-ag
 import { agentMigrationChannel } from '@shared/events/agentMigrationEvents';
 import {
   AgentMigrationService,
+  type ControllerMachine,
   type MachineHealth,
   type MigrationAgent,
   type MigrationCredentialsPort,
@@ -657,8 +658,8 @@ const controllerRefusal = createControllerRefusalProbe({
   server: getServer,
 });
 
-/** Repairs the controller an agent's machine runs for its server; see `AgentMigrationDeps.targets.heal`. */
-async function healMachine(agent: MigrationAgent): Promise<MachineHealth> {
+/** Repairs the controller a machine runs for its server; see `AgentMigrationDeps.targets.heal`. */
+async function healMachine(agent: ControllerMachine): Promise<MachineHealth> {
   const serverId = agent.serverId!;
   const refusal = await controllerRefusal(serverId);
   if (refusal) return { kind: 'incompatible', reason: refusal };
@@ -757,7 +758,13 @@ export const agentMigrationService = new AgentMigrationService({
         workspaceId: agent.workspaceId,
         sshHost: agent.sshHost,
       }),
-    heal: (agent) => healMachine(agent),
+    heal: (machine) => healMachine(machine),
+    sshHosts: async () =>
+      (await hostControllerService.records()).map((record) => ({
+        sshHost: record.sshHost,
+        serverId: record.serverId,
+        workspaceId: record.workspaceId,
+      })),
   },
   management,
   machine,

@@ -123,7 +123,8 @@ describe('ownedMachines', () => {
         }),
         controller({ id: 'gone', state: 'revoked' }),
       ],
-      { thisComputer: 'laptop', sshHosts: [{ controllerId: 'box', sshHost: 'devbox' }] }
+      { thisComputer: 'laptop', sshHosts: [{ controllerId: 'box', sshHost: 'devbox', build: { kind: 'current' } }],
+      }
     );
     expect(machines).toEqual([
       {
@@ -151,7 +152,7 @@ describe('ownedMachines', () => {
         workspacesDir: null,
         os: null,
         lastSeenAt: null,
-        local: { kind: 'ssh-host', sshHost: 'devbox' },
+        local: { kind: 'ssh-host', sshHost: 'devbox', build: { kind: 'current' } },
         acceptsLogins: false,
         browserSignIn: false,
         cloud: false,

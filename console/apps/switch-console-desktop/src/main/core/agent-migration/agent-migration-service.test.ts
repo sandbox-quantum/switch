@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { AgentMigrationEvent } from '@shared/core/agent-migration/agent-migration';
 import {
   type AgentMigrationDeps,
+  type ControllerMachine,
   type MachineHealth,
   AgentMigrationService,
   MigrationBlockedError,
@@ -74,7 +75,9 @@ type World = {
   /** The lookup for one agent; `lookup` for every agent when unset. */
   lookupFor: ((agent: MigrationAgent) => TargetLookup) | null;
   /** What repairing a machine finds; when unset, `not-set-up` while the lookup offers to set it up. */
-  heal: ((agent: MigrationAgent) => Promise<MachineHealth>) | null;
+  heal: ((machine: ControllerMachine) => Promise<MachineHealth>) | null;
+  /** The SSH hosts Console set a controller up on. */
+  sshHosts: ControllerMachine[];
 };
 
 let world: World;
@@ -94,6 +97,7 @@ function deps(): AgentMigrationDeps {
     },
     targets: {
       resolve: async (agent) => (world.lookupFor ? world.lookupFor(agent) : world.lookup),
+      sshHosts: async () => world.sshHosts,
       heal: async (agent) => {
         if (world.heal) return world.heal(agent);
         return world.lookup.canEnable && !world.lookup.target
@@ -253,6 +257,7 @@ beforeEach(() => {
     clock: 0,
     lookupFor: null,
     heal: null,
+    sshHosts: [],
   };
 });
 
@@ -1049,6 +1054,62 @@ describe('moving every agent automatically', () => {
     all = [PARENT, REMOTE, SAME_ID_ELSEWHERE];
     await service().forgetDeleted('server-1', 'switch-2');
     expect(world.calls).toEqual([`forget ${REMOTE.id} (managed_agent_deleted)`]);
+  });
+
+  it('repairs the controller of an SSH host that holds none of Console’s agents, once per heal interval', async () => {
+    all = [PARENT];
+    world.sshHosts = [{ sshHost: 'gpu-2', serverId: 'server-1', workspaceId: 'workspace-1' }];
+    const healed: (string | null)[] = [];
+    world.heal = async (machine) => {
+      healed.push(machine.sshHost);
+      return { kind: 'unchanged' };
+    };
+    const migration = service();
+    await migration.migrateEverything();
+    expect(healed).toEqual([null, 'gpu-2']);
+    await migration.migrateEverything();
+    expect(healed.filter((host) => host === 'gpu-2')).toHaveLength(1);
+    world.clock += 5_000;
+    await migration.migrateEverything();
+    expect(healed.filter((host) => host === 'gpu-2')).toHaveLength(2);
+  });
+
+  it('repairs an SSH host’s controller once when its agents are looked after too', async () => {
+    world.sshHosts = [
+      { sshHost: 'gpu-1', serverId: 'server-1', workspaceId: 'workspace-1' },
+      { sshHost: 'gpu-1', serverId: 'server-2', workspaceId: 'workspace-2' },
+    ];
+    const healed: string[] = [];
+    world.heal = async (machine) => {
+      healed.push(`${machine.sshHost ?? 'this computer'} ${machine.serverId}`);
+      return { kind: 'unchanged' };
+    };
+    await service().migrateEverything();
+    expect(healed).toEqual(['this computer server-1', 'gpu-1 server-1', 'gpu-1 server-2']);
+  });
+
+  it('tries an SSH host without agents again later when its controller cannot be checked', async () => {
+    all = [];
+    world.sshHosts = [{ sshHost: 'gpu-2', serverId: 'server-1', workspaceId: 'workspace-1' }];
+    let tries = 0;
+    world.heal = async () => {
+      tries++;
+      throw new Error('ssh: timed out');
+    };
+    const migration = service();
+    await migration.migrateEverything();
+    await migration.migrateEverything();
+    expect(tries).toBe(1);
+    expect(migration.migrationProblems()).toEqual([]);
+    expect(migration.controllerFailure('gpu-2', 'server-1')).toBe('ssh: timed out');
+    world.clock += 60_000;
+    world.heal = async () => {
+      tries++;
+      return { kind: 'changed' };
+    };
+    await migration.migrateEverything();
+    expect(tries).toBe(2);
+    expect(migration.controllerFailure('gpu-2', 'server-1')).toBeNull();
   });
 
   it('runs one pass at a time', async () => {

@@ -33,6 +33,9 @@ export type MigrationAgent = {
   sshHost: string | null;
 };
 
+/** A machine that runs a controller for one server: this computer, or an SSH host. */
+export type ControllerMachine = Pick<MigrationAgent, 'sshHost' | 'serverId' | 'workspaceId'>;
+
 /** The controller an agent moves onto, resolved for it. */
 export type ResolvedTarget = {
   display: MigrationTarget;
@@ -172,13 +175,20 @@ export type AgentMigrationDeps = {
   targets: {
     resolve(agent: MigrationAgent): Promise<TargetLookup>;
     /**
-     * Repairs the controller the agent's machine runs for its server: enrolls
-     * the machine again when Switch revoked or forgot it, and restarts it when
-     * it is stopped or runs an older build than this Console. `not-set-up`
-     * when the machine runs none; `incompatible` when the server cannot take
-     * this Console's controller at all.
+     * Repairs the controller a machine runs for its server: enrolls the
+     * machine again when Switch revoked or forgot it, and restarts it when it
+     * is stopped or runs an older build than this Console. `not-set-up` when
+     * the machine runs none; `incompatible` when the server cannot take this
+     * Console's controller at all.
      */
-    heal(agent: MigrationAgent): Promise<MachineHealth>;
+    heal(machine: ControllerMachine): Promise<MachineHealth>;
+    /**
+     * Every SSH host this Console set a controller up on, once per server.
+     * A host whose agents were all created as managed agents has none in
+     * `agents.list`, and only an SSH host's controller waits for Console to
+     * replace it: this computer's runs inside Console.
+     */
+    sshHosts(): Promise<ControllerMachine[]>;
   };
   management: MigrationManagementPort;
   machine: MigrationMachinePort;
@@ -221,8 +231,8 @@ type Moving = {
 };
 
 /** The machine and server an agent moves onto a controller of. */
-function groupKey(agent: MigrationAgent): string {
-  return JSON.stringify([agent.sshHost ?? '', agent.serverId ?? '']);
+function groupKey(machine: Pick<ControllerMachine, 'sshHost' | 'serverId'>): string {
+  return JSON.stringify([machine.sshHost ?? '', machine.serverId ?? '']);
 }
 
 /**
@@ -496,7 +506,55 @@ export class AgentMigrationService {
       }
     this.groups = groupByController(candidates);
     for (const group of this.groups) await this.migrateGroup(group, now);
+    await this.healHostsWithoutAgents(now);
     this.lastPassAt = new Date(this.deps.now()).toISOString();
+  }
+
+  /**
+   * Repairs the controller of each SSH host no group above looked after,
+   * every `healIntervalMs`: a host holding only agents created as managed
+   * ones would otherwise keep the build it was set up with for good.
+   */
+  private async healHostsWithoutAgents(now: number): Promise<void> {
+    const looked = new Set(this.groups.map((group) => groupKey(group[0]!)));
+    let hosts: ControllerMachine[];
+    try {
+      hosts = await this.deps.targets.sshHosts();
+    } catch (error) {
+      this.deps.log.warn('The SSH hosts running a controller could not be listed', {
+        error: message(error),
+      });
+      return;
+    }
+    for (const host of hosts) {
+      const key = groupKey(host);
+      if (looked.has(key) || !this.due(key, now)) continue;
+      try {
+        const healed = await this.deps.targets.heal(host);
+        this.backOff(
+          key,
+          now,
+          healed.kind === 'incompatible'
+            ? this.deps.unmanageableRecheckMs
+            : this.deps.healIntervalMs
+        );
+        this.controllerState(key, healed.kind === 'incompatible' ? healed : { kind: 'ready' });
+      } catch (error) {
+        this.backOff(key, now);
+        this.controllerState(key, { kind: 'failed', reason: message(error) });
+        this.deps.log.warn('An SSH host’s controller could not be checked', {
+          machine: host.sshHost,
+          serverId: host.serverId,
+          error: message(error),
+        });
+      }
+    }
+  }
+
+  /** Why the last pass could not repair an SSH host's controller; null when it could, or has not tried. */
+  controllerFailure(sshHost: string, serverId: string): string | null {
+    const state = this.controllers.get(groupKey({ sshHost, serverId }))?.state;
+    return state?.kind === 'failed' ? state.reason : null;
   }
 
   private controllerState(key: string, state: MigrationControllerState): void {

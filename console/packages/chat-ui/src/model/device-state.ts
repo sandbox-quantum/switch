@@ -87,6 +87,18 @@ export function deviceState(words: DeviceWords) {
     badge: { label: string; tone: Tone } | null;
   } {
     const release = machine.release;
+    const build = machine.local?.kind === 'ssh-host' ? machine.local.build : null;
+    if (build?.kind === 'older')
+      return build.failure === null
+        ? {
+            title:
+              'Runs an older controller than this Switch Console carries. Console replaces it within a few minutes.',
+            badge: { label: 'Update pending', tone: 'warning' },
+          }
+        : {
+            title: `Runs an older controller than this Switch Console carries, and Console could not replace it: ${build.failure} Restart controller tries again.`,
+            badge: { label: 'Update failed', tone: 'problem' },
+          };
     if (release === null || release.current)
       return {
         title:

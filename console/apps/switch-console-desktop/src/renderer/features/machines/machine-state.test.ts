@@ -138,6 +138,34 @@ describe('controllerRelease', () => {
     expect(shown.badge).toEqual({ label: 'Updating when idle', tone: 'warning' });
   });
 
+  it('says an SSH host’s controller older than Console’s waits for Console to replace it', () => {
+    const shown = controllerRelease(
+      machine({
+        id: 'm',
+        local: { kind: 'ssh-host', sshHost: 'box', build: { kind: 'older', failure: null } },
+      })
+    );
+    expect(shown.badge).toEqual({ label: 'Update pending', tone: 'warning' });
+    expect(shown.title).toBe(
+      'Runs an older controller than this Switch Console carries. Console replaces it within a few minutes.'
+    );
+  });
+
+  it('says why Console could not replace an SSH host’s older controller', () => {
+    const shown = controllerRelease(
+      machine({
+        id: 'm',
+        local: {
+          kind: 'ssh-host',
+          sshHost: 'box',
+          build: { kind: 'older', failure: 'ssh: timed out.' },
+        },
+      })
+    );
+    expect(shown.badge).toEqual({ label: 'Update failed', tone: 'problem' });
+    expect(shown.title).toContain('Console could not replace it: ssh: timed out.');
+  });
+
   it('calls a controller behind when it says nothing about the release', () => {
     const shown = controllerRelease(
       machine({ id: 'm', release: { wanted: '1.1.0', running: '1.0.0', current: false } })
@@ -341,7 +369,7 @@ describe('moveTarget', () => {
 describe('machineCategory', () => {
   it('groups the cloud machine, SSH hosts and every other computer', () => {
     expect(machineCategory(machine({ id: 'c', cloud: true }))).toBe('cloud');
-    expect(machineCategory(machine({ id: 's', local: { kind: 'ssh-host', sshHost: 'box' } }))).toBe(
+    expect(machineCategory(machine({ id: 's', local: { kind: 'ssh-host', sshHost: 'box', build: { kind: 'current' } } }))).toBe(
       'ssh-host'
     );
     expect(machineCategory(machine({ id: 't', local: { kind: 'this-computer' } }))).toBe(

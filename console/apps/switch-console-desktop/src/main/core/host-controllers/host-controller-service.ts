@@ -186,6 +186,11 @@ export class HostControllerService {
     return this.deps.records.get(sshHost, serverId);
   }
 
+  /** Every SSH host enrolled as a machine, once per server it is enrolled for. */
+  records(): Promise<HostControllerRecord[]> {
+    return this.deps.records.all();
+  }
+
   /** The SSH hosts enrolled as machines for a server. */
   async recordsOn(serverId: string): Promise<HostControllerRecord[]> {
     return (await this.deps.records.all()).filter((record) => record.serverId === serverId);
