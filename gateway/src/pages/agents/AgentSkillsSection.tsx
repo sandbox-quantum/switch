@@ -165,7 +165,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
             <Stack
               direction={{ xs: "column", sm: "row" }}
               spacing={1.5}
-              alignItems={{ xs: "stretch", sm: "flex-end" }}
+              sx={{ alignItems: { xs: "stretch", sm: "flex-end" } }}
             >
               <FormControl size="small" sx={{ minWidth: 260, flexGrow: 1 }}>
                 <InputLabel id="attach-skill-label">Choose a skill from your Library</InputLabel>
@@ -217,10 +217,10 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
                 <Stack
                   key={skill.id}
                   direction="row"
-                  alignItems="center"
-                  justifyContent="space-between"
                   spacing={2}
                   sx={{
+                    alignItems: "center",
+                    justifyContent: "space-between",
                     px: 2,
                     py: 1.25,
                     "&:hover": { bgcolor: "action.hover" },
@@ -233,8 +233,8 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
                     color="inherit"
                     sx={{ minWidth: 0, flexGrow: 1 }}
                   >
-                    <Stack direction="row" spacing={1} alignItems="baseline">
-                      <Typography variant="body2" fontWeight={500}>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: "baseline" }}>
+                      <Typography variant="body2" sx={{ fontWeight: 500 }}>
                         {skill.title}
                       </Typography>
                       <Typography variant="caption" color="text.secondary" sx={MONO_SX}>
@@ -242,7 +242,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
                       </Typography>
                     </Stack>
                     {skill.description && (
-                      <Typography variant="caption" color="text.secondary" display="block">
+                      <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
                         {skill.description}
                       </Typography>
                     )}
