@@ -61,6 +61,7 @@ from switch_core.management.schemas import (
 from switch_core.management.sealed_logins import PutSealedLoginRequest
 from switch_core.management.service import ManagementService, placement_from
 from switch_core.management.workspace_devices import workspace_devices
+from switch_core.providers.box_model_logins import model_provider_of
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.agents import placement_of
 from switch_core.telemetry.ages import age_days
@@ -340,6 +341,17 @@ async def give_sealed_login(
     given = await management.give_sealed_login(
         session, require_tenant_id(), user.id, controller_id, provider, body.sealed
     )
+    model_provider = model_provider_of(provider)
+    if model_provider is not None:
+        emit_safely(
+            current_telemetry(),
+            "box_model_login_given",
+            {
+                "model_provider": model_provider,
+                "replaced": given["login"]["revision"] > 1,
+            },
+        )
+        return given
     device = await session.get(AgentController, controller_id)
     emit_safely(
         current_telemetry(),
@@ -412,6 +424,13 @@ async def withdraw_sealed_login(
     await management.withdraw_sealed_login(
         session, require_tenant_id(), user.id, controller_id, provider
     )
+    model_provider = model_provider_of(provider)
+    if model_provider is not None:
+        emit_safely(
+            current_telemetry(),
+            "box_model_login_removed",
+            {"model_provider": model_provider},
+        )
     return {"ok": True}
 
 
