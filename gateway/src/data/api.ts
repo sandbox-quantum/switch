@@ -26,6 +26,7 @@ import type {
 import type { DefaultRoutingMode } from "@switch-console/chat-ui/contracts/room-settings";
 import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
+import { MAX_ZIP_UPLOAD_BYTES, ZIP_TOO_BIG_MESSAGE } from "../pages/resources/skillFiles";
 import { BULK_ROOMS_MAX, ROOM_USERS_MAX, inChunks } from "./inBatches";
 import { learnTelemetryEnabled } from "../telemetry/report";
 import { signUpReferral } from "../telemetry/referral";
@@ -3817,33 +3818,52 @@ export async function updateOrgSkillsSettings(
 
 export async function importSkill(input: WebSkillImportInput): Promise<SkillImportResponse> {
   if (input.source === "zip") {
+    if (input.file.size > MAX_ZIP_UPLOAD_BYTES) {
+      throw new Error(ZIP_TOO_BIG_MESSAGE);
+    }
     const form = new FormData();
     form.set("confirm", input.confirm ? "true" : "false");
     if (input.previewSha256) form.set("preview_sha256", input.previewSha256);
     form.set("file", input.file, input.file.name);
-    const res = await gatewayFetch(`${BASE}/skills/import`, {
-      method: "POST",
-      credentials: "include",
-      body: form,
-    });
+    const res = await gatewayFetch(
+      `${BASE}/skills/import`,
+      {
+        method: "POST",
+        credentials: "include",
+        body: form,
+      },
+      LONG_REQUEST_TIMEOUT_MS,
+    );
     if (!res.ok) throw await failure(res);
     return (await res.json()) as SkillImportResponse;
   }
-  if (input.source === "folder") {
-    return jsonRequest<SkillImportResponse>("/skills/import", "POST", {
-      source: "folder",
-      files: input.files,
-      ...(input.folderName ? { folder_name: input.folderName } : {}),
-      confirm: Boolean(input.confirm),
-      ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
-    });
-  }
-  return jsonRequest<SkillImportResponse>("/skills/import", "POST", {
-    source: "github",
-    url: input.url,
-    confirm: Boolean(input.confirm),
-    ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
-  });
+  const body =
+    input.source === "folder"
+      ? {
+          source: "folder",
+          files: input.files,
+          ...(input.folderName ? { folder_name: input.folderName } : {}),
+          confirm: Boolean(input.confirm),
+          ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
+        }
+      : {
+          source: "github",
+          url: input.url,
+          confirm: Boolean(input.confirm),
+          ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
+        };
+  const res = await gatewayFetch(
+    `${BASE}/skills/import`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillImportResponse;
 }
 
 export async function reimportSkill(
@@ -3852,33 +3872,52 @@ export async function reimportSkill(
 ): Promise<SkillReimportResponse> {
   const path = `/skills/${encodeURIComponent(skillId)}/reimport`;
   if (input.source === "zip") {
+    if (input.file.size > MAX_ZIP_UPLOAD_BYTES) {
+      throw new Error(ZIP_TOO_BIG_MESSAGE);
+    }
     const form = new FormData();
     form.set("confirm", input.confirm ? "true" : "false");
     if (input.previewSha256) form.set("preview_sha256", input.previewSha256);
     form.set("file", input.file, input.file.name);
-    const res = await gatewayFetch(`${BASE}${path}`, {
-      method: "POST",
-      credentials: "include",
-      body: form,
-    });
+    const res = await gatewayFetch(
+      `${BASE}${path}`,
+      {
+        method: "POST",
+        credentials: "include",
+        body: form,
+      },
+      LONG_REQUEST_TIMEOUT_MS,
+    );
     if (!res.ok) throw await failure(res);
     return (await res.json()) as SkillReimportResponse;
   }
-  if (input.source === "folder") {
-    return jsonRequest<SkillReimportResponse>(path, "POST", {
-      source: "folder",
-      files: input.files,
-      ...(input.folderName ? { folder_name: input.folderName } : {}),
-      confirm: Boolean(input.confirm),
-      ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
-    });
-  }
-  return jsonRequest<SkillReimportResponse>(path, "POST", {
-    ...(input.source ? { source: input.source } : {}),
-    ...(input.url ? { url: input.url } : {}),
-    confirm: Boolean(input.confirm),
-    ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
-  });
+  const body =
+    input.source === "folder"
+      ? {
+          source: "folder",
+          files: input.files,
+          ...(input.folderName ? { folder_name: input.folderName } : {}),
+          confirm: Boolean(input.confirm),
+          ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
+        }
+      : {
+          ...(input.source ? { source: input.source } : {}),
+          ...(input.url ? { url: input.url } : {}),
+          confirm: Boolean(input.confirm),
+          ...(input.previewSha256 ? { preview_sha256: input.previewSha256 } : {}),
+        };
+  const res = await gatewayFetch(
+    `${BASE}${path}`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillReimportResponse;
 }
 
 export async function loadAgentSkills(agentId: string): Promise<SkillSummary[]> {

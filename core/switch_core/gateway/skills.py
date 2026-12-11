@@ -870,7 +870,7 @@ async def import_skill(
         SkippedImportFileOut(path=item.path, reason=item.reason)
         for item in draft.skipped_files
     ]
-    if skipped_out and not payload.confirm:
+    if not payload.confirm:
         response.status_code = 200
         return SkillImportResponse(
             status="confirmation_required",
@@ -886,9 +886,15 @@ async def import_skill(
             skill=None,
         )
 
-    if (skipped_out or payload.preview_sha256 is not None) and (
-        payload.preview_sha256 != bundle_sha
-    ):
+    if not payload.preview_sha256:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "preview_required",
+                "message": "Preview the import before confirming.",
+            },
+        )
+    if payload.preview_sha256 != bundle_sha:
         raise HTTPException(
             status_code=409,
             detail={
@@ -1006,8 +1012,8 @@ async def reimport_skill(
     )
     edited_since_import = _is_edited_since_import(bundle)
     renamed_from = (
-        (draft.original_frontmatter_name or draft.slug)
-        if draft.slug != skill.slug
+        draft.original_frontmatter_name
+        if draft.original_frontmatter_name and draft.slug != skill.slug
         else None
     )
     skipped_out = [
@@ -1030,6 +1036,14 @@ async def reimport_skill(
             skill=None,
         )
 
+    if not payload.preview_sha256:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "preview_required",
+                "message": "Preview the re-import before confirming.",
+            },
+        )
     if payload.preview_sha256 != bundle_sha:
         raise HTTPException(
             status_code=409,

@@ -217,11 +217,13 @@ export async function importSkill(
       method: 'POST',
       authenticated: true,
       formData,
+      long: true,
     });
   } else if (input.source === 'folder') {
     res = await gatewayFetch(server, '/skills/import', {
       method: 'POST',
       authenticated: true,
+      long: true,
       body: {
         source: 'folder',
         files: input.files,
@@ -234,6 +236,7 @@ export async function importSkill(
     res = await gatewayFetch(server, '/skills/import', {
       method: 'POST',
       authenticated: true,
+      long: true,
       body: {
         source: 'github',
         url: input.url,
@@ -275,11 +278,13 @@ export async function reimportSkill(
       method: 'POST',
       authenticated: true,
       formData,
+      long: true,
     });
   } else if (input.source === 'folder') {
     res = await gatewayFetch(server, route, {
       method: 'POST',
       authenticated: true,
+      long: true,
       body: {
         source: 'folder',
         files: input.files,
@@ -292,6 +297,7 @@ export async function reimportSkill(
     res = await gatewayFetch(server, route, {
       method: 'POST',
       authenticated: true,
+      long: true,
       body: {
         ...(input.source ? { source: input.source } : {}),
         ...(input.url ? { url: input.url } : {}),

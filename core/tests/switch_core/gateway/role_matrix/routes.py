@@ -219,7 +219,7 @@ ROUTES: dict[str, Case] = {
         json={
             "source": "folder",
             "files": {"SKILL.md": "---\nname: {skill_slug}\n---\n# Imported\n"},
-            "confirm": True,
+            "confirm": False,
         },
     ),
     "GET /gateway/skills/{skill_id}": get(

@@ -329,7 +329,31 @@ class TestSkillImportReimportAndTrustRoutes:
                     "references/guide.md": "# Ref\n",
                 },
             }
-            r1 = await http.post("/gateway/skills/import", json=payload)
+            # Step 1: preview (always confirmation_required even with no skipped files)
+            r1_prev = await http.post("/gateway/skills/import", json=payload)
+            assert r1_prev.status_code == 200
+            p1 = r1_prev.json()
+            assert p1["status"] == "confirmation_required"
+            assert p1["slug"] == "release-checklist"
+            assert p1["title"] == "Release Checklist Guide"
+            assert p1["renamed_from"] is None
+
+            # Confirm without preview_sha256 -> 400 preview_required
+            r1_nosha = await http.post(
+                "/gateway/skills/import", json={**payload, "confirm": True}
+            )
+            assert r1_nosha.status_code == 400
+            assert r1_nosha.json()["detail"]["code"] == "preview_required"
+
+            # Confirm with matching preview_sha256 -> 201 imported
+            r1 = await http.post(
+                "/gateway/skills/import",
+                json={
+                    **payload,
+                    "confirm": True,
+                    "preview_sha256": p1["preview_sha256"],
+                },
+            )
             assert r1.status_code == 201
             d1 = r1.json()
             assert d1["status"] == "imported"
@@ -342,7 +366,19 @@ class TestSkillImportReimportAndTrustRoutes:
             assert d1["skill"]["edited_since_import"] is False
 
             # Second import of same slug auto-suffixes -2 and rewrites frontmatter name.
-            r2 = await http.post("/gateway/skills/import", json=payload)
+            r2_prev = await http.post("/gateway/skills/import", json=payload)
+            assert r2_prev.status_code == 200
+            p2 = r2_prev.json()
+            assert p2["slug"] == "release-checklist-2"
+            assert p2["renamed_from"] == "release-checklist"
+            r2 = await http.post(
+                "/gateway/skills/import",
+                json={
+                    **payload,
+                    "confirm": True,
+                    "preview_sha256": p2["preview_sha256"],
+                },
+            )
             assert r2.status_code == 201
             d2 = r2.json()
             assert d2["slug"] == "release-checklist-2"
@@ -458,12 +494,22 @@ class TestSkillImportReimportAndTrustRoutes:
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as http:
-            # 1. Import from GitHub succeeds when all 3 gates are on.
+            # 1. Import from GitHub succeeds (preview -> confirm) when all 3 gates are on.
+            r_imp_prev = await http.post(
+                "/gateway/skills/import",
+                json={
+                    "source": "github",
+                    "url": "https://github.com/acme/repo/tree/main/gh-skill",
+                },
+            )
+            assert r_imp_prev.status_code == 200
             r_imp = await http.post(
                 "/gateway/skills/import",
                 json={
                     "source": "github",
                     "url": "https://github.com/acme/repo/tree/main/gh-skill",
+                    "confirm": True,
+                    "preview_sha256": r_imp_prev.json()["preview_sha256"],
                 },
             )
             assert r_imp.status_code == 201

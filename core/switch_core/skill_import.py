@@ -576,7 +576,7 @@ def _extract_tarball_entries(
                     member_count += 1
                     if member_count > MAX_IMPORT_ARCHIVE_MEMBERS:
                         raise SkillImportError(
-                            f"Archive contains more than {MAX_IMPORT_ARCHIVE_MEMBERS} entries",
+                            "That's too big to import (more than 25 MB, or more than 5,000 files).",
                             code="too_many_archive_members",
                         )
                     if member.isdir():
@@ -648,7 +648,7 @@ def _extract_zip_skill_sync(
             infos = zf.infolist()
             if len(infos) > MAX_IMPORT_ARCHIVE_MEMBERS:
                 raise SkillImportError(
-                    f"Archive contains more than {MAX_IMPORT_ARCHIVE_MEMBERS} entries",
+                    "That zip is too big to upload (more than 4 MB, or more than 5,000 files).",
                     code="too_many_archive_members",
                 )
             for info in infos:

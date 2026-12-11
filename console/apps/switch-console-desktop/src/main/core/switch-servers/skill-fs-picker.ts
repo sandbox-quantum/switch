@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   MAX_FOLDER_UPLOAD_BYTES,
+  MAX_SKILL_TOTAL_BYTES,
   MAX_ZIP_UPLOAD_BYTES,
   hasOsInvalidSkillSegment,
   isAllowedSkillFilePath,
@@ -149,7 +150,7 @@ export async function readCompanionFilesSafe(filePaths: string[]): Promise<Picke
       });
       continue;
     }
-    if (st.size > MAX_FOLDER_UPLOAD_BYTES) {
+    if (st.size > MAX_SKILL_TOTAL_BYTES) {
       refused.push({
         path: fileName,
         reason: `${Math.ceil(st.size / 1024)} KB would take the skill over 256 KB.`,

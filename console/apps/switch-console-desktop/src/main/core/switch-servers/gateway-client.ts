@@ -372,7 +372,8 @@ function parseErrorCode(body: string): string | undefined {
   try {
     const parsed = JSON.parse(body) as { code?: unknown; detail?: unknown };
     if (typeof parsed.code === 'string') return parsed.code;
-    const structured = parsed.detail as { error?: unknown } | null | undefined;
+    const structured = parsed.detail as { error?: unknown; code?: unknown } | null | undefined;
+    if (typeof structured?.code === 'string') return structured.code;
     return typeof structured?.error === 'string' ? structured.error : undefined;
   } catch {
     return undefined;
