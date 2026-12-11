@@ -233,6 +233,16 @@ describe('LauncherRunner', () => {
       observation: { alive: false, health: null, failure: 'rm -rf / please', outdated: false },
     }));
     expect((await words.runner.observe(AGENT)).failure).toBe('The agent host reported a failure.');
+    for (const proto of ['toString', 'valueOf', 'constructor', '__proto__']) {
+      const protoFailure = setup(() => ({
+        ok: true,
+        observation: { alive: false, health: null, failure: proto, outdated: false },
+      }));
+      expect((await protoFailure.runner.observe(AGENT)).failure).toBe(
+        'The agent host reported a failure.'
+      );
+      expect(failureLine(proto)).toBe('The agent host reported a failure.');
+    }
     // An extra field, or a failure past 64 characters: not taken at all.
     for (const observation of [
       { alive: true, health: null, failure: null, outdated: false, configured: { cwd: '/etc' } },

@@ -211,6 +211,21 @@ class ExternalUserStore:
         )
         return list(result.scalars().all())
 
+    async def verified_claimant_ids(
+        self, session: AsyncSession, external_user_id: str
+    ) -> list[str]:
+        """The Switch users who have confirmed this platform identity is
+        theirs. Unlike `claimant_ids`, a claim nobody confirmed is left out:
+        for anything that treats the identity as that person, such as
+        reporting what it does as theirs."""
+        result = await session.execute(
+            select(ExternalUserClaim.user_id).where(
+                ExternalUserClaim.external_user_id == external_user_id,
+                ExternalUserClaim.verified_at.is_not(None),
+            )
+        )
+        return list(result.scalars().all())
+
     async def claimant_ids(
         self, session: AsyncSession, external_user_id: str
     ) -> list[str]:

@@ -6777,8 +6777,8 @@ type ApiKeyDetailJson = ApiKeyJson & {
 
 /**
  * The signed-in person's own API keys (`GET /api-keys`): the registration
- * keys they made, their agents' keys, and the deployment's bootstrap key when
- * it was issued to them. Nobody else's.
+ * keys they made and their agents' keys. Nobody else's: the deployment's
+ * bootstrap key belongs to the agent-registration service account.
  */
 export async function fetchMyApiKeys(server: SwitchServer): Promise<SwitchApiKey[]> {
   const res = await gatewayFetch(server, '/api-keys', { authenticated: true });

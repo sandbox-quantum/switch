@@ -52,9 +52,11 @@ Each item below is gated on box mode, with a test for box on and one showing box
   another spelling. That CLI runs as the controller's user, which holds that login already.
   - Before the CLI starts, the controller asks that proxy for a tunnel to the provider's sign-in host
     (`SIGN_IN_PROXY_HOSTS`). Squid learns a new box's login only when its password file is next read, up to a
-    minute after the box starts, and refuses it (407) until then. So the sign-in asks again every 5 seconds for up to
-    2 minutes, reporting "Switch Cloud is still getting its network ready" as its progress, which the dashboard
-    shows. Any other refusal, or a proxy it can't reach, fails the sign-in at once.
+    minute after the box starts, and refuses it (407) until then. It takes the login a few seconds before the box's
+    list of hosts, and refuses the host (403) in between. So the sign-in asks again every 5 seconds for up to
+    2 minutes through either answer, reporting "Switch Cloud is still getting its network ready" as its progress,
+    which the dashboard shows. A host still refused after the wait fails as a refusal, not as a box still starting.
+    Any other refusal, or a proxy it can't reach, fails the sign-in at once.
   - Claude Code and Codex: the setup token or ChatGPT sign-in it ends with is kept sealed and goes through the
     provider gateway like a pasted one.
   - Cursor and Antigravity: their CLIs read a login only from their own files, so the gateway can't front it. The

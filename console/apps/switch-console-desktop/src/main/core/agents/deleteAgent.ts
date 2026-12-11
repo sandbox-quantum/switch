@@ -11,6 +11,7 @@ import {
   deleteAgent as gatewayDeleteAgent,
   GatewayError,
 } from '@main/core/switch-servers/gateway-client';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import type {
   TelemetryAgentPruneCause,
@@ -209,23 +210,31 @@ async function removeProvisionedFiles(agent: Agent, location: Location): Promise
  */
 export async function deleteAgent(agentId: string, options: DeleteAgentOptions): Promise<void> {
   const { agent, location, shape } = await describeRemoval(agentId);
+  // Read while the agent row still exists: afterwards there is nothing left
+  // to say which server it was on.
+  const serverId = agent?.serverId ?? null;
   const reported = {
     ...shape,
     delete_in_switch: options.deleteInSwitch,
     trigger: agentRemoveTriggerOf(options.trigger),
+    server_kind: await serverKindById(serverId),
   };
 
   try {
     await removeAgent(agentId, agent, location, options, 'person');
   } catch (error) {
-    trackEvent('agent_removed', {
-      ...reported,
-      outcome: 'failure',
-      failure_reason: removeFailureReason(error),
-    });
+    trackEvent(
+      'agent_removed',
+      { ...reported, outcome: 'failure', failure_reason: removeFailureReason(error) },
+      { serverId }
+    );
     throw error;
   }
-  trackEvent('agent_removed', { ...reported, outcome: 'success', failure_reason: 'none' });
+  trackEvent(
+    'agent_removed',
+    { ...reported, outcome: 'success', failure_reason: 'none' },
+    { serverId }
+  );
 }
 
 /**
