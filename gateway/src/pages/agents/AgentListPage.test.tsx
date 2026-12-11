@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render as renderUi, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderUi, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentListEntry, Session } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
@@ -110,6 +110,44 @@ function answer(routes: Record<string, Route | Route[]>) {
   );
   return calls;
 }
+
+/** Scout, Ada's agent on her Switch Cloud device. */
+const scout = (status: "online" | "offline") =>
+  agent("scout", "u1", {
+    status,
+    device: { id: "cloud-1", name: "Switch Cloud", owner_name: "Ada", removed: false },
+  });
+
+/** Ada's cloud machines: the one scout runs on. */
+const machine = (extra: Record<string, unknown>) => ({
+  available: true,
+  machines: [
+    {
+      machine_id: "m1",
+      stop_reason: null,
+      stopped_by_admin: false,
+      revision: 2,
+      instance_type: null,
+      error: null,
+      error_code: null,
+      retain_until: null,
+      heartbeat_at: null,
+      disk: null,
+      memory: null,
+      agents: ["scout"],
+      controller_id: "cloud-1",
+      backend: "box",
+      start: null,
+      ...extra,
+    },
+  ],
+});
+
+/** The cloud machines read while the device sleeps, then ready on every read after. */
+const ASLEEP_THEN_READY: Route[] = [
+  [200, machine({ state: "stopped", desired_state: "stopped", sleeping: true })],
+  [200, machine({ state: "ready", desired_state: "running", sleeping: false })],
+];
 
 /** The agents on screen, by the name each card's button reads; a dialog open over them hides them from the accessibility tree, not from the page. */
 const cards = () =>
@@ -318,6 +356,93 @@ describe("AgentListPage", () => {
 
     await pick("Status", "Asleep");
     await waitFor(() => expect(cards()).toEqual(["scout"]));
+  });
+
+  it("reads the list again when your sleeping cloud device is back, so its agent stops reading Offline", async () => {
+    signedInAs("member", { ...ALL_OFF, agent_management: true, hosted_agents: true });
+    const calls = answer({
+      // The list is read while the device sleeps, then once it is back.
+      "GET /agents": [
+        [200, [scout("offline")]],
+        [200, [scout("online")]],
+      ],
+      "GET /hosted-machines": ASLEEP_THEN_READY,
+    });
+    show();
+    await screen.findByText("Asleep");
+    expect(calls.filter((call) => call.path === "/agents")).toHaveLength(1);
+
+    // The device wakes: the next read of the cloud machines says it is ready.
+    await providersQueryClient.invalidateQueries({ queryKey: ["cloud-rests"] });
+
+    await screen.findByText("Online");
+    expect(screen.queryByText("Offline")).toBeNull();
+    expect(calls.filter((call) => call.path === "/agents")).toHaveLength(2);
+  });
+
+  describe("while an agent is due back from a woken cloud device", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      signedInAs("member", { ...ALL_OFF, agent_management: true, hosted_agents: true });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Opens the page on a sleeping device, wakes it, and waits for the read of the list that follows at once. */
+    async function wake(lists: Route[]) {
+      const calls = answer({ "GET /agents": lists, "GET /hosted-machines": ASLEEP_THEN_READY });
+      const reads = () => calls.filter((call) => call.path === "/agents").length;
+      const page = show();
+      await screen.findByText("Asleep");
+      await providersQueryClient.invalidateQueries({ queryKey: ["cloud-rests"] });
+      await waitFor(() => expect(reads()).toBe(2));
+      return { reads, page };
+    }
+
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    it("reads the list every 5 seconds until the agent is online, then stops", async () => {
+      const { reads } = await wake([
+        [200, [scout("offline")]],
+        // Its device is back, but the agent has not connected yet.
+        [200, [scout("offline")]],
+        [200, [scout("online")]],
+      ]);
+      await screen.findByText("Offline");
+
+      await pass(4_000);
+      expect(reads()).toBe(2);
+      await pass(1_000);
+      expect(reads()).toBe(3);
+      await screen.findByText("Online");
+
+      await pass(120_000);
+      expect(reads()).toBe(3);
+    });
+
+    it("stops reading after a minute for an agent that never comes online", async () => {
+      const { reads } = await wake([[200, [scout("offline")]]]);
+
+      // The read on waking, then one every 5 seconds.
+      await pass(55_000);
+      expect(reads()).toBe(2 + 11);
+
+      await pass(10_000);
+      const atTheDeadline = reads();
+      await pass(120_000);
+      expect(reads()).toBe(atTheDeadline);
+      expect(screen.getByText("Offline")).toBeTruthy();
+    });
+
+    it("stops reading when the page is left", async () => {
+      const { reads, page } = await wake([[200, [scout("offline")]]]);
+
+      page.unmount();
+      await pass(120_000);
+      expect(reads()).toBe(2);
+    });
   });
 
   it("says what a missing owner means, and names a sub-agent's parent", async () => {

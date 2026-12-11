@@ -99,6 +99,11 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Fixed
+- **The dashboard's Agents page shows your agents online once your Switch
+  Cloud device is awake.** The page read the agent list once, while the
+  device slept, so its agents went from "Waking up" to "Offline" and stayed
+  there until the page was reloaded. It now reads the list again when the
+  device is back.
 - **A chat account can no longer be reported as someone who never confirmed
   it.** A command or an answer to a request from a chat app named the person
   from a link nobody had confirmed, which Amplitude would have merged into that
