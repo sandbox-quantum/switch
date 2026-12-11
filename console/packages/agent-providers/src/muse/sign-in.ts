@@ -1,0 +1,81 @@
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { readiness, signInWith, type ProviderReadiness, type SignInCheckInput } from '../readiness';
+
+export const MUSE_LOGIN = 'muse login';
+export const MUSE_INHERIT_ENV = ['META_API_KEY'] as const;
+
+/**
+ * The configuration directory Muse Code reads `auth.json` and `settings.json`
+ * from under `env`: `$XDG_CONFIG_HOME/muse` when set, else `%APPDATA%\muse`
+ * on Windows or `~/.config/muse` on macOS and Linux.
+ */
+export function museConfigDir(env: Record<string, string | undefined>): string {
+  const xdg = env.XDG_CONFIG_HOME?.trim();
+  if (xdg) return join(xdg, 'muse');
+  if (process.platform === 'win32') {
+    const appData = env.APPDATA?.trim();
+    if (appData) return join(appData, 'muse');
+  }
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+  return join(home, '.config', 'muse');
+}
+
+export function museAuthFilePath(env: Record<string, string | undefined>): string {
+  return join(museConfigDir(env), 'auth.json');
+}
+
+export function hasMuseCredentials(parsed: unknown): boolean {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const record = parsed as Record<string, unknown>;
+  if ('providers' in record) {
+    const providers = record.providers;
+    return Boolean(
+      providers &&
+        typeof providers === 'object' &&
+        !Array.isArray(providers) &&
+        Object.keys(providers).length > 0
+    );
+  }
+  return Object.keys(record).some((key) => key !== 'schema_version');
+}
+
+export async function hasMuseAuthFile(env: Record<string, string | undefined>): Promise<boolean> {
+  const path = museAuthFilePath(env);
+  let raw: string;
+  try {
+    raw = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+  try {
+    return hasMuseCredentials(JSON.parse(raw));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks whether Muse Code is signed in without running `muse login` or
+ * opening a browser: `META_API_KEY` in the environment takes precedence,
+ * followed by a non-empty JSON object in `$XDG_CONFIG_HOME/muse/auth.json`
+ * (or `~/.config/muse/auth.json`).
+ */
+export async function checkMuseSignIn(input: SignInCheckInput): Promise<ProviderReadiness> {
+  if (input.env.META_API_KEY?.trim()) {
+    return readiness('authenticated', 'Signed in with META_API_KEY.');
+  }
+  try {
+    if (await hasMuseAuthFile(input.env)) {
+      return readiness('authenticated', 'Signed in.');
+    }
+  } catch (error) {
+    return readiness(
+      'unknown',
+      `Could not read Muse Code's auth.json: ${(error as Error).message}`
+    );
+  }
+  return readiness('unauthenticated', signInWith(MUSE_LOGIN));
+}
