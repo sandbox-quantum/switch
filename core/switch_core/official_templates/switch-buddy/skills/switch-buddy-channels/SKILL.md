@@ -123,8 +123,11 @@ other app.
    so step 1 comes first. Until linked, `!invite-agent` is refused and owner-only agents
    ignore them.
 3. **They invite the agent:** `!invite-agent @<agent-name>`, and `!invite-agent @<your-name>`
-   for you, in that chat or space. Where their admin registered it, `/invite-agent` from
-   Chat's `/` menu works too, and only they see it. `!help` lists the commands.
+   for you. In the direct chat they type it as it is. In a space they mention the Switch
+   app first, then the command in the same message, or it never reaches Switch: always
+   say so when the place is a space. Where their admin registered it, `/invite-agent` from
+   Chat's `/` menu works in both with no mention, and only they see it. `!help` lists the
+   commands, with the same rule.
 4. **They talk to it by name.** In the direct chat every message reaches Switch. In a
    space, Switch usually sees only messages that mention the Switch app, so they mention
    the Switch app and the agent's name together, commands included; the agent's hello
