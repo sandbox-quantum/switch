@@ -123,16 +123,28 @@ async def require_github_import_enabled(
     if gate.disabled_by == "server_flag":
         raise HTTPException(
             status_code=403,
-            detail="Importing skills from GitHub is not enabled on this server.",
+            detail={
+                "code": "github_import_disabled",
+                "disabled_by": "server_flag",
+                "message": "Importing skills from GitHub is not enabled on this server.",
+            },
         )
     if gate.disabled_by == "organization":
         raise HTTPException(
             status_code=403,
-            detail="Importing skills from GitHub has been disabled by your organization administrator.",
+            detail={
+                "code": "github_import_disabled",
+                "disabled_by": "organization",
+                "message": "Importing skills from GitHub has been disabled by your organization administrator.",
+            },
         )
     raise HTTPException(
         status_code=403,
-        detail="Importing skills from GitHub has been disabled by your workspace administrator.",
+        detail={
+            "code": "github_import_disabled",
+            "disabled_by": "workspace",
+            "message": "Importing skills from GitHub has been disabled by your workspace administrator.",
+        },
     )
 
 

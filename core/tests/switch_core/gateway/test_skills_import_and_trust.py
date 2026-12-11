@@ -222,7 +222,9 @@ class TestChunkedSkillTrust:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         tenant_id = require_tenant_id()
-        err_client = _FakeTrustClient(error_substring="TRIGGER_ERR")
+        err_client = _FakeTrustClient(
+            error_substring="TRIGGER_ERR", alert_substring="TRIGGER_ALERT"
+        )
         err_verdict = await check_skill_trust(
             err_client,
             session_factory,
@@ -231,12 +233,13 @@ class TestChunkedSkillTrust:
             slug="err-skill",
             title="Err Skill",
             description="desc",
-            content="# Clean main",
+            content="# Clean main\nTRIGGER_ALERT",
             files={"sub.md": "TRIGGER_ERR"},
         )
         assert err_verdict.blocked is False
         assert err_verdict.status == "errored"
         assert err_verdict.note is not None
+        assert "Switch Trust also flagged it (prompt_injection)" in err_verdict.note
 
         red_client = _FakeTrustClient(redact_substring="SSN-123-45-6789")
         red_verdict = await check_skill_trust(
@@ -383,11 +386,23 @@ class TestSkillImportReimportAndTrustRoutes:
             r_list = await http.get("/gateway/skills")
             assert r_list.json() == []
 
-            # Confirm saves the skill
+            # Confirm with stale preview_sha256 -> 409 preview_changed
+            r_stale = await http.post(
+                "/gateway/skills/import",
+                files={"file": ("my-skill.zip", raw_zip, "application/zip")},
+                data={"confirm": "true", "preview_sha256": "stale-sha"},
+            )
+            assert r_stale.status_code == 409
+            assert r_stale.json()["detail"]["code"] == "preview_changed"
+
+            # Confirm with matching preview_sha256 saves the skill
             r_confirm = await http.post(
                 "/gateway/skills/import",
                 files={"file": ("my-skill.zip", raw_zip, "application/zip")},
-                data={"confirm": "true"},
+                data={
+                    "confirm": "true",
+                    "preview_sha256": p_body["preview_sha256"],
+                },
             )
             assert r_confirm.status_code == 201
             c_body = r_confirm.json()
@@ -454,15 +469,18 @@ class TestSkillImportReimportAndTrustRoutes:
             assert r_imp.status_code == 201
             skill_id = r_imp.json()["skill"]["id"]
 
-            # 2. Local edit flips edited_since_import to True.
+            # 2. Local edit (including custom Title) flips edited_since_import to True.
             r_edit = await http.patch(
                 f"/gateway/skills/{skill_id}",
-                json={"content": "---\nname: gh-skill\n---\n# GH Skill\nLocal edit\n"},
+                json={
+                    "title": "My Custom Title",
+                    "content": "---\nname: gh-skill\n---\n# GH Skill\nLocal edit\n",
+                },
             )
             assert r_edit.status_code == 200
             assert r_edit.json()["edited_since_import"] is True
 
-            # 3. Turn server GitHub flag OFF -> both GitHub import and re-import are refused with 403.
+            # 3. Turn server GitHub flag OFF -> both GitHub import and re-import are refused with 403 + structured code.
             fake_config.feature_flags = {SKILLS_GITHUB_IMPORT: False}
             for confirm_val in (False, True):
                 r_imp_blocked = await http.post(
@@ -474,14 +492,20 @@ class TestSkillImportReimportAndTrustRoutes:
                     },
                 )
                 assert r_imp_blocked.status_code == 403
+                assert (
+                    r_imp_blocked.json()["detail"]["code"] == "github_import_disabled"
+                )
+                assert r_imp_blocked.json()["detail"]["disabled_by"] == "server_flag"
                 r_blocked = await http.post(
                     f"/gateway/skills/{skill_id}/reimport",
                     json={"confirm": confirm_val},
                 )
                 assert r_blocked.status_code == 403
+                assert r_blocked.json()["detail"]["code"] == "github_import_disabled"
+                assert r_blocked.json()["detail"]["disabled_by"] == "server_flag"
 
             # 4. Same GitHub-origin skill CAN be re-imported from a folder upload while GitHub flag is OFF!
-            folder_v2 = {
+            folder_v2: dict[str, Any] = {
                 "source": "folder",
                 "files": {
                     "SKILL.md": "---\nname: different-upstream-name\n---\n# GH Skill V2\nV2\n",
@@ -498,20 +522,36 @@ class TestSkillImportReimportAndTrustRoutes:
             prev = r_prev.json()
             assert prev["status"] == "confirmation_required"
             assert prev["edited_since_import"] is True
+            assert prev["renamed_from"] == "different-upstream-name"
             assert prev["diff"] == {"changed": 2, "added": 1, "removed": 1}
             assert prev["skipped_files"] == []
+            assert prev["preview_sha256"]
 
-            # 5. Confirm applies update in place, keeps original slug in frontmatter, resets edited_since_import.
-            folder_v2["confirm"] = True
+            # Confirm without matching preview_sha256 -> 409 preview_changed
+            r_mismatch = await http.post(
+                f"/gateway/skills/{skill_id}/reimport",
+                json={**folder_v2, "confirm": True, "preview_sha256": "wrong"},
+            )
+            assert r_mismatch.status_code == 409
+            assert r_mismatch.json()["detail"]["code"] == "preview_changed"
+
+            # 5. Confirm applies update in place, keeps original slug AND custom Title, resets edited_since_import.
             r_apply = await http.post(
-                f"/gateway/skills/{skill_id}/reimport", json=folder_v2
+                f"/gateway/skills/{skill_id}/reimport",
+                json={
+                    **folder_v2,
+                    "confirm": True,
+                    "preview_sha256": prev["preview_sha256"],
+                },
             )
             assert r_apply.status_code == 200
             applied = r_apply.json()
             assert applied["status"] == "reimported"
             assert applied["edited_since_import"] is False
+            assert applied["renamed_from"] == "different-upstream-name"
             assert applied["skill"]["id"] == skill_id
             assert applied["skill"]["slug"] == "gh-skill"
+            assert applied["skill"]["title"] == "My Custom Title"
             assert extract_frontmatter_name(applied["skill"]["content"]) == "gh-skill"
             assert applied["skill"]["files"] == {"a.md": "v2", "new.md": "added"}
             assert applied["skill"]["edited_since_import"] is False

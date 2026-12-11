@@ -14,23 +14,52 @@ from switch_core.gateway.skills import (
     SkillCreateRequest,
     SkillUpdateRequest,
     attach_skill_to_agent,
-    create_skill,
     delete_skill,
     detach_skill_from_agent,
     get_skill,
     list_agent_skills,
     list_skills,
-    update_skill,
+)
+from switch_core.gateway.skills import (
+    create_skill as _route_create_skill,
+)
+from switch_core.gateway.skills import (
+    update_skill as _route_update_skill,
 )
 from switch_core.management.schemas import (
     MAX_SKILL_EXTRA_FILES,
     MAX_SKILL_TOTAL_BYTES,
 )
+from switch_core.trust.client import NullTrustClient
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 _SKILL_STORE = SkillStore()
 _AGENT_STORE = AgentStore()
 _USER_STORE = UserStore()
+_NULL_TRUST = NullTrustClient()
+
+
+async def create_skill(body, user, session, store):
+    return await _route_create_skill(
+        body,
+        user,
+        session,
+        store,
+        _NULL_TRUST,
+        None,  # type: ignore[arg-type]
+    )
+
+
+async def update_skill(skill_id, body, user, session, store):
+    return await _route_update_skill(
+        skill_id,
+        body,
+        user,
+        session,
+        store,
+        _NULL_TRUST,
+        None,  # type: ignore[arg-type]
+    )
 
 
 class TestSkillValidation:

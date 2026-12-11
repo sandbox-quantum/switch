@@ -53,7 +53,9 @@ from switch_core.skill_validation import (
 MAX_IMPORT_DOWNLOAD_BYTES = 25 * 1024 * 1024
 MAX_IMPORT_DECOMPRESSED_BYTES = 50 * 1024 * 1024
 MAX_IMPORT_ARCHIVE_MEMBERS = 5_000
-MAX_ZIP_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_ZIP_UPLOAD_BYTES = (
+    3_800_000  # Fits under the 4 MiB BodyLimit with multipart overhead
+)
 MAX_FOLDER_UPLOAD_BYTES = 512 * 1024
 MAX_REF_PROBE_SEGMENTS = 5
 IMPORT_CONCURRENCY_LIMIT = 4
@@ -634,7 +636,7 @@ def _extract_zip_skill_sync(
 ) -> ImportedSkillDraft:
     if len(raw_zip) > MAX_ZIP_UPLOAD_BYTES:
         raise SkillImportError(
-            f"Zip upload exceeds {MAX_ZIP_UPLOAD_BYTES // (1024 * 1024)} MB limit",
+            "That's too big to import (more than 4 MB).",
             status_code=413,
             code="upload_too_large",
         )

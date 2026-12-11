@@ -6,6 +6,7 @@ import base64
 import binascii
 import posixpath
 import re
+import uuid
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Protocol
 
@@ -167,6 +168,7 @@ class SkillImportJsonRequest(BaseModel):
     files_base64: dict[str, str] | None = None
     folder_name: str | None = None
     confirm: bool = False
+    preview_sha256: str | None = None
 
 
 class SkillImportResponse(BaseModel):
@@ -179,6 +181,7 @@ class SkillImportResponse(BaseModel):
     file_count: int = 1
     source_url: str | None = None
     source_kind: str
+    preview_sha256: str
     skill: SkillDetail | None = None
 
 
@@ -186,9 +189,11 @@ class SkillReimportResponse(BaseModel):
     status: Literal["reimported", "confirmation_required"]
     diff: SkillDiffOut
     edited_since_import: bool
+    renamed_from: str | None = None
     skipped_files: list[SkippedImportFileOut] = Field(default_factory=list)
     source_url: str | None = None
     source_kind: str
+    preview_sha256: str
     skill: SkillDetail | None = None
 
 
@@ -460,8 +465,8 @@ async def _resolve_unique_slug(
 
 
 async def _run_skill_trust_or_422(
-    trust_client: Any,
-    session_factory: Any,
+    trust_client: TrustClient,
+    session_factory: async_sessionmaker[AsyncSession],
     *,
     tenant_id: str,
     target_id: str,
@@ -472,11 +477,7 @@ async def _run_skill_trust_or_422(
     files: dict[str, str],
 ) -> SkillTrustVerdict:
     """Run chunked Switch Trust checks and raise 422 `trust_blocked` if refused."""
-    if not hasattr(trust_client, "is_active") or isinstance(
-        trust_client, NullTrustClient
-    ):
-        return SkillTrustVerdict(status=None, note=None, blocked=False)
-    if not callable(session_factory):
+    if isinstance(trust_client, NullTrustClient):
         return SkillTrustVerdict(status=None, note=None, blocked=False)
     verdict = await check_skill_trust(
         trust_client,
@@ -504,6 +505,7 @@ async def _run_skill_trust_or_422(
 class _ParsedImportPayload:
     source: str  # "github" | "zip" | "folder" | ""
     confirm: bool = False
+    preview_sha256: str | None = None
     url: str | None = None
     zip_bytes: bytes | None = None
     folder_files: list[tuple[str, bytes]] | None = None
@@ -529,6 +531,7 @@ async def _parse_import_payload(
             "true",
             "yes",
         }
+        preview_sha256 = str(form.get("preview_sha256") or "").strip() or None
         source = str(form.get("source") or "").strip().lower()
         url = str(form.get("url") or "").strip() or None
         folder_name = str(form.get("folder_name") or "").strip() or None
@@ -541,12 +544,13 @@ async def _parse_import_payload(
                     status_code=413,
                     detail={
                         "code": "upload_too_large",
-                        "message": f"Zip upload exceeds {MAX_ZIP_UPLOAD_BYTES // (1024 * 1024)} MB limit",
+                        "message": "That's too big to import (more than 4 MB).",
                     },
                 )
             return _ParsedImportPayload(
                 source="zip",
                 confirm=confirm,
+                preview_sha256=preview_sha256,
                 zip_bytes=raw,
                 fallback_name=_stem_fallback(zip_file.filename),
             )
@@ -580,14 +584,22 @@ async def _parse_import_payload(
             return _ParsedImportPayload(
                 source="folder",
                 confirm=confirm,
+                preview_sha256=preview_sha256,
                 folder_files=folder_files,
                 fallback_name=folder_name or "imported-skill",
             )
 
         if url:
-            return _ParsedImportPayload(source="github", confirm=confirm, url=url)
+            return _ParsedImportPayload(
+                source="github",
+                confirm=confirm,
+                preview_sha256=preview_sha256,
+                url=url,
+            )
         if allow_empty_for_reimport and not source:
-            return _ParsedImportPayload(source="", confirm=confirm)
+            return _ParsedImportPayload(
+                source="", confirm=confirm, preview_sha256=preview_sha256
+            )
         raise HTTPException(
             status_code=400,
             detail={
@@ -626,6 +638,7 @@ async def _parse_import_payload(
         return _ParsedImportPayload(
             source="github",
             confirm=parsed_json.confirm,
+            preview_sha256=(parsed_json.preview_sha256 or "").strip() or None,
             url=parsed_json.url.strip(),
         )
 
@@ -680,12 +693,17 @@ async def _parse_import_payload(
         return _ParsedImportPayload(
             source="folder",
             confirm=parsed_json.confirm,
+            preview_sha256=(parsed_json.preview_sha256 or "").strip() or None,
             folder_files=folder_entries,
             fallback_name=(parsed_json.folder_name or "").strip() or "imported-skill",
         )
 
     if allow_empty_for_reimport:
-        return _ParsedImportPayload(source="", confirm=parsed_json.confirm)
+        return _ParsedImportPayload(
+            source="",
+            confirm=parsed_json.confirm,
+            preview_sha256=(parsed_json.preview_sha256 or "").strip() or None,
+        )
     raise HTTPException(
         status_code=400,
         detail={
@@ -748,8 +766,10 @@ async def create_skill(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
-    trust_client: TrustClient = Depends(get_trust_client),
-    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    trust_client: Annotated[TrustClient, Depends(get_trust_client)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillDetail:
     assert body.slug is not None
     existing = await store.get_by_owner_slug(session, user.id, body.slug)
@@ -771,11 +791,12 @@ async def create_skill(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     title = (body.title or "").strip() or body.slug
+    new_skill_id = str(uuid.uuid4())
     verdict = await _run_skill_trust_or_422(
         trust_client,
         session_factory,
         tenant_id=require_tenant_id(),
-        target_id=body.slug,
+        target_id=new_skill_id,
         slug=body.slug,
         title=title,
         description=description,
@@ -783,6 +804,7 @@ async def create_skill(
         files=body.files,
     )
     skill = Skill(
+        id=new_skill_id,
         tenant_id=require_tenant_id(),
         slug=body.slug,
         title=title,
@@ -816,8 +838,10 @@ async def import_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     config: Annotated[SwitchConfig, Depends(get_config)],
-    trust_client: TrustClient = Depends(get_trust_client),
-    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    trust_client: Annotated[TrustClient, Depends(get_trust_client)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillImportResponse:
     payload = await _parse_import_payload(request, allow_empty_for_reimport=False)
     draft = await _fetch_draft_from_payload(session, config, payload)
@@ -841,6 +865,7 @@ async def import_skill(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    bundle_sha = skill_bundle_sha256(canonical_content, draft.files)
     skipped_out = [
         SkippedImportFileOut(path=item.path, reason=item.reason)
         for item in draft.skipped_files
@@ -857,14 +882,27 @@ async def import_skill(
             file_count=1 + len(draft.files),
             source_url=draft.source_url,
             source_kind=draft.source_kind,
+            preview_sha256=bundle_sha,
             skill=None,
         )
 
+    if (skipped_out or payload.preview_sha256 is not None) and (
+        payload.preview_sha256 != bundle_sha
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "preview_changed",
+                "message": "The source changed after the preview. Review the updated preview before confirming.",
+            },
+        )
+
+    new_skill_id = str(uuid.uuid4())
     verdict = await _run_skill_trust_or_422(
         trust_client,
         session_factory,
         tenant_id=require_tenant_id(),
-        target_id=final_slug,
+        target_id=new_skill_id,
         slug=final_slug,
         title=title,
         description=draft.description,
@@ -872,6 +910,7 @@ async def import_skill(
         files=draft.files,
     )
     skill = Skill(
+        id=new_skill_id,
         tenant_id=require_tenant_id(),
         slug=final_slug,
         title=title,
@@ -879,7 +918,7 @@ async def import_skill(
         owner_id=user.id,
         source_url=draft.source_url,
         source_kind=draft.source_kind,
-        imported_content_sha256=skill_bundle_sha256(canonical_content, draft.files),
+        imported_content_sha256=bundle_sha,
         trust_status=verdict.status,
         trust_note=verdict.note,
     )
@@ -909,6 +948,7 @@ async def import_skill(
         file_count=detail.file_count,
         source_url=detail.source_url,
         source_kind=draft.source_kind,
+        preview_sha256=bundle_sha,
         skill=detail,
     )
 
@@ -921,8 +961,10 @@ async def reimport_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     config: Annotated[SwitchConfig, Depends(get_config)],
-    trust_client: TrustClient = Depends(get_trust_client),
-    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    trust_client: Annotated[TrustClient, Depends(get_trust_client)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillReimportResponse:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     skill = bundle.skill
@@ -932,6 +974,7 @@ async def reimport_skill(
             payload = _ParsedImportPayload(
                 source="github",
                 confirm=payload.confirm,
+                preview_sha256=payload.preview_sha256,
                 url=skill.source_url,
             )
         else:
@@ -957,10 +1000,16 @@ async def reimport_skill(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    bundle_sha = skill_bundle_sha256(canonical_content, draft.files)
     diff = compute_skill_diff(
         bundle.content, bundle.files, canonical_content, draft.files
     )
     edited_since_import = _is_edited_since_import(bundle)
+    renamed_from = (
+        (draft.original_frontmatter_name or draft.slug)
+        if draft.slug != skill.slug
+        else None
+    )
     skipped_out = [
         SkippedImportFileOut(path=item.path, reason=item.reason)
         for item in draft.skipped_files
@@ -973,24 +1022,30 @@ async def reimport_skill(
             status="confirmation_required",
             diff=diff_out,
             edited_since_import=edited_since_import,
+            renamed_from=renamed_from,
             skipped_files=skipped_out,
             source_url=draft.source_url,
             source_kind=draft.source_kind,
+            preview_sha256=bundle_sha,
             skill=None,
         )
 
-    next_title = _extract_title_from_skill_md(
-        draft.content,
-        original_frontmatter_name=draft.original_frontmatter_name,
-        fallback_slug=skill.title or skill.slug,
-    )
+    if payload.preview_sha256 != bundle_sha:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "preview_changed",
+                "message": "The source changed after the preview. Review the updated preview before confirming.",
+            },
+        )
+
     verdict = await _run_skill_trust_or_422(
         trust_client,
         session_factory,
         tenant_id=require_tenant_id(),
         target_id=skill.id,
         slug=skill.slug,
-        title=next_title,
+        title=skill.title,
         description=next_desc,
         content=canonical_content,
         files=draft.files,
@@ -998,13 +1053,12 @@ async def reimport_skill(
     updated = await store.update_fields(
         session,
         skill.id,
-        title=next_title,
         description=next_desc,
         content=canonical_content,
         files=draft.files,
         source_url=draft.source_url,
         source_kind=draft.source_kind,
-        imported_content_sha256=skill_bundle_sha256(canonical_content, draft.files),
+        imported_content_sha256=bundle_sha,
         trust_status=verdict.status,
         trust_note=verdict.note,
     )
@@ -1020,9 +1074,11 @@ async def reimport_skill(
         status="reimported",
         diff=diff_out,
         edited_since_import=False,
+        renamed_from=renamed_from,
         skipped_files=skipped_out,
         source_url=detail.source_url,
         source_kind=draft.source_kind,
+        preview_sha256=bundle_sha,
         skill=detail,
     )
 
@@ -1054,8 +1110,10 @@ async def update_skill(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
-    trust_client: TrustClient = Depends(get_trust_client),
-    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    trust_client: Annotated[TrustClient, Depends(get_trust_client)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillDetail:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     skill = bundle.skill

@@ -223,6 +223,7 @@
       "files",
       "files_base64",
       "folder_name",
+      "preview_sha256",
       "source",
       "url"
     ],
