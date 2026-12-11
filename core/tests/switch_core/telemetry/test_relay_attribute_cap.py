@@ -23,6 +23,7 @@ from switch_core.telemetry.catalogue import (
     NUMBER,
     PropertyType,
     _Optional,
+    _Ref,
     event_spec,
 )
 from switch_core.telemetry.pseudonyms import Pseudonyms
@@ -52,6 +53,9 @@ class _Capture:
         return None
 
 
+_AN_ID = "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83"
+
+
 def _example(kind: PropertyType) -> Any:
     """A value the catalogue accepts for a property of this kind."""
     if isinstance(kind, _Optional):
@@ -60,6 +64,8 @@ def _example(kind: PropertyType) -> Any:
         return 1
     if kind is BOOLEAN:
         return True
+    if isinstance(kind, _Ref):
+        return _AN_ID
     return sorted(kind.values)[0]  # type: ignore[attr-defined]
 
 
@@ -71,6 +77,11 @@ def _largest(kind: PropertyType) -> Any:
         return -123456789012345.67
     if kind is BOOLEAN:
         return False
+    if isinstance(kind, _Ref):
+        # The id itself never reaches the wire: the service replaces it with
+        # a fixed-length keyed id (`Pseudonyms.ref`) before dispatch, so its
+        # own length does not matter here.
+        return _AN_ID
     return max(kind.values, key=len)  # type: ignore[attr-defined]
 
 

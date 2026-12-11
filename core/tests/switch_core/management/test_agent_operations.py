@@ -71,6 +71,7 @@ from switch_core.db.models import (
     Tenant,
     User,
 )
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
@@ -2799,26 +2800,8 @@ class TestARuleWaitsForTheOwner:
         )
         await _restricted(harness, solo_id)
         async with harness.session_factory() as session:
-            session.add(Tenant(id="other-tenant", slug="other-tenant", name="Other"))
+            session.add(Tenant(id="tenant-other", slug="other", name="Other"))
             await session.flush()
-            foreign_bridge_client = Client(
-                tenant_id="other-tenant",
-                transport_user_id="@bridge-foreign:test",
-                display_name="bridge",
-                type="collaboration_bridge",
-            )
-            foreign_user_client = Client(
-                tenant_id="other-tenant",
-                transport_user_id="@outsider-chat:test",
-                display_name="outsider",
-                type="external_user",
-            )
-            foreign_shared_client = Client(
-                tenant_id="other-tenant",
-                transport_user_id="@shared-foreign:test",
-                display_name="sam",
-                type="external_user",
-            )
             local_bridge_client = Client(
                 transport_user_id="@bridge-local:test",
                 display_name="bridge",
@@ -2829,30 +2812,15 @@ class TestARuleWaitsForTheOwner:
                 display_name="sam",
                 type="external_user",
             )
-            session.add_all(
-                [
-                    foreign_bridge_client,
-                    foreign_user_client,
-                    foreign_shared_client,
-                    local_bridge_client,
-                    local_user_client,
-                ]
-            )
+            session.add_all([local_bridge_client, local_user_client])
             await session.flush()
-            foreign_bridge = CollaborationBridge(
-                tenant_id="other-tenant",
-                type="slack",
-                display_name="Slack",
-                client_id=foreign_bridge_client.id,
-                status="active",
-            )
             local_bridge = CollaborationBridge(
                 type="slack",
                 display_name="Slack",
                 client_id=local_bridge_client.id,
                 status="active",
             )
-            session.add_all([foreign_bridge, local_bridge])
+            session.add(local_bridge)
             await session.flush()
             local_sam = ExternalUser(
                 bridge_id=local_bridge.id,
@@ -2860,27 +2828,53 @@ class TestARuleWaitsForTheOwner:
                 external_username="sam",
                 client_id=local_user_client.id,
             )
+            session.add(local_sam)
+            await session.commit()
+            local_sam_id = local_sam.id
+        async with tenant_session(harness.session_factory, "tenant-other") as session:
+            bridge_client = Client(
+                type="bridge",
+                transport_user_id="@other-slack-bridge:test",
+                display_name="other slack",
+            )
+            account_client = Client(
+                type="external_user",
+                transport_user_id="@other-slack-user:test",
+                display_name="outsider",
+            )
+            shared_client = Client(
+                type="external_user",
+                transport_user_id="@other-slack-sam:test",
+                display_name="sam",
+            )
+            session.add_all([bridge_client, account_client, shared_client])
+            await session.flush()
+            bridge = CollaborationBridge(
+                type="slack",
+                display_name="Other Slack",
+                status="active",
+                is_default=True,
+                client_id=bridge_client.id,
+            )
+            session.add(bridge)
+            await session.flush()
             session.add_all(
                 [
                     ExternalUser(
-                        tenant_id="other-tenant",
-                        bridge_id=foreign_bridge.id,
-                        external_user_id="U-outsider",
+                        bridge_id=bridge.id,
+                        external_user_id="U-OUTSIDER",
                         external_username="outsider",
-                        client_id=foreign_user_client.id,
+                        client_id=account_client.id,
                     ),
                     ExternalUser(
-                        tenant_id="other-tenant",
-                        bridge_id=foreign_bridge.id,
-                        external_user_id="U-sam-foreign",
+                        bridge_id=bridge.id,
+                        external_user_id="U-SAM-OTHER",
                         external_username="sam",
-                        client_id=foreign_shared_client.id,
+                        client_id=shared_client.id,
                     ),
-                    local_sam,
                 ]
             )
             await session.commit()
-            local_sam_id = local_sam.id
 
         refused = await _call(
             client,
@@ -2909,7 +2903,6 @@ class TestARuleWaitsForTheOwner:
         assert held.status_code == 200, held.text
         await desk.send(await desk.in_person(owner), "solo confirm")
         assert (await _rules(harness, solo_id))[-1]["users"] == [local_sam_id]
-
 
 class TestGetAdvancedConfig:
     async def test_lists_the_providers_fields(

@@ -34,6 +34,7 @@ class TestTheRemovalEventsExist:
         validate(
             "room_deleted",
             {
+                "room_ref": "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83",
                 "bridge_platform": "slack",
                 "channel_type": "channel_public",
                 "created_by_kind": "user",
@@ -50,6 +51,7 @@ class TestTheRemovalEventsExist:
         validate(
             "room_deleted",
             {
+                "room_ref": "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83",
                 "bridge_platform": "unknown",
                 "channel_type": "channel_public",
                 "created_by_kind": "user",
@@ -64,6 +66,7 @@ class TestTheRemovalEventsExist:
         """Locks in the tri-state: a bare `True`/`False` must be refused so a
         caller cannot silently smuggle a boolean back in."""
         payload = {
+            "room_ref": "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83",
             "bridge_platform": "slack",
             "channel_type": "channel_public",
             "created_by_kind": "user",
@@ -79,6 +82,7 @@ class TestTheRemovalEventsExist:
         validate(
             "agent_deleted",
             {
+                "agent_ref": "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83",
                 "known_agent_type": "codex",
                 "age_days": 0.5,
                 "room_count": 2,
@@ -149,6 +153,7 @@ class TestRegistrationPathProducesEveryValue:
         validate(
             "agent_registered",
             {
+                "agent_ref": "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83",
                 "agent_type": "auto_session",
                 "known_agent_type": "claude-code",
                 "registration_path": path,
@@ -165,6 +170,7 @@ class TestRegistrationPathProducesEveryValue:
             validate(
                 "agent_registered",
                 {
+                    "agent_ref": "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83",
                     "agent_type": "always_on",
                     "known_agent_type": "none",
                     "registration_path": "console",
@@ -189,6 +195,7 @@ class TestAutoSessionIsAnAgentType:
         validate(
             "agent_registered",
             {
+                "agent_ref": "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83",
                 "agent_type": agent_type,
                 "known_agent_type": "claude-code",
                 "registration_path": "gateway",

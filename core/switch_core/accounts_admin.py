@@ -63,7 +63,7 @@ from switch_core.accounts.deletion import (
     WorkspacePreview,
 )
 from switch_core.accounts.organization_purge import OrganizationPurge
-from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
+from switch_core.accounts.service_account import admin_refusal
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.clients.client_signals import CLIENT_CHANGED_SIGNAL
 from switch_core.config import SwitchConfig
@@ -343,12 +343,9 @@ async def grant_operator(
             user = await user_store.get_by_email(session, email)
             if user is None:
                 raise CommandRefused(f"No account has the email {email}.")
-            if is_bootstrap_owner(user):
-                raise CommandRefused(
-                    "That's the agent-registration service account, which can't be "
-                    "a platform operator: agents added with the shared "
-                    "registration token act with its role."
-                )
+            refusal = admin_refusal(user)
+            if refusal is not None:
+                raise CommandRefused(refusal)
             if user.role == OPERATOR_ROLE:
                 raise CommandRefused(f"{email} is already a platform operator.")
             previous = user.role

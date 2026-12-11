@@ -57,6 +57,8 @@ describe('escapeCmdExeCommand', () => {
       'C:\\%USERNAME%\\npm.cmd',
       'C:\\%LOCALAPPDATA:~0,2%\\npm.cmd',
       '%=C:%\\npm.cmd',
+      'C:\\%1%\\npm.cmd',
+      'C:\\%0%\\npm.cmd',
     ])
       expect(() => escapeCmdExeCommand(command)).toThrow(CmdExePercentExpansionError);
   });
@@ -74,7 +76,7 @@ describe('escapeCmdExeArgument', () => {
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExeLineBreakError);
   });
 
-  it('refuses an argument with a percent variable reference', () => {
+  it('refuses an argument with percent variable expansion', () => {
     for (const argument of [
       '%FOO%',
       '"%FOO%"',
@@ -87,10 +89,17 @@ describe('escapeCmdExeArgument', () => {
       '%=C:%\\..\\..\\windows\\system32\\calc.exe',
       '%=ExitCode%',
       '%1%',
+      '%0%',
+      '%20%',
+      '%-VAR%',
+      '%.VAR%',
       '% up 10%',
       '50% & calc.exe & 50%',
       '%~dp0%',
       'https://host/a%20b%20c',
+      '%-var%',
+      '%.env%',
+      '%(cmd)%',
     ])
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
   });
@@ -98,6 +107,7 @@ describe('escapeCmdExeArgument', () => {
   it('accepts a lone percent sign, which cmd.exe does not expand on a command line', () => {
     for (const argument of [
       '50%',
+      'up 10%',
       'https://host/pkg%20name.tgz',
       '--format=%s',
       '%1',
@@ -174,11 +184,12 @@ describe('resolveWindowsCommandPath', () => {
     ).toBe('C:\\repo\\scripts\\build.CMD');
   });
 
-  it('resolves a command that already carries an extension on PATH without walking PATHEXT', () => {
+  it('resolves a bare command that already has an extension on PATH without searching cwd', () => {
     const fileExists = existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']);
     expect(
       resolveWindowsCommandPath({
         command: 'npm.cmd',
+        cwd: 'C:\\repo',
         env: WINDOWS_ENV,
         fileExists,
       })
@@ -186,6 +197,7 @@ describe('resolveWindowsCommandPath', () => {
     expect(
       resolveWindowsCommandPath({
         command: 'npm.cmd',
+        cwd: 'C:\\repo',
         env: WINDOWS_ENV,
         fileExists: existsIn(['C:\\repo\\npm.cmd']),
       })
@@ -233,6 +245,7 @@ describe('resolveExecFileSpawn', () => {
       command: 'npm.cmd',
       args: ['--version'],
       platform: 'win32',
+      cwd: 'C:\\repo',
       env: WINDOWS_ENV,
       fileExists: existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']),
     });
@@ -252,6 +265,7 @@ describe('resolveExecFileSpawn', () => {
       command: 'npm.cmd',
       args: ['--version'],
       platform: 'win32',
+      cwd: 'C:\\repo',
       env: WINDOWS_ENV,
       fileExists: existsIn(['C:\\repo\\npm.cmd']),
     });
@@ -276,7 +290,6 @@ describe('resolveExecFileSpawn', () => {
     expect(spawn.args).toEqual(['/d', '/s', '/c', '"scripts\\build.cmd"']);
     expect(spawn.windowsVerbatimArguments).toBe(true);
   });
-
   it('spawns a resolved .exe directly', () => {
     const spawn = resolveExecFileSpawn({
       command: 'where',
@@ -337,8 +350,13 @@ describe('resolveExecFileSpawn', () => {
       ['%PATH%'],
       ['%FOO:~0,5%'],
       ['%=C:%'],
-      ['%=ExitCode%'],
       ['%1%'],
+      ['%=ExitCode%'],
+      ['%COMSPEC', '%'],
+      ['%APPDATA', '%'],
+      ['%', 'PATH%'],
+      ['foo%', 'bar%'],
+      ['--flag=%', 'COMSPEC%'],
       ['%PATH:~0,1', '%'],
       ['%COMSPEC', '~0,1%'],
       ['100%', '200%'],
@@ -353,11 +371,22 @@ describe('resolveExecFileSpawn', () => {
         })
       ).toThrow(CmdExePercentExpansionError);
     }
+
+    expect(() =>
+      resolveExecFileSpawn({
+        command: 'C:\\dir%name\\npm.cmd',
+        args: ['PATH%'],
+        platform: 'win32',
+        env: WINDOWS_ENV,
+        fileExists: () => false,
+      })
+    ).toThrow(CmdExePercentExpansionError);
   });
 
   it('runs a batch file with a lone percent sign in an argument', () => {
     for (const args of [
       ['50%', '--format=json'],
+      ['up 10%', '--other'],
       ['--format=%s'],
       ['install', 'https://host/pkg%20name.tgz'],
       ['%1'],
