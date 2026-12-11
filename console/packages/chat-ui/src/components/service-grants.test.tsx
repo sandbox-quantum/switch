@@ -100,3 +100,22 @@ describe('OnOffGrant, levels by the vendor’s labels', () => {
     expect(screen.queryByRole('button', { name: /Available tools/ })).toBeNull();
   });
 });
+
+describe('OnOffGrant, its badge', () => {
+  it('names the level a Google product grant reaches, as its card does', () => {
+    const docs: GrantableService = {
+      ...STRIPE,
+      slug: 'google-docs',
+      name: 'Google Docs',
+      grant_levels: false,
+      levels_from_vendor: false,
+      consent: 'read',
+    };
+    card(null, docs);
+    expect(screen.getByText('Read')).toBeTruthy();
+    expect(screen.queryByText('On')).toBeNull();
+    cleanup();
+    card(null, { ...docs, consent: null });
+    expect(screen.getByText('On')).toBeTruthy();
+  });
+});

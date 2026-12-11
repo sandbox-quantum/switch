@@ -467,7 +467,9 @@ class TestTheReplacedEntrysSwitch:
                 "/gateway/workspace/services", cookies=cookies_for(ada)
             )
         for listed in (used, member):
-            assert "google-workspace" in {s["slug"] for s in listed.json()["services"]}
+            services = {s["slug"]: s for s in listed.json()["services"]}
+            assert services["google-workspace"]["replaced_by"] == PRODUCTS
+            assert services["google-docs"]["replaced_by"] == []
 
     async def test_the_server_switching_google_workspace_off_switches_them_off(
         self, session_factory
@@ -599,4 +601,29 @@ class TestTheCatalog:
         async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
             warning = await broker.disconnect(session, ada.id, "google-workspace")
         assert google.revoked == []
-        assert warning is not None and "google-drive" in warning
+        assert warning is not None and "Drive still uses it" in warning
+
+    async def test_a_product_no_longer_offered_counts_google_workspace_as_kept(
+        self, session_factory
+    ) -> None:
+        """Revoking an unoffered product's sign-in would end the Google
+        Workspace connection kept in the same grant, so it isn't revoked."""
+        on, google = _world(session_factory, CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with on.client() as client:
+            await _connect(google, client, ada, "google-drive", "read")
+        off, _ = _build(
+            session_factory,
+            BEFORE_SPLIT_CATALOG,
+            workspace_gate=False,
+            disabled={},
+            google=google,
+            app_set_up=True,
+        )
+        async with off.client() as client:
+            await _connect(google, client, ada, "google-workspace", None)
+        drive = await _connection(session_factory, ada.id, "google-drive")
+        broker = off.gateway_app.state.service_broker
+        async with tenant_session(session_factory, TENANT_ZERO_ID):
+            kept = await broker._kept_in_grant("google-drive", broker._signed_in(drive))
+        assert "google-workspace" in kept

@@ -190,8 +190,17 @@ it('asks which level to sign in at where the entry offers more than one', async 
 });
 
 it('asks no level where the entry offers none', async () => {
+  signsIn();
+  workspaces.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
   const modal = await render(entry({}));
+  await vi.waitFor(() => expect(workspaces.startServiceConnection).toHaveBeenCalledOnce());
   expect(modal.querySelector('[data-testid="connect-level-choice"]')).toBeNull();
+  expect(modal.querySelector('[role="alert"]')).toBeNull();
 });
 
 /**

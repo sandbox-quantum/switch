@@ -4211,7 +4211,7 @@ class ServiceBroker:
                 kept_names = _and_list(
                     [
                         slug
-                        if (e := self._catalog.get(slug)) is None
+                        if (e := self._known_entry(slug)) is None
                         else e.definition.name.removeprefix(f"{vendor} ")
                         for slug in kept
                     ]
