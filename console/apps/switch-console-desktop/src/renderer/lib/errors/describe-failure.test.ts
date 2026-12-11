@@ -159,6 +159,16 @@ describe('describeFailure', () => {
     ).toEqual({ headline: message, detail: null });
   });
 
+  it('passes SkillPickerError messages through without wrapping them in a fallback', () => {
+    const message = "There's no SKILL.md in that folder.";
+    const err = rpcError('SkillPickerError', message);
+    expect(describeFailure(err, 'Could not read that folder.')).toEqual({
+      headline: message,
+      detail: null,
+    });
+    expect(failureText(err, 'Could not read that folder.')).toBe(message);
+  });
+
   it('leads with the server’s word that signing in again comes first', () => {
     const message = 'Sign in again to set up your organization. Nothing was changed.';
     expect(

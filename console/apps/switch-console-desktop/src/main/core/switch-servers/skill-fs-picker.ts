@@ -19,6 +19,14 @@ import type {
 
 const MAX_FOLDER_WALK_ENTRIES = 5_000;
 
+/** User-facing validation error from the local skill folder/zip picker or drop handler. */
+export class SkillPickerError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SkillPickerError';
+  }
+}
+
 /** Resolved paths chosen through the main-process OS zip picker dialog. */
 const pickedZipPaths = new Set<string>();
 
@@ -45,7 +53,7 @@ function decodeUtf8Text(buf: Buffer): string | null {
 export async function readSkillFolderSafe(dirPath: string): Promise<PickedSkillFolder> {
   const rootStat = await fs.lstat(dirPath);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-    throw new Error('Selected path is not a regular folder.');
+    throw new SkillPickerError('Selected path is not a regular folder.');
   }
 
   const files: Record<string, string> = {};
@@ -62,13 +70,13 @@ export async function readSkillFolderSafe(dirPath: string): Promise<PickedSkillF
         skippedFiles.push({ path: relPrefix, reason: 'could not be read' });
         return;
       }
-      throw new Error('Could not read that folder.');
+      throw new SkillPickerError('Could not read that folder.');
     }
     rawNames.sort((a, b) => Buffer.compare(a, b));
     for (const rawName of rawNames) {
       visited += 1;
       if (visited > MAX_FOLDER_WALK_ENTRIES) {
-        throw new Error(
+        throw new SkillPickerError(
           `That's too big to import (more than ${MAX_FOLDER_WALK_ENTRIES.toLocaleString()} files).`
         );
       }
@@ -120,7 +128,7 @@ export async function readSkillFolderSafe(dirPath: string): Promise<PickedSkillF
         continue;
       }
       if (st.size > MAX_FOLDER_UPLOAD_BYTES || totalBytes + st.size > MAX_FOLDER_UPLOAD_BYTES) {
-        throw new Error(
+        throw new SkillPickerError(
           `That folder is too big to upload (more than ${MAX_FOLDER_UPLOAD_BYTES / 1024} KB of skill files).`
         );
       }
@@ -147,7 +155,7 @@ export async function readSkillFolderSafe(dirPath: string): Promise<PickedSkillF
     (p) => p.toLowerCase() === 'skill.md' || p.toLowerCase().endsWith('/skill.md')
   );
   if (!hasSkillMd) {
-    throw new Error("There's no SKILL.md in that folder.");
+    throw new SkillPickerError("There's no SKILL.md in that folder.");
   }
 
   return {
@@ -214,7 +222,9 @@ async function validateZipFileStats(resolvedPath: string): Promise<PickedSkillZi
     throw new Error('Selected path is not a regular .zip file.');
   }
   if (st.size > MAX_ZIP_UPLOAD_BYTES) {
-    throw new Error('That zip is too big to upload (more than 3.8 MB, or more than 5,000 files).');
+    throw new SkillPickerError(
+      'That zip is too big to upload (more than 3.8 MB, or more than 5,000 files).'
+    );
   }
   return {
     zipPath: resolvedPath,

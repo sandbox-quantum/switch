@@ -55,7 +55,7 @@ function extractCandidatePaths(err: unknown): string[] {
 
 function formatImportError(err: unknown, fallback: string): string {
   const code = extractErrorCode(err);
-  if (code === "missing_skill_md") {
+  if (code === "skill_md_missing" || code === "missing_skill_md") {
     return "There's no SKILL.md in that folder.";
   }
   return err instanceof Error ? err.message : fallback;

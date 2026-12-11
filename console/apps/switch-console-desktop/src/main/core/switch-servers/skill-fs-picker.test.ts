@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { validateCompanionFilePath } from '@shared/core/skills/validation';
 import {
+  SkillPickerError,
   _clearPickedZipPathsForTests,
   readDroppedSkillPath,
   readPickedSkillZipSafe,
@@ -67,11 +68,14 @@ describe('readSkillFolderSafe', () => {
     await expect(readSkillFolderSafe(root)).rejects.toThrow(/512 KB/);
   });
 
-  it('refuses folders without SKILL.md using the design copy', async () => {
+  it('refuses folders without SKILL.md using the design copy as a SkillPickerError', async () => {
     const root = await makeTempDir();
     await fs.writeFile(path.join(root, 'notes.md'), '# Just notes\n');
 
-    await expect(readSkillFolderSafe(root)).rejects.toThrow("There's no SKILL.md in that folder.");
+    await expect(readSkillFolderSafe(root)).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof SkillPickerError && err.message === "There's no SKILL.md in that folder."
+    );
   });
 
   it('skips unreadable files with a reason instead of aborting', async () => {
