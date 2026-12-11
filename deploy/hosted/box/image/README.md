@@ -26,7 +26,11 @@ refuse both, and with it off Qwen calls only its model endpoint. `junie` is a sm
 keeps Junie's state in the agents' home (`JUNIE_HOME`): Junie otherwise follows the home `/etc/passwd` names, not
 `$HOME`. Pi is installed without its packages' install scripts, as Switch Console installs it. Kiro and Mistral Vibe stay out until their terms allow running them for people on Switch Cloud, and DeepSeek
 Harness while it is a 0.x preview. These add about 780 MB to the image (arm64: 806 MB before, 1.59 GB after, as
-`docker image inspect` sizes it).
+`docker image inspect` sizes it). They are switch-core's flagged providers (`additional_agent_providers`): a box
+offers, checks and runs one only once its server's status answer names it among the providers its flags offer
+(`offered_providers`, read by the controller's `offeredOnBox`), and the egress lists let its agents reach their hosts
+only where the egress-lists deployment names the flag in `FEATURE_FLAGS_ENABLED`. With the flag off the CLIs sit in
+the image unused.
 
 The box cluster's own settings and manifests (the EKS add-on values, the `switch-box` priority class, the namespaces,
 policies and services) live in the deployment repository, which applies them and checks them against this

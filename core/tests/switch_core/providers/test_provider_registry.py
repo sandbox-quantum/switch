@@ -356,6 +356,25 @@ def test_switch_console_gates_the_same_providers_behind_the_same_flags() -> None
     assert console == {p.id: p.flag for p in agent_providers() if p.flag is not None}
 
 
+_CONTROLLER_PROVIDERS = (
+    Path(__file__).resolve().parents[4]
+    / "console/packages/agent-controller/src/providers.ts"
+)
+
+
+def test_the_box_controller_holds_back_the_same_providers_behind_the_same_flags() -> (
+    None
+):
+    # A Switch Cloud box offers a flagged provider only once its server's
+    # status answer names it (`offered_providers`), so its list of which are
+    # flagged must be core's.
+    text = _CONTROLLER_PROVIDERS.read_text()
+    block = re.search(r"PROVIDER_FLAGS[^=]*= \{(.*?)\};", text, re.DOTALL)
+    assert block is not None
+    controller = dict(re.findall(r"'?([a-z-]+)'?: '([a-z_.]+)'", block.group(1)))
+    assert controller == {p.id: p.flag for p in agent_providers() if p.flag is not None}
+
+
 def test_a_new_opencode_agent_is_not_in_auto_mode() -> None:
     # OpenCode's auto mode answers every permission ask itself, so nothing
     # reviews a command before it runs.

@@ -8,6 +8,7 @@ import {
   generateSealingKeyPair,
   HUB_CLOSE,
   HUB_PROTOCOL,
+  providerRuntimeIds,
   sealProviderLogin,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -432,6 +433,8 @@ describe('runController in box mode', () => {
 
   it('refuses a browser sign-in for a provider the box does not carry', async () => {
     core.setAssignment({ revision: 1, agents: [] });
+    // Pi offered (its server's flag on), but signed in on a box only with a key.
+    core.offeredProviders = providerRuntimeIds();
     running = runController(boxDeps(), stop.signal);
     const refused = ['pi'];
     for (const provider of refused) {
@@ -933,7 +936,56 @@ describe('runController with the provider gateway, for agents of two people', ()
     expect(await running).toBe('stopped');
   });
 
+  it('offers no flagged provider until its server names it: none of its operations or agents run', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.sealedLogins.set('copilot', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'copilot',
+        login: { kind: 'api-key', credential: 'github_pat_given' },
+      }),
+      sealed_by: 'user-ada',
+    } as never);
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    const ada = agent(1, { owner_id: 'user-ada' });
+    core.setAssignment({
+      revision: 1,
+      agents: [{ ...ada, definition: { ...ada.definition, provider: 'copilot' } }],
+    });
+    // A server with `additional_agent_providers` off names only the five.
+    core.offeredProviders = ['claude', 'codex', 'opencode', 'cursor', 'antigravity'];
+    running = runController(boxDeps({ providerGateway: true }), stop.signal);
+    core.addOperation({
+      id: 'op-copilot',
+      kind: 'provider.login',
+      agent_id: null,
+      params: { provider: 'copilot', method: 'sealed' },
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-copilot',
+      kind: 'provider.login',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-copilot'), 'the login answered');
+    expect(core.results.get('op-copilot')).toMatchObject({
+      outcome: 'failed',
+      error: { code: 'validation_error' },
+    });
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    for (const report of core.statusReports)
+      expect(report.providers.map((p) => p.provider)).not.toContain('copilot');
+    expect(runtime.launches('agent-1')).toEqual([]);
+    expect(runtime.loginProbes.some((login) => login.provider === 'copilot')).toBe(false);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('hands a kept provider’s given key to its agents’ environment, and no gateway token', async () => {
+    core.offeredProviders = providerRuntimeIds();
     const keys = generateSealingKeyPair();
     await secrets.set(SEALING_KEY, JSON.stringify(keys));
     core.sealedLogins.set('copilot', {

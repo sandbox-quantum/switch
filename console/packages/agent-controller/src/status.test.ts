@@ -14,7 +14,7 @@ import { ControllerApiError } from './api';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { RestState } from './box/rest';
 import { type LogFields, type Logger, silentLogger } from './log';
-import { BOX_PROVIDERS, providersFor } from './providers';
+import { BOX_PROVIDERS, offeredOnBox, providersFor } from './providers';
 import { type AgentObservation, emptyObservation } from './runtime';
 import {
   type AgentAssignment,
@@ -380,6 +380,39 @@ describe('ProviderStatuses', () => {
       },
     ]);
     expect(statuses.snapshot().some((s) => s.provider === 'kiro')).toBe(false);
+  });
+
+  it('on a box checks and reports a flagged provider only once its server offers it', async () => {
+    const runtime = new FakeRuntime();
+    let serverOffers: readonly string[] | null = null;
+    const statuses = new ProviderStatuses({
+      providers: () => offeredOnBox(providersFor(true), serverOffers),
+      box: true,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: '/tmp',
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    await statuses.refreshStale();
+    const reported = () =>
+      statuses
+        .snapshot()
+        .map((s) => s.provider)
+        .sort();
+    // The flag off (or a server that doesn't say): the GA five, as main's box.
+    expect(reported()).toEqual(['antigravity', 'claude', 'codex', 'cursor', 'opencode']);
+    // Nothing of a flagged provider ran: one probe each for the five.
+    expect(runtime.probes).toBe(5);
+    // The flag on: every box provider is checked and reported.
+    serverOffers = providerRuntimeIds();
+    await statuses.refreshStale();
+    expect(reported()).toEqual([...BOX_PROVIDERS].sort());
+    // Off again: the flagged ones drop out of the report.
+    serverOffers = ['claude'];
+    expect(reported()).toEqual(['antigravity', 'claude', 'codex', 'cursor', 'opencode']);
   });
 
   it('checks each provider at most once per TTL, and reports changes', async () => {

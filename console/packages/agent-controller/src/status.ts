@@ -397,8 +397,12 @@ export class ProviderStatuses {
 
   constructor(
     private readonly deps: {
-      /** The providers this controller offers (`providersFor`): the only ones checked or reported. */
-      providers: readonly Provider[];
+      /**
+       * The providers this controller offers (`providersFor`, and on a box
+       * `offeredOnBox`): the only ones checked or reported. A function where
+       * that can change while it runs (a box, as its server says).
+       */
+      providers: readonly Provider[] | (() => readonly Provider[]);
       /**
        * Box mode: a given login's own check (`checkLogin`), the gateway's
        * `usable`, and a sign-in check that did not run being held rather than
@@ -436,6 +440,12 @@ export class ProviderStatuses {
     }
   ) {}
 
+  /** The providers offered now (`providers`). */
+  offered(): readonly Provider[] {
+    const { providers } = this.deps;
+    return typeof providers === 'function' ? providers() : providers;
+  }
+
   /**
    * Takes provider checks made before this controller started (Switch
    * Console's, as onboarding opens) as its own, so its first report already
@@ -450,7 +460,7 @@ export class ProviderStatuses {
     for (const { status, path } of seeds) {
       if (
         !isProvider(status.provider) ||
-        !this.deps.providers.includes(status.provider) ||
+        !this.offered().includes(status.provider) ||
         this.entries.has(status.provider)
       )
         continue;
@@ -511,7 +521,7 @@ export class ProviderStatuses {
 
   /** Every check made so far, with where each provider's CLI was found: what `seed` takes. */
   results(): ProviderSeed {
-    return this.deps.providers.flatMap((provider) => {
+    return this.offered().flatMap((provider) => {
       const entry = this.entries.get(provider);
       return entry ? [{ status: entry.status, path: entry.path }] : [];
     });
@@ -941,7 +951,7 @@ export class ProviderStatuses {
   /** Where each provider's CLI was found at its last check, or `not found`. */
   locations(): Partial<Record<Provider, string>> {
     return Object.fromEntries(
-      this.deps.providers.flatMap((provider) => {
+      this.offered().flatMap((provider) => {
         const entry = this.entries.get(provider);
         return entry ? [[provider, entry.path ?? 'not found']] : [];
       })
@@ -949,13 +959,13 @@ export class ProviderStatuses {
   }
 
   async checkAll(options: { verify?: boolean } = {}): Promise<void> {
-    await Promise.all(this.deps.providers.map((provider) => this.check(provider, options)));
+    await Promise.all(this.offered().map((provider) => this.check(provider, options)));
   }
 
   /** Checks every provider whose last check is older than the TTL, all at once. */
   async refreshStale(): Promise<void> {
     this.refreshing ??= Promise.all(
-      this.deps.providers
+      this.offered()
         .filter((provider) => {
           const entry = this.entries.get(provider);
           return !entry || this.deps.now() - entry.at >= PROVIDER_TTL_MS;
@@ -971,7 +981,7 @@ export class ProviderStatuses {
 
   /** What is known now; providers not checked yet are left out rather than guessed. */
   snapshot(): ProviderStatus[] {
-    return this.deps.providers.flatMap((provider) => {
+    return this.offered().flatMap((provider) => {
       const entry = this.entries.get(provider);
       return entry ? [entry.status] : [];
     });

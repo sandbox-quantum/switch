@@ -153,6 +153,50 @@ describe('executeOperation', () => {
     });
   });
 
+  it('refuses, running nothing, a provider operation naming a provider the controller does not offer now', async () => {
+    // A box with its server's `additional_agent_providers` off offers no
+    // flagged provider: nothing about Copilot runs there, as before it could.
+    const taken: string[] = [];
+    const checked: string[] = [];
+    const box = deps({
+      offered: (provider) => provider !== 'copilot',
+      takeUpLogin: async (provider) => {
+        taken.push(provider);
+        return { status: claudeStatus, problem: null };
+      },
+      checkLogin: async (provider) => {
+        checked.push(provider);
+        return { verdict: 'ok' };
+      },
+      signOut: async () => ({ status: claudeStatus }),
+    });
+    const op = (kind: string, params: Record<string, unknown>) =>
+      operation({ kind, agent_id: null, params: { provider: 'copilot', ...params } });
+    for (const refused of [
+      op('provider.recheck', {}),
+      op('provider.login', { method: 'sealed' }),
+      op('provider.login', { method: 'browser' }),
+      op('provider.check_login', { sealed: {} }),
+      op('provider.sign_out', {}),
+    ])
+      expect(await executeOperation(refused, box.deps)).toMatchObject({
+        outcome: 'failed',
+        error: { code: 'validation_error' },
+      });
+    expect(box.rechecked).toEqual([]);
+    expect(taken).toEqual([]);
+    expect(checked).toEqual([]);
+    // Once offered (the flag on), the same operations run.
+    const on = deps({ offered: () => true });
+    expect(
+      await executeOperation(
+        operation({ kind: 'provider.recheck', agent_id: null, params: { provider: 'copilot' } }),
+        on.deps
+      )
+    ).toMatchObject({ outcome: 'succeeded' });
+    expect(on.rechecked).toEqual(['copilot']);
+  });
+
   it('signs a provider out where the machine keeps its login, and says why it could not', async () => {
     const signOut = (params: Record<string, unknown>) =>
       operation({ kind: 'provider.sign_out', agent_id: null, params });

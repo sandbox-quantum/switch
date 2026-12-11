@@ -45,7 +45,11 @@ Each item below is gated on box mode, with a test for box on and one showing box
   id that answers EPERM counts as alive; no device id is sent.
 - Only the providers the box image carries are offered: Claude Code, Codex, OpenCode, Cursor and Antigravity, and
   GitHub Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi (`providersFor` in `providers.ts`, from each
-  runtime's `box`). Every other provider stays registered, for desktop and self-installed machines.
+  runtime's `box`). Every other provider stays registered, for desktop and self-installed machines. The last seven
+  are switch-core's flagged providers (`additional_agent_providers`, `PROVIDER_FLAGS`): the box offers, checks,
+  reports and runs one only once its server's status answer names it among the providers its flags offer
+  (`offered_providers`, `offeredOnBox`). Until then, and from a server that predates saying, the box offers the five
+  every server offers, as before them; a provider operation naming one it doesn't offer is refused and runs nothing.
 - Goose, Qwen Code and Pi sign in on a box with the person's own Anthropic or OpenAI key (`model-key`, with
   `box.modelProviders`), never with an endpoint of their own. The gateway holds the key and calls Anthropic or OpenAI
   with it (`modelKeyPlan` in `gateway-logins.ts`); the CLI is given what its own `loginEnvironment` makes of the
@@ -138,7 +142,8 @@ Each item below is gated on box mode, with a test for box on and one showing box
   else must name them for the controller's login too.
 - Copilot, Droid, Cline and Junie call their providers themselves too, with the person's key in the agents'
   environment. Each has a part of its own in the hosted egress lists (`provider-copilot` and the others), on for
-  every box, since every box offers them. Their hosts are taken from each CLI's pinned build and the vendors' own
+  every box where the egress-lists deployment names `additional_agent_providers` in `FEATURE_FLAGS_ENABLED` (as
+  switch-core's own list does), and for none otherwise. Their hosts are taken from each CLI's pinned build and the vendors' own
   allow-lists, not watched on a live box; one a CLI reaches beyond those would be refused.
 - Cursor and Antigravity call their providers themselves, from the agents, with the real login on the box (see
   above). The `provider-clis` part names their hosts for every box's agents (and so for the controller, which runs

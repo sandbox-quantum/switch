@@ -18,7 +18,8 @@ ARG AGY_SHA512_ARM64=1a8bba2c2a1397b614be1df2101c5dad3f238a56332831ff464079ddafa
 # The flagged providers Switch Cloud runs, each at the version Switch Console's Install puts on a device (the plugin's
 # pin, which a test holds these to): Copilot, Droid, Cline, Qwen Code and Pi from npm, Goose and Junie as release
 # archives pinned by version and checksum. Kiro and Mistral Vibe stay off Switch Cloud until their terms allow it, and
-# DeepSeek Harness while it is a 0.x preview.
+# DeepSeek Harness while it is a 0.x preview. A box offers each only where its server turns `additional_agent_providers`
+# on (the controller's `offeredOnBox`); otherwise the CLI is carried but never checked or run.
 ARG COPILOT_VERSION=1.0.124
 ARG DROID_VERSION=1.30.0
 ARG CLINE_VERSION=3.0.76

@@ -397,6 +397,13 @@ export const statusResponseSchema = z.object({
    * `readControllerRelease` reads it.
    */
   controller_release: z.unknown().optional(),
+  /**
+   * The providers the server's feature flags offer: a box offers a flagged
+   * provider only once this names it (`offeredOnBox`). Absent from a server
+   * that predates it, and read as absent when malformed, so it cannot fail
+   * the whole response.
+   */
+  offered_providers: z.array(z.string().max(100)).max(200).optional().catch(undefined),
 });
 export type StatusResponse = z.infer<typeof statusResponseSchema>;
 
