@@ -6,6 +6,7 @@ import {
 } from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
+import { mapMuseApprovalRequest, mapMuseItem, pickMuseApprovalChoice } from './item-mapping';
 import { createMuseAdapter } from './muse-adapter';
 
 const servers: FakeAppServer[] = [];
@@ -468,5 +469,324 @@ describe('MuseAdapter', () => {
     });
 
     await adapter.stopAll();
+  });
+
+  it('binds caller turnId when turn/started arrives before turn/start ack', async () => {
+    const adapter = createMuseAdapter();
+    const events: ProviderRuntimeEvent[] = [];
+    adapter.subscribe((e) => events.push(e));
+
+    await adapter.startSession(baseStartInput());
+    const server = servers[0]!;
+
+    server.on('message', (msg) => {
+      if (msg.method === 'turn/start' && msg.id !== undefined) {
+        // Server emits turn/started BEFORE replying to turn/start
+        server.notify('turn/started', {
+          sessionId: 'muse-sess-1',
+          turnId: 'native-race-1',
+          commandId: 'cmd-race',
+        });
+        server.send({
+          id: msg.id,
+          result: {
+            commandId: 'cmd-race',
+            disposition: 'started',
+            startedNewTurn: true,
+            status: 'accepted',
+            turnId: 'native-race-1',
+          },
+        });
+      }
+    });
+
+    await adapter.sendTurn({
+      sessionId: 'sess-1',
+      turnId: 'caller-race-1',
+      text: 'race test',
+    });
+
+    const started = events.find((e) => e.type === 'turn.started');
+    expect(started).toMatchObject({
+      type: 'turn.started',
+      turnId: 'caller-race-1',
+    });
+
+    await adapter.stopAll();
+  });
+
+  it('flushes the empty approval receipt before sending auto-approve approval/decide', async () => {
+    const adapter = createMuseAdapter();
+    await adapter.startSession(
+      baseStartInput({
+        mcpServers: {
+          switch_echo: { transport: 'stdio', command: 'node', args: ['echo.js'] },
+        },
+        connectorMcpServers: [],
+      })
+    );
+    const server = servers[0]!;
+
+    server.reply('approval/decide', { status: 'accepted' });
+    server.send({
+      id: 201,
+      method: 'approval/request',
+      params: {
+        approvalId: 'appr-order',
+        sessionId: 'muse-sess-1',
+        turnId: 'native-turn-1',
+        itemId: 'tool-mcp',
+        toolCallId: 'call-mcp',
+        toolName: 'mcp__switch_echo__ping',
+        rawArgs: '{}',
+        subject: { kind: 'tool', toolName: 'mcp__switch_echo__ping' },
+        availableChoices: [
+          { choiceId: 'allow-1', decision: 'approved', label: 'Allow', scope: 'once' },
+        ],
+        currentRequirementId: { sourceIndex: 0 },
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    const receiptIdx = server.received.findIndex((m) => m.id === 201 && m.result !== undefined);
+    const decideIdx = server.received.findIndex((m) => m.method === 'approval/decide');
+    expect(receiptIdx).toBeGreaterThanOrEqual(0);
+    expect(decideIdx).toBeGreaterThan(receiptIdx);
+
+    await adapter.stopAll();
+  });
+
+  it('sends permissionProfile :auto-review when resuming in auto mode', async () => {
+    const adapter = createMuseAdapter();
+    nextServerSetup = (server) => {
+      server.reply('initialize', {
+        experimentalApi: false,
+        grantedCapabilities: ['sessionMcp'],
+        museHome: '/tmp/muse-home',
+        serverInfo: { name: 'muse', version: '1.4.28' },
+      });
+      server.reply('session/resume', {
+        session: {
+          sessionId: 'muse-resumed-1',
+          activeTurnId: null,
+          modelId: 'muse-spark-1.3',
+          providerId: 'meta',
+          status: 'idle',
+          workspaceRoot: '/tmp/work',
+        },
+        viewCursor: 'v13:2',
+      });
+      server.reply('session/setApprovalMode', { status: 'accepted' });
+    };
+
+    await adapter.startSession(
+      baseStartInput({
+        runtimeMode: 'auto',
+        resume: { nativeSessionId: 'muse-resumed-1' },
+      })
+    );
+    const server = servers[0]!;
+    const resumeReq = server.received.find((m) => m.method === 'session/resume');
+    expect(resumeReq?.params).toMatchObject({
+      sessionId: 'muse-resumed-1',
+      permissionProfile: ':auto-review',
+    });
+    expect(
+      server.received.find((m) => m.method === 'session/setApprovalMode')?.params
+    ).toMatchObject({
+      sessionId: 'muse-resumed-1',
+      mode: 'onRequest',
+    });
+
+    await adapter.stopAll();
+  });
+
+  it('refreshes approval choices and requirementId on approval/updated', async () => {
+    const adapter = createMuseAdapter();
+    await adapter.startSession(baseStartInput());
+    const server = servers[0]!;
+
+    server.reply('approval/decide', { status: 'accepted' });
+    server.send({
+      id: 202,
+      method: 'approval/request',
+      params: {
+        approvalId: 'appr-upd',
+        sessionId: 'muse-sess-1',
+        turnId: 'native-turn-1',
+        itemId: 'tool-upd',
+        toolCallId: 'call-upd',
+        toolName: 'bash',
+        rawArgs: '{}',
+        subject: { kind: 'shell', command: 'echo hi' },
+        availableChoices: [
+          { choiceId: 'old-choice', decision: 'approved', label: 'Allow', scope: 'once' },
+        ],
+        currentRequirementId: { kind: 'shell', sourceIndex: 0 },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    server.notify('approval/updated', {
+      sessionId: 'muse-sess-1',
+      approvalId: 'appr-upd',
+      availableChoices: [
+        { choiceId: 'new-choice', decision: 'approved', label: 'Allow', scope: 'once' },
+      ],
+      currentRequirementId: { kind: 'shell', sourceIndex: 1 },
+    });
+
+    await adapter.respondToRequest('sess-1', 'appr-upd', 'accept');
+    const decideReq = server.received.find((m) => m.method === 'approval/decide');
+    expect(decideReq?.params).toMatchObject({
+      approvalId: 'appr-upd',
+      choiceId: 'new-choice',
+      requirementId: { kind: 'shell', sourceIndex: 1 },
+    });
+
+    await adapter.stopAll();
+  });
+
+  it('keeps pending approval retryable when approval/decide fails', async () => {
+    const adapter = createMuseAdapter();
+    await adapter.startSession(baseStartInput());
+    const server = servers[0]!;
+
+    let attempts = 0;
+    server.on('message', (msg) => {
+      if (msg.method === 'approval/decide' && msg.id !== undefined) {
+        attempts += 1;
+        if (attempts === 1) {
+          server.send({ id: msg.id, error: { code: -32000, message: 'temporary failure' } });
+        } else {
+          server.send({ id: msg.id, result: { status: 'accepted' } });
+        }
+      }
+    });
+
+    server.send({
+      id: 203,
+      method: 'approval/request',
+      params: {
+        approvalId: 'appr-retry',
+        sessionId: 'muse-sess-1',
+        turnId: 'native-turn-1',
+        itemId: 'tool-retry',
+        toolCallId: 'call-retry',
+        toolName: 'bash',
+        rawArgs: '{}',
+        subject: { kind: 'shell', command: 'ls' },
+        availableChoices: [
+          { choiceId: 'c-allow', decision: 'approved', label: 'Allow', scope: 'once' },
+        ],
+        currentRequirementId: { sourceIndex: 0 },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    await expect(adapter.respondToRequest('sess-1', 'appr-retry', 'accept')).rejects.toThrow(
+      'temporary failure'
+    );
+    await expect(
+      adapter.respondToRequest('sess-1', 'appr-retry', 'accept')
+    ).resolves.toBeUndefined();
+    expect(attempts).toBe(2);
+
+    await adapter.stopAll();
+  });
+
+  it('prunes completed turn maps so steering a finished turn throws SteerNotSentError', async () => {
+    const adapter = createMuseAdapter();
+    await adapter.startSession(baseStartInput());
+    const server = servers[0]!;
+
+    server.reply('turn/start', {
+      commandId: 'cmd-done',
+      disposition: 'started',
+      startedNewTurn: true,
+      status: 'accepted',
+      turnId: 'native-done-1',
+    });
+
+    await adapter.sendTurn({
+      sessionId: 'sess-1',
+      turnId: 'caller-done-1',
+      text: 'finish me',
+    });
+    server.notify('turn/completed', {
+      sessionId: 'muse-sess-1',
+      turnId: 'native-done-1',
+      terminal: 'completed',
+    });
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: 'sess-1',
+        turnId: 'caller-steer-after',
+        expectedTurnId: 'caller-done-1',
+        text: 'too late',
+      })
+    ).rejects.toBeInstanceOf(SteerNotSentError);
+
+    await adapter.stopAll();
+  });
+});
+
+describe('muse item-mapping edge cases', () => {
+  it('never picks localPersistent or policy-amendment choices', () => {
+    const persistentOnly = [
+      {
+        choiceId: 'c-persist',
+        decision: 'approvedPolicyAmendment',
+        label: 'Always allow',
+        scope: 'localPersistent',
+      },
+      {
+        choiceId: 'c-deny-persist',
+        decision: 'deniedPolicyAmendment',
+        label: 'Always deny',
+        scope: 'localPersistent',
+      },
+    ];
+    expect(pickMuseApprovalChoice(persistentOnly, 'accept')).toBeUndefined();
+    expect(pickMuseApprovalChoice(persistentOnly, 'acceptForSession')).toBeUndefined();
+    expect(pickMuseApprovalChoice(persistentOnly, 'decline')).toBeUndefined();
+  });
+
+  it('handles missing top-level toolName in approval/request', () => {
+    const mapped = mapMuseApprovalRequest(
+      {
+        approvalId: 'appr-no-tool',
+        sessionId: 'muse-sess-1',
+        turnId: 't-1',
+        itemId: 'i-1',
+        toolCallId: 'tc-1',
+        rawArgs: '{}',
+        subject: { kind: 'tool', toolName: 'edit_file' },
+        availableChoices: [],
+        currentRequirementId: {},
+      },
+      new Set(),
+      new Set()
+    );
+    expect(mapped.requestType).toBe('file_change_approval');
+  });
+
+  it('warns and maps unknown item status to in_progress', () => {
+    const warn = vi.fn();
+    const mapped = mapMuseItem(
+      {
+        itemId: 'item-unk',
+        kind: 'agentMessage',
+        status: 'futureStatus' as never,
+        revision: 1,
+        turnId: 't-1',
+        text: 'partial',
+      },
+      new Set(),
+      { debug: vi.fn(), warn, error: vi.fn() }
+    );
+    expect(mapped?.status).toBe('in_progress');
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

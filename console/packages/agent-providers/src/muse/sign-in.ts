@@ -33,9 +33,9 @@ export function hasMuseCredentials(parsed: unknown): boolean {
     const providers = record.providers;
     return Boolean(
       providers &&
-        typeof providers === 'object' &&
-        !Array.isArray(providers) &&
-        Object.keys(providers).length > 0
+      typeof providers === 'object' &&
+      !Array.isArray(providers) &&
+      Object.keys(providers).length > 0
     );
   }
   return Object.keys(record).some((key) => key !== 'schema_version');
@@ -50,11 +50,7 @@ export async function hasMuseAuthFile(env: Record<string, string | undefined>): 
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
-  try {
-    return hasMuseCredentials(JSON.parse(raw));
-  } catch {
-    return false;
-  }
+  return hasMuseCredentials(JSON.parse(raw));
 }
 
 /**

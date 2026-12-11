@@ -600,6 +600,7 @@ class TestManagedAgents:
             "cline",
             "junie",
             "hermes",
+            "muse",
         }
         assert providers["cursor"] == {"fields": []}
         assert providers["kiro"] == {"fields": []}
@@ -639,6 +640,7 @@ class TestManagedAgents:
             "cline",
             "junie",
             "hermes",
+            "muse",
         ]
         assert providers[0]["label"] == "Claude Code"
         assert providers[0]["supports_auto_mode"] is True
