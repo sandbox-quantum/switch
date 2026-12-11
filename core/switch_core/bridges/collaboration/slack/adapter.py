@@ -619,6 +619,18 @@ def _slack_refusal_kind(exc: SlackApiError) -> RefusalKind:
     return "bounded"
 
 
+def _slack_refusal_code(exc: BaseException) -> str | None:
+    """Slack's error code for a refusal anywhere in `exc`'s chain:
+    `RichContentFailed` carries it as its cause."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, SlackApiError):
+            code = _slack_response_field(seen, "error")
+            return code if isinstance(code, str) else None
+        seen = seen.__cause__
+    return None
+
+
 def _slack_failure_reason(exc: SlackApiError) -> FailureReason:
     """`auth_failed` for a rejected token, `platform_error` for everything else
     Slack refuses a call for (rate limits, a missing scope, an outage). Both
@@ -644,6 +656,8 @@ _SLACK_FORBIDDEN_CODES = frozenset(
     {"not_in_channel", "missing_scope", "restricted_action", "access_denied"}
 )
 _SLACK_GONE_CODES = frozenset({"channel_not_found", "is_archived"})
+# Gone (the bridge unlinks the room) or the app not a member (inviting it fixes it).
+_SLACK_SETUP_REFUSALS = _SLACK_GONE_CODES | {"not_in_channel"}
 _SLACK_OUTAGE_CODES = frozenset(
     {"internal_error", "fatal_error", "service_unavailable"}
 )
@@ -831,13 +845,31 @@ class SlackAdapter(PlatformAdapter):
         return "transient"
 
     @classmethod
-    def refused_as_archived(cls, exc: BaseException) -> bool:
-        seen: BaseException | None = exc
-        while seen is not None:
-            if isinstance(seen, SlackApiError):
-                return bool(_slack_response_field(seen, "error") == "is_archived")
-            seen = seen.__cause__
-        return False
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        """`channel_not_found` is also what a private channel the app was
+        removed from answers, which is gone for the app all the same;
+        `confirm_gone` asks again before the room is unlinked."""
+        return _slack_refusal_code(exc) in _SLACK_GONE_CODES
+
+    async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
+        if _slack_refusal_code(exc) == "is_archived":
+            return True
+        client = self._web_client
+        if client is None:
+            return False
+        try:
+            result = await client.conversations_info(channel=channel_id)
+        except SlackApiError as error:
+            return _slack_response_field(error, "error") in _SLACK_GONE_CODES
+        except Exception:
+            logger.warning(
+                "Could not ask Slack again whether channel %s is gone",
+                channel_id,
+                exc_info=True,
+            )
+            return False
+        channel = result.get("channel")
+        return isinstance(channel, dict) and bool(channel.get("is_archived"))
 
     draws_session_activity: ClassVar[bool] = True
     separate_attention_slot: ClassVar[bool] = True
@@ -1182,10 +1214,11 @@ class SlackAdapter(PlatformAdapter):
                     pending[:0] = split_markdown(part, _MESSAGE_TEXT_RECOMMENDED)
                     continue
                 if first_ref is None:
-                    # An archived channel is a stale link, not a failure: the
-                    # bridge unlinks the room and says so.
+                    # The channel's setup, not a failure of Switch's.
                     logger.log(
-                        logging.WARNING if refusal == "is_archived" else logging.ERROR,
+                        logging.WARNING
+                        if refusal in _SLACK_SETUP_REFUSALS
+                        else logging.ERROR,
                         "Slack refused a message for channel %s (%s), so none of "
                         "it was posted",
                         channel_id,
@@ -2906,7 +2939,7 @@ class SlackAdapter(PlatformAdapter):
             # it is in the channel: it is uploaded again later, whole.
             raise
         except SlackApiError as e:
-            if self.refused_as_archived(e):
+            if self.refused_as_gone(e):
                 raise
             logger.error(
                 "Failed to upload attachment '%s' to Slack channel %s: %s",
@@ -2978,7 +3011,7 @@ class SlackAdapter(PlatformAdapter):
         except SlackStillRateLimited:
             raise
         except (SlackApiError, httpx.HTTPError) as e:
-            if isinstance(e, SlackApiError) and self.refused_as_archived(e):
+            if isinstance(e, SlackApiError) and self.refused_as_gone(e):
                 raise
             logger.error(
                 "Failed to upload %d attachments to Slack channel %s: %s",
