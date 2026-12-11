@@ -1,0 +1,23 @@
+{
+  "service": "canva",
+  "measured_at": "2026-12-10",
+  "tools": [
+    { "name": "get-logged-in-account-details", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "search-designs", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "get-design", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "list-folder-items", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "list-brand-kits", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "list-comments", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "generate-design", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "export-design", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "create-folder", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "comment-on-design", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "move-item-to-folder", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "destructive" },
+    { "name": "delete-asset", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "delete-comment", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "resize-design", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "destructive" },
+    { "name": "delete-folder", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "delete-brand-template", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "publish-brand-template", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" }
+  ]
+}
