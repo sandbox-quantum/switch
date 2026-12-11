@@ -649,7 +649,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
         <PlatformCard
           icon={services.bridgeIcon(step.platform, 20)}
           title={`Connect ${label}`}
-          description={`Add ${label} to your Switch workspace.`}
+          description={`Add ${label} to your Switch workspace. If your team already uses Switch in ${label}, ask to be invited to its Switch workspace instead.`}
           footer={
             <div className="flex flex-wrap items-center gap-3">
               <Button

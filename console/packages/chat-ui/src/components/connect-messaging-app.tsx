@@ -416,6 +416,10 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                         <p className="text-sm text-foreground-muted">
                           Approve it on the platform’s own page, no tokens to copy.
                         </p>
+                        <p className="mt-1 text-xs text-foreground-muted">
+                          If your team already uses Switch in one of these apps, ask to be invited
+                          to its Switch workspace instead of adding the app again.
+                        </p>
                       </div>
                     )}
                     {claimingPlatform === null &&

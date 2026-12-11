@@ -292,6 +292,9 @@ describe('switch-buddy setup cards', () => {
     await click(el, 'Channels & DMs');
 
     expect(el.textContent).toContain('Add Slack to your Switch workspace.');
+    expect(el.textContent).toContain(
+      'If your team already uses Switch in Slack, ask to be invited to its Switch workspace instead.'
+    );
     expect(findButton(el, 'Connect Slack')).toBeDefined();
     await shot(el, 'a-fresh-install-connect');
   });

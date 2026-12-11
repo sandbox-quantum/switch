@@ -233,7 +233,10 @@ class TestRecordingAnInstall:
             await session.commit()
 
         async with tenant_session(rls_harness.restricted, fixture.tenant_b) as session:
-            with pytest.raises(MessagingInstallClaimedError, match="already connected"):
+            with pytest.raises(
+                MessagingInstallClaimedError,
+                match="already connected.*ask someone in that Switch workspace to invite you",
+            ):
                 await store.record_install(
                     session,
                     platform="slack",

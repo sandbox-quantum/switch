@@ -230,8 +230,10 @@ class MessagingInstallStore:
             raise MessagingInstallClaimedError(
                 f"the {platform} workspace {external_workspace_id} is already "
                 "connected to a Switch workspace, possibly another one, and "
-                "possibly one you do not belong to. Disconnect it from that "
-                "Switch workspace before connecting it again."
+                "possibly one you do not belong to. If your team already uses "
+                "Switch there, ask someone in that Switch workspace to invite "
+                "you to it. To connect it here instead, disconnect it from "
+                "that Switch workspace first."
             ) from exc
         return install
 
