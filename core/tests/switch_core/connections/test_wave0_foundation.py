@@ -320,3 +320,31 @@ class TestHostCapabilityEnforcement:
         broker = self._broker_for(definition, {EXPERIMENTAL_CONNECTORS: False})
         broker.replace_adapter("demo-exp", object())  # type: ignore[arg-type]
         assert "demo-exp" not in broker._adapters
+
+
+class TestPastedParamsUnwrapping:
+    def test_direct_and_wrapped_loopback_redirect_to(self) -> None:
+        from switch_core.connections.flows import pasted_params
+
+        direct = pasted_params(
+            "http://127.0.0.1:39235/switch-services/callback?code=abc%3A123&state=st1"
+        )
+        assert direct == {"code": "abc:123", "state": "st1"}
+
+        wrapped = pasted_params(
+            "https://mcp.vendor.test/callback/success?"
+            "redirectTo=http%3A%2F%2F127.0.0.1%3A39235%2Fswitch-services%2Fcallback"
+            "%3Fcode%3Dabc%253A123%26state%3Dst1"
+        )
+        assert wrapped == {"code": "abc:123", "state": "st1"}
+
+        # Rejects non-loopback outer URL with no loopback redirectTo
+        assert pasted_params("https://evil.example.test/cb?code=abc&state=st1") is None
+        # Rejects redirectTo pointing to a non-loopback host
+        assert (
+            pasted_params(
+                "https://mcp.vendor.test/callback/success?"
+                "redirectTo=https%3A%2F%2Fevil.example.test%2Fcb%3Fcode%3Dabc%26state%3Dst1"
+            )
+            is None
+        )
