@@ -188,6 +188,55 @@ describe('NewAgentDialog', () => {
     expect(screen.getByText('Give Switch Cloud a antigravity login')).toBeTruthy();
   });
 
+  it('says on Switch Cloud that a provider kept off it runs on your own computer, offering no login', () => {
+    const offCloud = (id: string) => (id === 'kiro' ? 'Runs on your own computer' : null);
+    show(
+      hostWith({
+        devices: [
+          {
+            ...cloud,
+            providers: [
+              ...cloud.providers,
+              { provider: 'goose', ready: false, problem: 'not available' },
+            ],
+          },
+        ],
+        providers: [
+          ...providers,
+          { id: 'goose', name: 'Goose', fields: [] },
+          { id: 'kiro', name: 'Kiro', fields: [] },
+        ],
+        loginOffered: () => true,
+        offCloud,
+      })
+    );
+    // Not reported yet, but no Switch Cloud device will ever run it.
+    const kiro = screen.getByRole('button', { name: /^Kiro/ });
+    expect(kiro.textContent).toContain('Runs on your own computer');
+    expect(kiro.hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Sign in with Kiro on Switch Cloud' })).toBeNull();
+    // One still to come there keeps its own words.
+    expect(screen.getByRole('button', { name: /^Goose/ }).textContent).toContain('Coming soon');
+  });
+
+  it('keeps a provider kept off Switch Cloud pickable on a person’s own computer', () => {
+    show(
+      hostWith({
+        devices: [
+          {
+            ...laptop,
+            providers: [{ provider: 'kiro', ready: false, problem: 'not installed' }],
+          },
+        ],
+        providers: [{ id: 'kiro', name: 'Kiro', fields: [] }],
+        offCloud: () => 'Runs on your own computer',
+      })
+    );
+    const kiro = screen.getByRole('button', { name: /^Kiro/ });
+    expect(kiro.textContent).toContain('Not installed on laptop');
+    expect(kiro.textContent).not.toContain('Runs on your own computer');
+  });
+
   it('says a provider left out of a settled report is not available, offering no login for it', () => {
     show(
       hostWith({
