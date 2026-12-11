@@ -1,7 +1,64 @@
 slug: vercel
 name: Vercel
 category: Deployment
-description: Inspect Vercel projects and deployments.
-enabled: false
+description: Inspect Vercel projects, deployments and logs, and manage previews and environment settings, as you.
+enabled: true
+feature_flag: experimental_connectors
+publisher: Vercel
+links:
+  documentation: https://vercel.com/docs/mcp/vercel-mcp
+  support: https://vercel.com/help
+  privacy: https://vercel.com/legal/privacy-policy
+adapter: oauth
 auth:
   type: oauth
+  # Vercel issues 1-hour access tokens and 30-day rotating refresh tokens when
+  # `offline_access` is granted.
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-10: https://mcp.vercel.com/.well-known/oauth-protected-resource
+    # points to https://vercel.com, whose AS metadata advertises RFC 7591
+    # dynamic client registration (https://api.vercel.com/login/oauth/register),
+    # PKCE S256 only, and RFC 7009 revocation.
+    registration: dynamic
+    redirect: [core, loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Advertised at https://api.vercel.com/login/oauth/token/revoke.
+    revocation_discovered: true
+  identity:
+    # Advertised userinfo_endpoint in https://vercel.com/.well-known/oauth-authorization-server.
+    url: https://api.vercel.com/login/oauth/userinfo
+    account_id: sub
+    label: email
+# Vercel OAuth access tokens expire after 3600 seconds.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    - { name: vercel, url: "https://mcp.vercel.com" }
+access:
+  # Vercel OAuth scopes do not split read vs. write (the AS advertises openid,
+  # email, profile, offline_access and ema_issuer:manage). Excluded:
+  # `ema_issuer:manage` (enterprise issuer administration). Switch enforces
+  # Read / Write / Destructive tool boundaries via `tools.mode: classified`.
+  read:
+    scopes: [openid, email, offline_access]
+  write:
+    scopes: [openid, email, offline_access]
+tools:
+  # Follow Vercel MCP tool annotations (`readOnlyHint` / `destructiveHint`)
+  # with explicit catalog overrides; unlabeled tools safely default to `write`.
+  mode: classified
+  destructive:
+    - rollback_deployment
+    - delete_deployment
+    - cancel_deployment
+    - delete_env_var
+    - remove_env_var
+  never:
+    # Irreversible billing, domain purchase/removal, and project destruction
+    # are withheld from every grant.
+    - buy_domain
+    - buy_single_domain
+    - delete_domain
+    - remove_project_domain
+    - delete_project
