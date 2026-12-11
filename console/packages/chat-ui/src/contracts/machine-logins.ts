@@ -6,8 +6,10 @@ import type { ModelProvider } from '../model/model-key-login';
  * computer's own sign-in for the provider, read from its file, or (Claude
  * and Antigravity) Google Vertex AI, with a service account key pasted or picked, or this
  * computer's Google application-default sign-in, or a model provider's key
- * (`model-key`): the model provider, the key, and the model, endpoint and
- * region, each blank where not given.
+ * (`model-key`): the model provider, the key, and the model, endpoint,
+ * region and (Vertex AI, whose key is a service account key's JSON) project,
+ * each blank where not given; or (Claude) an Amazon Bedrock API key with its
+ * region and maybe a model (`bedrock`).
  */
 export type MachineLoginInput =
   | { source: 'typed'; kind: 'api-key' | 'setup-token' | 'auth-json'; credential: string }
@@ -18,7 +20,9 @@ export type MachineLoginInput =
       model: string;
       baseUrl: string;
       region: string;
+      project: string;
     }
+  | { source: 'bedrock'; key: string; region: string; model: string }
   | { source: 'this-computer' }
   | {
       source: 'vertex';

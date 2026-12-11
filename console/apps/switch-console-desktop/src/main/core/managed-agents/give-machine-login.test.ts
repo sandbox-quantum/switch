@@ -17,6 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   fetchManagementControllers: vi.fn(),
   giveMachineLogin: vi.fn(),
+  withdrawMachineLogin: vi.fn(),
+  fetchMachineListedLogins: vi.fn(),
   fetchMachineOperation: vi.fn(),
   startMachineBrowserSignIn: vi.fn(),
   fetchMachineBrowserSignIn: vi.fn(),
@@ -89,6 +91,8 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({
   updateManagedAgent: vi.fn(),
   fetchManagementControllers: mocks.fetchManagementControllers,
   giveMachineLogin: mocks.giveMachineLogin,
+  withdrawMachineLogin: mocks.withdrawMachineLogin,
+  fetchMachineListedLogins: mocks.fetchMachineListedLogins,
   fetchMachineOperation: mocks.fetchMachineOperation,
   startMachineBrowserSignIn: mocks.startMachineBrowserSignIn,
   fetchMachineBrowserSignIn: mocks.fetchMachineBrowserSignIn,
@@ -152,6 +156,7 @@ describe('giving a machine a provider login', () => {
           model,
           baseUrl: 'https://llm.example.test/v1',
           region: '',
+          project: '',
         },
         fingerprint: FINGERPRINT,
       });
@@ -616,5 +621,114 @@ describe('whether this computer uses Claude through Vertex AI', () => {
       vi.unstubAllEnvs();
       rmSync(config, { recursive: true, force: true });
     }
+  });
+});
+
+describe('a Switch Cloud box’s model logins', () => {
+  it('seals one to the box’s key under its model provider’s box login id', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+    ]);
+    expect(
+      await managedAgentsController.giveBoxModelLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        login: {
+          source: 'model-key',
+          provider: 'amazon-bedrock',
+          key: ' bedrock-key-placeholder ',
+          model: 'eu.anthropic.claude-sonnet-5',
+          baseUrl: '',
+          region: 'eu-central-1',
+          project: '',
+        },
+        fingerprint: FINGERPRINT,
+      })
+    ).toEqual({ operationId: 'op-1' });
+    const [, controllerId, provider, sealed] = mocks.giveMachineLogin.mock.calls[0]!;
+    expect([controllerId, provider]).toEqual(['controller-1', 'model:amazon-bedrock']);
+    expect(JSON.stringify(sealed)).not.toContain('bedrock-key-placeholder');
+    const opened = openProviderLogin({
+      keys,
+      controllerId: 'controller-1',
+      provider: 'model:amazon-bedrock',
+      sealed,
+    });
+    expect(opened.kind).toBe('model-key');
+    expect(JSON.parse(opened.credential)).toEqual({
+      v: 1,
+      provider: 'amazon-bedrock',
+      key: 'bedrock-key-placeholder',
+      model: 'eu.anthropic.claude-sonnet-5',
+      region: 'eu-central-1',
+    });
+  });
+
+  it('refuses one the box could not use before anything leaves this computer', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+    ]);
+    await expect(
+      managedAgentsController.giveBoxModelLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        login: {
+          source: 'model-key',
+          provider: 'amazon-bedrock',
+          key: 'bedrock-key-placeholder',
+          model: '',
+          baseUrl: '',
+          region: '',
+          project: '',
+        },
+        fingerprint: FINGERPRINT,
+      })
+    ).rejects.toThrow(/AWS region/);
+    expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it('lists the box’s logins and removes one by its model provider', async () => {
+    mocks.fetchMachineListedLogins.mockResolvedValue([
+      { provider: 'model:anthropic', revision: 1, updatedAt: null },
+    ]);
+    expect(
+      await managedAgentsController.machineListedLogins({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+      })
+    ).toEqual([{ provider: 'model:anthropic', revision: 1, updatedAt: null }]);
+    await managedAgentsController.removeBoxModelLogin({
+      serverId: 'server-1',
+      machineId: 'controller-1',
+      modelProvider: 'anthropic',
+    });
+    expect(mocks.withdrawMachineLogin).toHaveBeenCalledWith(
+      expect.anything(),
+      'controller-1',
+      'model:anthropic'
+    );
+  });
+});
+
+describe('giving Claude Code an Amazon Bedrock API key', () => {
+  it('seals a `bedrock` login only for a provider that takes one', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+    ]);
+    const give = (provider: string) =>
+      managedAgentsController.giveMachineLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider,
+        login: {
+          source: 'bedrock',
+          key: 'bedrock-key-placeholder',
+          region: 'eu-central-1',
+          model: '',
+        },
+        fingerprint: FINGERPRINT,
+      });
+    await expect(give('codex')).rejects.toThrow(/does not sign in with an Amazon Bedrock API key/);
+    expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
   });
 });

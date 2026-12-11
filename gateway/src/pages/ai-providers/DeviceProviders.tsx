@@ -1,4 +1,5 @@
 import "@switch-console/chat-ui/theme.css";
+import { BoxModelLoginsSection, GiveBoxModelLogin } from "@switch-console/chat-ui/components/box-model-logins";
 import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machine-login";
 import {
   type MachineProviderRow,
@@ -8,6 +9,17 @@ import {
 } from "@switch-console/chat-ui/components/machine-providers";
 import { providerAccess } from "@switch-console/chat-ui/model/cloud-machine-state";
 import type { BrowserSignInHost, MachineLoginInput } from "@switch-console/chat-ui/contracts/machine-logins";
+import { bedrockLoginCredential } from "@switch-console/chat-ui/model/bedrock-login";
+import {
+  type BoxModelLogin,
+  boxLoginNote,
+  boxModelLogins,
+  boxModelLoginsOffered,
+  boxModelProviders,
+  fittingBoxLogins,
+  modelLoginId,
+  ownLogins,
+} from "@switch-console/chat-ui/model/box-model-logins";
 import { browserSignInAccount } from "@switch-console/chat-ui/model/buddy-setup";
 import {
   browserSignInKind,
@@ -32,7 +44,7 @@ import {
   cloudMachineLifecycle,
   createOperation,
   fetchControllers,
-  fetchGivenLogins,
+  fetchListedLogins,
   operationOutcome,
   removeGivenLogin,
   sendSignInCode,
@@ -69,6 +81,7 @@ export function deviceName(device: Controller): string {
 export function providerLogin(login: MachineLoginInput): ProviderLogin {
   if (login.source === "typed") return { kind: login.kind, credential: login.credential };
   if (login.source === "model-key") return { kind: "model-key", credential: modelKeyLoginCredential(login) };
+  if (login.source === "bedrock") return { kind: "bedrock", credential: bedrockLoginCredential(login) };
   if (login.source === "vertex" && login.credentials.from === "key")
     return {
       kind: "vertex",
@@ -107,7 +120,10 @@ function signIn(
  * Giving one needs the device to keep a key to seal it to. Whether the device
  * can be reached now is the table's `access`. `signedInWarnings`: a signed-in
  * provider's row also says what the device said of the login it uses, as it
- * does with the `additional_agent_providers` flag on.
+ * does with the `additional_agent_providers` flag on. `boxLogins`: a Switch
+ * Cloud box's model logins, where it is offered them: a provider with no
+ * login of its own that one fits says it uses it, and can still be given
+ * its own, which comes first.
  */
 export function providerRows(
   device: Controller,
@@ -115,12 +131,16 @@ export function providerRows(
   support: (provider: string) => ProviderSupport,
   given: readonly string[] = [],
   signedInWarnings = false,
+  boxLogins: readonly BoxModelLogin[] = [],
 ): MachineProviderRow[] {
   const cloud = device.kind === "ec2";
   return (device.status?.providers ?? []).map((report) => {
     const can = support(report.provider);
     // Cursor's or Antigravity's sign-in a cloud device keeps itself: removed by signing it out there.
     const keptOnDevice = cloud && keptOnCloudDevice(can) && report.auth === "ok";
+    const boxLogin = cloud ? (fittingBoxLogins(can, boxLogins, given.includes(report.provider))[0] ?? null) : null;
+    const onBoxLogin =
+      boxLogin !== null && report.installed && report.auth === "ok" && report.auth_source !== "local";
     return {
       provider: report.provider,
       name: label(report.provider),
@@ -128,8 +148,9 @@ export function providerRows(
       installed: report.installed,
       version: report.version,
       signIn: signIn(report, signedInWarnings),
-      source:
-        report.installed && report.auth === "ok" && report.auth_source
+      source: onBoxLogin
+        ? boxLoginNote(boxLogin)
+        : report.installed && report.auth === "ok" && report.auth_source
           ? report.auth_source === "sealed"
             ? "Given through Switch"
             : "On the device"
@@ -146,7 +167,7 @@ export function providerRows(
         : null,
       canGive:
         report.installed &&
-        report.auth !== "ok" &&
+        (report.auth !== "ok" || onBoxLogin) &&
         !given.includes(report.provider) &&
         Boolean(device.public_key) &&
         (browserSignInOffer(can, cloud, device.browser_sign_in).kind !== null ||
@@ -269,25 +290,39 @@ export function DeviceLoginForm({
  * is installed and signed in, with Sign in (sealed in this browser for the
  * device alone), Recheck, and Remove for a login Switch gave it. Needs
  * `providersQueryClient` above it. `signedInWarnings`: as `providerRows`.
+ * `additionalProviders`: the server's `additional_agent_providers` flag,
+ * with which a Switch Cloud box that takes them also lists its model logins,
+ * for the providers it runs of those the server offers (`offered`).
  */
 export function DeviceProviders({
   device,
   label,
   support,
   signedInWarnings = false,
+  additionalProviders = false,
+  offered = [],
 }: {
   device: Controller;
   label: (provider: string) => string;
   support: (provider: string) => ProviderSupport;
   signedInWarnings?: boolean;
+  additionalProviders?: boolean;
+  offered?: readonly string[];
 }) {
   const name = deviceName(device);
   // Read with the devices, so a login given or removed shows here at the next read.
-  const given = useQuery({
+  const listed = useQuery({
     queryKey: [...PROVIDERS_KEY, "given-logins", device.id],
-    queryFn: () => fetchGivenLogins(device.id),
+    queryFn: () => fetchListedLogins(device.id),
     refetchInterval: REFRESH_MS,
   });
+  const given = ownLogins(listed.data ?? []);
+  const modelLogins = boxModelLoginsOffered({
+    flag: additionalProviders,
+    cloud: device.kind === "ec2",
+    takesModelLogins: device.model_logins,
+  });
+  const boxLogins = modelLogins ? boxModelLogins(listed.data ?? []) : [];
   const access = useDeviceAccess(device);
   const host: MachineProvidersHost = {
     queryKey: PROVIDERS_KEY,
@@ -323,16 +358,92 @@ export function DeviceProviders({
     <div className={SHARED_UI_CLASS}>
       <MachineProvidersTable
         machineName={name}
-        rows={providerRows(device, label, support, given.data, signedInWarnings)}
+        rows={providerRows(device, label, support, given, signedInWarnings, boxLogins)}
         host={host}
         access={access}
       />
+      {modelLogins && (
+        <DeviceModelLogins
+          device={device}
+          logins={listed.data && boxLogins}
+          error={listed.error}
+          label={label}
+          support={support}
+          given={given}
+          offered={offered}
+        />
+      )}
       {missing && (
         <p className="mt-2 text-[12px] text-[var(--fg-dim)]">
           Switch can't install a provider on {name}: install its CLI there, then recheck it here.
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * A Switch Cloud box's model logins: listed, added with the model provider
+ * key form (sealed in this browser for the box alone, under the model
+ * provider's box login id), and removed after a confirmation naming the
+ * providers that used it, of those the server offers.
+ */
+function DeviceModelLogins({
+  device,
+  logins,
+  error,
+  label,
+  support,
+  given,
+  offered,
+}: {
+  device: Controller;
+  logins: BoxModelLogin[] | undefined;
+  error: unknown;
+  label: (provider: string) => string;
+  support: (provider: string) => ProviderSupport;
+  given: readonly string[];
+  offered: readonly string[];
+}) {
+  const name = deviceName(device);
+  const candidates = offered.map((id) => ({
+    id,
+    name: label(id),
+    support: support(id),
+    ownLogin: given.includes(id),
+  }));
+  return (
+    <BoxModelLoginsSection
+      machineName={name}
+      logins={logins}
+      error={error}
+      candidates={candidates}
+      queryKey={PROVIDERS_KEY}
+      addForm={(onClose) => (
+        <GiveBoxModelLogin
+          machineName={name}
+          modelProviders={boxModelProviders(candidates.map((candidate) => candidate.support))}
+          queryKey={PROVIDERS_KEY}
+          give={(login) =>
+            giveMachineLogin(device, modelLoginId(login.provider), {
+              kind: "model-key",
+              credential: modelKeyLoginCredential(login),
+            })
+          }
+          outcome={(operationId) =>
+            operationOutcome(device.id, operationId, {
+              expired: `${name} did not take the login up in time. Try again.`,
+              failed: `${name} could not take that login.`,
+            })
+          }
+          failureText={failureText}
+          sealing={null}
+          onClose={onClose}
+        />
+      )}
+      remove={(provider) => removeGivenLogin(device.id, modelLoginId(provider))}
+      failureText={failureText}
+    />
   );
 }
 

@@ -1,6 +1,8 @@
+import { GiveBoxModelLogin } from '@switch-console/chat-ui/components/box-model-logins';
 import { GiveMachineLogin as GiveLogin } from '@switch-console/chat-ui/components/give-machine-login';
 import type { BrowserSignInHost } from '@switch-console/chat-ui/contracts/machine-logins';
 import { browserSignInAccount } from '@switch-console/chat-ui/model/buddy-setup';
+import type { ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
 import {
   browserSignInOffer,
   type LoginKind,
@@ -244,22 +246,8 @@ export function GiveMachineLogin({
   /** The kinds of login to offer of those the machine can be given, as the key form offers only keys; null for all. */
   only?: readonly LoginKind[] | null;
 }) {
-  const queryClient = useQueryClient();
   const flags = useFeatureFlags(serverId);
-  const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'sealing-key', machine.id];
-  const sealingKey = useQuery({
-    queryKey: sealingKeyQueryKey,
-    queryFn: () => rpc.managedAgents.machineSealingKey({ serverId, machineId: machine.id }),
-    staleTime: 0,
-  });
-  const trust = useMutation({
-    mutationFn: (fingerprint: string) =>
-      rpc.managedAgents.trustMachineSealingKey({ serverId, machineId: machine.id, fingerprint }),
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: sealingKeyQueryKey }),
-  });
-  const key = sealingKey.data;
-  const sealTo =
-    key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
+  const { sealTo, sealing, keyMayHaveChanged } = useMachineSealing(serverId, machine);
   // Only Claude's order depends on it; the dialog waits for it so the first login it picks stays put.
   const claudeOnVertex = useQuery({
     queryKey: [MANAGED_AGENTS_KEY, 'local-claude-vertex'],
@@ -311,8 +299,7 @@ export function GiveMachineLogin({
             })
           ).operationId;
         } catch (error) {
-          // A refusal may be a key that changed since it was shown.
-          void queryClient.invalidateQueries({ queryKey: sealingKeyQueryKey });
+          keyMayHaveChanged();
           throw error;
         }
       }}
@@ -320,20 +307,98 @@ export function GiveMachineLogin({
         rpc.managedAgents.machineLoginOutcome({ serverId, machineId: machine.id, operationId })
       }
       failureText={failureText}
-      sealing={{
-        ready: sealTo !== null,
-        note: (
-          <SealingKeyNote
-            machineName={machine.name}
-            cloud={machine.cloud}
-            sealingKey={key}
-            error={sealingKey.error}
-            trusting={trust.isPending}
-            trustError={trust.error}
-            onTrust={(fingerprint) => trust.mutate(fingerprint)}
-          />
-        ),
+      sealing={sealing}
+      onClose={onClose}
+    />
+  );
+}
+
+/**
+ * The key a login for `machine` is sealed to, and the note saying so: the
+ * key read from the machine, or the one Console pinned the first time, and
+ * a changed one only once the person trusts it. `keyMayHaveChanged` reads it
+ * again after a refusal, which may be a key changed since it was shown.
+ */
+function useMachineSealing(serverId: string, machine: OwnedMachine) {
+  const queryClient = useQueryClient();
+  const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'sealing-key', machine.id];
+  const sealingKey = useQuery({
+    queryKey: sealingKeyQueryKey,
+    queryFn: () => rpc.managedAgents.machineSealingKey({ serverId, machineId: machine.id }),
+    staleTime: 0,
+  });
+  const trust = useMutation({
+    mutationFn: (fingerprint: string) =>
+      rpc.managedAgents.trustMachineSealingKey({ serverId, machineId: machine.id, fingerprint }),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: sealingKeyQueryKey }),
+  });
+  const key = sealingKey.data;
+  const sealTo =
+    key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
+  return {
+    sealTo,
+    keyMayHaveChanged: () => void queryClient.invalidateQueries({ queryKey: sealingKeyQueryKey }),
+    sealing: {
+      ready: sealTo !== null,
+      note: (
+        <SealingKeyNote
+          machineName={machine.name}
+          cloud={machine.cloud}
+          sealingKey={key}
+          error={sealingKey.error}
+          trusting={trust.isPending}
+          trustError={trust.error}
+          onTrust={(fingerprint) => trust.mutate(fingerprint)}
+        />
+      ),
+    },
+  };
+}
+
+/**
+ * Gives a Switch Cloud box a model login of its own, for every provider
+ * there that can use that model provider (`modelProviders`): sealed in
+ * Console to the box's own key, as a provider login is, and taken up by the
+ * box at once.
+ */
+export function GiveBoxModelLoginForm({
+  serverId,
+  machine,
+  modelProviders,
+  onClose,
+}: {
+  serverId: string;
+  machine: OwnedMachine;
+  modelProviders: readonly ModelProvider[];
+  onClose: () => void;
+}) {
+  const { sealTo, sealing, keyMayHaveChanged } = useMachineSealing(serverId, machine);
+  return (
+    <GiveBoxModelLogin
+      machineName={machine.name}
+      modelProviders={modelProviders}
+      queryKey={[MANAGED_AGENTS_KEY, serverId]}
+      give={async (login) => {
+        if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);
+        try {
+          return (
+            await rpc.managedAgents.giveBoxModelLogin({
+              serverId,
+              machineId: machine.id,
+              login,
+              fingerprint: sealTo,
+            })
+          ).operationId;
+        } catch (error) {
+          keyMayHaveChanged();
+          throw error;
+        }
       }}
+      outcome={(operationId) =>
+        rpc.managedAgents.machineLoginOutcome({ serverId, machineId: machine.id, operationId })
+      }
+      failureText={failureText}
+      sealing={sealing}
       onClose={onClose}
     />
   );

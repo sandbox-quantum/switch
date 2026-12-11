@@ -1,3 +1,4 @@
+import { BoxModelLoginsSection } from '@switch-console/chat-ui/components/box-model-logins';
 import { Card } from '@switch-console/chat-ui/components/detail-card';
 import {
   type MachineProviderRow,
@@ -5,6 +6,15 @@ import {
   MachineProvidersTable,
 } from '@switch-console/chat-ui/components/machine-providers';
 import { localSignInDetail } from '@switch-console/chat-ui/components/remove-provider-login';
+import {
+  type BoxModelLogin,
+  boxLoginNote,
+  boxModelLogins,
+  boxModelLoginsOffered,
+  boxModelProviders,
+  fittingBoxLogins,
+  ownLogins,
+} from '@switch-console/chat-ui/model/box-model-logins';
 import { providerAccess } from '@switch-console/chat-ui/model/cloud-machine-state';
 import { keptOnCloudDevice } from '@switch-console/chat-ui/model/provider-catalogue';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
@@ -15,6 +25,7 @@ import {
   useCloudMachines,
 } from '@renderer/features/cloud-agents/use-cloud-agents';
 import {
+  GiveBoxModelLoginForm,
   GiveMachineLogin,
   machineLoginKinds,
 } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
@@ -34,8 +45,10 @@ import { isCloudMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
   isValidProviderId,
+  offeredAgentProviders,
   providerDisplayName,
   providerSupport,
+  providerSupportOn,
 } from '@shared/core/providers/agent-provider-registry';
 
 /**
@@ -63,13 +76,21 @@ export function MachineProviders({
   const now = new Date();
   // Which providers Switch holds a login for: they can be removed from here.
   // Read again with the machines, so a login given or removed shows up.
-  const given = useQuery({
+  const listed = useQuery({
     queryKey: [MANAGED_AGENTS_KEY, serverId, 'given-logins', machine.id],
-    queryFn: () => rpc.managedAgents.machineGivenLogins({ serverId, machineId: machine.id }),
+    queryFn: () => rpc.managedAgents.machineListedLogins({ serverId, machineId: machine.id }),
     refetchInterval: 5_000,
   });
+  const given = ownLogins(listed.data ?? []);
   const access = useMachineAccess(serverId, machine);
   const flags = useFeatureFlags(serverId);
+  // A Switch Cloud box that takes them lists its model logins, used by each provider without its own.
+  const modelLogins = boxModelLoginsOffered({
+    flag: flags.additional_agent_providers,
+    cloud: machine.cloud,
+    takesModelLogins: machine.modelLogins,
+  });
+  const boxLogins = modelLogins ? boxModelLogins(listed.data ?? []) : [];
 
   return (
     <Card title={title}>
@@ -78,7 +99,7 @@ export function MachineProviders({
         machineName={machine.name}
         access={access}
         rows={machine.providers.map((provider) =>
-          providerRow(provider, machine, now, given.data ?? [], flags)
+          providerRow(provider, machine, now, given, flags, boxLogins)
         )}
         host={{
           queryKey: [MANAGED_AGENTS_KEY, serverId],
@@ -114,6 +135,16 @@ export function MachineProviders({
           failureText,
         }}
       />
+      {modelLogins && (
+        <MachineModelLogins
+          serverId={serverId}
+          machine={machine}
+          logins={listed.data && boxLogins}
+          error={listed.error}
+          given={given}
+          flags={flags}
+        />
+      )}
       {missing &&
         (thisComputer ? (
           <p className="mt-2 text-[12px] text-[var(--fg-dim)]">
@@ -134,6 +165,59 @@ export function MachineProviders({
           </p>
         ))}
     </Card>
+  );
+}
+
+/**
+ * A Switch Cloud box's model logins: listed, added (sealed in Console to the
+ * box's key), and removed after a confirmation naming the providers the
+ * server offers that used it.
+ */
+function MachineModelLogins({
+  serverId,
+  machine,
+  logins,
+  error,
+  given,
+  flags,
+}: {
+  serverId: string;
+  machine: MachineDetail;
+  logins: BoxModelLogin[] | undefined;
+  error: unknown;
+  given: readonly string[];
+  flags: FeatureFlags;
+}) {
+  const candidates = offeredAgentProviders(flags).map((provider) => ({
+    id: provider.id,
+    name: providerDisplayName(provider.id) ?? provider.id,
+    support: providerSupportOn(provider.id, flags),
+    ownLogin: given.includes(provider.id),
+  }));
+  return (
+    <BoxModelLoginsSection
+      machineName={machine.name}
+      logins={logins}
+      error={error}
+      candidates={candidates}
+      queryKey={[MANAGED_AGENTS_KEY, serverId]}
+      addForm={(onClose) => (
+        <GiveBoxModelLoginForm
+          serverId={serverId}
+          machine={machine}
+          modelProviders={boxModelProviders(candidates.map((candidate) => candidate.support))}
+          onClose={onClose}
+        />
+      )}
+      remove={(modelProvider) =>
+        rpc.managedAgents.removeBoxModelLogin({
+          serverId,
+          machineId: machine.id,
+          modelProvider,
+        })
+      }
+      failureText={failureText}
+    />
   );
 }
 
@@ -173,13 +257,16 @@ function useMachineAccess(serverId: string, machine: MachineDetail): MachineProv
  * whether the machine can be reached now is the table's `access`. Sign in only
  * while it isn't signed in and holds no login Switch gave it: that one is
  * removed first, never replaced. Remove for a login Switch gave it (`given`).
+ * A provider with no login of its own that one of a box's model logins fits
+ * (`boxLogins`) says it uses it, and can still be given its own.
  */
-function providerRow(
+export function providerRow(
   provider: MachineProviderDetail,
   machine: MachineDetail,
   now: Date,
   given: readonly string[],
-  flags: FeatureFlags
+  flags: FeatureFlags,
+  boxLogins: readonly BoxModelLogin[]
 ): MachineProviderRow {
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
@@ -189,6 +276,14 @@ function providerRow(
     installed &&
     provider.ready &&
     keptOnCloudDevice(providerSupport(provider.provider));
+  const boxLogin =
+    fittingBoxLogins(
+      providerSupportOn(provider.provider, flags),
+      boxLogins,
+      given.includes(provider.provider)
+    )[0] ?? null;
+  const onBoxLogin =
+    boxLogin !== null && installed && provider.ready && provider.authSource !== 'local';
   return {
     provider: provider.provider,
     name: providerDisplayName(provider.provider) ?? provider.provider,
@@ -200,8 +295,9 @@ function providerRow(
       label: reportedHeadline(provider),
       detail: provider.detail,
     },
-    source:
-      installed && provider.ready && provider.authSource
+    source: onBoxLogin
+      ? boxLoginNote(boxLogin)
+      : installed && provider.ready && provider.authSource
         ? signInSource(provider.authSource, machine)
         : null,
     ...(installed && provider.ready && provider.authSource === 'local' && !keptOnDevice
@@ -217,7 +313,7 @@ function providerRow(
     canGive:
       known !== null &&
       installed &&
-      !provider.ready &&
+      (!provider.ready || onBoxLogin) &&
       !given.includes(provider.provider) &&
       machine.acceptsLogins &&
       machineLoginKinds(machine, known, flags).kinds.length > 0,

@@ -997,6 +997,7 @@ def controller_view(
         "version": controller.version,
         "release": release_view(controller, release),
         "browser_sign_in": can_sign_in_through_a_browser(controller),
+        "model_logins": takes_model_logins(controller),
         "state": state,
         "last_seen_at": wire_time_or_none(controller.last_seen_at),
         "connection": connection_view(controller, leases),

@@ -5,10 +5,21 @@ import {
   NewAgentDialog as SharedNewAgentDialog,
   type NewAgentHost,
 } from "@switch-console/chat-ui/components/new-agent-dialog";
+import {
+  boxModelLogins,
+  boxModelLoginsOffered,
+  fittingBoxLogins,
+  ownLogins,
+  type ListedLogin,
+} from "@switch-console/chat-ui/model/box-model-logins";
 import { deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { NO_PROVIDER_PERMISSIONS, type NewAgentFormState } from "@switch-console/chat-ui/model/new-agent-form";
 import { defaultAgentPolicy } from "@switch-console/chat-ui/model/owner-policy";
-import { providerReportSettled } from "@switch-console/chat-ui/model/provider-catalogue";
+import {
+  type ProviderSupport,
+  providerReportSettled,
+  supportWithFlag,
+} from "@switch-console/chat-ui/model/provider-catalogue";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -24,10 +35,13 @@ import {
   updateAgentAddressingPolicy,
   updateAgentCanManageAgents,
 } from "../../data/api";
+import { useAuth } from "../../data/AuthContext";
+import { ADDITIONAL_AGENT_PROVIDERS } from "../../data/featureFlags";
 import {
   type CloudMachine,
   type Controller,
   createManagedAgent,
+  fetchListedLogins,
   fetchProviders,
   providerAutoModeUnreviewed,
   providerNewAgentAutoApprove,
@@ -86,9 +100,21 @@ function AddressingChoice({ form, onOpenMessagingApps }: { form: NewAgentFormSta
   );
 }
 
-/** A device as the form lists it; `cloudMachine` is the person's own, which says whether it rests. */
-function deviceOf(device: Controller, cloudMachine: CloudMachine | null, now: number): NewAgentDevice {
+/**
+ * A device as the form lists it; `cloudMachine` is the person's own, which
+ * says whether it rests. `logins`: the logins Switch holds for a Switch Cloud
+ * box offered model logins, so a provider says which of its model logins it
+ * would use; null where none are offered.
+ */
+function deviceOf(
+  device: Controller,
+  cloudMachine: CloudMachine | null,
+  now: number,
+  logins: { listed: readonly ListedLogin[]; support: (provider: string) => ProviderSupport } | null,
+): NewAgentDevice {
   const cloud = device.kind === "ec2";
+  const own = logins ? ownLogins(logins.listed) : [];
+  const boxLogins = logins ? boxModelLogins(logins.listed) : [];
   return {
     id: device.id,
     name: deviceName(device),
@@ -105,6 +131,12 @@ function deviceOf(device: Controller, cloudMachine: CloudMachine | null, now: nu
       device.connection?.connected_at ?? null,
       device.status?.observed_at ?? null,
     ),
+    ...(logins
+      ? {
+          modelLoginsFor: (provider: string) =>
+            fittingBoxLogins(logins.support(provider), boxLogins, own.includes(provider)),
+        }
+      : {}),
   };
 }
 
@@ -177,6 +209,8 @@ function NewAgent({
   onAddDevice: () => void;
 }) {
   const navigate = useNavigate();
+  const { capabilities } = useAuth();
+  const additionalProviders = capabilities.features[ADDITIONAL_AGENT_PROVIDERS] === true;
   const devices = useOwnDevices();
   // The person's Switch Cloud machine, claimed when they have none; null where the server offers none.
   const hosted = useQuery({
@@ -210,12 +244,32 @@ function NewAgent({
     .filter((device) => !cloudOnly || device.id === cloudMachine?.controller_id)
     .sort((a, b) => Number(b.id === cloudMachine?.controller_id) - Number(a.id === cloudMachine?.controller_id));
   const providerName = (id: string) => providers.data?.find((each) => each.id === id)?.label ?? id;
+  const supportOf = (id: string) => supportWithFlag(providerSupport(providers.data ?? [], id), additionalProviders);
+  // The person's Switch Cloud box, where it takes model logins: its logins, so New agent says which it uses.
+  const modelLoginBox = controllers.find((device) =>
+    boxModelLoginsOffered({
+      flag: additionalProviders,
+      cloud: device.kind === "ec2",
+      takesModelLogins: device.model_logins,
+    }),
+  );
+  const boxLogins = useQuery({
+    queryKey: [...PROVIDERS_KEY, "given-logins", modelLoginBox?.id],
+    queryFn: () => fetchListedLogins(modelLoginBox!.id),
+    enabled: modelLoginBox !== undefined,
+    refetchInterval: REFRESH_MS,
+  });
+  const loginsOf = (device: Controller) =>
+    device.id === modelLoginBox?.id && boxLogins.data ? { listed: boxLogins.data, support: supportOf } : null;
 
   const host: NewAgentHost = {
     serverId: WEB_SERVER_ID,
     cloudOnly,
     cloudNote: <CloudNote onAddDevice={onAddDevice} />,
-    devices: devices.data && (!cloudOnly || cloudMachine) ? controllers.map((device) => deviceOf(device, cloudMachine, Date.now())) : undefined,
+    devices:
+      devices.data && (!cloudOnly || cloudMachine)
+        ? controllers.map((device) => deviceOf(device, cloudMachine, Date.now(), loginsOf(device)))
+        : undefined,
     devicesError: wakeError ?? hosted.error ?? devices.error,
     providers: providers.data?.map((each) => ({ id: each.id, name: each.label, fields: each.advanced_fields })),
     providersError: providers.error,
@@ -258,7 +312,7 @@ function NewAgent({
       />
     ),
     providerIcon: (provider) => <ProviderIcon provider={provider} size={22} />,
-    loginOffered: (provider) => loginOffered(providerSupport(providers.data ?? [], provider)),
+    loginOffered: (provider) => loginOffered(supportOf(provider)),
     giveLogin: (device, provider, close) => {
       const controller = controllers.find((each) => each.id === device.id);
       return (
@@ -267,7 +321,7 @@ function NewAgent({
             device={controller}
             provider={provider}
             providerName={providerName(provider)}
-            support={providerSupport(providers.data ?? [], provider)}
+            support={supportOf(provider)}
             onClose={close}
             ready={() => Promise.resolve()}
           />

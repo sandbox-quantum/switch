@@ -45,13 +45,25 @@ class UnknownProvider(ValueError):
     pass
 
 
-LoginKind = Literal["setup-token", "api-key", "auth-json", "vertex", "model-key"]
+LoginKind = Literal[
+    "setup-token", "api-key", "auth-json", "vertex", "model-key", "bedrock"
+]
 """A kind of login Switch can give a machine for a provider, sealed to that
 machine (`management/sealed_logins.py`): a Claude setup token, an API key, the
-CLI's own sign-in file, a Google Vertex AI login, or a model provider's key
-(`model-key`, see `ModelKeySupport`)."""
+CLI's own sign-in file, a Google Vertex AI login, a model provider's key
+(`model-key`, see `ModelKeySupport`), or (Claude) an Amazon Bedrock API key
+(`bedrock`)."""
 
-ModelProvider = Literal["anthropic", "openai", "google", "openrouter", "amazon-bedrock"]
+ModelProvider = Literal[
+    "anthropic",
+    "openai",
+    "google",
+    "openrouter",
+    "amazon-bedrock",
+    "xai",
+    "groq",
+    "vertex",
+]
 """A model provider a `model-key` login can be for. Switch Console's
 `MODEL_PROVIDERS` (`agent-providers/src/model-key-login.ts`) is the same."""
 
