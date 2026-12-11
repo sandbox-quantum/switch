@@ -102,7 +102,7 @@ export function AgentSkillsTab({
     <ServerPage
       width={LIST_PAGE_WIDTH}
       title="Skills"
-      description={`Skills attached to ${agentName}. Installed only for Switch sessions; changes take effect from the next session.`}
+      description={`Skills attached to ${agentName}. Changes reach the agent from its next message.`}
     >
       <div className="flex flex-col gap-4">
         {error && (
