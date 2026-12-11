@@ -87,13 +87,11 @@ describe('buildEnvFile', () => {
     expect(vars.FEATURE_FLAGS_ENABLED).toBe(buildManagedServerFeatureFlags(false).join(','));
   });
 
-  it('strips always-on flags for a stack built from a checkout, keeping opt-in canary flags', () => {
+  it('sends no flag to a stack built from a checkout, where every one it would send is always on', () => {
     const checkout = buildEnvFile({ ...envParams, version: CHECKOUT_IMAGE_TAG });
-    expect(checkout).toContain(
-      `FEATURE_FLAGS_ENABLED=${buildManagedServerFeatureFlags(true).join(',')}`
-    );
+    expect(checkout).toMatch(/^FEATURE_FLAGS_ENABLED=$/m);
     expect(managedServerFeatureFlags(false, false, true)).toEqual([]);
-    expect(managedServerFeatureFlags(true, true, true)).toEqual(['skills_github_import']);
+    expect(managedServerFeatureFlags(true, true, true)).toEqual([]);
     expect(managedServerFeatureFlags(true, false, true)).toEqual([]);
   });
 
@@ -117,12 +115,11 @@ describe('buildEnvFile', () => {
     ]);
   });
 
-  it('runs the canary switch-core with canary-only flags on top of stable', () => {
-    expect(managedServerFeatureFlags(true, true, false)).toEqual([
-      ...STABLE_MANAGED_SERVER_FLAGS,
-      'skills_github_import',
-    ]);
-    expect(managedServerFeatureFlags(true, false, false)).not.toContain('skills_github_import');
+  it('runs the canary switch-core with the same flags as stable (no canary-only flags right now)', () => {
+    expect(managedServerFeatureFlags(true, true, false)).toEqual([...STABLE_MANAGED_SERVER_FLAGS]);
+    expect(managedServerFeatureFlags(true, true, false)).toEqual(
+      managedServerFeatureFlags(true, false, false)
+    );
     expect(managedServerFeatureFlags(true, false, false)).toContain('group_chats');
   });
 
