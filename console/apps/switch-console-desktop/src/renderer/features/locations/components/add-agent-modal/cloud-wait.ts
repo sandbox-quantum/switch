@@ -1,5 +1,10 @@
 import {
+  type BoxWait,
+  boxWait,
+  type FirstSeenStarts,
+  firstSeenStarts,
   GETTING_READY_LABEL,
+  gettingReadyNotice,
   isBoxGettingReady,
   isMachineAsleep,
   machinePresentation,
@@ -76,6 +81,16 @@ export function cloudWaitLine(machine: CloudMachine, now: number): string {
   return machine.controller_id === null
     ? 'Starting your cloud machine for this workspace. If it already runs agents in another workspace, it restarts once to join this one. This takes a few minutes…'
     : 'Waiting for your cloud machine to come online…';
+}
+
+/** A box's wait under Switch Cloud, timed as its machine card times it; null if it is not counting. */
+export function cloudBoxWait(
+  machine: CloudMachine,
+  now: number,
+  firstSeen: FirstSeenStarts = firstSeenStarts
+): BoxWait | null {
+  const notice = gettingReadyNotice(machine, now, firstSeen);
+  return notice && boxWait(notice);
 }
 
 /**
