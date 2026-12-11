@@ -7,12 +7,15 @@ or tables; a bare http(s) URL is linked by the client, and nothing else is.
 
 Code is set aside first in both directions, so nothing between backticks is
 read as markup.
+
+WhatsApp has no mentions either: a person writes to the business number alone,
+so an `@handle` Switch wrote for them is shown as their name.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 _MD_CODE_BLOCK_RE = re.compile(r"```(?:[^\n`]*\n)?(.*?)```", re.DOTALL)
 _WA_CODE_BLOCK_RE = re.compile(r"```(.*?)```", re.DOTALL)
@@ -25,6 +28,16 @@ _MD_BOLD_RE = re.compile(r"\*\*(?!\s)(.+?)(?<!\s)\*\*|__(?!\s)(.+?)(?<!\s)__")
 _MD_ITALIC_STAR_RE = re.compile(r"(?<![\w*])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![\w*])")
 _MD_STRIKE_RE = re.compile(r"~~(?!\s)(.+?)(?<!\s)~~")
 _MD_LINK_RE = re.compile(r"\[([^\]\n]*)\]\(([^)\s]+)\)")
+# A bare address, kept as written so nothing in it is read as a mention. It
+# stops at the markup this module rewrites, so `**https://x.y**` stays bold.
+_BARE_URL_RE = re.compile(r"https?://[^\s*~`<>]+")
+
+# An `@handle` as Switch writes one for a person on WhatsApp: a WhatsApp
+# username, or a profile name joined up with the person's business-scoped id
+# after it. Not one inside a word or an e-mail address.
+_MENTION_RE = re.compile(r"(?<![\w@/])@(\w[\w.-]*)")
+_HANDLE_WITH_ID_RE = re.compile(r"(.+)_[A-Z]{2}\.\w+")
+_USER_ID_RE = re.compile(r"[A-Z]{2}\.\w+")
 
 _WA_BOLD_RE = re.compile(r"(?<![\w*])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![\w*])")
 _WA_STRIKE_RE = re.compile(r"(?<![\w~])~(?![\s~])([^~\n]+?)(?<!\s)~(?![\w~])")
@@ -56,12 +69,16 @@ def _restore(text: str, stash: list[str]) -> str:
     )
 
 
-def to_whatsapp(markdown: str) -> str:
+def to_whatsapp(markdown: str, people: Mapping[str, str]) -> str:
     """Render Switch Markdown in WhatsApp's markup.
 
     A link becomes its label with the address after it in brackets, because
     WhatsApp shows the address or nothing: a label alone would hide where it
     goes, and a reader can still tap the bare URL.
+
+    An `@handle` in `people` is shown as the name it maps to. One that is not,
+    but carries a business-scoped id as Switch writes it, is shown without the
+    id, so no id Switch made up reaches a reader.
     """
     if not markdown:
         return ""
@@ -79,6 +96,8 @@ def to_whatsapp(markdown: str) -> str:
 
     text = _MD_LINK_RE.sub(link, text)
     text = _MD_AUTOLINK_RE.sub(lambda m: keep(m.group(1)), text)
+    text = _BARE_URL_RE.sub(lambda m: keep(m.group(0)), text)
+    text = _MENTION_RE.sub(lambda m: keep(_person(m.group(1), people)), text)
     text = _HEADING_RE.sub(lambda m: f"{_BOLD_MARK}{m.group(1)}{_BOLD_MARK}", text)
     text = _STAR_BULLET_RE.sub(r"\1- ", text)
     text = _MD_BOLD_ITALIC_RE.sub(
@@ -91,6 +110,21 @@ def to_whatsapp(markdown: str) -> str:
     text = _MD_STRIKE_RE.sub(r"~\1~", text)
     text = text.replace(_BOLD_MARK, "*")
     return _restore(text, stash)
+
+
+def _person(handle: str, people: Mapping[str, str]) -> str:
+    """What a reader sees for `@handle`: see `to_whatsapp`. A trailing full
+    stop is the sentence's, not the handle's."""
+    bare = handle.rstrip(".")
+    stop = handle[len(bare) :]
+    if bare in people:
+        return people[bare] + stop
+    joined = _HANDLE_WITH_ID_RE.fullmatch(bare)
+    if joined is not None:
+        return joined.group(1) + stop
+    if _USER_ID_RE.fullmatch(bare):
+        return "WhatsApp user" + stop
+    return f"@{handle}"
 
 
 def _markdown_code(code: str) -> str:

@@ -1,4 +1,4 @@
-import { makeAutoObservable, observable } from 'mobx';
+import { makeAutoObservable, observableRef } from 'mobx';
 import type { RoomTab } from './room-tab-store';
 
 /**
@@ -20,7 +20,7 @@ export class RoomEmbedSlotStore {
   slot: RoomEmbedSlot | null = null;
 
   constructor() {
-    makeAutoObservable(this, { slot: observable.ref }, { autoBind: true });
+    makeAutoObservable(this, { slot: observableRef }, { autoBind: true });
   }
 
   claim(slot: RoomEmbedSlot): void {

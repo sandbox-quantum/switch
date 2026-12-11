@@ -16,6 +16,7 @@ import { matchesQuery } from "../../components/connectors/CatalogueGrid";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
+  type ConnectLevel,
   type ServiceConnection,
   fetchServiceConnections,
   fetchWorkspaceServices,
@@ -24,6 +25,8 @@ import {
 import { useAuth } from "../../data/AuthContext";
 import ConnectorIcon from "./ConnectorIcon";
 import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
+import ConnectLevelDialog from "./ConnectLevelDialog";
+import { connectLevels, listed } from "./levels";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import ConnectWayDialog from "./ConnectWayDialog";
@@ -38,7 +41,10 @@ const CONNECTOR_REQUEST_URL = "https://github.com/sandbox-quantum/switch/issues/
  *  be connected lead the ones not built yet. */
 function inTab(connections: ServiceConnection[], tab: ConnectorsTab, query: string): ServiceConnection[] {
   return connections
-    .filter((connection) => (tab === "discover" || isConnected(connection)) && matchesQuery(connection, query))
+    .filter(
+      (connection) =>
+        listed(connection) && (tab === "discover" || isConnected(connection)) && matchesQuery(connection, query),
+    )
     .sort((a, b) => Number(b.enabled) - Number(a.enabled));
 }
 
@@ -56,9 +62,10 @@ function errorText(err: unknown): string {
  * here have connected each one.
  *
  * A card's plus connects where that can start here: a sign-in that returns
- * to this browser, a key, or a token pasted in place of a sign-in that only
- * Switch Console can finish. Everything else, and every connected card, opens
- * the connector's page, which explains.
+ * to this browser, first asking the level where there is one to pick, a key,
+ * or a token pasted in place of a sign-in that only Switch Console can
+ * finish. Everything else, and every connected card, opens the connector's
+ * page, which explains.
  */
 export default function ConnectorsPage() {
   const { session, capabilities } = useAuth();
@@ -82,6 +89,10 @@ export default function ConnectorsPage() {
   const [choosingFor, setChoosingFor] = useState<ServiceConnection | null>(null);
   // How to sign in, for a vendor whose admin must approve Switch first.
   const [wayFor, setWayFor] = useState<ServiceConnection | null>(null);
+  // Asking the level to connect at, and the level picked, by service.
+  const [levelFor, setLevelFor] = useState<ServiceConnection | null>(null);
+  const [picked, setPicked] = useState<{ slug: string; level: ConnectLevel } | null>(null);
+  const levelOf = (slug: string): ConnectLevel | null => (picked?.slug === slug ? picked.level : null);
   const [turningOn, setTurningOn] = useState<ReadonlySet<string>>(new Set());
   const { leaving, leave } = useLeaveToSignIn();
   const [toast, setToast] = useState<string | null>(null);
@@ -112,10 +123,24 @@ export default function ConnectorsPage() {
 
   const find = (slug: string) => connections?.find((connection) => connection.slug === slug);
 
-  // `reviewed`: the person has already been told the vendor will warn that
-  // Switch's app is unverified, so it goes on to the sign-in.
-  const connect = (connection: ServiceConnection, reviewed: boolean): Promise<void> | undefined => {
+  // Where there is a level to pick, connecting asks it first.
+  const connect = (connection: ServiceConnection): void => {
     setConnectError(null);
+    if (connectLevels(connection).length > 1) {
+      setLevelFor(connection);
+      return;
+    }
+    void connectAt(connection, false, null);
+  };
+
+  // `reviewed`: the person has already been told the vendor will warn that
+  // Switch's app is unverified, so it goes on to the sign-in. `level`: the
+  // one picked, or null for the highest the service offers.
+  const connectAt = (
+    connection: ServiceConnection,
+    reviewed: boolean,
+    level: ConnectLevel | null,
+  ): Promise<void> | undefined => {
     const way = connectWay(connection);
     if (way === "key") {
       setKeyFor(connection);
@@ -137,7 +162,7 @@ export default function ConnectorsPage() {
       setChoosingFor(connection);
       return;
     }
-    const going = leave(connection.slug, null, {});
+    const going = leave(connection.slug, null, {}, level);
     if (reviewed) return going;
     going.catch((err: unknown) => setConnectError(errorText(err)));
   };
@@ -165,14 +190,14 @@ export default function ConnectorsPage() {
     Icon: ConnectorIcon,
     Search: SearchInput,
     open: (slug) => navigate(`/connectors/${slug}`),
-    setUp: (slug) => navigate(setUpPath(slug, viewer)),
+    setUp: (slug) => navigate(setUpPath(find(slug)?.app?.slug ?? slug, viewer)),
     turnOn: (slug) => {
       const found = find(slug);
       if (found) void turnOn(found);
     },
     connect: (slug) => {
       const found = find(slug);
-      if (found) connect(found, false);
+      if (found) connect(found);
     },
     requestConnector: () => window.open(CONNECTOR_REQUEST_URL, "_blank", "noopener,noreferrer"),
   };
@@ -190,7 +215,7 @@ export default function ConnectorsPage() {
   // From Yours, whether Discover lists anything for the search that Yours
   // does not.
   const more =
-    tab === "yours" && (connections ?? []).some((c) => !isConnected(c) && matchesQuery(c, query));
+    tab === "yours" && (connections ?? []).some((c) => listed(c) && !isConnected(c) && matchesQuery(c, query));
 
   const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
     <Alert variant={variant}>
@@ -278,6 +303,20 @@ export default function ConnectorsPage() {
           }}
         />
       )}
+      {levelFor && (
+        <ConnectLevelDialog
+          connection={levelFor}
+          levels={connectLevels(levelFor)}
+          agentsOn={[]}
+          reconnecting={isConnected(levelFor)}
+          onClose={() => setLevelFor(null)}
+          onContinue={(level) => {
+            setPicked({ slug: levelFor.slug, level });
+            setLevelFor(null);
+            connectAt(levelFor, false, level)?.catch((err: unknown) => setConnectError(errorText(err)));
+          }}
+        />
+      )}
       {reviewFor && (
         <ConfirmDialog
           open
@@ -289,7 +328,7 @@ export default function ConnectorsPage() {
           }
           confirmLabel={`Continue to ${reviewFor.publisher ?? reviewFor.name}`}
           tone="plain"
-          onConfirm={() => connect(reviewFor, true)}
+          onConfirm={() => connectAt(reviewFor, true, levelOf(reviewFor.slug))}
           onClose={() => setReviewFor(null)}
         />
       )}
@@ -297,15 +336,16 @@ export default function ConnectorsPage() {
         <SignInChoicesDialog
           connection={choosingFor}
           onClose={() => setChoosingFor(null)}
-          onContinue={(choices) => leave(choosingFor.slug, null, choices)}
+          onContinue={(choices) => leave(choosingFor.slug, null, choices, levelOf(choosingFor.slug))}
         />
       )}
       {wayFor && (
         <ConnectWayDialog
           connection={wayFor}
           workspaceId={session?.tenant?.id ?? null}
+          level={levelOf(wayFor.slug)}
           onClose={() => setWayFor(null)}
-          onDirect={(choices) => leave(wayFor.slug, null, choices)}
+          onDirect={(choices) => leave(wayFor.slug, null, choices, levelOf(wayFor.slug))}
           onUseToken={
             wayFor.paste.length > 0
               ? () => {

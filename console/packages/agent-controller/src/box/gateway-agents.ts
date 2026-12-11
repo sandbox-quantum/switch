@@ -4,6 +4,7 @@ import type { GatewayRecord } from '../runtime';
 import type { GivenLogin } from '../sealed-logins';
 import { ChatgptRefreshRefused } from './chatgpt-tokens';
 import { gatewayPlanFor, type LoginCaches } from './gateway-logins';
+import { keptGivenLogin } from './kept-logins';
 import type { ProviderGateway } from './provider-gateway';
 
 /** The provider gateway and what it needs, when the controller runs one. */
@@ -30,9 +31,13 @@ export type GatewayDeps = LoginCaches & {
  *   restarts at once (`'given'`): no turn of its can be using a login, and
  *   every one it starts until then would fail as not signed in;
  * - a gateway-backed login withdrawn stops working at once (`'withdrawn'`);
- * - a login the gateway can't front isn't handed to the agent at all
- *   (`refused`): with the gateway on, only gateway-backed providers are
- *   offered, so no plaintext login reaches the box.
+ * - a key given for a provider whose agents hold it on a box
+ *   (`keptGivenLogin`: Copilot, Droid, Cline, Junie) is written to the file
+ *   as on a machine of the person's own (`fileLogin`), and goes in its
+ *   agents' environment;
+ * - any other login the gateway can't front isn't handed to the agent at
+ *   all (`refused`): a box offers only gateway-backed logins and kept keys,
+ *   so no other plaintext login reaches the box.
  *
  * `change` is undefined when the gateway has nothing to say: the file's own
  * comparison then decides, as without a gateway.
@@ -63,6 +68,12 @@ export function resolveGateway(
       record: { token, provider: login.provider, kind: login.kind, revision: login.revision },
       change: saved ? 'login' : 'given',
     };
+  }
+  if (login && !foreignLogin(owner, login) && keptGivenLogin(login)) {
+    // The file's own comparison decides, unless a gateway token goes with it.
+    if (!saved) return { fileLogin: login, record: null };
+    deps.gateway.forget(agentId);
+    return { fileLogin: login, record: null, change: 'login' };
   }
   if (saved) {
     deps.gateway.forget(agentId);

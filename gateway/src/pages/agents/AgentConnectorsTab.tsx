@@ -3,7 +3,7 @@ import type { GrantableService } from "@switch-console/chat-ui/contracts/service
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import {
   ApiError,
   fetchGitHubConnection,
@@ -23,7 +23,12 @@ import { GitHubGrantForm } from "./ServiceAccessSection";
 
 /** A service as the shared page reads it: the dashboard calls a working connection active. */
 function grantable(service: ServiceConnection): GrantableService {
-  return { ...service, status: service.status === "active" ? "connected" : service.status };
+  return {
+    ...service,
+    status: service.status === "active" ? "connected" : service.status,
+    replaced_by: service.replaced_by ?? [],
+    connect_levels: service.connect_levels ?? [],
+  };
 }
 
 /**
@@ -42,6 +47,7 @@ export default function AgentConnectorsTab({
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const location = useLocation();
   const grantsKey = ["agent-service-grants", agentId];
   const grants = useQuery({
     queryKey: grantsKey,
@@ -81,6 +87,7 @@ export default function AgentConnectorsTab({
   return (
     <>
     <AgentConnectionsTab
+      agentId={agentId}
       agentName={agentName}
       cloud={false}
       Icon={ConnectorIcon}
@@ -112,6 +119,11 @@ export default function AgentConnectorsTab({
         await reread();
       }}
       openConnectors={() => navigate("/connectors")}
+      openConnector={(slug) =>
+        navigate(`/connectors/${encodeURIComponent(slug)}`, {
+          state: { back: { label: agentName, to: `${location.pathname}${location.search}` } },
+        })
+      }
       readToolLevels={fetchToolLevels}
       renderGitHubForm={(form) => (
         <GitHubGrantForm

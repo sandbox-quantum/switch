@@ -11,6 +11,9 @@ const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
  * does not hand the logins to the network; 404 while it does not exist. */
 export function serveDevRoleAccounts(file) {
   return async (req, res) => {
+    // Vite's CORS handling runs before this route and lets any localhost
+    // origin read the answer; the logins are for this page alone.
+    res.removeHeader("Access-Control-Allow-Origin");
     if (!LOOPBACK.has(req.socket.remoteAddress ?? "")) {
       res.statusCode = 403;
       res.end("The dev role accounts are served to this machine only.");

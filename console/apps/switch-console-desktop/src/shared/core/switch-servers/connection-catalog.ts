@@ -234,6 +234,29 @@ export const connectionCatalogEntrySchema = z.object({
   /** What the person allowed when they connected; null when not connected or not said. */
   consent: z.enum(['read', 'write']).nullable(),
   /**
+   * The levels it can be connected at, lowest first; a sign-in naming none
+   * asks for the highest. Empty from an older server.
+   */
+  connect_levels: z.array(z.enum(['read', 'write'])),
+  /**
+   * The connectors that replace this one: it is no longer connected anew,
+   * and a connection made before keeps working until disconnected. Empty
+   * from an older server.
+   */
+  replaced_by: z.array(z.string()),
+  /**
+   * What its levels leave out, in one line for people to read (the server's
+   * access profile, such as Drive's own files only). Null for most, and from
+   * an older server.
+   */
+  access_limit: z.string().nullable(),
+  /**
+   * The connector app it signs in through, as Connector apps lists it: its
+   * own, or the one it shares (Google Docs signs in through Google
+   * Workspace's). Null from an older server.
+   */
+  app: z.object({ slug: z.string(), name: z.string() }).nullable(),
+  /**
    * Whether the workspace has the service switched on. Null from a server
    * with no workspace switch, which every page treats as on.
    */
@@ -290,6 +313,10 @@ export const connectionCatalogSchema = z.object({
         reconnect_reason: true,
         choices: true,
         consent: true,
+        connect_levels: true,
+        replaced_by: true,
+        access_limit: true,
+        app: true,
         workspace_enabled: true,
         organization_locked: true,
       })
@@ -334,6 +361,10 @@ export const serviceConnectionsSchema = z.object({
       paste: z.array(servicePasteWireSchema).default([]),
       external_identity: z.string().nullable().default(null),
       consent: z.enum(['read', 'write']).nullable().default(null),
+      connect_levels: z.array(z.enum(['read', 'write'])).default([]),
+      replaced_by: z.array(z.string()).default([]),
+      access_limit: z.string().nullable().default(null),
+      app: z.object({ slug: z.string(), name: z.string() }).nullable().default(null),
       workspace_enabled: z.boolean().nullable().default(null),
       organization_locked: z.boolean().default(false),
       /**
@@ -406,6 +437,8 @@ export const workspaceServiceSchema = z.object({
   can_change: z.boolean().default(true),
   /** Whether the workspace's organization locked it, out of the workspace admin's reach. */
   organization_locked: z.boolean().default(false),
+  /** The services that replace it, each switched on its own; none from an older server. */
+  replaced_by: z.array(z.string()).default([]),
 });
 export type WorkspaceService = z.infer<typeof workspaceServiceSchema>;
 

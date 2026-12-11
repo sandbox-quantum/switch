@@ -7,6 +7,7 @@ import { icon as cursor } from "@switch-console/provider-icons/cursor";
 import { icon as deepseekHarness } from "@switch-console/provider-icons/deepseek-harness";
 import { icon as droid } from "@switch-console/provider-icons/droid";
 import { icon as goose } from "@switch-console/provider-icons/goose";
+import { icon as hermes } from "@switch-console/provider-icons/hermes";
 import { icon as junie } from "@switch-console/provider-icons/junie";
 import { icon as kiro } from "@switch-console/provider-icons/kiro";
 import { icon as mistralVibe } from "@switch-console/provider-icons/mistral-vibe";
@@ -24,6 +25,7 @@ const ICONS: Record<string, typeof claude> = {
   "deepseek-harness": deepseekHarness,
   droid,
   goose,
+  hermes,
   junie,
   kiro,
   "mistral-vibe": mistralVibe,

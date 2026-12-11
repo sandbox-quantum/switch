@@ -13,7 +13,12 @@ import { EventRecorder } from './event-recorder';
 export interface ConformanceOptions {
   /** Builds a fresh adapter. Called once per scenario so state cannot leak between them. */
   createAdapter: () => Promise<ProviderAdapter>;
-  /** Skip the whole suite (binary missing, not logged in). Return the reason. */
+  /**
+   * Skip the whole suite (binary missing, not logged in). Return the reason.
+   * Under `SWITCH_CONFORMANCE_STRICT=1`, as in CI, the suite fails with it
+   * instead: there the CLI is installed and given a login on purpose, so a
+   * missing binary or a failed sign-in check is the finding.
+   */
   unavailableReason: () => Promise<string | null>;
   model?: ModelSelection;
   /** Per-scenario deadline; real providers on free tiers can be slow. */
@@ -83,6 +88,9 @@ export function describeConformance(name: string, options: ConformanceOptions): 
     // vitest's 10 s hook default (Junie starts a JVM).
     beforeAll(async () => {
       unavailable = await options.unavailableReason();
+      if (unavailable && process.env.SWITCH_CONFORMANCE_STRICT === '1') {
+        throw new Error(`${name} unavailable (SWITCH_CONFORMANCE_STRICT=1): ${unavailable}`);
+      }
     }, 60_000);
 
     const adapters: ProviderAdapter[] = [];

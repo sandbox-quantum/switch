@@ -109,6 +109,43 @@ describe("Organization settings › Connectors", () => {
     );
   });
 
+  it("offers a Google product's setup through the app Google Workspace owns", async () => {
+    answer(
+      lists(
+        [service({ slug: "google-docs", name: "Google Docs", app_slug: "google-workspace" })],
+        [app({ source: "none", saved_client_id: null, server_app: false, created_at: null })],
+      ),
+    );
+    renderAt();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Set up org account" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("where").textContent).toBe(
+        "/settings/org/connectors?tab=apps&app=google-workspace",
+      ),
+    );
+  });
+
+  it("says a replaced connector's setting reaches only its own connections", async () => {
+    answer(
+      lists(
+        [
+          service({ slug: "google-workspace", name: "Google Workspace", replaced_by: ["google-sheets"] }),
+          service({ slug: "google-sheets", name: "Google Sheets" }),
+        ],
+        [],
+      ),
+    );
+    renderAt();
+
+    expect(
+      await screen.findByText(
+        "Turning this off affects only people already connected to Google Workspace. Turn Google Sheets on or off separately.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("asks before turning a connector off everywhere, then locks it off", async () => {
     const calls = answer({
       ...lists([service()], []),

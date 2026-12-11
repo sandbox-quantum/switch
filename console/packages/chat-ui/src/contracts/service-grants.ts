@@ -74,6 +74,12 @@ export type GrantableService = {
   workspace_enabled: boolean | null;
   /** Whether the connector is currently active behind `experimental_connectors`. */
   experimental?: boolean;
+  /** The services that replace it; a replaced one is no longer offered to connect. */
+  replaced_by: string[];
+  /** The level the owner's connection was made at; null where it names none. */
+  consent: 'read' | 'write' | null;
+  /** The levels a sign-in may ask for, to pick before signing in; empty where none is picked. */
+  connect_levels: ('read' | 'write')[];
 };
 
 /** The owner's GitHub connection, as far as naming a grant's repositories needs. */

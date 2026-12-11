@@ -172,13 +172,16 @@ class FakeGoogle:
     3,599 s; scopes come back as full URLs (`email` as `userinfo.email`); a
     refresh returns no new refresh token; revoking any token ends every token
     of that account, as Google revokes the whole grant. `account` is who signs
-    in next. `unticked` are the scopes the person unticks at consent.
+    in next. `unticked` are the scopes the person unticks at consent, and
+    `added` the ones Google grants beyond those asked for, as it does for
+    scopes granted earlier with `include_granted_scopes`.
     """
 
     def __init__(self) -> None:
         self.client_id = STATIC_CLIENT_ID
         self.client_secret = STATIC_CLIENT_SECRET
         self.unticked: set[str] = set()
+        self.added: list[str] = []
         self.authorizations: list[dict[str, str]] = []
         self.token_requests: list[dict[str, str]] = []
         self.revoked: list[dict[str, str]] = []
@@ -206,7 +209,7 @@ class FakeGoogle:
             GOOGLE_SCOPE + "userinfo.email" if scope == "email" else scope
             for scope in query["scope"].split()
             if scope not in self.unticked
-        ]
+        ] + self.added
         code = secrets.token_urlsafe(16)
         self.codes[code] = _Code(
             client_id=query["client_id"],
@@ -500,6 +503,10 @@ class FakeOAuthServer:
             and request.method == "POST"
         ):
             form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+            # A token is revoked only for the client it was issued to.
+            issued_to = self.refresh_clients.get(form.get("token", ""))
+            if issued_to is not None and issued_to != form.get("client_id"):
+                return _json(401, {"error": "invalid_client"})
             self.revoked.append(form)
             self.live_refresh.pop(form.get("token", ""), None)
             return httpx.Response(200)

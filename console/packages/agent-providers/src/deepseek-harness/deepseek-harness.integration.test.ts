@@ -11,19 +11,26 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { acpInitialize } from '../acp/acp-adapter';
 import type { AcpLaunch } from '../acp/hooks';
 import type { ProviderAdapter, ProviderSessionStartInput } from '../adapter';
+import { PROVIDER_ENV_VARS } from '../host/agent-env';
 import { describeConformance, echoMcpServerSpec, EventRecorder } from '../testing/index';
 import { noopLogger, StdioJsonRpcClient } from '../transport/stdio-json-rpc';
 import {
   checkDshSignIn,
   createDeepseekHarnessAdapter,
   deepseekHarnessAcp,
+  dshAcpRoute,
+  dshHome,
   dshLaunch,
 } from './deepseek-harness-acp';
+import { DSH_LOGIN_ROUTE, parseDshLoginRoute } from './login-route';
 
-// The harness gets a minimal environment, so the key (and an endpoint or
-// harness home, when the shell names one) is passed through by name.
+// The harness gets a minimal environment, so the provider variables a session
+// host passes on (the DeepSeek key, an endpoint, the harness home, the
+// credentials of a profile routed elsewhere, such as AWS for Bedrock, and a
+// model provider route as Switch gives one, SWITCH_DSH_LOGIN_ROUTE) are passed
+// through by name.
 const env = Object.fromEntries(
-  ['DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'DSH_HOME'].flatMap((name) => {
+  PROVIDER_ENV_VARS.flatMap((name) => {
     const value = process.env[name];
     return value ? [[name, value]] : [];
   })
@@ -37,7 +44,10 @@ async function unavailableReason(): Promise<string | null> {
     cwd: process.cwd(),
     env: { ...env, HOME: process.env.HOME ?? '' },
   });
-  return signIn.status === 'authenticated' ? null : signIn.message;
+  // A profile routed to another provider is `unknown` to the check: its first turn decides.
+  return signIn.status === 'unauthenticated' || signIn.status === 'unconfigured'
+    ? signIn.message
+    : null;
 }
 
 describeConformance('deepseek-harness', {
@@ -47,10 +57,8 @@ describeConformance('deepseek-harness', {
   mcpServers: { echo: echoMcpServerSpec() },
   env,
   skip: {
-    interrupt:
-      'dsh sends a message only once it is committed, so the first text of the counting turn arrives as the turn ends and the scenario interrupts a finished turn. Interrupting a running turn is the test below (dsh 0.2.1-rc.5, 2026-11-05).',
     'user-input':
-      'dsh --profile acp has no ask-the-user tool or elicitation over ACP: its user-questions plugin answers the Web UI only (dsh 0.2.1-rc.5, 2026-11-05).',
+      'dsh --profile acp has no ask-the-user tool or elicitation over ACP: its user-questions plugin answers the Web UI only (dsh 0.2.1-rc.5, 2026-11-05), and its hooks take no questions (userInput: false).',
   },
 });
 
@@ -258,6 +266,15 @@ describe('deepseek-harness real CLI', () => {
     async (ctx) => {
       const reason = await unavailableReason();
       if (reason) return ctx.skip(reason);
+      const given = parseDshLoginRoute(env[DSH_LOGIN_ROUTE]);
+      const route =
+        given && given !== 'invalid'
+          ? given
+          : await dshAcpRoute(dshHome({ ...env, HOME: process.env.HOME ?? '' }, process.cwd()));
+      if (route && route.provider !== 'deepseek-official')
+        return ctx.skip(
+          `the sessions are routed to ${route.provider}, whose requests do not pass the DEEPSEEK_BASE_URL proxy this test reads`
+        );
       // A pass-through in front of the harness's endpoint, noting each request's
       // model. The official route reads DEEPSEEK_BASE_URL; so may a custom one.
       const upstream = (env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/anthropic').replace(

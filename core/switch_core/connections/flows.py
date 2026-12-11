@@ -61,6 +61,7 @@ from switch_core.connections.loader import (
     AccessLevel,
     ConnectionDefinition,
     RedirectMode,
+    app_owner,
 )
 from switch_core.connections.oauth_clients import (
     core_callback,
@@ -110,6 +111,39 @@ NOT_THIS_SIGN_IN = (
     "This address is from a sign-in you didn't start here. Paste the one "
     "from the sign-in you just opened."
 )
+
+
+def connect_levels(definition: ConnectionDefinition) -> list[AccessLevel]:
+    """The levels a person may connect `definition` at, lowest first: each
+    one it names where it lets them pick (`pick_level_at_connect`), else the
+    highest alone. Unscoped access is write alone: no scope can narrow it."""
+    access = definition.access
+    if access is None:
+        return []
+    if access.unscoped:
+        return ["write"]
+    levels: list[AccessLevel] = []
+    if access.read is not None:
+        levels.append("read")
+    if access.write is not None:
+        levels.append("write")
+    return levels if definition.pick_level_at_connect else levels[-1:]
+
+
+def connect_level(
+    definition: ConnectionDefinition, asked: AccessLevel | None
+) -> AccessLevel:
+    """The level a sign-in asks for: `asked`, or, where the person named
+    none (a Console or page from before levels), the highest the entry
+    offers, which grants may then use up to."""
+    levels = connect_levels(definition)
+    if not levels:
+        raise FlowError(f"{definition.name} names no access level to connect at.")
+    if asked is None:
+        return levels[-1]
+    if asked not in levels:
+        raise FlowError(f"{definition.name} can't be connected for {asked} access.")
+    return asked
 
 
 def client_changed(name: str) -> str:
@@ -184,6 +218,13 @@ class ServiceFlow:
         """Core's callback the vendor sends the browser back to, in core
         mode, which the vendor may refuse until its admin allow-lists it."""
         return self.stored.redirect_uri if self.mode == "core" else None
+
+    @property
+    def callback_service(self) -> str:
+        """The entry whose callback the sign-in comes back to: the one whose
+        app it signs in through. A flow started before flows kept it went
+        through its own entry's."""
+        return str(self.stored.details.get("callback_service", self.service))
 
     @property
     def status(self) -> str:
@@ -325,9 +366,10 @@ class ServiceFlows:
         completion_secret: str,
         owner_label: str,
         choices: dict[str, str],
+        level: AccessLevel,
     ) -> ServiceFlow:
-        """Start a sign-in with `choices`, already checked against the
-        entry's (`OAuthClient.checked_choices`)."""
+        """Start a sign-in at `level` (`connect_level`) with `choices`,
+        already checked against the entry's (`OAuthClient.checked_choices`)."""
         mode = self.mode(definition)
         if mode is None:
             raise FlowError(
@@ -352,6 +394,7 @@ class ServiceFlows:
             completion_secret=completion_secret,
             owner_label=owner_label,
             choices=choices,
+            level=level,
             marks={},
         )
 
@@ -363,8 +406,10 @@ class ServiceFlows:
         user_id: str,
         owner_label: str,
         choices: dict[str, str],
+        level: AccessLevel,
     ) -> ServiceFlow:
-        """A flow the gateway starts, which finishes at Core's callback, with
+        """A flow the gateway starts, which finishes at Core's callback, at
+        `level` (`connect_level`) and with
         `choices` already checked against the entry's
         (`OAuthClient.checked_choices`)."""
         if not self.web_ready(definition):
@@ -382,6 +427,7 @@ class ServiceFlows:
             completion_secret=secrets.token_urlsafe(32),
             owner_label=owner_label,
             choices=choices,
+            level=level,
             marks=RETURNS_TO_WEB,
         )
 
@@ -393,8 +439,10 @@ class ServiceFlows:
         user_id: str,
         owner_label: str,
         choices: dict[str, str],
+        level: AccessLevel,
     ) -> ServiceFlow:
-        """A flow the gateway starts that comes back to the loopback address,
+        """A flow the gateway starts, at `level` (`connect_level`), that comes
+        back to the loopback address,
         which a vendor takes without its admin's approval. Nothing listens
         there: the person copies the address the browser lands on and pastes
         it back (`finish_paste`). Only for an entry that offers it
@@ -418,6 +466,7 @@ class ServiceFlows:
             completion_secret=secrets.token_urlsafe(32),
             owner_label=owner_label,
             choices=choices,
+            level=level,
             marks=RETURNS_BY_PASTE,
         )
 
@@ -471,12 +520,7 @@ class ServiceFlows:
             refusal = vendor_refusal(
                 flow.name, params["error"], params.get("error_description")
             )
-            await self._flows.advance(
-                flow.stored,
-                expect=("authorizing",),
-                to="failed",
-                changes={"error": refusal},
-            )
+            await self._fail(flow.stored, expect=("authorizing",), error=refusal)
             raise PasteEndedError(refusal)
         if state is None:
             raise FlowError(NOT_THIS_SIGN_IN)
@@ -507,15 +551,14 @@ class ServiceFlows:
         completion_secret: str,
         owner_label: str,
         choices: dict[str, str],
+        level: AccessLevel,
         marks: dict[str, str],
     ) -> ServiceFlow:
         access = definition.access
         assert access is not None
-        # Connecting asks for everything a grant may need: write where the
-        # service has it. The grant is then on or off.
-        consent: AccessLevel = "write" if access.write is not None else "read"
-        level = access.write or access.read
-        assert level is not None and level.scopes is not None
+        consent = connect_level(definition, level)
+        asked = access.write if consent == "write" else access.read
+        assert asked is not None and asked.scopes is not None
         try:
             stored = await self._flows.start(
                 kind=KIND,
@@ -528,20 +571,34 @@ class ServiceFlows:
                 redirect_uri=(
                     loopback_redirect(port)
                     if mode == "loopback"
-                    else core_callback(self._public_url or "", definition.slug)
+                    else core_callback(self._public_url or "", app_owner(definition))
                 ),
                 owner_label=owner_label,
                 details={
                     "name": definition.name,
+                    "callback_service": app_owner(definition),
                     "unscoped": access.unscoped,
                     "consent": consent,
-                    "scopes": list(level.scopes),
+                    "scopes": list(asked.scopes),
                     # None where the entry offers no read level: a sign-in
                     # short of the write scopes is then refused.
                     "read_scopes": (
                         None if access.read is None else access.read.answered_scopes
                     ),
-                    "write_scopes": level.answered_scopes if consent == "write" else [],
+                    "write_scopes": asked.answered_scopes if consent == "write" else [],
+                    # What only the write level asks for: a read sign-in that
+                    # comes back with any of it is refused, as its token
+                    # would let agents write.
+                    "beyond_read": (
+                        sorted(
+                            set(access.write.answered_scopes)
+                            - set(access.read.answered_scopes)
+                        )
+                        if consent == "read"
+                        and access.read is not None
+                        and access.write is not None
+                        else []
+                    ),
                     "consent_markers": (
                         None
                         if access.consent is None
@@ -676,12 +733,7 @@ class ServiceFlows:
             raise FlowError("The sign-in could not be verified.")
         if not code:
             refusal = vendor_refusal(flow.name, error, description)
-            await self._flows.advance(
-                flow.stored,
-                expect=("authorizing",),
-                to="failed",
-                changes={"error": refusal},
-            )
+            await self._fail(flow.stored, expect=("authorizing",), error=refusal)
             raise SignInRefusedError(refusal)
 
     async def finish_web(
@@ -739,11 +791,10 @@ class ServiceFlows:
             raise FlowError(
                 f"{flow.name} sign-in could not be verified. Connect again."
             )
-        failed = await self._flows.advance(
+        failed = await self._fail(
             flow.stored,
             expect=("authorizing",),
-            to="failed",
-            changes={"error": vendor_refusal(flow.name, error, description)},
+            error=vendor_refusal(flow.name, error, description),
         )
         if failed is None:
             raise FlowError(
@@ -860,6 +911,12 @@ class ServiceFlows:
         details = exchange.flow.details
         if details.get("unscoped"):
             return "write"
+        if granted & set(details.get("beyond_read", [])):
+            raise FlowError(
+                f"{details['name']} granted more than read access, which was asked "
+                "for. Switch did not keep it, so agents can't write with it. "
+                "Connect again."
+            )
         markers = details.get("consent_markers")
         if markers is not None:
             if markers["write"] in granted:
@@ -891,20 +948,34 @@ class ServiceFlows:
         )
 
     async def failed(self, flow: StoredFlow, error: str) -> None:
-        await self._flows.advance(
-            flow, expect=("checking",), to="failed", changes={"error": error}
-        )
+        await self._fail(flow, expect=("checking",), error=error)
 
     async def refuse(self, flow: StoredFlow, error: str) -> None:
         """The sign-in was refused before Core took a code: the flow fails
         with `error`, for Console to read at once, rather than wait to
         expire."""
-        await self._flows.advance(
-            flow,
-            expect=("pending", "authorizing", "delivered"),
-            to="failed",
-            changes={"error": error},
+        await self._fail(
+            flow, expect=("pending", "authorizing", "delivered"), error=error
         )
+
+    async def _fail(
+        self, flow: StoredFlow, *, expect: tuple[str, ...], error: str
+    ) -> StoredFlow | None:
+        """Fail the flow with `error`, the sentence the person is shown, and
+        log it: the flow is deleted once dismissed, and the log is then the
+        only record of why a sign-in failed."""
+        failed = await self._flows.advance(
+            flow, expect=expect, to="failed", changes={"error": error}
+        )
+        if failed is not None:
+            logger.warning(
+                "%s sign-in failed: tenant=%s user=%s: %s",
+                flow.service,
+                flow.tenant_id,
+                flow.user_id,
+                error,
+            )
+        return failed
 
     async def discard(self, flow: ServiceFlow) -> None:
         await self._flows.discard(flow.stored)

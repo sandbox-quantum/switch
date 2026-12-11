@@ -142,6 +142,8 @@ interface State {
   nativeId: string;
   client: StdioJsonRpcClient;
   turn: string | null;
+  /** Called once when the running turn ends. */
+  turnEnded: Array<() => void>;
   /**
    * Whether a `session/prompt` sent while one runs steers the running turn,
    * for this session's executable: see {@link AcpProviderHooks.steersRunningTurn}.
@@ -264,6 +266,20 @@ type Emittable<T = ProviderRuntimeEvent> = T extends ProviderRuntimeEvent
  * (`session/load` or `session/resume`, a models list or a `model` config
  * option); what differs between CLIs comes from {@link AcpProviderHooks}.
  */
+/** Format `read_skill` MCP calls across ACP providers with the skill name and optional path. */
+function readSkillToolTitle(call: AcpToolCall): string | undefined {
+  const title = call.title?.trim() ?? '';
+  if (title !== 'read_skill' && !/(?:__|[_/:.])read_skill$/.test(title)) return undefined;
+  const input = call.rawInput;
+  if (!input || typeof input !== 'object') return undefined;
+  const rawName = (input as Record<string, unknown>).name;
+  const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : undefined;
+  if (!name) return undefined;
+  const rawPath = (input as Record<string, unknown>).path;
+  const path = typeof rawPath === 'string' && rawPath.trim() ? rawPath.trim() : undefined;
+  return path ? `read_skill: ${name}/${path}` : `read_skill: ${name}`;
+}
+
 export class AcpAdapter implements ProviderAdapter {
   readonly provider: string;
   readonly capabilities: ProviderCapabilities;
@@ -327,6 +343,7 @@ export class AcpAdapter implements ProviderAdapter {
       nativeId: '',
       client,
       turn: null,
+      turnEnded: [],
       steering: this.capabilities.steering,
       latestPrompt: undefined,
       turnPrompts: [],
@@ -391,7 +408,11 @@ export class AcpAdapter implements ProviderAdapter {
       // Signing in belongs here: starting a session is work the user asked
       // for, so a browser opening is an answer to something they did. Sign-in
       // checks stop at the handshake above.
-      const authMethodId = hooks.authMethodId?.(input.env, binaryPath);
+      const authMethodId = hooks.authMethodId?.(
+        input.env,
+        binaryPath,
+        (initialized.authMethods ?? []).flatMap((method) => (method.id ? [method.id] : []))
+      );
       if (
         authMethodId &&
         !(await hooks.alreadySignedIn?.({
@@ -469,10 +490,12 @@ export class AcpAdapter implements ProviderAdapter {
         SIGNED_OUT_ERROR.test(cause.message)
           ? `. ${signInWith(loginCommandOf(hooks, binaryPath))}`
           : '';
+      const said = `${String(cause)}${details ? `: ${details}` : ''}`;
+      const explained = hooks.explainFailure?.(`${said}\n${client.stderr}`);
       throw new ProviderSessionError(
         hooks.provider,
         state.id,
-        `Could not start ${hooks.label}: ${String(cause)}${details ? `: ${details}` : ''}${signIn}${client.stderr ? `\n${client.stderr}` : ''}`,
+        `Could not start ${hooks.label}: ${said}${signIn}${explained ? `\n${explained}` : ''}${client.stderr ? `\n${client.stderr}` : ''}`,
         { cause }
       );
     }
@@ -686,11 +709,13 @@ export class AcpAdapter implements ProviderAdapter {
   /** Ends the running turn with the answer to its latest prompt. */
   private finish(state: State, answer: PromptAnswer): void {
     if ('error' in answer) {
-      this.complete(
-        state,
-        state.interrupted ? 'interrupted' : 'error',
-        state.interrupted ? 'Interrupted.' : String(answer.error)
-      );
+      if (state.interrupted) {
+        this.complete(state, 'interrupted', 'Interrupted.');
+        return;
+      }
+      const said = String(answer.error);
+      const explained = this.hooks.explainFailure?.(said);
+      this.complete(state, 'error', explained ? `${said}\n${explained}` : said);
       return;
     }
     const { reason } = answer;
@@ -1309,10 +1334,15 @@ export class AcpAdapter implements ProviderAdapter {
             : kind === 'edit'
               ? 'file_change'
               : 'tool_call'),
-      // A later update repeating the bare tool name keeps the hook's title.
+      // A later update repeating the bare tool name keeps the hook's or read_skill title.
       title:
         this.hooks.toolTitle?.(update) ??
-        (this.hooks.toolTitle && old ? old.title : (update.title ?? old?.title)) ??
+        readSkillToolTitle(update) ??
+        (old?.title.startsWith('read_skill: ')
+          ? old.title
+          : this.hooks.toolTitle && old
+            ? old.title
+            : (update.title ?? old?.title)) ??
         'Tool',
       status: outputFailed
         ? 'failed'
@@ -1385,6 +1415,7 @@ export class AcpAdapter implements ProviderAdapter {
       }
     this.cancelPending(state);
     state.turn = null;
+    for (const ended of state.turnEnded.splice(0)) ended();
     const usage = state.usage;
     state.usage = [];
     this.emit(state, {
@@ -1419,10 +1450,25 @@ export class AcpAdapter implements ProviderAdapter {
     const state = this.sessions.get(id);
     if (!state) return;
     state.stopping = true;
-    if (state.turn) await this.interruptTurn(id);
+    if (state.turn) {
+      await this.interruptTurn(id);
+      const waitMs = this.hooks.stopWaitsForCancelMs;
+      if (waitMs) await this.turnEnds(state, waitMs);
+    }
     await state.client.dispose();
     this.exited(id, 'Session stopped');
     await this.tidy(state);
+  }
+  /** Resolves when `state`'s running turn ends, or after `ms`, whichever is first. */
+  private turnEnds(state: State, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+      state.turnEnded.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
   }
   async stopAll(): Promise<void> {
     await Promise.all([...this.sessions.keys()].map((id) => this.stopSession(id)));

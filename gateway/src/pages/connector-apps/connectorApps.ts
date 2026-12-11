@@ -695,6 +695,14 @@ export function setupInstructions(
         items: [],
         fields: [],
       },
+      {
+        title: "Add the scopes",
+        text: "Under Data Access, add each of these scopes.",
+        copy: app.scopes,
+        link: { label: "Open Data Access", href: `${GOOGLE_CLOUD}/auth/scopes` },
+        items: [],
+        fields: [],
+      },
     ];
   if (app.slug === HUBSPOT)
     return [
@@ -709,7 +717,7 @@ export function setupInstructions(
       redirectStep("Name the connector Switch and add this under Redirect URL:", app.redirect_uris),
       {
         title: "Copy the Client ID and Client Secret",
-        text: "MCP Connectors have no OAuth scopes to configure on the app — users pick View-only, All, or specific permissions when signing in at HubSpot. Save the connector and copy its Client ID and Client Secret.",
+        text: "MCP Connectors don't set scopes on the app — users choose their maximum access (View-only, All, or specific permissions) at HubSpot, and narrow access per agent in Switch. Save and copy the Client ID and Client Secret.",
         copy: [],
         link: null,
         items: [],
@@ -728,8 +736,8 @@ export function setupInstructions(
       },
       redirectStep("Under Redirect URL, add this one:", app.redirect_uris),
       {
-        title: "Select minimal Permission Scopes and copy credentials",
-        text: "Use Search Resource to tick Read/Write Access for these exact scopes (leave user, team, service, and webhook Write scopes off):",
+        title: "Select Permission Scopes and copy credentials",
+        text: "Minimal scopes required — adding extra scopes is optional and up to you. Use Search Resource to tick these:",
         copy: [],
         link: null,
         items: scopeRows(app.scopes),
