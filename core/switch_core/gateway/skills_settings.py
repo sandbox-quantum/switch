@@ -126,12 +126,17 @@ async def require_github_import_enabled(
     if gate.enabled:
         return
     if gate.disabled_by == "server_flag":
+        msg = (
+            "Importing skills from GitHub isn't available on this server yet."
+            if getattr(config, "deployment_kind", None) == "managed_by_console"
+            else "Importing skills from GitHub is not enabled on this server."
+        )
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "github_import_disabled",
                 "disabled_by": "server_flag",
-                "message": "Importing skills from GitHub is not enabled on this server.",
+                "message": msg,
             },
         )
     if gate.disabled_by == "organization":

@@ -765,13 +765,12 @@ async def _fetch_draft_from_payload(
             parsed = parse_github_skill_url(payload.url)
             ref_hint = parsed.rest_segments[0] if parsed.rest_segments else "default"
             logger.info(
-                "Fetching GitHub skill: action=%s mode=%s user_id=%s workspace_id=%s repo=%s/%s ref=%s",
+                "Fetching GitHub skill: action=%s mode=%s user_id=%s workspace_id=%s repo=%r ref=%r",
                 action,
                 "confirm" if payload.confirm else "preview",
                 user_id,
                 require_tenant_id(),
-                parsed.owner,
-                parsed.repo,
+                f"{parsed.owner}/{parsed.repo}",
                 ref_hint,
             )
             return await fetch_github_skill(payload.url)

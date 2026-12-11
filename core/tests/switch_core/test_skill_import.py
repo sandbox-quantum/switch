@@ -477,3 +477,8 @@ class TestGitHubUrlAndCodeloadFetch:
         assert (
             str(exc_info.value) == "That file doesn't look like a valid .zip archive."
         )
+
+    def test_github_url_refuses_percent_encoded_control_characters(self) -> None:
+        with pytest.raises(SkillImportError) as exc_info:
+            parse_github_skill_url("https://github.com/acme/repo/tree/main%0Ax/y")
+        assert exc_info.value.status_code == 400

@@ -174,6 +174,7 @@ def _validate_github_segment(seg: str, *, allow_percent_decoded: bool = False) -
         or "?" in decoded
         or "#" in decoded
         or "\x00" in decoded
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded)
     ):
         raise SkillImportError("GitHub URL contains an invalid path segment")
     return decoded
