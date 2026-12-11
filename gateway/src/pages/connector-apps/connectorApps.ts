@@ -699,28 +699,21 @@ export function setupInstructions(
   if (app.slug === HUBSPOT)
     return [
       {
-        title: "Open a HubSpot Developer account",
-        text: "Create a free HubSpot App Developer account (separate from a CRM account; any email works, and a placeholder domain like example.com is accepted if onboarding asks for a website), then open Apps and choose Create app.",
+        title: "Create an MCP Connector in HubSpot",
+        text: "In your HubSpot account, open Development → MCP Connectors and click Create MCP connector (do not use Legacy Apps — HubSpot's remote MCP server requires an MCP Connector).",
         copy: [],
-        link: { label: "Open HubSpot Developer Portal", href: "https://developers.hubspot.com/get-started" },
+        link: { label: "Open HubSpot MCP Guide", href: "https://developers.hubspot.com/mcp" },
         items: [],
         fields: [],
       },
-      redirectStep("In your app's Auth tab, add this under Redirect URLs:", app.redirect_uris),
+      redirectStep("Name the connector Switch and add this under Redirect URL:", app.redirect_uris),
       {
-        title: "Select CRM scopes and copy credentials",
-        text: "HubSpot's MCP server uses the scopes configured on your app. Add the CRM read and write scopes your workspace needs (for example):",
+        title: "Copy the Client ID and Client Secret",
+        text: "MCP Connectors have no OAuth scopes to pick — HubSpot inherits each signed-in user's own permissions. Save the connector and copy its Client ID and Client Secret.",
         copy: [],
         link: null,
-        items: [
-          "crm.objects.contacts.read",
-          "crm.objects.contacts.write",
-          "crm.objects.companies.read",
-          "crm.objects.deals.read",
-          "crm.objects.deals.write",
-        ],
+        items: [],
         fields: [],
-        after: "Save the app, then copy its Client ID and Client secret from the Auth tab.",
       },
     ];
   if (app.slug === PAGERDUTY)

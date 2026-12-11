@@ -772,9 +772,9 @@ describe("one-click GitHub setup", () => {
       "external",
       PUBLIC_URL,
     );
-    expect(hubspot[0]?.link?.href).toBe("https://developers.hubspot.com/get-started");
+    expect(hubspot[0]?.link?.href).toBe("https://developers.hubspot.com/mcp");
+    expect(hubspot[0]?.text).toContain("MCP Connectors");
     expect(hubspot[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/hubspot/flows/callback`]);
-    expect(hubspot[2]?.items).toContain("crm.objects.contacts.read");
 
     const pagerduty = setupInstructions(
       app({
