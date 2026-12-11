@@ -95,7 +95,10 @@ A condition reads one param: "{param}" (true when it has a value) or
 Each agent is created as a managed agent of the deployer (your owner, when
 you run it) on the machine it names, before the rooms. That needs agent
 management on the server and, for you, the "can manage agents" capability;
-the machine must be online with the provider installed and signed in. The
+the machine must be online with the provider installed and signed in. On a
+Switch Cloud machine, a model login its owner gave the machine once (with
+additional_agent_providers on) signs in every provider there that can use
+that model provider, unless the provider has a login of its own. The
 whole run is checked before anything is created; every problem comes back
 with its reason code, and agents made before a later failure are deleted.
 

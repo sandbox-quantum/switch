@@ -372,8 +372,10 @@ that machine's key in the browser or in Console, and Switch only passes it on.
 1. **Core:** set `login_kinds` to the kinds it takes, in the order the form
    offers them. A kind is one of `api-key`, `setup-token` (Claude only),
    `auth-json` (the CLI's own sign-in file), `vertex` (Claude and
-   Antigravity only, through `vertex-login.ts`) and `model-key` (a model
-   provider's key, below).
+   Antigravity only, through `vertex-login.ts`), `bedrock` (Claude only: a
+   Bedrock API key, its region and an optional model, behind the
+   `additional_agent_providers` flag) and `model-key` (a model provider's
+   key, below).
 2. **Console runtime:** set the same `loginKinds`, and a `loginEnvironment`
    that returns the variables a session needs to use the login. For an API key
    that is usually one variable:
@@ -420,12 +422,21 @@ and DeepSeek Harness). The login is JSON, sealed like any other:
 ```
 
 - `provider` is one of `MODEL_PROVIDERS` (`agent-providers/src/model-key-login.ts`;
-  core's `ModelProvider`): `anthropic`, `openai`, `google`, `openrouter`,
-  `amazon-bedrock`. A Claude subscription is never one.
+  core's `ModelProvider`): `anthropic`, `openai`, `google` (the Gemini API),
+  `openrouter`, `amazon-bedrock`, `xai`, `groq` and `vertex` (Vertex AI). A
+  Claude subscription is never one. `xai`, `groq` and `vertex` are behind the
+  `additional_agent_providers` flag.
 - `model` is optional; `baseUrl` is only for `anthropic` and `openai` (a
   gateway, a proxy, an OpenAI-compatible server); `region` is required for
-  `amazon-bedrock` and refused for the rest. For Bedrock, `key` is a Bedrock
-  API key (the bearer token), never IAM access keys.
+  `amazon-bedrock` and `vertex` and refused for the rest. For Bedrock, `key` is
+  a Bedrock API key (the bearer token), never IAM access keys. A Vertex AI
+  login has no `key`: it carries `project` and `serviceAccount` (a service
+  account key's JSON) instead.
+- On Switch Cloud the box's provider gateway holds the key, and a CLI is
+  offered only the model providers it can be pointed at the gateway for, with
+  no `baseUrl`. Which those are, per CLI, and box model logins (one model
+  login given to a box for every provider there): `agent-controller`'s
+  `src/box/BOX-MODE.md`.
 
 Set `modelKey` on the runtime (core: `model_key`) to say which model providers
 the CLI takes, whether it needs the model (`required`), picks one itself
