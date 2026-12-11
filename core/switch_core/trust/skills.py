@@ -25,12 +25,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.trust.client import (
     TrustCheckResult,
     TrustClient,
+    TrustFinding,
+    TrustOutcome,
     check_message,
+    record_verdict,
     trust_is_active,
 )
 
 SKILL_TRUST_CHUNK_SIZE = 20_000
 SKILL_TRUST_CHUNK_OVERLAP = 500
+SKILL_TRUST_MAX_CONCURRENCY = 4
 
 
 def skills_trust_session_id(tenant_id: str) -> str:
@@ -122,9 +126,11 @@ async def check_skill_trust(
     if not parts:
         return SkillTrustVerdict(status="clean", note=None, blocked=False)
 
-    results = await asyncio.gather(
-        *(
-            check_message(
+    sem = asyncio.Semaphore(SKILL_TRUST_MAX_CONCURRENCY)
+
+    async def _check_chunk(chunk_text: str) -> TrustCheckResult:
+        async with sem:
+            return await check_message(
                 client,
                 sessions,
                 tenant_id=tenant_id,
@@ -133,10 +139,21 @@ async def check_skill_trust(
                 room_id=session_id,
                 target_type="skill",
                 target_id=target_id,
+                record_audit=False,
             )
-            for _label, chunk_text in parts
-        )
-    )
+
+    results = await asyncio.gather(*(_check_chunk(text) for _label, text in parts))
+
+    def _merge_findings(items: list[TrustCheckResult]) -> tuple[TrustFinding, ...]:
+        seen: set[tuple[str, str, str | None]] = set()
+        merged: list[TrustFinding] = []
+        for res in items:
+            for f in res.findings:
+                key = (f.category, f.detector_name, f.severity)
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(f)
+        return tuple(merged)
 
     blocked_results = [
         (label, res)
@@ -144,8 +161,29 @@ async def check_skill_trust(
         if res.outcome in {"blocked", "redacted"}
     ]
     if blocked_results:
+        blocked_only = [res for _, res in blocked_results]
+        first = blocked_only[0]
+        agg_outcome: TrustOutcome = (
+            "blocked"
+            if any(res.outcome == "blocked" for res in blocked_only)
+            else "redacted"
+        )
+        await record_verdict(
+            sessions,
+            TrustCheckResult(
+                outcome=agg_outcome,
+                policy_id=first.policy_id,
+                policy_name=first.policy_name,
+                findings=_merge_findings(blocked_only),
+            ),
+            tenant_id=tenant_id,
+            role="user",
+            room_id=session_id,
+            target_type="skill",
+            target_id=target_id,
+        )
         blocked_labels = sorted({label for label, _ in blocked_results})
-        cats = _categories([res for _, res in blocked_results], "policy violation")
+        cats = _categories(blocked_only, "policy violation")
         where = ", ".join(blocked_labels[:3])
         if len(blocked_labels) > 3:
             where = f"{where} and {len(blocked_labels) - 3} more"
@@ -164,6 +202,20 @@ async def check_skill_trust(
     )
     alerted_results = [res for res in results if res.outcome == "alerted"]
     if errored_labels:
+        await record_verdict(
+            sessions,
+            TrustCheckResult(
+                outcome="errored",
+                policy_id=alerted_results[0].policy_id if alerted_results else None,
+                policy_name=alerted_results[0].policy_name if alerted_results else None,
+                findings=_merge_findings(alerted_results),
+            ),
+            tenant_id=tenant_id,
+            role="user",
+            room_id=session_id,
+            target_type="skill",
+            target_id=target_id,
+        )
         note: str | None = None
         if alerted_results:
             cats = _categories(alerted_results, "policy alert")
@@ -175,6 +227,21 @@ async def check_skill_trust(
         )
 
     if alerted_results:
+        first_alert = alerted_results[0]
+        await record_verdict(
+            sessions,
+            TrustCheckResult(
+                outcome="alerted",
+                policy_id=first_alert.policy_id,
+                policy_name=first_alert.policy_name,
+                findings=_merge_findings(alerted_results),
+            ),
+            tenant_id=tenant_id,
+            role="user",
+            room_id=session_id,
+            target_type="skill",
+            target_id=target_id,
+        )
         cats = _categories(alerted_results, "policy alert")
         return SkillTrustVerdict(
             status="alerted",

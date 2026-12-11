@@ -99,6 +99,9 @@ async def get_github_import_gate(
     if tenant is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
     workspace_enabled = bool(tenant.skills_github_import_enabled)
+    # Standalone workspaces have no parent organization, so only the server flag
+    # and workspace toggle apply. If `organization_id` is set to a row that is
+    # missing (e.g., deleted/unlinked), there is no org policy to block import.
     org_enabled = True
     organization_name: str | None = None
     if tenant.organization_id is not None:
@@ -128,7 +131,7 @@ async def require_github_import_enabled(
     if gate.disabled_by == "server_flag":
         msg = (
             "Importing skills from GitHub isn't available on this server yet."
-            if getattr(config, "deployment_kind", None) == "managed_by_console"
+            if config.deployment_kind == "managed_by_console"
             else "Importing skills from GitHub is not enabled on this server."
         )
         raise HTTPException(

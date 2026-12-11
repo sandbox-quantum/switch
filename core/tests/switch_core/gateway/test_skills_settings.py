@@ -44,7 +44,10 @@ _ORG_STORE = OrganizationStore()
 
 
 def _cfg(*, github_flag: bool) -> Any:
-    return SimpleNamespace(feature_flags={SKILLS_GITHUB_IMPORT: github_flag})
+    return SimpleNamespace(
+        feature_flags={SKILLS_GITHUB_IMPORT: github_flag},
+        deployment_kind="self_hosted",
+    )
 
 
 async def _ensure_org(session: AsyncSession, admin_user_id: str) -> Organization:

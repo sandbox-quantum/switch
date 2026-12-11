@@ -155,6 +155,8 @@ def normalize_skill_file_path(
         or "\x00" in rel_path
     ):
         raise ValueError(f"invalid skill file path: {rel_path!r}")
+    if strict and ".." in rel_path.split("/"):
+        raise ValueError(f"invalid skill file path: {rel_path!r}")
     normalized = posixpath.normpath(rel_path)
     if (
         not normalized
@@ -166,6 +168,8 @@ def normalize_skill_file_path(
     if normalized.lower() == "skill.md":
         if allow_main:
             return "SKILL.md"
+        raise ValueError(f"invalid skill file path: {rel_path!r}")
+    if strict and normalized.split("/")[0].lower() == "skill.md":
         raise ValueError(f"invalid skill file path: {rel_path!r}")
     if strict:
         if len(normalized) > MAX_SKILL_FILE_PATH_CHARS:
@@ -252,6 +256,19 @@ def skill_bundle_sha256(content: str, files: dict[str, str] | None = None) -> st
         file_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
         h.update(f"{path}\0{file_hash}\n".encode())
     return h.hexdigest()
+
+
+def skill_trust_content_sha256(
+    *,
+    slug: str,
+    title: str,
+    description: str,
+    bundle_sha256: str,
+) -> str:
+    """SHA-256 fingerprint of all skill fields covered by Switch Trust checks."""
+    return hashlib.sha256(
+        f"{slug}\0{title}\0{description}\0{bundle_sha256}".encode()
+    ).hexdigest()
 
 
 def compute_skill_diff(

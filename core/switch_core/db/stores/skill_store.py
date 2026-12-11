@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import mimetypes
 from dataclasses import dataclass
@@ -204,6 +205,7 @@ class SkillStore:
         imported_at: datetime | None | object = _UNSET,
         trust_status: str | None | object = _UNSET,
         trust_note: str | None | object = _UNSET,
+        trust_checked_sha256: str | None | object = _UNSET,
     ) -> SkillBundle:
         tenant_id = require_tenant_id()
         bundle = await self.get_bundle(session, skill_id)
@@ -228,6 +230,8 @@ class SkillStore:
             skill.trust_status = trust_status  # type: ignore[assignment]
         if trust_note is not _UNSET:
             skill.trust_note = trust_note  # type: ignore[assignment]
+        if trust_checked_sha256 is not _UNSET:
+            skill.trust_checked_sha256 = trust_checked_sha256  # type: ignore[assignment]
 
         next_content = content if content is not None else bundle.content
         next_files = dict(files) if files is not None else dict(bundle.files)
@@ -465,3 +469,37 @@ class SkillStore:
             .group_by(SkillFile.skill_id)
         )
         return {row[0]: int(row[1]) for row in result.all()}
+
+    async def bundle_hashes(
+        self, session: AsyncSession, skill_ids: list[str]
+    ) -> dict[str, str]:
+        """Compute canonical bundle SHA-256 per skill from `skill_files` hashes."""
+        if not skill_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(SkillFile.skill_id, SkillFile.path, SkillFile.content_sha256)
+            .where(
+                SkillFile.tenant_id == tenant_id,
+                SkillFile.skill_id.in_(skill_ids),
+            )
+            .order_by(SkillFile.skill_id.asc(), SkillFile.path.asc())
+        )
+        by_skill: dict[str, list[tuple[str, str]]] = {}
+        for skill_id, path, digest in result.all():
+            by_skill.setdefault(skill_id, []).append((path, digest))
+        out: dict[str, str] = {}
+        for skill_id, entries in by_skill.items():
+            main_hash = hashlib.sha256(b"").hexdigest()
+            extras: list[tuple[str, str]] = []
+            for path, digest in entries:
+                if path == SKILL_MAIN_PATH:
+                    main_hash = digest
+                else:
+                    extras.append((path, digest))
+            h = hashlib.sha256()
+            h.update(f"SKILL.md\0{main_hash}\n".encode())
+            for path, digest in sorted(extras):
+                h.update(f"{path}\0{digest}\n".encode())
+            out[skill_id] = h.hexdigest()
+        return out

@@ -155,6 +155,7 @@ def _build_app(
 
     class _DefaultConfig:
         feature_flags: dict[str, bool] = {}
+        deployment_kind: str = "self_hosted"
 
     app.dependency_overrides[get_current_user] = lambda: user
     from switch_core.db.stores.user_store import UserStore
@@ -474,6 +475,7 @@ class TestSkillImportReimportAndTrustRoutes:
         class _FakeConfig:
             def __init__(self, flags: dict[str, bool]) -> None:
                 self.feature_flags = flags
+                self.deployment_kind = "self_hosted"
 
         fake_config = _FakeConfig({SKILLS_GITHUB_IMPORT: True})
 
@@ -756,3 +758,192 @@ class TestSkillImportReimportAndTrustRoutes:
             assert skill["description"] == "BOM description"
             assert not skill["content"].startswith("\ufeff")
             assert "# BOM Body" in skill["content"]
+
+    async def test_bad_import_inputs_return_4xx_and_422_strips_input_echo(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-bad-inp")
+            await session.commit()
+
+        class _GhOnConfig:
+            feature_flags = {SKILLS_GITHUB_IMPORT: True}
+            deployment_kind = "self_hosted"
+
+        trust_client = _FakeTrustClient()
+        app = _build_app(session_factory, alice, trust_client, config=_GhOnConfig())
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            # 1. Reserved slug via frontmatter name: switch -> 422 (not 500)
+            r1 = await http.post(
+                "/gateway/skills/import",
+                json={
+                    "source": "folder",
+                    "files": {"SKILL.md": "---\nname: switch\n---\n# Reserved\n"},
+                    "confirm": False,
+                },
+            )
+            assert r1.status_code == 422
+            assert "reserved" in r1.text.lower()
+
+            # 2. Reserved slug via folder named switch -> 422 (not 500)
+            r2 = await http.post(
+                "/gateway/skills/import",
+                json={
+                    "source": "folder",
+                    "folder_name": "switch",
+                    "files": {"SKILL.md": "# No frontmatter\n"},
+                    "confirm": False,
+                },
+            )
+            assert r2.status_code == 422
+            assert "reserved" in r2.text.lower()
+
+            # 3. Malformed GitHub URLs that raise ValueError in urlsplit/port -> 400 (not 500)
+            for bad_url in (
+                "https://github.com:abc/o/r",
+                "https://[github.com/o/r",
+            ):
+                r_url = await http.post(
+                    "/gateway/skills/import",
+                    json={"source": "github", "url": bad_url, "confirm": False},
+                )
+                assert r_url.status_code == 400, f"{bad_url} -> {r_url.status_code}"
+
+            # 4. Pydantic 422 on import JSON must go through public_errors (no raw input echoed)
+            r_val = await http.post(
+                "/gateway/skills/import",
+                json={"source": "secret-bogus-input", "confirm": False},
+            )
+            assert r_val.status_code == 422
+            assert "secret-bogus-input" not in r_val.text
+            for err in r_val.json()["detail"]:
+                assert "input" not in err
+
+    async def test_stale_trust_status_hidden_after_out_of_band_edit(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        from sqlalchemy import update
+
+        from switch_core.db.models import Skill
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-stale-trust")
+            await session.commit()
+
+        trust_client = _FakeTrustClient(active=True)
+        app = _build_app(session_factory, alice, trust_client)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            r_create = await http.post(
+                "/gateway/skills",
+                json={"slug": "trust-bound", "content": "# Clean content\n"},
+            )
+            assert r_create.status_code == 201
+            skill_id = r_create.json()["id"]
+            assert r_create.json()["trust_status"] == "clean"
+
+            # Verify list endpoint also reports clean while hash matches.
+            r_list1 = await http.get("/gateway/skills")
+            assert r_list1.status_code == 200
+            assert r_list1.json()[0]["trust_status"] == "clean"
+
+            # Simulate an older pod updating description without updating trust_checked_sha256.
+            async with session_factory() as session:
+                await session.execute(
+                    update(Skill)
+                    .where(Skill.id == skill_id)
+                    .values(description="Edited by older pod")
+                )
+                await session.commit()
+
+            r_detail = await http.get(f"/gateway/skills/{skill_id}")
+            assert r_detail.status_code == 200
+            assert r_detail.json()["trust_status"] is None
+            assert r_detail.json()["trust_note"] is None
+
+            r_list2 = await http.get("/gateway/skills")
+            assert r_list2.status_code == 200
+            assert r_list2.json()[0]["trust_status"] is None
+
+    async def test_trust_fanout_caps_concurrency_and_writes_single_audit_row(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        import asyncio
+
+        from sqlalchemy import func, select
+
+        from switch_core.db.models import AuditEvent, require_tenant_id
+        from switch_core.trust.client import TrustCheckResult, TrustFinding
+        from switch_core.trust.skills import check_skill_trust
+
+        in_flight = 0
+        max_in_flight = 0
+
+        class _SlowBlockingTrustClient:
+            async def is_active(self, tenant_id: str) -> bool:
+                return True
+
+            async def check(
+                self, *, tenant_id: str, role: Role, content: str, room_id: str
+            ) -> TrustCheckResult:
+                nonlocal in_flight, max_in_flight
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                try:
+                    await asyncio.sleep(0.02)
+                finally:
+                    in_flight -= 1
+                return TrustCheckResult(
+                    outcome="blocked",
+                    policy_id="pol-fanout",
+                    policy_name="No Secrets",
+                    findings=(
+                        TrustFinding(
+                            category="secrets",
+                            detector_name="secret-scan",
+                            severity="high",
+                        ),
+                    ),
+                )
+
+        # ~240 KB across 12 companion files -> 14+ chunks.
+        big_files = {f"part-{i:02d}.md": ("A" * 20_000) for i in range(12)}
+        verdict = await check_skill_trust(
+            _SlowBlockingTrustClient(),  # type: ignore[arg-type]
+            session_factory,
+            tenant_id=require_tenant_id(),
+            target_id="skill-fanout-test",
+            slug="fanout-skill",
+            title="Fanout Skill",
+            description="240 KB skill",
+            content="# Main\n",
+            files=big_files,
+        )
+        assert verdict.blocked is True
+        assert max_in_flight <= 4
+        assert max_in_flight >= 2
+
+        async with session_factory() as session:
+            audit_count = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(AuditEvent)
+                    .where(AuditEvent.target_id == "skill-fanout-test")
+                )
+            ).scalar_one()
+        assert audit_count == 1
+
+    async def test_strict_path_validation_rejects_dotdot_and_skill_md_prefix(
+        self,
+    ) -> None:
+        from switch_core.skill_validation import normalize_skill_file_path
+
+        for bad in ("a/../b.md", "SKILL.md/x.md", "skill.md/nested/a.md"):
+            with pytest.raises(ValueError):
+                normalize_skill_file_path(bad, strict=True)

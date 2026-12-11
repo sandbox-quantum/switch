@@ -140,6 +140,7 @@ _AFTER_SEVENTEENTH = (
     "bd4f29bd588b",  # Google products take Google Workspace's settings
     "e7f4a2c91b03",  # skills phase 2 columns and GitHub import settings
     "a3b9c1d4e506",  # skills imported_at timestamp
+    "c8d4e1f9a207",  # skills trust_checked_sha256
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

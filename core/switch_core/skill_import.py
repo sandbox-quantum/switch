@@ -185,12 +185,16 @@ def parse_github_skill_url(raw_url: str) -> ParsedGitHubUrl:
     cleaned = raw_url.strip()
     if not cleaned:
         raise SkillImportError("GitHub URL is required")
-    parts = urlsplit(cleaned)
+    try:
+        parts = urlsplit(cleaned)
+        port = parts.port
+    except ValueError as exc:
+        raise SkillImportError("Invalid GitHub URL") from exc
     if parts.scheme != "https":
         raise SkillImportError("Only https://github.com URLs are supported")
     if parts.username is not None or parts.password is not None:
         raise SkillImportError("GitHub URL must not contain credentials")
-    if parts.port is not None:
+    if port is not None:
         raise SkillImportError("GitHub URL must not specify a port")
     if (parts.hostname or "").lower() != "github.com":
         raise SkillImportError("Only github.com URLs are supported")

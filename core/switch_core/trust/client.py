@@ -625,6 +625,7 @@ async def check_message(
     room_id: str,
     target_type: str = "room",
     target_id: str | None = None,
+    record_audit: bool = True,
 ) -> TrustCheckResult:
     """`client.check`, failing open: a Switch Trust outage degrades to
     unchecked messages rather than to no messaging at all. Logged loudly
@@ -711,7 +712,7 @@ async def check_message(
                 else result.redacted_content + content[len(checked) :]
             ),
         )
-    if result.outcome != "ok":
+    if result.outcome != "ok" and record_audit:
         await record_verdict(
             sessions,
             result,

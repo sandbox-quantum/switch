@@ -50,6 +50,7 @@ from switch_core.gateway.dependencies import (
     get_user_store,
 )
 from switch_core.gateway.skills_settings import require_github_import_enabled
+from switch_core.request_validation import public_errors
 from switch_core.skill_import import (
     MAX_FOLDER_UPLOAD_BYTES,
     MAX_ZIP_UPLOAD_BYTES,
@@ -67,6 +68,7 @@ from switch_core.skill_validation import (
     extract_frontmatter_name,
     render_skill_markdown,
     skill_bundle_sha256,
+    skill_trust_content_sha256,
     validate_skill_content,
     validate_skill_description,
     validate_skill_files,
@@ -289,13 +291,39 @@ class SkillUpdateRequest(BaseModel):
         return validate_skill_files(v, strict=True)
 
 
+def _effective_trust_fields(
+    skill: Skill, *, current_bundle_sha256: str | None
+) -> tuple[str | None, str | None]:
+    """Return `(trust_status, trust_note)` only when `trust_checked_sha256`
+    matches the skill's current content hash; otherwise report unchecked."""
+    if (
+        not skill.trust_status
+        or not skill.trust_checked_sha256
+        or not current_bundle_sha256
+    ):
+        return None, None
+    expected = skill_trust_content_sha256(
+        slug=skill.slug,
+        title=skill.title,
+        description=skill.description,
+        bundle_sha256=current_bundle_sha256,
+    )
+    if skill.trust_checked_sha256 != expected:
+        return None, None
+    return skill.trust_status, skill.trust_note
+
+
 def _to_summary(
     skill: Skill,
     *,
     owner_name: str | None,
     attached_agents_count: int,
     file_count: int,
+    bundle_sha256: str | None = None,
 ) -> SkillSummary:
+    trust_status, trust_note = _effective_trust_fields(
+        skill, current_bundle_sha256=bundle_sha256
+    )
     return SkillSummary(
         id=skill.id,
         slug=skill.slug,
@@ -308,8 +336,8 @@ def _to_summary(
         source_url=skill.source_url,
         source_kind=skill.source_kind,
         imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
-        trust_status=skill.trust_status,
-        trust_note=skill.trust_note,
+        trust_status=trust_status,
+        trust_note=trust_note,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
     )
@@ -358,6 +386,10 @@ def _to_detail(
 ) -> SkillDetail:
     skill = bundle.skill
     support = skill_support or {}
+    current_bundle_sha = skill_bundle_sha256(bundle.content, bundle.files)
+    trust_status, trust_note = _effective_trust_fields(
+        skill, current_bundle_sha256=current_bundle_sha
+    )
     return SkillDetail(
         id=skill.id,
         slug=skill.slug,
@@ -370,8 +402,8 @@ def _to_detail(
         source_url=skill.source_url,
         source_kind=skill.source_kind,
         imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
-        trust_status=skill.trust_status,
-        trust_note=skill.trust_note,
+        trust_status=trust_status,
+        trust_note=trust_note,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
         content=bundle.content,
@@ -430,12 +462,14 @@ async def list_skills(
     ids = [s.id for s in skills]
     counts = await store.attached_agent_counts(session, ids)
     file_counts = await store.file_counts(session, ids)
+    bundle_hashes = await store.bundle_hashes(session, ids)
     return [
         _to_summary(
             s,
             owner_name=user.name,
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
+            bundle_sha256=bundle_hashes.get(s.id),
         )
         for s in skills
     ]
@@ -653,7 +687,7 @@ async def _parse_import_payload(
     try:
         parsed_json = SkillImportJsonRequest.model_validate_json(raw_body)
     except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        raise HTTPException(status_code=422, detail=public_errors(exc)) from exc
 
     if parsed_json.source == "github" or (
         parsed_json.source is None and parsed_json.url is not None
@@ -787,6 +821,8 @@ async def _fetch_draft_from_payload(
             )
     except SkillImportError as exc:
         _raise_import_http_error(exc)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     raise HTTPException(
         status_code=400,
         detail={
@@ -850,6 +886,17 @@ async def create_skill(
         content=canonical_content,
         files=body.files,
     )
+    create_bundle_sha = skill_bundle_sha256(canonical_content, body.files)
+    create_trust_sha = (
+        skill_trust_content_sha256(
+            slug=body.slug,
+            title=title,
+            description=description,
+            bundle_sha256=create_bundle_sha,
+        )
+        if verdict.status is not None
+        else None
+    )
     skill = Skill(
         id=new_skill_id,
         tenant_id=require_tenant_id(),
@@ -859,6 +906,7 @@ async def create_skill(
         owner_id=user.id,
         trust_status=verdict.status,
         trust_note=verdict.note,
+        trust_checked_sha256=create_trust_sha,
     )
     try:
         created = await store.create_with_files(
@@ -967,6 +1015,16 @@ async def import_skill(
         content=canonical_content,
         files=draft.files,
     )
+    import_trust_sha = (
+        skill_trust_content_sha256(
+            slug=final_slug,
+            title=title,
+            description=draft.description,
+            bundle_sha256=bundle_sha,
+        )
+        if verdict.status is not None
+        else None
+    )
     skill = Skill(
         id=new_skill_id,
         tenant_id=require_tenant_id(),
@@ -980,6 +1038,7 @@ async def import_skill(
         imported_at=datetime.now(UTC),
         trust_status=verdict.status,
         trust_note=verdict.note,
+        trust_checked_sha256=import_trust_sha,
     )
     try:
         created = await store.create_with_files(
@@ -1125,6 +1184,16 @@ async def reimport_skill(
         content=canonical_content,
         files=draft.files,
     )
+    reimport_trust_sha = (
+        skill_trust_content_sha256(
+            slug=skill.slug,
+            title=skill.title,
+            description=next_desc,
+            bundle_sha256=bundle_sha,
+        )
+        if verdict.status is not None
+        else None
+    )
     updated = await store.update_fields(
         session,
         skill.id,
@@ -1137,6 +1206,7 @@ async def reimport_skill(
         imported_at=datetime.now(UTC),
         trust_status=verdict.status,
         trust_note=verdict.note,
+        trust_checked_sha256=reimport_trust_sha,
     )
     agents = await store.list_skill_agents(session, updated.skill.id)
     revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
@@ -1273,6 +1343,17 @@ async def update_skill(
         content=next_content,
         files=next_files,
     )
+    effective_title = next_title if next_title is not None else skill.title
+    update_trust_sha = (
+        skill_trust_content_sha256(
+            slug=next_slug,
+            title=effective_title,
+            description=next_desc,
+            bundle_sha256=skill_bundle_sha256(next_content, next_files),
+        )
+        if verdict.status is not None
+        else None
+    )
     try:
         updated = await store.update_fields(
             session,
@@ -1284,6 +1365,7 @@ async def update_skill(
             files=body.files,
             trust_status=verdict.status,
             trust_note=verdict.note,
+            trust_checked_sha256=update_trust_sha,
         )
         agents = await store.list_skill_agents(session, updated.skill.id)
         revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
@@ -1331,12 +1413,14 @@ async def list_agent_skills(
     ids = [s.id for s in skills]
     counts = await store.attached_agent_counts(session, ids)
     file_counts = await store.file_counts(session, ids)
+    bundle_hashes = await store.bundle_hashes(session, ids)
     return [
         _to_summary(
             s,
             owner_name=user.name if s.owner_id == user.id else None,
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
+            bundle_sha256=bundle_hashes.get(s.id),
         )
         for s in skills
     ]
@@ -1389,11 +1473,13 @@ async def attach_skill_to_agent(
     _nudge_after_commit(revisions)
     counts = await store.attached_agent_counts(session, [skill.id])
     file_counts = await store.file_counts(session, [skill.id])
+    bundle_hashes = await store.bundle_hashes(session, [skill.id])
     return _to_summary(
         skill,
         owner_name=user.name,
         attached_agents_count=counts.get(skill.id, 0),
         file_count=file_counts.get(skill.id, 1),
+        bundle_sha256=bundle_hashes.get(skill.id),
     )
 
 
