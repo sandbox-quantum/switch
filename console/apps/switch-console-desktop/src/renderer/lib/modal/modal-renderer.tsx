@@ -40,16 +40,23 @@ export const ModalRenderer = observer(function ModalRenderer() {
   const lastComponentRef = useRef<React.ComponentType<any> | null>(null);
   const lastArgsRef = useRef<Record<string, unknown> | null>(null);
   const lastEntryRef = useRef<ModalRegistryEntry | null>(null);
+  const lastOpenCountRef = useRef(0);
 
   if (modalStore.isOpen && Component && modalStore.activeModalArgs) {
     lastComponentRef.current = Component;
     lastArgsRef.current = modalStore.activeModalArgs;
     lastEntryRef.current = entry;
+    lastOpenCountRef.current = modalStore.openCount;
   }
 
   const DisplayComponent = lastComponentRef.current;
   const displayArgs = lastArgsRef.current;
   const displayEntry = lastEntryRef.current;
+  // The content stays mounted while the popup animates out, so a modal opened
+  // straight after another closes would reuse that instance and its state when
+  // it is the same component: the second of two queued consent asks opened
+  // already "Allowing…" (CHOO-4818). Keying on the open count remounts it.
+  const displayKey = lastOpenCountRef.current;
 
   const handleOpenChange = (
     open: boolean,
@@ -117,7 +124,9 @@ export const ModalRenderer = observer(function ModalRenderer() {
             SIZE_CLASSES[displayEntry?.size ?? 'md']
           )}
         >
-          {DisplayComponent && displayArgs ? <DisplayComponent {...displayArgs} /> : null}
+          {DisplayComponent && displayArgs ? (
+            <DisplayComponent key={displayKey} {...displayArgs} />
+          ) : null}
         </DialogPrimitive.Popup>
       </DialogPortal>
     </Dialog>
