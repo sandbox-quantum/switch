@@ -1137,7 +1137,7 @@ class TestGoogleChatFormattingAndThreading:
 
         adapter.client.create_message.assert_called_once_with(
             space_id="spaces/S1",
-            text="*Scout (AI agent)*: Replying to thread",
+            text="*Scout*: Replying to thread",
             thread_name="spaces/S1/threads/T123",
         )
 
@@ -1170,7 +1170,7 @@ class TestGoogleChatCardsV2AndInteractions:
         call_kwargs = adapter.client.create_message.call_args[1]
         cards = call_kwargs["cards_v2"]
         assert len(cards) == 1
-        assert cards[0]["card"]["header"]["title"] == "Scout (AI agent)"
+        assert cards[0]["card"]["header"]["title"] == "Scout"
 
         # Approval Card
         req = SnapshotRequest(

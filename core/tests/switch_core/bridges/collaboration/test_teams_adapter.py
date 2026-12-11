@@ -1016,10 +1016,9 @@ async def test_message_activity_carries_notification_summary_and_fallback() -> N
     # link/search previews.
     adapter = _adapter()
     activity = await adapter._message_activity("worker", "hello world", [])
-    assert activity["summary"] == "worker (AI agent): hello world"
+    assert activity["summary"] == "worker: hello world"
     assert (
-        activity["attachments"][0]["content"]["fallbackText"]
-        == "worker (AI agent): hello world"
+        activity["attachments"][0]["content"]["fallbackText"] == "worker: hello world"
     )
 
 
