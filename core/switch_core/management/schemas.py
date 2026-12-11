@@ -91,6 +91,8 @@ _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
+# It takes box model logins (`providers/box_model_logins.py`).
+MODEL_LOGINS_FEATURE = "provider.model_logins"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -1012,6 +1014,12 @@ def can_sign_in_through_a_browser(controller: AgentController) -> bool:
     status. Which providers it signs in that way is the client's list, as
     before."""
     return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
+
+
+def takes_model_logins(controller: AgentController) -> bool:
+    """Whether the controller takes box model logins: one that says so in its
+    status."""
+    return MODEL_LOGINS_FEATURE in (controller.features or [])
 
 
 def supports_isolated_skills(controller: AgentController | None) -> bool:
