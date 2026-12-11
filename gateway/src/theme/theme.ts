@@ -470,12 +470,12 @@ export const APP_THEME = () =>
             // Placeholder text in the muted ink: MUI's 42% black is 2.7:1.
             "&::placeholder": { color: tokenVar("muted-foreground"), opacity: 1 },
           },
-          multiline: { padding: "8px 12px" },
-          inputMultiline: { padding: 0, height: "auto" },
-          adornedStart: { paddingLeft: 12 },
-          adornedEnd: { paddingRight: 12 },
-          inputAdornedStart: { paddingLeft: 0 },
-          inputAdornedEnd: { paddingRight: 0 },
+          multiline: {
+            padding: "8px 12px",
+            "& .MuiInputBase-input": { padding: 0, height: "auto" },
+          },
+          adornedStart: { paddingLeft: 12, "& .MuiInputBase-input": { paddingLeft: 0 } },
+          adornedEnd: { paddingRight: 12, "& .MuiInputBase-input": { paddingRight: 0 } },
         },
       },
       MuiSvgIcon: { defaultProps: { fontSize: "inherit" } },

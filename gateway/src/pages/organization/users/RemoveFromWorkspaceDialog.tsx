@@ -90,7 +90,7 @@ export default function RemoveFromWorkspaceDialog({ member, selfId, onRemoved, o
                 ) : (
                   <Stack sx={{ maxWidth: 360 }}>
                     {w.name}
-                    <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: "normal" }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary", whiteSpace: "normal" }}>
                       {w.remove_blocked_reason}
                     </Typography>
                   </Stack>
