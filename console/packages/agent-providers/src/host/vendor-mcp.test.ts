@@ -918,7 +918,9 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
     };
   };
 
-  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
+  const repoRoot =
+    process.env.SWITCH_TEST_REPO_ROOT ??
+    resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
   const snapshotsDir = resolve(repoRoot, 'core/tests/switch_core/connections/snapshots');
   const snapshotFiles = readdirSync(snapshotsDir)
     .filter((name) => name.endsWith('.tools.json'))
