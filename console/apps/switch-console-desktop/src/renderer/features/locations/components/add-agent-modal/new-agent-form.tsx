@@ -18,6 +18,7 @@ import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isMachineAsleep } from '@renderer/features/cloud-agents/cloud-machine-state';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
+import { defaultRunPlace } from '@renderer/features/locations/run-place';
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
 import { getLocationManagerStore } from '@renderer/features/locations/stores/location-selectors';
 import {
@@ -32,6 +33,7 @@ import {
   useRemoteHostReadiness,
 } from '@renderer/features/remote-hosts/host-readiness-notice';
 import { useAppSettingsKey } from '@renderer/features/settings/use-app-settings-key';
+import { useBuddyStartHere } from '@renderer/features/switch-buddy/use-buddy-start-here';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { ProviderConnectionStatus } from '@renderer/lib/components/provider-connection-status';
@@ -124,6 +126,12 @@ export const NewAgentForm = observer(function NewAgentForm({
   // Run location: 'local' (default) or an onboarded remote host's SSH alias. A
   // remote agent runs its sessions on the host and needs a remote working dir.
   const [runHost, setRunHost] = useState<string>(initialRunLocation);
+  // The person picked where it runs: the form no longer picks for them.
+  const [runHostPicked, setRunHostPicked] = useState(initialRunLocation !== LOCAL_RUN_LOCATION);
+  const pickRunHost = (value: string) => {
+    setRunHostPicked(true);
+    setRunHost(value);
+  };
   // Typed directly, with no commit step: it used to need one because committing
   // fired the directory scans, and there are none left to fire.
   const [remoteRepoDir, setRemoteRepoDir] = useState('');
@@ -382,6 +390,23 @@ export const NewAgentForm = observer(function NewAgentForm({
   useEffect(() => {
     if (cloudController?.state === 'online') setRunHost(machineRunLocation(cloudController.id));
   }, [cloudController]);
+
+  // Opened on this computer, with the cloud box on offer: it starts where an AI
+  // provider is ready, as wherever a provider is picked, so on the cloud box
+  // when none is signed in here. Decided once, before the person picks.
+  const startHere = useBuddyStartHere(
+    selectedServerId ?? '',
+    !runHostPicked && cloudAvailable && !!selectedServerId
+  );
+  useEffect(() => {
+    if (runHostPicked || !cloudAvailable || startHere.kind === 'checking') return;
+    setRunHostPicked(true);
+    if (defaultRunPlace(startHere.kind === 'ready') !== 'cloud') return;
+    const listed = serverMachines?.find(
+      (candidate) => candidate.cloud && candidate.state === 'online'
+    );
+    setRunHost(listed ? machineRunLocation(listed.id) : 'cloud');
+  }, [runHostPicked, cloudAvailable, startHere.kind, serverMachines]);
 
   // This computer or an SSH host that is a machine on the server is picked as
   // that machine; a machine the server no longer lists falls back to this computer.
@@ -831,7 +856,7 @@ export const NewAgentForm = observer(function NewAgentForm({
 
         <RunLocationField
           value={runHost}
-          onValueChange={(v) => setRunHost(v ?? LOCAL_RUN_LOCATION)}
+          onValueChange={(v) => pickRunHost(v ?? LOCAL_RUN_LOCATION)}
           selected={{ icon: runLocationIcon, label: runLocationLabel }}
           entries={runLocationEntries}
         >
@@ -879,7 +904,7 @@ export const NewAgentForm = observer(function NewAgentForm({
                   variant="link"
                   size="xs"
                   className="ml-1 h-auto px-0"
-                  onClick={() => setRunHost('cloud')}
+                  onClick={() => pickRunHost('cloud')}
                 >
                   Wake it
                 </Button>
