@@ -3,7 +3,7 @@ import { BUDDY_PRESET_CHATS } from '@switch-console/chat-ui/model/buddy-welcome-
 import { BUDDY_ICON_URL } from '@switch-console/chat-ui/model/switch-buddy';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { SidebarMenuRow } from '@switch-console/chat-ui/primitives/sidebar';
-import { ChevronDown, Laptop, MessageSquare } from 'lucide-react';
+import { ChevronDown, Cloud, Laptop, MessageSquare } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { type ReactNode, useEffect } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
@@ -20,6 +20,7 @@ import { findBuddy, firstNameOf } from './buddy-identity';
 import { buddyPerson } from './buddy-person';
 import { reportBuddyStep } from './buddy-telemetry';
 import { BuddyWelcome } from './buddy-welcome';
+import { cloudBoxNames } from './cloud-buddy-start';
 import { BUDDY_CHAT_NAME, openBuddyChat } from './open-buddy';
 import { useBuddyStartHere } from './use-buddy-start-here';
 
@@ -65,9 +66,13 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
   const buddy = findBuddy(managed.data);
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   const person = buddyPerson(serverId);
-  const serviceConnections = useFeatureFlags(serverId).service_connections;
+  const flags = useFeatureFlags(serverId);
+  const serviceConnections = flags.service_connections;
   const start = useBuddyStartHere(serverId, managed.isSuccess && buddy === null);
-  const startWith = start.kind === 'ready' ? start.provider : null;
+  // Where a cloud box is offered too, the setup dialog asks where buddy runs
+  // rather than starting it here in one click.
+  const cloudName = flags.hosted_agents ? cloudBoxNames(flags.switch_cloud).label : null;
+  const startWith = start.kind === 'ready' && cloudName === null ? start.provider : null;
 
   useEffect(() => {
     if (buddy) void openBuddyChat(serverId, buddy, 'in-place');
@@ -92,12 +97,21 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
           name={expectedBuddyName(person)}
           iconUrl={BUDDY_ICON_URL}
           serverId={serverId}
-          machine={{
-            icon: Laptop,
-            text: 'This computer',
-            status: null,
-            title: 'switch-buddy runs on this computer.',
-          }}
+          machine={
+            cloudName === null
+              ? {
+                  icon: Laptop,
+                  text: 'This computer',
+                  status: null,
+                  title: 'switch-buddy runs on this computer.',
+                }
+              : {
+                  icon: Cloud,
+                  text: `This computer or ${cloudName}`,
+                  status: null,
+                  title: 'You pick where switch-buddy runs as you set it up.',
+                }
+          }
           sections={agentSections(serviceConnections, undefined)}
           selected={null}
           onSelect={null}
@@ -143,10 +157,16 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
             <p className="min-w-0 flex-1 text-sm text-foreground-muted">
               {startWith
                 ? `${startWith.name} is signed in on this computer. Start ${expectedBuddyName(person)} with it and carry on here.`
-                : `${expectedBuddyName(person)} needs an AI provider before it can reply. Connect one and carry on here.`}
+                : cloudName !== null
+                  ? `${expectedBuddyName(person)} needs an AI provider before it can reply. Set it up on this computer or on ${cloudName}, and carry on here.`
+                  : `${expectedBuddyName(person)} needs an AI provider before it can reply. Connect one and carry on here.`}
             </p>
             <Button onClick={connect} disabled={workspaceId === null}>
-              {startWith ? `Start switch-buddy with ${startWith.name}` : 'Connect an AI provider'}
+              {startWith
+                ? `Start switch-buddy with ${startWith.name}`
+                : cloudName !== null
+                  ? 'Set up switch-buddy'
+                  : 'Connect an AI provider'}
             </Button>
           </div>
           {workspaceId === null && (

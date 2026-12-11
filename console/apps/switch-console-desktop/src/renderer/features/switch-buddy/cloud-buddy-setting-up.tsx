@@ -2,6 +2,7 @@ import { BrowserSignInPanel } from '@switch-console/chat-ui/components/browser-s
 import type { BuddyLogin } from '@switch-console/chat-ui/components/buddy-login-form';
 import {
   GetStartedAlert,
+  type GetStartedFrame,
   SettingUpScreen,
   SettingUpSignIn,
 } from '@switch-console/chat-ui/components/get-started';
@@ -20,7 +21,6 @@ import {
   SealingKeyNote,
 } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
-import { GetStartedWindowFrame } from '@renderer/features/onboarding/first-run-frame';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import {
@@ -53,6 +53,7 @@ export const REPORTED: Partial<
  * providers with why (`onRefused`).
  */
 export function CloudBuddySettingUp({
+  Frame,
   serverId,
   workspaceId,
   switchCloud,
@@ -63,6 +64,8 @@ export function CloudBuddySettingUp({
   onBack,
   onCreated,
 }: {
+  /** The first-run window in Meet switch-buddy, or the setup dialog's. */
+  Frame: GetStartedFrame;
   serverId: string;
   workspaceId: string;
   switchCloud: boolean;
@@ -204,7 +207,7 @@ export function CloudBuddySettingUp({
 
   return (
     <SettingUpScreen
-      Frame={GetStartedWindowFrame}
+      Frame={Frame}
       done={setup.done}
       leaving={false}
       lines={lines}

@@ -14,6 +14,7 @@ import {
   withoutManaged,
 } from '@renderer/features/managed-agents/use-managed-agents';
 import { buddyOffered, isBuddy } from '@renderer/features/switch-buddy/buddy-identity';
+import { cloudBoxNames } from '@renderer/features/switch-buddy/cloud-buddy-start';
 import { askBuddy, openBuddyChat } from '@renderer/features/switch-buddy/open-buddy';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
@@ -97,7 +98,8 @@ export const SignedOutPanel = observer(function SignedOutPanel({ serverId }: { s
  * Signed in, and switch-buddy has no AI provider to run on yet. With no buddy
  * and a provider already signed in on this computer (`startWith`), it offers
  * to start switch-buddy with that one, in one click: the setup dialog opens
- * already starting it.
+ * already starting it. Where the server offers a cloud box too, it offers to
+ * set switch-buddy up instead, and the dialog asks where it runs.
  */
 export function ConnectAiPanel({
   serverId,
@@ -109,16 +111,19 @@ export function ConnectAiPanel({
   /** The provider to start switch-buddy with, from `useBuddyStartHere`; null to connect one. */
   startWith: { id: string; name: string } | null;
 }) {
+  const flags = useFeatureFlags(serverId);
   // Without switch-buddy there is nothing for a provider to be connected to here.
-  const offered = buddyOffered(useFeatureFlags(serverId));
+  const offered = buddyOffered(flags);
   const available = offered && workspaceId !== null;
+  const cloudName = flags.hosted_agents ? cloudBoxNames(flags.switch_cloud).label : null;
+  const oneClick = cloudName === null ? startWith : null;
   const connect = () => {
     if (workspaceId === null) return;
-    reportHomeAction(startWith ? 'start_buddy' : 'connect_ai', 'none', serverId);
+    reportHomeAction(oneClick ? 'start_buddy' : 'connect_ai', 'none', serverId);
     showModal('buddySetupModal', {
       serverId,
       workspaceId,
-      startWith: startWith?.id ?? null,
+      startWith: oneClick?.id ?? null,
       onSuccess: (agent) => void openBuddyChat(serverId, agent, 'slide-in'),
     });
   };
@@ -127,8 +132,14 @@ export function ConnectAiPanel({
     <SharedConnectAiPanel
       onConnect={available ? connect : null}
       unavailableReason={offered ? null : 'This server does not offer switch-buddy.'}
-      label={startWith ? `Start switch-buddy with ${startWith.name}` : undefined}
-      actionLabel={startWith ? 'Start' : undefined}
+      label={
+        cloudName !== null
+          ? `Set up switch-buddy on this computer or on ${cloudName}`
+          : oneClick
+            ? `Start switch-buddy with ${oneClick.name}`
+            : undefined
+      }
+      actionLabel={cloudName !== null ? 'Set up' : oneClick ? 'Start' : undefined}
     />
   );
 }
