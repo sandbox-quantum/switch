@@ -505,7 +505,9 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                         sx={{
                           alignItems: "center",
                           display: { xs: "none", sm: "flex" },
-                          opacity: isOpen ? 1 : 0,
+                          "@media (hover: hover)": {
+                            opacity: isOpen ? 1 : 0,
+                          },
                           transition: "opacity 120ms ease",
                         }}
                       >
@@ -581,6 +583,8 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
       <Menu
         anchorEl={menuAnchor?.el ?? null}
         open={Boolean(menuAnchor)}
+        disableRestoreFocus
+        disableEnforceFocus
         onClose={() => setMenuAnchor(null)}
       >
         <MenuItem

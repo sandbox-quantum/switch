@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import SkillImportDialog from "./SkillImportDialog";
 
@@ -106,19 +106,21 @@ describe("SkillImportDialog", () => {
     fireEvent.click(cancelBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    resolveFetch({
-      status: "confirmation_required",
-      slug: "demo",
-      title: "Demo",
-      description: "",
-      files: [{ path: "SKILL.md", size_bytes: 12 }],
-      skipped_files: [],
-      file_count: 1,
-      source_kind: "github",
-      source_url: "https://github.com/acme/skills",
-      preview_sha256: "abc",
+    await act(async () => {
+      resolveFetch({
+        status: "confirmation_required",
+        slug: "demo",
+        title: "Demo",
+        description: "",
+        files: [{ path: "SKILL.md", size_bytes: 12 }],
+        skipped_files: [],
+        file_count: 1,
+        source_kind: "github",
+        source_url: "https://github.com/acme/skills",
+        preview_sha256: "abc",
+      });
+      await Promise.resolve();
     });
-    await Promise.resolve();
     expect(screen.queryByText(/Import "demo"/)).toBeNull();
   });
 });

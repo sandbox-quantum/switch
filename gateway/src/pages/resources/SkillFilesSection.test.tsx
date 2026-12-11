@@ -62,4 +62,15 @@ describe("SkillFilesSection", () => {
     fireEvent.keyDown(input, { key: " " });
     expect(screen.getByDisplayValue("hello")).toBeTruthy();
   });
+
+  it("opens and keeps focus on the rename input when triggered from the narrow-screen overflow menu", () => {
+    render(<Harness initial={[{ id: "r1", path: "alpha.md", content: "hello" }]} />);
+
+    fireEvent.click(screen.getByLabelText("Actions for alpha.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+
+    const input = screen.getByDisplayValue("alpha.md");
+    expect(input).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+  });
 });

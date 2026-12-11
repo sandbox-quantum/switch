@@ -456,20 +456,15 @@ export function SkillImportDialog({
             </div>
           ) : importPreview ? (
             <div className="flex flex-col gap-3 text-xs">
-              <p className="text-muted-foreground truncate">
+              <p className="text-muted-foreground break-words">
                 From{' '}
-                <span className="font-mono">
+                <span className="font-mono break-all">
                   {displaySource(importPreview.result.sourceUrl, importPreview.source)}
                 </span>{' '}
                 · {sourceTag(importPreview.result.sourceKind)}
               </p>
               <div className="rounded-md border border-border p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-foreground">{importPreview.result.title}</span>
-                  <span className="text-muted-foreground text-[11px]">
-                    · {sourceTag(importPreview.result.sourceKind)}
-                  </span>
-                </div>
+                <div className="font-medium text-foreground">{importPreview.result.title}</div>
                 <div className="text-muted-foreground font-mono text-[11px]">
                   {importPreview.result.slug}
                 </div>
