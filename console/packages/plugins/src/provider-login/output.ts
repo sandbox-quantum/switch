@@ -105,9 +105,16 @@ const DEVICE_CODE = /\b[A-Z0-9]{4,}-[A-Z0-9]{4,}\b/;
  * The one-time code a device sign-in prints to type on its page, or null.
  * Read beside a link as well as on a line of its own (Copilot's "visit <link>
  * and enter code ABCD-1234"), but never from inside one, whose query can
- * carry it or something like it.
+ * carry it or something like it. A code on a line with no link wins, as it
+ * always has (Codex's, OpenCode's, Kiro's); one beside a link is read only
+ * where no line has one alone.
  */
 export function deviceCodeIn(lines: readonly string[]): string | null {
+  for (const line of lines) {
+    if (/https?:\/\//.test(line)) continue;
+    const match = DEVICE_CODE.exec(line);
+    if (match) return match[0];
+  }
   for (const line of lines) {
     const match = DEVICE_CODE.exec(line.replace(URL_PATTERN, ' '));
     if (match) return match[0];

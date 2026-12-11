@@ -172,6 +172,12 @@ describe('a device sign-in run without a terminal', () => {
     expect(deviceCodeIn(lines)).toBe('QRST-UVWX');
   });
 
+  it('takes a code on a line of its own over one beside a link, as before', () => {
+    expect(
+      deviceCodeIn(['Open https://example.com/device (ref WXYZ-ABCD)', 'Enter code: 4W8Z-KL1KB'])
+    ).toBe('4W8Z-KL1KB');
+  });
+
   it('never reads a code out of a link alone', () => {
     expect(
       deviceCodeIn(['Open https://example.com/device?user_code=ABCD-EFGH to continue'])

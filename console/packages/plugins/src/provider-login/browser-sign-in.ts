@@ -455,7 +455,8 @@ export function startBrowserSignIn(input: {
               ),
             });
           }
-          const snag = signInSnag(linesOf(terminalText(raw)));
+          // Copilot CLI's own words; no other sign-in is read for them.
+          const snag = provider === 'copilot' ? signInSnag(linesOf(terminalText(raw))) : null;
           if (snag === 'retry' && !retried && !settled) {
             retried = true;
             raw = '';

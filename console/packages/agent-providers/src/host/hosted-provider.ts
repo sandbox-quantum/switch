@@ -84,8 +84,9 @@ export function applyHostedProvider(
     return;
   }
   // Any other provider's key goes where its runtime's `loginEnvironment` says.
-  const environment = providerRuntime(credential.provider).loginEnvironment;
-  if (!environment || credential.kind !== 'api-key')
+  const runtime = providerRuntime(credential.provider);
+  const environment = runtime.loginEnvironment;
+  if (!environment || credential.kind !== 'api-key' || !runtime.loginKinds.includes('api-key'))
     throw new Error('This provider requires its native authentication file.');
   Object.assign(env, environment(root, credential));
 }

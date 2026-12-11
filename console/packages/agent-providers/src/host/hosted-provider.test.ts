@@ -156,6 +156,19 @@ it('refuses a given key for a provider Switch gives none to', async () => {
   ).rejects.toThrow(/native authentication file/);
 });
 
+it('refuses a key for Antigravity, which takes none, as before', async () => {
+  // Antigravity has a login environment (for its sign-in file and Vertex AI),
+  // but no API key it can be given.
+  await expect(
+    materializeHostedProvider(
+      root,
+      {},
+      { ...credential('fixture-key'), provider: 'antigravity', kind: 'api-key' },
+      'fixture-cli'
+    )
+  ).rejects.toThrow(/native authentication file/);
+});
+
 it('refuses an Antigravity ACP token for agy, which would never read it', async () => {
   const env: Record<string, string> = {};
   for (const binaryPath of ['agy', 'C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe'])

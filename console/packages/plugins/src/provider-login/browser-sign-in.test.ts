@@ -204,6 +204,18 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     await expect(signIn.done).rejects.toThrow(/without signing in[\s\S]*device code expired/);
   });
 
+  it("reads Copilot's own failure words for Copilot alone: Codex saying them is not run again", async () => {
+    const count = join(dir, 'runs');
+    const codex = `#!/bin/sh
+echo run >> "${count}"
+echo "Login failed: Error: Failed to request device code: Bad Request"
+exit 1
+`;
+    const { signIn } = start('codex', await fake('codex', codex));
+    await expect(signIn.done).rejects.toThrow(/without signing in[\s\S]*Bad Request/);
+    expect(execFileSync('cat', [count], { encoding: 'utf8' }).trim().split('\n')).toEqual(['run']);
+  });
+
   it('signs OpenCode in to ChatGPT by device code and reads the auth.json it wrote', async () => {
     const { signIn, pages } = start('opencode', await fake('opencode', FAKE_OPENCODE));
     await expect(signIn.done).resolves.toEqual({
