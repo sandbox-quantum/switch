@@ -315,6 +315,7 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
           <ManagedAgentPage agent={agent} serviceGrants={!sections.includes('connections')} />
         ) : section === 'skills' ? (
           <AgentSkillsTab
+            key={agentId}
             serverId={serverId}
             workspaceId={workspaceId}
             agentId={agentId}

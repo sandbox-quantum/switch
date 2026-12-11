@@ -70,6 +70,12 @@ export function SkillsPanel({
     }
   }, [resetNonce]);
 
+  useEffect(() => {
+    if (skillId) {
+      setCreating(false);
+    }
+  }, [skillId]);
+
   const list = useQuery({
     queryKey: skillsListKey(workspaceId ?? ''),
     queryFn: () => rpc.workspaces.listSkills({ workspaceId: workspaceId as string }),
@@ -95,6 +101,18 @@ export function SkillsPanel({
 
   if (workspaceId === null) return null;
 
+  if (skillId) {
+    return (
+      <SkillDetailView
+        key={skillId}
+        workspaceId={workspaceId}
+        skillId={skillId}
+        onBack={() => navigate('library', { serverId, kind: 'skills' })}
+        onChanged={invalidateAll}
+      />
+    );
+  }
+
   if (creating) {
     return (
       <SkillEditor
@@ -112,17 +130,6 @@ export function SkillsPanel({
     );
   }
 
-  if (skillId) {
-    return (
-      <SkillDetailView
-        workspaceId={workspaceId}
-        skillId={skillId}
-        onBack={() => navigate('library', { serverId, kind: 'skills' })}
-        onChanged={invalidateAll}
-      />
-    );
-  }
-
   const skills = list.data ?? [];
   const q = query.trim().toLowerCase();
   const shown = q
@@ -135,6 +142,7 @@ export function SkillsPanel({
     : skills;
 
   const askDeleteSkill = (skill: LibrarySkillSummary) => {
+    removeFromList.reset();
     confirm({
       title: `Delete "${skill.title}"?`,
       description:
@@ -156,6 +164,12 @@ export function SkillsPanel({
         className="h-8"
       />
       <p className="text-xs text-foreground-muted">Private skills you can attach to your agents.</p>
+
+      {removeFromList.isError && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {failureText(removeFromList.error, 'Could not delete skill.')}
+        </div>
+      )}
 
       {list.isError ? (
         <div className="flex flex-col items-start gap-2 rounded-[11px] border border-border px-4 py-4">
@@ -304,6 +318,11 @@ function SkillDetailView({
   const skill = detail.data;
   return (
     <div className="flex flex-col gap-6">
+      {remove.isError && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {failureText(remove.error, 'Could not delete skill.')}
+        </div>
+      )}
       <SkillEditor
         key={skill.id}
         heading={skill.title}
@@ -434,6 +453,7 @@ function SkillEditor({
             cancelLabel: 'Stay',
             confirmLabel: 'Discard and leave',
             onSuccess: () => {
+              appState.navigation.setLeaveGuard(null);
               setDirty(false);
               resolve(true);
             },
@@ -499,9 +519,6 @@ function SkillEditor({
       if (parsed.name !== null) {
         setSlug(parsed.name);
         setSlugTouched(true);
-        if (!title.trim() && parsed.name) {
-          setTitle(parsed.name);
-        }
       }
       if (parsed.description !== null) {
         setDescription(parsed.description);
@@ -517,6 +534,7 @@ function SkillEditor({
         cancelLabel: 'Stay',
         confirmLabel: 'Discard and leave',
         onSuccess: () => {
+          appState.navigation.setLeaveGuard(null);
           setDirty(false);
           onBack();
         },

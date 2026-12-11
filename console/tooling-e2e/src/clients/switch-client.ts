@@ -1103,6 +1103,20 @@ export class SwitchClient {
     await this.gateway('DELETE', `/documents/${documentId}`);
   }
 
+  /** `POST /gateway/skills` — a private skill, owned by the signed-in user. */
+  async createSkill(params: {
+    title: string;
+    slug: string;
+    description: string;
+    content: string;
+  }): Promise<{ id: string }> {
+    return this.gateway<{ id: string }>('POST', '/skills', params);
+  }
+
+  async deleteSkill(skillId: string): Promise<void> {
+    await this.gateway('DELETE', `/skills/${skillId}`);
+  }
+
   /** `POST /gateway/rooms/{room_id}/documents/{document_id}` — attach a library document to a room. */
   async attachDocumentToRoom(roomId: string, documentId: string): Promise<void> {
     await this.gateway('POST', `/rooms/${roomId}/documents/${documentId}`);

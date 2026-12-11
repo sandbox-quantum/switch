@@ -14,14 +14,27 @@ export const managedSkillSchema = z.strictObject({
   files: z
     .record(z.string(), z.string())
     .nullish()
-    .transform((v) => (v && Object.keys(v).length > 0 ? v : undefined)),
+    .transform((v) => (v && Object.keys(v).length > 0 ? v : undefined))
+    .optional(),
 });
 
-export type ManagedSkill = z.infer<typeof managedSkillSchema>;
+export interface ManagedSkill {
+  name: string;
+  content: string;
+  /** Optional extra files relative to the skill folder (e.g. `templates/checklist.md`). */
+  files?: Record<string, string> | undefined;
+}
 
-/** Reject empty, absolute, backslash, parent-traversing, or `SKILL.md`-colliding paths. */
+/** Reject empty, absolute, backslash, parent-traversing, trailing-slash, colon, or `SKILL.md`-colliding paths. */
 export function isSafeSkillFilePath(relPath: string): boolean {
-  if (!relPath || relPath.includes('\\') || relPath.includes('\0') || isAbsolute(relPath)) {
+  if (
+    !relPath ||
+    relPath.endsWith('/') ||
+    relPath.includes('\\') ||
+    relPath.includes('\0') ||
+    relPath.includes(':') ||
+    isAbsolute(relPath)
+  ) {
     return false;
   }
   const normalized = posix.normalize(relPath);

@@ -87,10 +87,11 @@ const LibraryPanel = observer(function LibraryPanel() {
       setTab(initialKind === 'skills' && !skillsSupported ? 'references' : initialKind);
     }
   }, [initialKind, skillsSupported]);
-  const onTypes = tab === 'types';
-  const onSkills = tab === 'skills' && skillsSupported;
+  const activeTab: LibraryTab = tab === 'skills' && !skillsSupported ? 'references' : tab;
+  const onTypes = activeTab === 'types';
+  const onSkills = activeTab === 'skills';
   // The items query and its words follow the tab; types and skills read their own.
-  const kind: LibraryKind = onTypes || onSkills ? 'references' : tab;
+  const kind: LibraryKind = onTypes || onSkills ? 'references' : activeTab;
   const [filter, setFilter] = useState(NO_LIBRARY_FILTER);
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   const viewer = {

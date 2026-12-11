@@ -59,7 +59,10 @@ class PostgresSkillBlobStore:
                 data=data,
                 size_bytes=size,
             )
-            .on_conflict_do_nothing(index_elements=["tenant_id", "content_sha256"])
+            .on_conflict_do_update(
+                index_elements=["tenant_id", "content_sha256"],
+                set_={"size_bytes": size},
+            )
         )
         await session.execute(stmt)
         return digest, size
@@ -67,8 +70,12 @@ class PostgresSkillBlobStore:
     async def get_blob(
         self, session: AsyncSession, content_sha256: str
     ) -> bytes | None:
+        tenant_id = require_tenant_id()
         result = await session.execute(
-            select(SkillBlob.data).where(SkillBlob.content_sha256 == content_sha256)
+            select(SkillBlob.data).where(
+                SkillBlob.tenant_id == tenant_id,
+                SkillBlob.content_sha256 == content_sha256,
+            )
         )
         row = result.scalar_one_or_none()
         return bytes(row) if row is not None else None
@@ -79,9 +86,11 @@ class PostgresSkillBlobStore:
         hashes = list(dict.fromkeys(content_sha256s))
         if not hashes:
             return {}
+        tenant_id = require_tenant_id()
         result = await session.execute(
             select(SkillBlob.content_sha256, SkillBlob.data).where(
-                SkillBlob.content_sha256.in_(hashes)
+                SkillBlob.tenant_id == tenant_id,
+                SkillBlob.content_sha256.in_(hashes),
             )
         )
         return {row[0]: bytes(row[1]) for row in result.all()}
@@ -92,10 +101,11 @@ class PostgresSkillBlobStore:
         hashes = list(dict.fromkeys(candidate_sha256s))
         if not hashes:
             return 0
+        tenant_id = require_tenant_id()
         deleted = 0
         referenced = exists(
             select(1).where(
-                SkillFile.tenant_id == SkillBlob.tenant_id,
+                SkillFile.tenant_id == tenant_id,
                 SkillFile.content_sha256 == SkillBlob.content_sha256,
             )
         )
@@ -107,6 +117,7 @@ class PostgresSkillBlobStore:
                     result = await session.execute(
                         delete(SkillBlob)
                         .where(
+                            SkillBlob.tenant_id == tenant_id,
                             SkillBlob.content_sha256 == digest,
                             ~referenced,
                         )

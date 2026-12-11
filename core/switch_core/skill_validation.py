@@ -19,8 +19,10 @@ MAX_SKILL_EXTRA_FILES = 20
 MAX_SKILL_TOTAL_BYTES = 256 * 1024
 MAX_SKILL_DESCRIPTION_CHARS = 1024
 
-_FRONTMATTER_RE = re.compile(r"^---(\r?\n)([\s\S]*?)(\r?\n)---(?:\r?\n|$)")
-_KEY_LINE_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:(.*)$")
+_FRONTMATTER_RE = re.compile(
+    r"^---[ \t]*(\r?\n)(?:([\s\S]*?)(\r?\n))?---[ \t]*(?:\r?\n|$)"
+)
+_KEY_LINE_RE = re.compile(r"""^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*:(.*)$""")
 
 
 def validate_skill_name(value: str) -> str:
@@ -108,8 +110,11 @@ def _parse_frontmatter_dict(content: str) -> dict[str, object]:
     match = _FRONTMATTER_RE.match(content)
     if not match:
         return {}
+    raw_header = match.group(2) or ""
+    if not raw_header.strip():
+        return {}
     try:
-        parsed = yaml.safe_load(match.group(2))
+        parsed = yaml.safe_load(raw_header)
     except yaml.YAMLError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
@@ -127,23 +132,85 @@ def extract_frontmatter_description(content: str) -> str:
     return val.strip() if isinstance(val, str) else ""
 
 
-def _yaml_scalar(value: str) -> str:
-    """Format a single-line YAML scalar cleanly, quoting only when needed."""
-    if not value:
-        return '""'
+def _needs_yaml_quoting(value: str) -> bool:
     if (
-        "\n" in value
+        not value
+        or "\n" in value
         or "\r" in value
         or value[0] in "-?:,[]{}#&*!|>'\"%@`"
         or ": " in value
         or " #" in value
         or value.endswith(":")
         or value != value.strip()
-        or value.lower() in {"true", "false", "null", "yes", "no", "on", "off", "~"}
     ):
-        escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+        return True
+    try:
+        parsed = yaml.safe_load(value)
+    except yaml.YAMLError:
+        return True
+    return not isinstance(parsed, str) or parsed != value
+
+
+def _yaml_scalar(value: str) -> str:
+    """Format a single-line YAML scalar cleanly, quoting whenever YAML would
+    misparse the scalar (special chars, booleans, numbers, dates, etc.)."""
+    if _needs_yaml_quoting(value):
+        escaped = (
+            value.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+        )
         return f'"{escaped}"'
     return value
+
+
+def _match_top_level_key(line: str) -> tuple[str, str] | None:
+    if line.startswith((" ", "\t")):
+        return None
+    m = _KEY_LINE_RE.match(line)
+    if not m:
+        return None
+    key = m.group(1) or m.group(2) or m.group(3)
+    return (key, m.group(4)) if key is not None else None
+
+
+def _is_unclosed_quoted_scalar(raw_val: str) -> str | None:
+    """Return the opening quote char (`"` or `'`) if `raw_val` begins a
+    quoted scalar that does not close on the same line, else None."""
+    s = raw_val.lstrip(" \t")
+    if not s or s[0] not in ('"', "'"):
+        return None
+    quote = s[0]
+    i = 1
+    while i < len(s):
+        ch = s[i]
+        if quote == '"' and ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            if quote == "'" and i + 1 < len(s) and s[i + 1] == "'":
+                i += 2
+                continue
+            return None
+        i += 1
+    return quote
+
+
+def _line_closes_quote(line: str, quote: str) -> bool:
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote == '"' and ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            if quote == "'" and i + 1 < len(line) and line[i + 1] == "'":
+                i += 2
+                continue
+            return True
+        i += 1
+    return False
 
 
 def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> list[str]:
@@ -154,24 +221,33 @@ def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> lis
     i = 0
     while i < len(lines):
         line = lines[i]
-        m = _KEY_LINE_RE.match(line)
-        if m and m.group(1) == key and not line.startswith((" ", "\t")):
+        matched = _match_top_level_key(line)
+        if matched and matched[0] == key:
             if not found:
                 out.append(formatted)
                 found = True
+            open_quote = _is_unclosed_quoted_scalar(matched[1])
             i += 1
-            # Skip indented continuation lines belonging to this key (multiline scalar).
-            while i < len(lines) and (
-                lines[i].startswith((" ", "\t")) or lines[i].strip() == ""
-            ):
-                if lines[i].strip() == "":
-                    # Keep blank line if next non-blank line is another top-level key/comment.
-                    j = i + 1
-                    while j < len(lines) and lines[j].strip() == "":
-                        j += 1
-                    if j >= len(lines) or not lines[j].startswith((" ", "\t")):
+            if open_quote is not None:
+                # Consume continuation lines (even unindented) until the quoted scalar closes.
+                while i < len(lines):
+                    closed = _line_closes_quote(lines[i], open_quote)
+                    i += 1
+                    if closed:
                         break
-                i += 1
+            else:
+                # Skip indented continuation lines belonging to this key (multiline scalar).
+                while i < len(lines) and (
+                    lines[i].startswith((" ", "\t")) or lines[i].strip() == ""
+                ):
+                    if lines[i].strip() == "":
+                        # Keep blank line if next non-blank line is another top-level key/comment.
+                        j = i + 1
+                        while j < len(lines) and lines[j].strip() == "":
+                            j += 1
+                        if j >= len(lines) or not lines[j].startswith((" ", "\t")):
+                            break
+                    i += 1
             continue
         out.append(line)
         i += 1
@@ -182,24 +258,44 @@ def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> lis
             # Insert right after `name:` if present, else at the start.
             insert_at = 0
             for idx, line in enumerate(out):
-                if _KEY_LINE_RE.match(line) and line.startswith("name:"):
+                matched = _match_top_level_key(line)
+                if matched and matched[0] == "name":
                     insert_at = idx + 1
                     break
             out.insert(insert_at, formatted)
     return out
 
 
-def render_skill_markdown(slug: str, description: str, content: str) -> str:
+def render_skill_markdown(
+    slug: str,
+    description: str,
+    content: str,
+    *,
+    fallback_to_frontmatter: bool = True,
+) -> str:
     """Ensure SKILL.md starts with valid YAML frontmatter whose `name` matches
     `slug` and whose `description` is populated, preserving any other keys,
     key order, and YAML comments in-place."""
-    effective_desc = description.strip() or (
-        extract_frontmatter_description(content) or slug
-    )
+    if fallback_to_frontmatter:
+        effective_desc = description.strip() or (
+            extract_frontmatter_description(content) or slug
+        )
+    else:
+        effective_desc = description.strip()
     match = _FRONTMATTER_RE.match(content)
     if match:
         nl = match.group(1)
-        header_lines = match.group(2).splitlines()
+        raw_header = match.group(2) or ""
+        if raw_header.strip():
+            try:
+                parsed = yaml.safe_load(raw_header)
+            except yaml.YAMLError as exc:
+                raise ValueError(
+                    f"Invalid YAML frontmatter in SKILL.md: {exc}"
+                ) from exc
+            if parsed is not None and not isinstance(parsed, dict):
+                raise ValueError("SKILL.md frontmatter must be a YAML mapping")
+        header_lines = raw_header.splitlines() if raw_header else []
         header_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
         header_lines = _set_frontmatter_key_in_place(
             header_lines, "description", effective_desc

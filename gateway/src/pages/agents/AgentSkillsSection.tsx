@@ -25,6 +25,7 @@ import {
 import { MONO_SX } from "../../theme/format";
 
 interface ManagedAgentSkillsInfo {
+  controller_id?: string | null;
   controller_name?: string | null;
   controller_kind?: string | null;
   controller_state?: string | null;
@@ -48,7 +49,7 @@ function outdatedControllerNotice(
     return `${lead}: Switch Console${machine} is too old to deliver them. Update Switch Console there, and they'll load from the agent's next session.`;
   }
   if (managedAgent.controller_kind === "ec2") {
-    return `${lead}: your cloud machine is still on an older version. It updates by itself, and skills will load from the agent's next session once it has. There's nothing you need to do.`;
+    return `${lead}: your Switch Cloud device is still on an older version. It updates by itself, and skills will load from the agent's next session once it has. There's nothing you need to do.`;
   }
   return `${lead}: the agent controller${machine} is too old to deliver them. Update it, and they'll load from the agent's next session.`;
 }
@@ -128,7 +129,9 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
 
       {error && <Alert severity="error">{error}</Alert>}
 
-      {!loading && managedAgent?.controller_supports_skills === false ? (
+      {!loading &&
+      managedAgent?.controller_id &&
+      managedAgent.controller_supports_skills === false ? (
         <Alert severity="warning">
           {outdatedControllerNotice(managedAgent, attachedList.length > 0)}
         </Alert>
@@ -137,7 +140,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
         attachedList.length > 0 &&
         managedAgent?.controller_state === "offline" && (
           <Alert severity="info">
-            Waiting for {managedAgent.controller_name || "this agent's machine"} to come online.
+            Waiting for {managedAgent.controller_name || "this agent's device"} to come online.
             Attached skills will load from the agent&apos;s next session once it reconnects.
           </Alert>
         )

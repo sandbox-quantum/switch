@@ -32,6 +32,7 @@ const DEVICE = 'no-such-device';
 const ID_BY_PREFIX: readonly [string, Exclude<keyof PageObjects, 'names'>][] = [
   ['/resources/references/', 'referenceId'],
   ['/resources/documents/', 'documentId'],
+  ['/resources/skills/', 'skillId'],
   ['/resources/packages/', 'packageId'],
   ['/resources/templates/', 'templateId'],
   ['/templates/', 'templateId'],

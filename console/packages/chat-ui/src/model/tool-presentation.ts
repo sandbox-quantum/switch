@@ -230,7 +230,10 @@ export function presentTool(item: ToolItem, detail: ToolDetail | null): ToolPres
   const running = item.status === 'in-progress';
   const titled = fromTitle(item.title);
   const name = detail?.toolName ?? titled.name;
-  const tool = switchTool(name) ?? switchTool(item.title);
+  const tool =
+    switchTool(name) ??
+    switchTool(item.title) ??
+    (name === 'read_skill' || item.title.startsWith('read_skill:') ? 'read_skill' : null);
   const kind = tool ? 'switch' : kindOf(name, detail?.type ?? null);
   const input = isRecord(detail?.input) ? detail.input : {};
   const output = nonEmpty(detail?.output) ?? nonEmpty(item.text);

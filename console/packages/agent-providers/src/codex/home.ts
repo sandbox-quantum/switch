@@ -139,11 +139,11 @@ async function syncCodexManagedSkills(
       () => false
     );
     if (exists) continue;
-    await rm(target, { force: true }).catch(() => undefined);
+    await rm(target, { recursive: true, force: true }).catch(() => undefined);
     await writeSkillBundle(target, skill);
     installed.push(skill.name);
   }
-  await writeFile(markerPath, JSON.stringify(installed), { mode: 0o600 });
+  await replacePrivateFile(markerPath, JSON.stringify(installed));
 }
 
 export const codexHomeNotAbsolute = (home: string) =>

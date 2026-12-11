@@ -111,7 +111,7 @@ export function AgentSkillsTab({
           </div>
         )}
 
-        {controllerSupportsSkills === false ? (
+        {machine != null && controllerSupportsSkills === false ? (
           <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
             {outdatedControllerNotice(machine, attachedList.length > 0)}
           </div>

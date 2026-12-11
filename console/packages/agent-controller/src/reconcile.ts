@@ -547,7 +547,7 @@ export async function startAgent(
       replaceIdentity,
       clearTakenOver: action.clearTakenOver,
       ...(action.asked === false ? { asked: false } : {}),
-      ...(deps.runtime.skillsAtLaunch ? { skills: definition.skills ?? [] } : {}),
+      ...(deps.runtime.skillsAtLaunch ? { skills: [] } : {}),
     });
     deps.store.recordApplied(agentId, entry.revision, now);
     // Whatever (re)started its host (a reconcile, a wake, an owner's

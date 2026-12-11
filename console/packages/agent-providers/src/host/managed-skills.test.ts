@@ -159,7 +159,7 @@ describe('managed-skills', () => {
   it('writes multi-file skills into OpenCode isolated managed-skills directory', async () => {
     const xdg = await makeTemp('switch-opencode-xdg-');
     const configHome = await prepareOpencodeHome(
-      { mcp: {}, permission: {} },
+      { $schema: 'https://opencode.ai/config.json', mcp: {}, permission: {} },
       [
         {
           name: 'release-checklist',

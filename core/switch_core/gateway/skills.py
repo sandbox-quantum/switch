@@ -323,6 +323,17 @@ async def list_skills(
     ]
 
 
+def _is_duplicate_slug_error(exc: IntegrityError) -> bool:
+    orig = exc.orig
+    constraint = getattr(orig, "constraint_name", None)
+    if constraint is None:
+        diag = getattr(orig, "diag", None)
+        constraint = getattr(diag, "constraint_name", None)
+    if constraint == "uq_user_skills_tenant_owner_slug":
+        return True
+    return "uq_user_skills_tenant_owner_slug" in str(orig or exc)
+
+
 @router.post("/skills", response_model=SkillDetail, status_code=201)
 async def create_skill(
     body: SkillCreateRequest,
@@ -338,8 +349,13 @@ async def create_skill(
             detail=f"You already have a skill named '{body.slug}'",
         )
     description = body.description
-    canonical_content = render_skill_markdown(body.slug, description, body.content)
     try:
+        canonical_content = render_skill_markdown(
+            body.slug,
+            description,
+            body.content,
+            fallback_to_frontmatter=not bool(body.description),
+        )
         validate_skill_content(canonical_content)
         validate_skill_total_bytes(canonical_content, body.files)
     except ValueError as exc:
@@ -359,10 +375,12 @@ async def create_skill(
         await session.refresh(created.skill)
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail=f"You already have a skill named '{body.slug}'",
-        ) from exc
+        if _is_duplicate_slug_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail=f"You already have a skill named '{body.slug}'",
+            ) from exc
+        raise
     return _to_detail(created, owner_name=user.name, attached_agents=[])
 
 
@@ -423,13 +441,18 @@ async def update_skill(
         or effective_slug is not None
         or effective_desc is not None
     )
-    next_content = (
-        render_skill_markdown(next_slug, next_desc, raw_content)
-        if content_changed
-        else bundle.content
-    )
-    next_files = dict(body.files) if body.files is not None else dict(bundle.files)
     try:
+        next_content = (
+            render_skill_markdown(
+                next_slug,
+                next_desc,
+                raw_content,
+                fallback_to_frontmatter=body.description is None,
+            )
+            if content_changed
+            else bundle.content
+        )
+        next_files = dict(body.files) if body.files is not None else dict(bundle.files)
         validate_skill_content(next_content)
         validate_skill_total_bytes(next_content, next_files)
     except ValueError as exc:
@@ -474,10 +497,12 @@ async def update_skill(
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail=f"You already have a skill named '{next_slug}'",
-        ) from exc
+        if _is_duplicate_slug_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail=f"You already have a skill named '{next_slug}'",
+            ) from exc
+        raise
     _nudge_after_commit(revisions)
     support = await _controller_skill_support(session, [a.id for a in agents])
     return _to_detail(

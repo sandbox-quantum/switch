@@ -113,6 +113,7 @@ from switch_core.db.models import (
     TenantMember,
     User,
     WorkspaceServiceSetting,
+    require_tenant_id,
 )
 from switch_core.db.rls_ddl import GLOBAL_TABLES
 from switch_core.db.session_scope import organization_session, tenant_session
@@ -1462,13 +1463,20 @@ class AccountDeletion:
             .where(LegacySkill.created_by == user_id)
             .values(created_by=None)
         )
+        tenant_id = require_tenant_id()
         skill_blob_rows = await session.execute(
             select(SkillFile.content_sha256)
             .join(Skill, Skill.id == SkillFile.skill_id)
-            .where(Skill.owner_id == user_id)
+            .where(
+                Skill.tenant_id == tenant_id,
+                SkillFile.tenant_id == tenant_id,
+                Skill.owner_id == user_id,
+            )
         )
         candidate_skill_blobs = [row[0] for row in skill_blob_rows.all()]
-        await session.execute(delete(Skill).where(Skill.owner_id == user_id))
+        await session.execute(
+            delete(Skill).where(Skill.tenant_id == tenant_id, Skill.owner_id == user_id)
+        )
         if candidate_skill_blobs:
             await session.flush()
             await PostgresSkillBlobStore().delete_unreferenced_blobs(

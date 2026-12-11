@@ -256,6 +256,7 @@ describe('Launcher', () => {
     const l = launcher();
     const folder = join(dir, 'workspaces', 'buddy');
     mkdirSync(join(folder, '.switch', 'skills', 'legacy-skill'), { recursive: true });
+    writeFileSync(join(folder, '.switch', '.gitignore'), '*\n');
     const skills = [
       { name: 'switch-buddy', content: '# Router\n' },
       { name: 'switch-buddy-onboarding', content: '# Onboarding\n' },

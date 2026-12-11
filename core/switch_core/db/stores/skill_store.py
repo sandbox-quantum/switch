@@ -138,17 +138,24 @@ class SkillStore:
         )
 
     async def get(self, session: AsyncSession, skill_id: str) -> Skill | None:
-        return await session.get(Skill, skill_id, populate_existing=True)
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(Skill)
+            .where(Skill.id == skill_id, Skill.tenant_id == tenant_id)
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
 
     async def get_bundle(
         self, session: AsyncSession, skill_id: str
     ) -> SkillBundle | None:
-        skill = await session.get(Skill, skill_id, populate_existing=True)
+        tenant_id = require_tenant_id()
+        skill = await self.get(session, skill_id)
         if skill is None:
             return None
         manifest_rows = await session.execute(
             select(SkillFile)
-            .where(SkillFile.skill_id == skill.id)
+            .where(SkillFile.skill_id == skill.id, SkillFile.tenant_id == tenant_id)
             .order_by(SkillFile.path.asc())
         )
         manifest = list(manifest_rows.scalars().all())
@@ -160,15 +167,23 @@ class SkillStore:
     async def get_by_owner_slug(
         self, session: AsyncSession, owner_id: str, slug: str
     ) -> Skill | None:
+        tenant_id = require_tenant_id()
         result = await session.execute(
-            select(Skill).where(Skill.owner_id == owner_id, Skill.slug == slug)
+            select(Skill).where(
+                Skill.tenant_id == tenant_id,
+                Skill.owner_id == owner_id,
+                Skill.slug == slug,
+            )
         )
         return result.scalar_one_or_none()
 
     async def list_for_user(self, session: AsyncSession, user_id: str) -> list[Skill]:
         """List a user's private skills, ordered by slug."""
+        tenant_id = require_tenant_id()
         result = await session.execute(
-            select(Skill).where(Skill.owner_id == user_id).order_by(Skill.slug.asc())
+            select(Skill)
+            .where(Skill.tenant_id == tenant_id, Skill.owner_id == user_id)
+            .order_by(Skill.slug.asc())
         )
         return list(result.scalars().all())
 
@@ -183,6 +198,7 @@ class SkillStore:
         content: str | None = None,
         files: dict[str, str] | None = None,
     ) -> SkillBundle:
+        tenant_id = require_tenant_id()
         bundle = await self.get_bundle(session, skill_id)
         if bundle is None:
             raise ValueError(f"Skill not found: {skill_id}")
@@ -199,11 +215,15 @@ class SkillStore:
 
         if content is not None or files is not None:
             old_rows = await session.execute(
-                select(SkillFile.content_sha256).where(SkillFile.skill_id == skill.id)
+                select(SkillFile.content_sha256).where(
+                    SkillFile.skill_id == skill.id, SkillFile.tenant_id == tenant_id
+                )
             )
             old_hashes = [row[0] for row in old_rows.all()]
             await session.execute(
-                delete(SkillFile).where(SkillFile.skill_id == skill.id)
+                delete(SkillFile).where(
+                    SkillFile.skill_id == skill.id, SkillFile.tenant_id == tenant_id
+                )
             )
             await session.flush()
             manifest = await self._write_files(
@@ -226,19 +246,34 @@ class SkillStore:
 
     async def delete(self, session: AsyncSession, skill_id: str) -> list[str]:
         """Delete a skill, prune unreferenced blobs, and return attached agent IDs."""
+        tenant_id = require_tenant_id()
         rows = await session.execute(
-            select(agent_skills.c.agent_id).where(agent_skills.c.skill_id == skill_id)
+            select(agent_skills.c.agent_id).where(
+                agent_skills.c.skill_id == skill_id,
+                agent_skills.c.tenant_id == tenant_id,
+            )
         )
         agent_ids = [row[0] for row in rows.all()]
         blob_rows = await session.execute(
-            select(SkillFile.content_sha256).where(SkillFile.skill_id == skill_id)
+            select(SkillFile.content_sha256).where(
+                SkillFile.skill_id == skill_id, SkillFile.tenant_id == tenant_id
+            )
         )
         old_hashes = [row[0] for row in blob_rows.all()]
         await session.execute(
-            delete(agent_skills).where(agent_skills.c.skill_id == skill_id)
+            delete(agent_skills).where(
+                agent_skills.c.skill_id == skill_id,
+                agent_skills.c.tenant_id == tenant_id,
+            )
         )
-        await session.execute(delete(SkillFile).where(SkillFile.skill_id == skill_id))
-        await session.execute(delete(Skill).where(Skill.id == skill_id))
+        await session.execute(
+            delete(SkillFile).where(
+                SkillFile.skill_id == skill_id, SkillFile.tenant_id == tenant_id
+            )
+        )
+        await session.execute(
+            delete(Skill).where(Skill.id == skill_id, Skill.tenant_id == tenant_id)
+        )
         await session.flush()
         await self._blobs.delete_unreferenced_blobs(session, old_hashes)
         return agent_ids
@@ -264,8 +299,10 @@ class SkillStore:
         self, session: AsyncSession, agent_id: str, skill_id: str
     ) -> bool:
         """Detach a skill from an agent. Returns True if it was attached."""
+        tenant_id = require_tenant_id()
         result: CursorResult[object] = await session.execute(  # type: ignore[assignment]
             delete(agent_skills).where(
+                agent_skills.c.tenant_id == tenant_id,
                 agent_skills.c.agent_id == agent_id,
                 agent_skills.c.skill_id == skill_id,
             )
@@ -277,10 +314,15 @@ class SkillStore:
         self, session: AsyncSession, agent_id: str
     ) -> list[Skill]:
         """Return Library skills attached to an agent (metadata only), ordered by slug."""
+        tenant_id = require_tenant_id()
         result = await session.execute(
             select(Skill)
             .join(agent_skills, agent_skills.c.skill_id == Skill.id)
-            .where(agent_skills.c.agent_id == agent_id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id == agent_id,
+                Skill.tenant_id == tenant_id,
+            )
             .order_by(Skill.slug.asc())
         )
         return list(result.scalars().all())
@@ -301,10 +343,15 @@ class SkillStore:
         """
         if not agent_ids:
             return {}
+        tenant_id = require_tenant_id()
         rows = await session.execute(
             select(agent_skills.c.agent_id, Skill)
             .join(Skill, agent_skills.c.skill_id == Skill.id)
-            .where(agent_skills.c.agent_id.in_(agent_ids))
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id.in_(agent_ids),
+                Skill.tenant_id == tenant_id,
+            )
             .order_by(Skill.slug.asc())
         )
         pairs = list(rows.all())
@@ -314,7 +361,10 @@ class SkillStore:
         skill_ids = list(dict.fromkeys(skill.id for _, skill in pairs))
         manifest_rows = await session.execute(
             select(SkillFile)
-            .where(SkillFile.skill_id.in_(skill_ids))
+            .where(
+                SkillFile.tenant_id == tenant_id,
+                SkillFile.skill_id.in_(skill_ids),
+            )
             .order_by(SkillFile.path.asc())
         )
         by_skill: dict[str, list[SkillFile]] = {}
@@ -351,10 +401,15 @@ class SkillStore:
         self, session: AsyncSession, skill_id: str
     ) -> list[Agent]:
         """Return agents that have this skill attached, ordered by name."""
+        tenant_id = require_tenant_id()
         result = await session.execute(
             select(Agent)
             .join(agent_skills, agent_skills.c.agent_id == Agent.id)
-            .where(agent_skills.c.skill_id == skill_id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.skill_id == skill_id,
+                Agent.tenant_id == tenant_id,
+            )
             .order_by(Agent.name.asc())
         )
         return list(result.scalars().all())
@@ -364,9 +419,13 @@ class SkillStore:
     ) -> dict[str, int]:
         if not skill_ids:
             return {}
+        tenant_id = require_tenant_id()
         result = await session.execute(
             select(agent_skills.c.skill_id, func.count())
-            .where(agent_skills.c.skill_id.in_(skill_ids))
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.skill_id.in_(skill_ids),
+            )
             .group_by(agent_skills.c.skill_id)
         )
         return {row[0]: int(row[1]) for row in result.all()}
@@ -377,9 +436,13 @@ class SkillStore:
         """Total file count per skill (SKILL.md plus any companion files)."""
         if not skill_ids:
             return {}
+        tenant_id = require_tenant_id()
         result = await session.execute(
             select(SkillFile.skill_id, func.count())
-            .where(SkillFile.skill_id.in_(skill_ids))
+            .where(
+                SkillFile.tenant_id == tenant_id,
+                SkillFile.skill_id.in_(skill_ids),
+            )
             .group_by(SkillFile.skill_id)
         )
         return {row[0]: int(row[1]) for row in result.all()}

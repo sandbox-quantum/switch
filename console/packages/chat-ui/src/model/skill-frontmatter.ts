@@ -9,7 +9,7 @@ export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const RESERVED_SKILL_NAMES = new Set(['switch']);
 export const MAX_SKILL_DESCRIPTION_CHARS = 1024;
 
-const FRONTMATTER_RE = /^---(\r?\n)([\s\S]*?)(\r?\n)---(?:\r?\n|$)/;
+const FRONTMATTER_RE = /^---[ \t]*(\r?\n)(?:([\s\S]*?)(\r?\n))?---[ \t]*(?:\r?\n|$)/;
 const KEY_LINE_RE = /^([A-Za-z0-9_-]+)\s*:(.*)$/;
 
 export function slugifySkillTitle(input: string): string {
@@ -51,7 +51,22 @@ function unquoteYamlScalar(raw: string): string {
   ) {
     const inner = s.slice(1, -1);
     return s.startsWith('"')
-      ? inner.replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+      ? inner.replace(/\\([\\"nrt])/g, (_m, ch: string) => {
+          switch (ch) {
+            case 'n':
+              return '\n';
+            case 'r':
+              return '\r';
+            case 't':
+              return '\t';
+            case '"':
+              return '"';
+            case '\\':
+              return '\\';
+            default:
+              return ch;
+          }
+        })
       : inner.replace(/''/g, "'");
   }
   return s;
@@ -66,9 +81,15 @@ function formatYamlScalar(value: string): string {
     value.includes(' #') ||
     value.endsWith(':') ||
     value !== value.trim() ||
-    /^(true|false|null|yes|no|on|off|~)$/i.test(value);
+    /^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value) ||
+    /^[+-]?(?:0x[0-9a-f]+|0o[0-7]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?|\.inf|\.nan)$/i.test(value) ||
+    /^\d{4}-\d{2}-\d{2}(?:[tT ].*)?$/.test(value);
   if (needsQuote) {
-    const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+    const escaped = value
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r');
     return `"${escaped}"`;
   }
   return value;
@@ -81,7 +102,8 @@ export function parseSkillFrontmatter(content: string): {
 } {
   const match = FRONTMATTER_RE.exec(content);
   if (!match) return { hasFrontmatter: false, name: null, description: null };
-  const lines = match[2]!.split(/\r?\n/);
+  const rawHeader = match[2] ?? '';
+  const lines = rawHeader ? rawHeader.split(/\r?\n/) : [];
   let name: string | null = null;
   let description: string | null = null;
   for (let i = 0; i < lines.length; i++) {
@@ -127,7 +149,8 @@ export function setFrontmatterKeyInPlace(
     return body ? `---\n${formatted}\n---\n\n${body}` : `---\n${formatted}\n---\n`;
   }
   const nl = match[1]!;
-  const lines = match[2]!.split(/\r?\n/);
+  const rawHeader = match[2] ?? '';
+  const lines = rawHeader ? rawHeader.split(/\r?\n/) : [];
   const out: string[] = [];
   let found = false;
   let i = 0;
