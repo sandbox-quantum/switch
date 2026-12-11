@@ -1518,9 +1518,11 @@ They ask Google for no scope Google Workspace doesn't (Calendar's read level
 is `calendar.readonly`), so an app set up for Google Workspace needs nothing
 more. A product not named in `SERVICE_ACCESS_PROFILES` takes the profile
 chosen for `google-workspace` where it has one of that name, so a server on
-`drive-file` keeps Google Drive on `drive.file` too. A switch on Google
-Workspace (a workspace's, an organization's, `DISABLED_SERVICES`) holds for
-the products unless one has its own.
+`drive-file` keeps Google Drive on `drive.file` too. Each product has its
+own switch: a migration copied every workspace's and organization's setting
+on Google Workspace to the products once, and they don't follow it after.
+`DISABLED_SERVICES` naming Google Workspace still keeps them off, unless it
+names a product itself.
 
 ## BigQuery
 
