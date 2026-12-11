@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import logging
 import posixpath
 import re
@@ -1063,6 +1064,8 @@ async def reimport_skill(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     bundle_sha = skill_bundle_sha256(canonical_content, draft.files)
+    current_sha = skill_bundle_sha256(bundle.content, bundle.files)
+    preview_sha = hashlib.sha256(f"{current_sha}:{bundle_sha}".encode()).hexdigest()
     preview_files = _preview_files_out(canonical_content, draft.files)
     diff = compute_skill_diff(
         bundle.content, bundle.files, canonical_content, draft.files
@@ -1090,7 +1093,7 @@ async def reimport_skill(
             skipped_files=skipped_out,
             source_url=draft.source_url,
             source_kind=draft.source_kind,
-            preview_sha256=bundle_sha,
+            preview_sha256=preview_sha,
             skill=None,
         )
 
@@ -1102,12 +1105,12 @@ async def reimport_skill(
                 "message": "Preview the re-import before confirming.",
             },
         )
-    if payload.preview_sha256 != bundle_sha:
+    if payload.preview_sha256 != preview_sha:
         raise HTTPException(
             status_code=409,
             detail={
                 "code": "preview_changed",
-                "message": "The source changed after the preview. Review the updated preview before confirming.",
+                "message": "The skill or source changed after the preview. Review the updated preview before confirming.",
             },
         )
 
@@ -1152,7 +1155,7 @@ async def reimport_skill(
         skipped_files=skipped_out,
         source_url=detail.source_url,
         source_kind=draft.source_kind,
-        preview_sha256=bundle_sha,
+        preview_sha256=preview_sha,
         skill=detail,
     )
 

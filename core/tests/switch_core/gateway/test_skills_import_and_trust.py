@@ -157,7 +157,11 @@ def _build_app(
         feature_flags: dict[str, bool] = {}
 
     app.dependency_overrides[get_current_user] = lambda: user
+    from switch_core.db.stores.user_store import UserStore
+    from switch_core.gateway.dependencies import get_user_store
+
     app.dependency_overrides[get_session] = _get_session
+    app.dependency_overrides[get_user_store] = lambda: UserStore()
     app.dependency_overrides[get_session_factory] = lambda: session_factory
     app.dependency_overrides[get_trust_client] = lambda: trust_client
     app.dependency_overrides[get_config] = lambda: config or _DefaultConfig()
@@ -601,3 +605,154 @@ class TestSkillImportReimportAndTrustRoutes:
             assert extract_frontmatter_name(applied["skill"]["content"]) == "gh-skill"
             assert applied["skill"]["files"] == {"a.md": "v2", "new.md": "added"}
             assert applied["skill"]["edited_since_import"] is False
+
+    async def test_reimport_preview_rejects_confirm_when_skill_edited_between_preview_and_confirm(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-race")
+            await session.commit()
+
+        trust_client = _FakeTrustClient()
+        app = _build_app(session_factory, alice, trust_client)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            imp_payload = {
+                "source": "folder",
+                "files": {
+                    "SKILL.md": "---\nname: race-skill\ndescription: v1\n---\n# V1\n"
+                },
+            }
+            r_imp_prev = await http.post(
+                "/gateway/skills/import",
+                json={**imp_payload, "confirm": False},
+            )
+            assert r_imp_prev.status_code == 200
+            r_imp = await http.post(
+                "/gateway/skills/import",
+                json={
+                    **imp_payload,
+                    "confirm": True,
+                    "preview_sha256": r_imp_prev.json()["preview_sha256"],
+                },
+            )
+            assert r_imp.status_code in (200, 201), r_imp.text
+            skill_id = r_imp.json()["skill"]["id"]
+
+            reimport_payload = {
+                "source": "folder",
+                "files": {
+                    "SKILL.md": "---\nname: race-skill\ndescription: v2\n---\n# V2\n"
+                },
+                "confirm": False,
+            }
+            r_prev = await http.post(
+                f"/gateway/skills/{skill_id}/reimport", json=reimport_payload
+            )
+            assert r_prev.status_code == 200
+            stale_sha = r_prev.json()["preview_sha256"]
+
+            # Edit the skill between preview and confirm.
+            r_patch = await http.patch(
+                f"/gateway/skills/{skill_id}",
+                json={
+                    "content": "---\nname: race-skill\ndescription: v1\n---\n# Local edit must survive\n"
+                },
+            )
+            assert r_patch.status_code == 200
+
+            # Confirm with the stale preview_sha256 -> 409 preview_changed.
+            r_confirm = await http.post(
+                f"/gateway/skills/{skill_id}/reimport",
+                json={
+                    **reimport_payload,
+                    "confirm": True,
+                    "preview_sha256": stale_sha,
+                },
+            )
+            assert r_confirm.status_code == 409
+            assert r_confirm.json()["detail"]["code"] == "preview_changed"
+
+            # Verify the PATCH edit survived untouched.
+            r_get = await http.get(f"/gateway/skills/{skill_id}")
+            assert r_get.status_code == 200
+            assert "# Local edit must survive" in r_get.json()["content"]
+
+            # Re-previewing produces a new preview_sha256 that succeeds on confirm.
+            r_prev2 = await http.post(
+                f"/gateway/skills/{skill_id}/reimport", json=reimport_payload
+            )
+            assert r_prev2.status_code == 200
+            fresh_sha = r_prev2.json()["preview_sha256"]
+            assert fresh_sha != stale_sha
+            r_confirm2 = await http.post(
+                f"/gateway/skills/{skill_id}/reimport",
+                json={
+                    **reimport_payload,
+                    "confirm": True,
+                    "preview_sha256": fresh_sha,
+                },
+            )
+            assert r_confirm2.status_code == 200
+            assert r_confirm2.json()["status"] == "reimported"
+
+    async def test_import_rejects_unusual_frontmatter_and_accepts_bom(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-fm")
+            await session.commit()
+
+        trust_client = _FakeTrustClient()
+        app = _build_app(session_factory, alice, trust_client)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            bad_cases = [
+                # Flow-style YAML mapping
+                "---\n{name: flow-skill, description: flow desc}\n---\n# Flow\n",
+                # Indented keys
+                "---\n  name: indented-skill\n  description: indented desc\n---\n# Indented\n",
+                # description as indented list
+                "---\nname: list-desc\ndescription:\n  - one\n  - two\n---\n# List\n",
+                # description as unindented list
+                "---\nname: list-desc-flat\ndescription:\n- one\n- two\n---\n# List\n",
+            ]
+            for idx, bad_md in enumerate(bad_cases):
+                r_bad = await http.post(
+                    "/gateway/skills/import",
+                    json={
+                        "source": "folder",
+                        "files": {"SKILL.md": bad_md},
+                        "confirm": True,
+                    },
+                )
+                assert r_bad.status_code == 422, (
+                    f"case {idx} got {r_bad.status_code}: {r_bad.text}"
+                )
+
+            # UTF-8 BOM parses cleanly and keeps its frontmatter name (not 'imported-skill').
+            bom_md = "\ufeff---\nname: bom-skill\ndescription: BOM description\n---\n# BOM Body\n"
+            bom_payload = {"source": "folder", "files": {"SKILL.md": bom_md}}
+            r_bom_prev = await http.post(
+                "/gateway/skills/import",
+                json={**bom_payload, "confirm": False},
+            )
+            assert r_bom_prev.status_code == 200, r_bom_prev.text
+            r_bom = await http.post(
+                "/gateway/skills/import",
+                json={
+                    **bom_payload,
+                    "confirm": True,
+                    "preview_sha256": r_bom_prev.json()["preview_sha256"],
+                },
+            )
+            assert r_bom.status_code in (200, 201), r_bom.text
+            skill = r_bom.json()["skill"]
+            assert skill["slug"] == "bom-skill"
+            assert skill["description"] == "BOM description"
+            assert not skill["content"].startswith("\ufeff")
+            assert "# BOM Body" in skill["content"]

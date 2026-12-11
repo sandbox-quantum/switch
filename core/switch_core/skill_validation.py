@@ -294,6 +294,8 @@ def validate_skill_total_bytes(content: str, files: dict[str, str] | None) -> No
 
 
 def _parse_frontmatter_dict(content: str) -> dict[str, object]:
+    if content.startswith("\ufeff"):
+        content = content[1:]
     match = _FRONTMATTER_RE.match(content)
     if not match:
         return {}
@@ -463,6 +465,8 @@ def render_skill_markdown(
     """Ensure SKILL.md starts with valid YAML frontmatter whose `name` matches
     `slug` and whose `description` is populated, preserving any other keys,
     key order, and YAML comments in-place."""
+    if content.startswith("\ufeff"):
+        content = content[1:]
     if fallback_to_frontmatter:
         effective_desc = description.strip() or (
             extract_frontmatter_description(content) or slug
@@ -482,6 +486,16 @@ def render_skill_markdown(
                 ) from exc
             if parsed is not None and not isinstance(parsed, dict):
                 raise ValueError("SKILL.md frontmatter must be a YAML mapping")
+            if isinstance(parsed, dict):
+                for key in ("name", "description"):
+                    if (
+                        key in parsed
+                        and parsed[key] is not None
+                        and not isinstance(parsed[key], str)
+                    ):
+                        raise ValueError(
+                            f"SKILL.md frontmatter '{key}' must be a string"
+                        )
         header_lines = raw_header.splitlines() if raw_header else []
         header_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
         header_lines = _set_frontmatter_key_in_place(
@@ -489,14 +503,38 @@ def render_skill_markdown(
         )
         new_header = nl.join(header_lines)
         body = content[match.end() :].lstrip("\r\n")
-        if body:
-            return f"---{nl}{new_header}{nl}---{nl}{nl}{body}"
-        return f"---{nl}{new_header}{nl}---{nl}"
-    header = f"name: {_yaml_scalar(slug)}\ndescription: {_yaml_scalar(effective_desc)}"
-    body_clean = content.lstrip("\r\n")
-    return (
-        f"---\n{header}\n---\n\n{body_clean}" if body_clean else f"---\n{header}\n---\n"
-    )
+        rendered = (
+            f"---{nl}{new_header}{nl}---{nl}{nl}{body}"
+            if body
+            else f"---{nl}{new_header}{nl}---{nl}"
+        )
+    else:
+        header = (
+            f"name: {_yaml_scalar(slug)}\ndescription: {_yaml_scalar(effective_desc)}"
+        )
+        body_clean = content.lstrip("\r\n")
+        rendered = (
+            f"---\n{header}\n---\n\n{body_clean}"
+            if body_clean
+            else f"---\n{header}\n---\n"
+        )
+
+    rendered_match = _FRONTMATTER_RE.match(rendered)
+    if not rendered_match:
+        raise ValueError("Rendered SKILL.md is missing valid YAML frontmatter")
+    try:
+        rendered_parsed = yaml.safe_load(rendered_match.group(2) or "")
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
+    if (
+        not isinstance(rendered_parsed, dict)
+        or not isinstance(rendered_parsed.get("name"), str)
+        or not isinstance(rendered_parsed.get("description"), str)
+    ):
+        raise ValueError(
+            "SKILL.md frontmatter must be a YAML mapping with string 'name' and 'description'"
+        )
+    return rendered
 
 
 def _clean_wire_skill(skill: dict[str, Any]) -> dict[str, Any]:

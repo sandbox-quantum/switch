@@ -65,16 +65,18 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         bundles = (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
             agent_id, []
         )
-        wire_attached = [
-            {
-                "name": b.skill.slug,
-                "content": render_skill_markdown(
+        wire_attached: list[dict[str, Any]] = []
+        for b in bundles:
+            try:
+                rendered = render_skill_markdown(
                     b.skill.slug, b.skill.description, b.content
-                ),
-                **({"files": dict(b.files)} if b.files else {}),
-            }
-            for b in bundles
-        ]
+                )
+            except ValueError:
+                continue
+            entry: dict[str, Any] = {"name": b.skill.slug, "content": rendered}
+            if b.files:
+                entry["files"] = dict(b.files)
+            wire_attached.append(entry)
         merged = merge_assignment_skills(base_skills, wire_attached)
         for entry in merged:
             if not isinstance(entry, dict) or entry.get("name") != slug:
