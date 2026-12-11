@@ -6896,6 +6896,12 @@ version of their own to them without also giving them a release of their own.
   of server they concern, so they carry that server's id for the signed-in
   person like the rest. Signing out of a server is reported before the app
   forgets that id, so it carries it too.
+- **A Console update reaches the controller of every SSH host.** Console only
+  replaced an SSH host's controller while looking after one of its own agents
+  there, so a host whose agents were all created as managed agents kept the
+  build it was set up with until someone pressed Restart controller. Every SSH
+  host with a controller is now checked every five minutes, and restarted on
+  this Console's build when it runs an older one or has stopped.
 
 ### [0.42.1] - 2026-12-09
 
