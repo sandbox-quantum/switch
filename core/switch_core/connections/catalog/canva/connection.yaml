@@ -43,6 +43,9 @@ token: { kind: pass_through, max_lifetime: 14400 }
 mcp:
   servers:
     - { name: canva, url: "https://mcp.canva.com/mcp" }
+# People pick Read only or Read and write before signing in (maximal scopes for
+# the connection); per-agent Read / Write / Destructive grants narrow within it.
+pick_level_at_connect: true
 access:
   # Minimal granular scopes from live PRM scopes_supported.
   # Explicitly excluded: `brandtemplate:content:write` and `help:answers:write`
