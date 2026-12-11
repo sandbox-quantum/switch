@@ -1,5 +1,5 @@
 {
-  "revision": 14,
+  "revision": 15,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -224,6 +224,9 @@
       "files",
       "slug",
       "title"
+    ],
+    "switch_core.gateway.skills_settings.SkillsGitHubImportUpdateRequest": [
+      "github_import_enabled"
     ],
     "switch_core.gateway.workspace_services.SwitchBody": [
       "enabled"

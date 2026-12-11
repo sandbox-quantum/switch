@@ -136,7 +136,9 @@ async def require_github_import_enabled(
     )
 
 
-@router.get("/skills/settings", response_model=WorkspaceSkillsSettingsResponse)
+@router.get(
+    "/workspace/skills-settings", response_model=WorkspaceSkillsSettingsResponse
+)
 async def get_workspace_skills_settings(
     _: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -152,7 +154,9 @@ async def get_workspace_skills_settings(
     )
 
 
-@router.patch("/skills/settings", response_model=WorkspaceSkillsSettingsResponse)
+@router.patch(
+    "/workspace/skills-settings", response_model=WorkspaceSkillsSettingsResponse
+)
 async def update_workspace_skills_settings(
     body: SkillsGitHubImportUpdateRequest,
     admin: Annotated[User, Depends(require_tenant_admin)],

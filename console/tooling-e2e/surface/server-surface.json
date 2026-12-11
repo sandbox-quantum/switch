@@ -1059,11 +1059,6 @@
       "flags": []
     },
     {
-      "route": "GET /gateway/skills/settings",
-      "auth": "session",
-      "flags": []
-    },
-    {
       "route": "GET /gateway/skills/{skill_id}",
       "auth": "session",
       "flags": []
@@ -1189,6 +1184,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/workspace/skills-settings",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "PATCH /gateway/agents/{agent_id}/options",
       "auth": "session",
       "flags": []
@@ -1279,11 +1279,6 @@
       "flags": []
     },
     {
-      "route": "PATCH /gateway/skills/settings",
-      "auth": "session",
-      "flags": []
-    },
-    {
       "route": "PATCH /gateway/skills/{skill_id}",
       "auth": "session",
       "flags": []
@@ -1300,6 +1295,11 @@
     },
     {
       "route": "PATCH /gateway/tenants/{tenant_id}/members/{user_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PATCH /gateway/workspace/skills-settings",
       "auth": "session",
       "flags": []
     },

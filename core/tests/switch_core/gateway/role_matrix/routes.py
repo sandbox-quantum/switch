@@ -194,13 +194,13 @@ ROUTES: dict[str, Case] = {
     ),
     # ── Skills ───────────────────────────────────────────────────────────
     "GET /gateway/skills": get(f"{G}/skills", SELF),
-    "GET /gateway/skills/settings": get(
-        f"{G}/skills/settings",
+    "GET /gateway/workspace/skills-settings": get(
+        f"{G}/workspace/skills-settings",
         anyone(),
         why="Every workspace member reads effective skill import settings; only admins change them.",
     ),
-    "PATCH /gateway/skills/settings": patch(
-        f"{G}/skills/settings",
+    "PATCH /gateway/workspace/skills-settings": patch(
+        f"{G}/workspace/skills-settings",
         admins(),
         json={"github_import_enabled": True},
     ),

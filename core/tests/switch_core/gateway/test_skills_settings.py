@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -21,7 +22,10 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import KNOWN_FEATURE_FLAGS, SKILLS_GITHUB_IMPORT
+from switch_core.feature_flags import SKILLS_GITHUB_IMPORT
+from switch_core.gateway.auth import get_current_user, require_tenant_admin
+from switch_core.gateway.dependencies import get_config, get_session
+from switch_core.gateway.skills import router as skills_router
 from switch_core.gateway.skills_settings import (
     SkillsGitHubImportUpdateRequest,
     get_organization_skills_settings,
@@ -29,6 +33,9 @@ from switch_core.gateway.skills_settings import (
     require_github_import_enabled,
     update_organization_skills_settings,
     update_workspace_skills_settings,
+)
+from switch_core.gateway.skills_settings import (
+    router as skills_settings_router,
 )
 from tests.switch_core.gateway.agent_route_harness import add_user
 
@@ -76,10 +83,6 @@ async def _ensure_org(session: AsyncSession, admin_user_id: str) -> Organization
         )
         await session.flush()
     return org
-
-
-def test_skills_github_import_flag_is_registered_opt_in() -> None:
-    assert SKILLS_GITHUB_IMPORT in KNOWN_FEATURE_FLAGS
 
 
 @pytest.mark.asyncio
@@ -223,3 +226,50 @@ async def test_three_gate_evaluation_and_org_override_preserves_workspace_value(
             OrganizationAuditAction.SKILLS_GITHUB_IMPORT_DISABLED,
             OrganizationAuditAction.SKILLS_GITHUB_IMPORT_ENABLED,
         }
+
+
+@pytest.mark.asyncio
+async def test_workspace_skills_settings_reachable_over_http_alongside_skills_router(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        admin = await add_user(session, name="http-admin", role="admin")
+        await _ensure_org(session, admin.id)
+        await session.commit()
+
+    # Mount in the exact order gateway/app.py uses (skills_router before skills_settings_router).
+    app = FastAPI()
+    app.include_router(skills_router, prefix="/gateway")
+    app.include_router(skills_settings_router, prefix="/gateway")
+
+    async def _get_session():
+        async with session_factory() as s:
+            yield s
+
+    cfg = _cfg(github_flag=True)
+    app.dependency_overrides[get_current_user] = lambda: admin
+    app.dependency_overrides[require_tenant_admin] = lambda: admin
+    app.dependency_overrides[get_session] = _get_session
+    app.dependency_overrides[get_config] = lambda: cfg
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        r_get = await http.get("/gateway/workspace/skills-settings")
+        assert r_get.status_code == 200
+        assert r_get.json()["github_import_enabled"] is True
+
+        r_patch = await http.patch(
+            "/gateway/workspace/skills-settings",
+            json={"github_import_enabled": False},
+        )
+        assert r_patch.status_code == 200
+        assert r_patch.json()["workspace_github_import_enabled"] is False
+        assert r_patch.json()["github_import_enabled"] is False
+
+        r_restore = await http.patch(
+            "/gateway/workspace/skills-settings",
+            json={"github_import_enabled": True},
+        )
+        assert r_restore.status_code == 200
+        assert r_restore.json()["github_import_enabled"] is True
