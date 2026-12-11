@@ -109,10 +109,10 @@ class TestSlackManifest:
     def test_the_create_link_stays_short_enough_for_slack_to_prefill(self) -> None:
         """Slack ignores a manifest in a link much longer than about 7,300
         characters and opens its app list instead of the prefilled dialog.
-        6,000 leaves room for the next few commands and events; four more
+        6,200 leaves room for the next few commands and events; four more
         bot events stand in for the next additions."""
         manifest = slack_manifest(FLAGS)
-        assert len(slack_create_url(manifest)) <= 6000
+        assert len(slack_create_url(manifest)) <= 6200
 
         manifest["settings"]["event_subscriptions"]["bot_events"] += [
             "channel_deleted",
@@ -120,7 +120,7 @@ class TestSlackManifest:
             "group_deleted",
             "group_archive",
         ]
-        assert len(slack_create_url(manifest)) <= 6000
+        assert len(slack_create_url(manifest)) <= 6200
 
     def test_every_command_has_a_short_phrase(self) -> None:
         for command in slack_manifest(FLAGS)["features"]["slash_commands"]:

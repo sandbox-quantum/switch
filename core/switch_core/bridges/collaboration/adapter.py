@@ -219,6 +219,10 @@ class TurnActivity:
     # without this a status reads as running the very thing it is waiting to
     # be allowed to run.
     awaiting: Literal["approval", "answer"] | None = None
+    # The command that withdraws this turn, offered to be copied while it is
+    # still queued behind another. None once it has started: from then on only
+    # an interrupt can stop it.
+    cancel_command: str | None = None
 
 
 @dataclass(frozen=True)
