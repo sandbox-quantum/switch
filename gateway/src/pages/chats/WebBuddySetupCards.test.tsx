@@ -19,6 +19,7 @@ vi.mock("../../data/AuthContext", () => ({
 
 const api = vi.hoisted(() => ({
   fetchBridges: vi.fn(),
+  fetchBridgeTypes: vi.fn(),
   fetchMyIdentities: vi.fn(),
   fetchRoom: vi.fn(),
 }));
@@ -81,6 +82,22 @@ function teams(blocker: string | null) {
   };
 }
 
+/** A Google Chat connection with no person's sign-in: Switch makes no space on it. */
+function googleChat() {
+  return {
+    bridge_id: "b4",
+    bridge_type: "google_chat",
+    display_name: "Acme Google Chat",
+    status: "active",
+    directory_search_supported: true,
+    team_placement_supported: false,
+    channel_creation_blocker: "Creating a space needs a person signed in on this connection.",
+  };
+}
+
+/** What a server with the flag for more platforms on lists, Google Chat among them. */
+const WITH_GOOGLE_CHAT = [{ key: "slack" }, { key: "google_chat" }, { key: "whatsapp" }, { key: "zulip" }];
+
 /** The tiles on each row of the cards, by name, staying here included. */
 function tileRows(): string[][] {
   const cards = screen.getByTestId("buddy-setup-cards");
@@ -123,6 +140,8 @@ function renderCards(address = "/chats/agents/a1?chat=r1") {
 beforeEach(() => {
   auth.canAdminTenant = true;
   api.fetchBridges.mockResolvedValue([]);
+  // A server with the flag for more platforms off lists none of them.
+  api.fetchBridgeTypes.mockResolvedValue([{ key: "slack" }, { key: "teams" }, { key: "telegram" }]);
   api.fetchMyIdentities.mockResolvedValue([]);
   client.createChat.mockRejectedValue(
     new ChatRequestError("http", "No such operation", 404, "NO_SUCH_OPERATION"),
@@ -298,6 +317,46 @@ describe("WebBuddySetupCards", () => {
     renderCards();
     expect(await screen.findByText("Couldn’t check your messaging apps")).toBeTruthy();
     expect(screen.queryByText(/No messaging app is connected/)).toBeNull();
+  });
+
+  describe("Google Chat", () => {
+    it("is a tile to connect only on a server that lists it, and the only one of its flagged platforms", async () => {
+      api.fetchBridgeTypes.mockResolvedValue(WITH_GOOGLE_CHAT);
+      renderCards();
+      await waitFor(() =>
+        expect(tileRows()).toEqual([["Slack", "Microsoft Teams", "Discord", "Telegram", "Google Chat", "Switch"]]),
+      );
+    });
+
+    it("opens the dashboard's connect screen on it", async () => {
+      api.fetchBridgeTypes.mockResolvedValue(WITH_GOOGLE_CHAT);
+      renderCards();
+      fireEvent.click(await screen.findByRole("button", { name: /Google Chat/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Connect Google Chat" }));
+      expect(await screen.findByText("Connect google_chat")).toBeTruthy();
+    });
+
+    it("is a tile once connected, even when the server's list cannot be read", async () => {
+      api.fetchBridgeTypes.mockResolvedValue(null);
+      api.fetchBridges.mockResolvedValue([googleChat()]);
+      auth.canAdminTenant = false;
+      renderCards();
+      expect(await screen.findByText("Link your Google Chat account")).toBeTruthy();
+      expect(tileRows()).toEqual([["Google Chat", "Switch"]]);
+      expect(screen.getByText(/First open a direct chat with the Switch app in Google Chat/)).toBeTruthy();
+    });
+
+    it("guides to the direct chat with the Switch app once linked, and never makes a channel", async () => {
+      api.fetchBridgeTypes.mockResolvedValue(WITH_GOOGLE_CHAT);
+      api.fetchBridges.mockResolvedValue([googleChat()]);
+      api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b4", external_user_id: "users/1" }]);
+      renderCards();
+      expect(await screen.findByText("Continue in Google Chat")).toBeTruthy();
+      expect(screen.getByText(/Send this in your direct chat with the Switch app in Google Chat\./)).toBeTruthy();
+      expect(screen.getByText("!invite-agent @switch-buddy-ada")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /and continue/ })).toBeNull();
+      expect(client.createChat).not.toHaveBeenCalled();
+    });
   });
 
   it("lets an admin put Switch in a team from the Teams step", async () => {

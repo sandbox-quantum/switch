@@ -11,6 +11,10 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { followConsoleLink } from '@renderer/features/deeplinks/console-link-handler';
+import {
+  bridgeTypesQueryKey,
+  fetchBridgeTypes,
+} from '@renderer/features/switch-servers/bridge-platforms-loader';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
 import { mayConnectMessagingApp } from '@renderer/features/switch-servers/workspace-admin';
 import { BridgeIcon } from '@renderer/lib/components/bridge-icon';
@@ -95,6 +99,13 @@ const Cards = observer(function Cards({
         queryFn: () => rpc.workspaces.listBridges(workspaceId),
       });
       return { data: query.data ?? null, isError: query.isError, refetch: query.refetch };
+    },
+    useServerPlatforms: () => {
+      const query = useQuery({
+        queryKey: bridgeTypesQueryKey(workspaceId),
+        queryFn: () => fetchBridgeTypes(workspaceId),
+      });
+      return query.data?.map((type) => type.key) ?? null;
     },
     useIdentities: () => identities,
     resume: (bridge, accountIds) => resumeBuddyInChannel(serverId, agentId, bridge, accountIds),

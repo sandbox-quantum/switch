@@ -3,7 +3,6 @@ import { ArrowRight, CheckCircle2 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ChatSummary } from '../contracts/chats';
 import {
-  BUDDY_PLATFORMS,
   type BuddyHandoffSpace,
   type BuddyPlatform,
   type BuddyRefusal,
@@ -14,6 +13,7 @@ import {
   buddyHandoffRequestId,
   buddyHandoffSpace,
   buddyPlatform,
+  buddyPlatforms,
   buddyRestartedHandoffRequestId,
   buddyResumeBridges,
   buddySetupStep,
@@ -57,6 +57,12 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
     isError: boolean;
     refetch: () => Promise<unknown>;
   };
+  /**
+   * The keys of the platforms the server can connect, from its own list; null
+   * while unread, or where it could not be read. An app only some servers have
+   * (Google Chat) is offered from it.
+   */
+  useServerPlatforms: () => readonly string[] | null;
   /** The person's linked accounts; `refresh` reads them again. */
   useIdentities: () => {
     identities: LinkedIdentity[] | null;
@@ -228,6 +234,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const [advancing, setAdvancing] = useState(false);
 
   const bridgesQuery = services.useBridges();
+  const platforms = buddyPlatforms(services.useServerPlatforms(), bridgesQuery.data);
   const ids = services.useIdentities();
 
   const resumeBridges = buddyResumeBridges(bridgesQuery.data, ids.identities);
@@ -261,7 +268,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const waiting = picked === null && handedOff === undefined;
   const platform = waiting
     ? null
-    : buddyPlatform(picked ?? handedOff ?? null, bridgesQuery.data, services.canConnect);
+    : buddyPlatform(picked ?? handedOff ?? null, bridgesQuery.data, services.canConnect, platforms);
   const label = platform ? PLATFORM_NAMES[platform] : '';
   const words = handoffWords(buddyHandoffSpace(platform ?? ''), label);
   const failed = bridgesQuery.isError || ids.error != null;
@@ -289,7 +296,9 @@ export function BuddySetupCards<B extends RemoteBridge>({
           canConnect: services.canConnect,
         });
   // Null until the connections are read: an unread list is never "nothing connected".
-  const tiles = bridgesQuery.data ? buddyTiles(bridgesQuery.data, services.canConnect) : null;
+  const tiles = bridgesQuery.data
+    ? buddyTiles(bridgesQuery.data, services.canConnect, platforms)
+    : null;
   // Every connected one of the app is a choice, linked or not; the cards follow the one chosen.
   const connectedBridges = (bridgesQuery.data ?? []).filter(
     (bridge) => bridge.type === platform && bridge.status === 'active'
@@ -362,14 +371,14 @@ export function BuddySetupCards<B extends RemoteBridge>({
     if (openOnBridgeId === null || openedOn.current === openOnBridgeId) return;
     if (services.steps.kind !== 'dialog') return;
     const bridge = bridgesQuery.data?.find((each) => each.id === openOnBridgeId);
-    if (!bridge || !BUDDY_PLATFORMS.includes(bridge.type as BuddyPlatform)) return;
+    if (!bridge || !platforms.includes(bridge.type as BuddyPlatform)) return;
     if (!ids.identities?.some((identity) => identity.bridgeId === bridge.id)) return;
     openedOn.current = openOnBridgeId;
     const app = bridge.type as BuddyPlatform;
     setPicked(app);
     setChosenBridgeId(bridge.id);
     setWalking(app);
-  }, [openOnBridgeId, services.steps.kind, bridgesQuery.data, ids.identities]);
+  }, [openOnBridgeId, services.steps.kind, bridgesQuery.data, ids.identities, platforms]);
   const openLink = (bridge: B) => {
     if (services.steps.kind === 'dialog') walk(bridge.type as BuddyPlatform);
     else services.steps.linkAccount(bridge);
@@ -538,7 +547,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const tilesNote =
     tiles === null
       ? null
-      : nothingOnTiles(tiles, services.canConnect, agentName, services.platformLabel);
+      : nothingOnTiles(tiles, platforms, services.canConnect, agentName, services.platformLabel);
 
   return (
     <div className="@container mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
@@ -688,7 +697,12 @@ export function BuddySetupCards<B extends RemoteBridge>({
           <PlatformCard
             icon={services.bridgeIcon(step.bridge.type, 20)}
             title={`Link your ${label} account`}
-            description={`So I recognise you in ${step.bridge.displayName}.`}
+            description={linkDescription(
+              step.bridge.type,
+              label,
+              'I recognise you',
+              step.bridge.displayName
+            )}
             footer={
               <div className="flex flex-col items-start gap-3">
                 <BridgeChoice
@@ -906,6 +920,7 @@ const PLATFORM_NAMES: Record<BuddyPlatform, string> = {
   teams: 'Microsoft Teams',
   discord: 'Discord',
   telegram: 'Telegram',
+  google_chat: 'Google Chat',
 };
 
 /**
@@ -933,11 +948,27 @@ type HandoffWords = {
 };
 
 /**
+ * What the link step says it is for. Google Chat lets an app write only to
+ * someone who has opened a chat with it, and finds only people it has seen, so
+ * there the direct chat comes first.
+ */
+function linkDescription(platform: string, label: string, who: string, where: string): string {
+  const why = `So ${who} in ${where}.`;
+  if (platform === 'google_chat')
+    return `${why} First open a direct chat with the Switch app in ${label} (New chat, then find the app by its name) and send it any message, so Switch can find you and confirm the link there.`;
+  return why;
+}
+
+/**
  * What the invite step says to do. On Teams a group chat, and a channel Switch
  * does not read in full, hands Switch only messages that mention its app, so
- * the command and the note after it both mention the app.
+ * the command and the note after it both mention the app. On Google Chat
+ * Switch opens no chat, so the person's direct chat with the Switch app is
+ * where the buddy is brought in; a space hands over only what mentions the app.
  */
 function guideDescription(platform: string, label: string, agentName: string): string {
+  if (platform === 'google_chat')
+    return `Send this in your direct chat with the Switch app in ${label}. Then mention ${agentName} there with a short note on what you work on. To use a space instead, add the Switch app to it (Add apps) and mention the Switch app in every message there, this one included: in a space, ${label} hands Switch only messages that mention it.`;
   if (platform === 'teams')
     return `Add the Switch app to a ${label} chat or channel, then send this there with the Switch app @mentioned first (in a group chat, ${label} hands Switch only messages that mention it). Then mention the Switch app and ${agentName} together, with a short note on what you work on.`;
   return `Add the Switch app to a ${label} chat or channel and send this there. Then mention ${agentName} with a short note on what you work on.`;
@@ -987,6 +1018,7 @@ function handoffWords(space: BuddyHandoffSpace, label: string): HandoffWords {
  */
 function nothingOnTiles(
   tiles: BuddyTiles,
+  platforms: readonly BuddyPlatform[],
   canConnect: boolean,
   agentName: string,
   platformLabel: (bridgeType: string) => string
@@ -1004,7 +1036,7 @@ function nothingOnTiles(
   if (tiles.outsideSetup.length > 0) {
     const names = wordList(tiles.outsideSetup.map(platformLabel), 'and');
     const covered = wordList(
-      BUDDY_PLATFORMS.map((app) => PLATFORM_NAMES[app]),
+      platforms.map((app) => PLATFORM_NAMES[app]),
       'and'
     );
     const connected = `${names} ${tiles.outsideSetup.length === 1 ? 'is' : 'are'} connected to this workspace, but ${agentName}’s setup here covers ${covered}.`;
@@ -1025,6 +1057,7 @@ const TILES: Record<BuddyPlatform, { name: string; subtitle: string }> = {
   teams: { name: 'Microsoft Teams', subtitle: 'Teams & chats' },
   discord: { name: 'Discord', subtitle: 'Servers & channels' },
   telegram: { name: 'Telegram', subtitle: 'Groups & chats' },
+  google_chat: { name: 'Google Chat', subtitle: 'Spaces & direct chats' },
 };
 
 /** Which of the app's connections, when there is more than one to choose from. */
@@ -1247,7 +1280,12 @@ function WalkThroughStep<B extends RemoteBridge>({
       return (
         <WalkThroughFrame
           title={`Link your ${label} account`}
-          description={`So ${agentName} recognises you in ${step.bridge.displayName}.`}
+          description={linkDescription(
+            step.bridge.type,
+            label,
+            `${agentName} recognises you`,
+            step.bridge.displayName
+          )}
           closeLabel="Not now"
           onClose={onClose}
         >

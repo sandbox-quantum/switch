@@ -20,9 +20,38 @@ export type RemoteBridge = {
 /** An account of the person's linked on a connection. */
 export type LinkedIdentity = { bridgeId: string; externalUserId: string };
 
-/** The chat apps the setup cards walk through, by bridge type. */
+/** The chat apps the setup cards walk through on every server, by bridge type. */
 export const BUDDY_PLATFORMS = ['slack', 'teams', 'discord', 'telegram'] as const;
-export type BuddyPlatform = (typeof BUDDY_PLATFORMS)[number];
+
+/**
+ * The apps walked through only where the server has them: Google Chat is
+ * behind a server feature flag, so a server with it off neither lists the
+ * platform nor holds a connection of it.
+ */
+const SERVER_OFFERED_PLATFORMS = ['google_chat'] as const;
+
+export type BuddyPlatform =
+  | (typeof BUDDY_PLATFORMS)[number]
+  | (typeof SERVER_OFFERED_PLATFORMS)[number];
+
+/**
+ * The apps the setup cards walk through on this server: the fixed ones, then
+ * each of the others the server lists among the platforms it can connect
+ * (`serverPlatforms`, null while unread or unreadable) or the workspace has a
+ * connection of.
+ */
+export function buddyPlatforms(
+  serverPlatforms: readonly string[] | null,
+  bridges: RemoteBridge[] | null
+): readonly BuddyPlatform[] {
+  return [
+    ...BUDDY_PLATFORMS,
+    ...SERVER_OFFERED_PLATFORMS.filter(
+      (platform) =>
+        serverPlatforms?.includes(platform) || bridges?.some((bridge) => bridge.type === platform)
+    ),
+  ];
+}
 
 /**
  * The apps where Switch opens the person a space with the buddy: a private
@@ -108,8 +137,9 @@ function activeBridge(bridges: RemoteBridge[] | null, platform: string) {
 }
 
 /**
- * The apps on the setup tiles, from the workspace's connections once they are
- * read: those with an active connection, and those still to connect, which
+ * The apps on the setup tiles, of those walked through on this server
+ * (`platforms`, see `buddyPlatforms`), from the workspace's connections once
+ * they are read: those with an active connection, and those still to connect, which
  * only someone who may connect an app is offered. `inactive` is the apps
  * whose every connection is stopped or failing. `outsideSetup` is the bridge
  * types with an active connection that have no tile (Mattermost), so the
@@ -122,15 +152,17 @@ export type BuddyTiles = {
   outsideSetup: string[];
 };
 
-export function buddyTiles(bridges: RemoteBridge[], canConnect: boolean): BuddyTiles {
-  const connected = BUDDY_PLATFORMS.filter((platform) => activeBridge(bridges, platform));
-  const tiled: readonly string[] = BUDDY_PLATFORMS;
+export function buddyTiles(
+  bridges: RemoteBridge[],
+  canConnect: boolean,
+  platforms: readonly BuddyPlatform[]
+): BuddyTiles {
+  const connected = platforms.filter((platform) => activeBridge(bridges, platform));
+  const tiled: readonly string[] = platforms;
   return {
     connected,
-    toConnect: canConnect
-      ? BUDDY_PLATFORMS.filter((platform) => !connected.includes(platform))
-      : [],
-    inactive: BUDDY_PLATFORMS.filter(
+    toConnect: canConnect ? platforms.filter((platform) => !connected.includes(platform)) : [],
+    inactive: platforms.filter(
       (platform) =>
         !connected.includes(platform) && bridges.some((bridge) => bridge.type === platform)
     ),
@@ -148,17 +180,20 @@ export function buddyTiles(bridges: RemoteBridge[], canConnect: boolean): BuddyT
  * The app the cards are on: the one picked, else the first already connected.
  * A pick of an app with no active connection holds only for someone who may
  * connect one; anyone else is never walked to a Connect step they cannot finish.
+ * A pick the server no longer offers does not hold.
  */
 export function buddyPlatform(
   picked: BuddyPlatform | null,
   bridges: RemoteBridge[] | null,
-  canConnect: boolean
+  canConnect: boolean,
+  platforms: readonly BuddyPlatform[]
 ): BuddyPlatform | null {
-  const holds = picked !== null && (canConnect || activeBridge(bridges, picked) !== undefined);
+  const holds =
+    picked !== null &&
+    platforms.includes(picked) &&
+    (canConnect || activeBridge(bridges, picked) !== undefined);
   return (
-    (holds ? picked : null) ??
-    BUDDY_PLATFORMS.find((platform) => activeBridge(bridges, platform)) ??
-    null
+    (holds ? picked : null) ?? platforms.find((platform) => activeBridge(bridges, platform)) ?? null
   );
 }
 
@@ -212,7 +247,8 @@ function isChat(resume: BuddyResume | undefined): resume is ChatSummary {
  * Switch app, once the connection can make one (no `channelCreationBlocker`,
  * such as a Teams connection with no default team). Elsewhere, and until
  * then, once linked, they are told how to bring the buddy into a chat
- * themselves; a hand-off already made is still found. A platform with no
+ * themselves (always on Google Chat, where Switch can open no chat and, on
+ * most connections, make no space); a hand-off already made is still found. A platform with no
  * directory (Telegram) gets one checklist from saying hello to the bot to
  * talking to the buddy, linking included. Every platform waits for
  * the link, since the buddy answers only its owner; on one with no directory

@@ -245,7 +245,9 @@ WEB_CATALOGUE: dict[str, dict[str, PropertyType]] = {
             "refused",
             "done",
         ),
-        "platform": one_of("slack", "teams", "discord", "telegram", "none"),
+        "platform": one_of(
+            "slack", "teams", "discord", "telegram", "google_chat", "none"
+        ),
     },
     # Something done on Home, as Console reports it.
     "home_action": {

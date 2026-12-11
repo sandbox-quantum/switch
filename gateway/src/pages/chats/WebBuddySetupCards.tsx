@@ -19,7 +19,7 @@ import { observer } from "mobx-react-lite";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
+import { type BridgeDetail, fetchBridges, fetchBridgeTypes, fetchMyIdentities, fetchRoom } from "../../data/api";
 import { openChannelLink } from "../../data/channelLinks";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
@@ -99,6 +99,13 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
     queryFn: fetchMyIdentities,
   });
 
+  // The platforms this server can connect: one only some servers have (Google
+  // Chat) gets a tile only when it is among them.
+  const typesQuery = useQuery({
+    queryKey: ["buddy-setup-platforms", scope],
+    queryFn: fetchBridgeTypes,
+  });
+
   const timeline = host.chats.timelines.get(serverId, roomId);
   const stayed =
     timeline.messages.some(
@@ -151,6 +158,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
       isError: bridgesQuery.isError,
       refetch: bridgesQuery.refetch,
     }),
+    useServerPlatforms: () => typesQuery.data?.map((type) => type.key) ?? null,
     useIdentities: () => ({
       identities:
         identitiesQuery.data?.map((identity) => ({

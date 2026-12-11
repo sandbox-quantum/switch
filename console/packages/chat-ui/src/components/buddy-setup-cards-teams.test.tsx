@@ -38,6 +38,7 @@ function services({
     scope: 't1',
     canConnect: true,
     useBridges: () => ({ data: [bridge], isError: false, refetch: async () => undefined }),
+    useServerPlatforms: () => null,
     useIdentities: () => ({ identities: LINKED, error: null, refresh: () => {} }),
     resume,
     handOff,

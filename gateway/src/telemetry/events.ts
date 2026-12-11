@@ -166,7 +166,7 @@ export const WEB_EVENTS = {
       "refused",
       "done"
     ],
-    platform: ["slack", "teams", "discord", "telegram", "none"]
+    platform: ["slack", "teams", "discord", "telegram", "google_chat", "none"]
   },
   home_action: {
     action: ["chip", "connect_ai", "start_buddy", "message", "finish_getting_started"],

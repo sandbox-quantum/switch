@@ -103,6 +103,12 @@ version of their own to them without also giving them a release of their own.
 - **Google Chat rooms link to their space.** A room carries the address of
   its space or direct chat, the connection the address of Google Chat, and
   the no-agents notice offers `/invite-agent`.
+- **The dashboard's switch-buddy setup offers Google Chat** on a server that
+  lists it, or in a workspace already connected to it. An admin connects it
+  from the tile; once the account is linked, the card says to bring the buddy
+  into the direct chat with the Switch app, or into a space where the Switch
+  app is mentioned in every message. A server without Google Chat shows the
+  same four apps as before.
 - **Dev box images on every merge.** A new workflow builds and signs the box
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
@@ -7018,6 +7024,15 @@ version of their own to them without also giving them a release of their own.
 ## switch-console
 
 ### [Unreleased]
+
+#### Added
+- **switch-buddy's setup card offers Google Chat on a server that has it.**
+  The tile shows when the server lists Google Chat or the workspace is
+  already connected to it, and opens Connect a messaging app for an admin.
+  Switch cannot open a chat on Google Chat, so once the account is linked the
+  card says to send the invite in the direct chat with the Switch app, or in
+  a space where the Switch app is mentioned in every message. On a server
+  without Google Chat the card is unchanged.
 
 #### Fixed
 - **A refused connection is shown where you are looking.** When the server
