@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -1357,8 +1358,9 @@ async def _accept_invite(**kwargs: Any) -> dict[str, Any]:
 class _FakeSlashWebClient:
     """Serves users_info / conversations_info / chat_postMessage for slash."""
 
-    def __init__(self, *, is_private: bool = False) -> None:
+    def __init__(self, *, is_private: bool = False, refuse: str | None = None) -> None:
         self._is_private = is_private
+        self._refuse = refuse
         self.posts: list[dict[str, Any]] = []
 
     async def users_info(self, **kwargs: Any) -> dict[str, Any]:
@@ -1373,6 +1375,8 @@ class _FakeSlashWebClient:
         return {"channel": {"is_private": self._is_private}}
 
     async def chat_postMessage(self, **kwargs: Any) -> dict[str, str]:
+        if self._refuse is not None:
+            raise SlackApiError("refused", {"ok": False, "error": self._refuse})
         self.posts.append(kwargs)
         return {"ts": "111.1"}
 
@@ -1442,6 +1446,51 @@ def test_slash_command_maps_to_in_room_command() -> None:
     assert "username" not in fake.posts[0]
     assert "/reset @worker" in fake.posts[0]["text"]
     assert cmd.message_ref == "C123:111.1"
+
+
+def test_slash_command_where_the_app_is_not_in_the_channel_asks_to_add_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    posted: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(request)
+        return httpx.Response(200, text="ok")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    adapter = _adapter()
+    adapter._bot_user_id = "UBOT"
+    adapter._web_client = _FakeSlashWebClient(refuse="not_in_channel")  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+    response_url = "https://hooks.slack.com/commands/T123/1/abc"
+
+    with caplog.at_level("INFO"):
+        _run(
+            adapter._handle_slash_command(
+                {
+                    "command": "/reset",
+                    "text": "@worker",
+                    "channel_id": "C123",
+                    "user_id": "U123",
+                    "response_url": response_url,
+                }
+            )
+        )
+
+    assert commands == []
+    [request] = posted
+    assert str(request.url) == response_url
+    body = json.loads(request.read())
+    assert body["response_type"] == "ephemeral"
+    assert body["text"] == "Add <@UBOT> to this channel to use /reset here."
+    assert [r.levelname for r in caplog.records if "is not in" in r.getMessage()] == [
+        "INFO"
+    ]
 
 
 def test_slash_command_private_channel_type_resolved() -> None:
