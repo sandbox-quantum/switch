@@ -674,6 +674,8 @@ def run_services() -> Cluster:
         scaler.set_replicas(base, 0)
     with cluster.acting(ACCOUNT["controller"], "scaler: a box's enrolment code set"):
         scaler.set_enrol_code(base, "contract-enrolment-code")
+    with cluster.acting(ACCOUNT["controller"], "scaler: a box's enrolment code read"):
+        scaler.enrol_code(base)
 
     # The egress lists generator: the box's proxy login written into its login Secret.
     egress = egress_lists.EgressKubeApi(

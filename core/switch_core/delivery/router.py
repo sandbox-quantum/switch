@@ -70,7 +70,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 from sqlalchemy import Row, and_, bindparam, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY, parse_attachment_group
 from switch_core.bridges.agent.protocol.event_buffer import OwnEventToStore
@@ -954,8 +954,21 @@ def _bind(
                 row.event_id,
             )
             return
-        await recipient.actor.connect()
-        await after(row)
+        try:
+            await recipient.actor.connect()
+            await after(row)
+        except IntegrityError:
+            # Taken out of the room, or deleted, after the check above and
+            # before its own write: the agent's rows are gone.
+            if await recipient.still_member():
+                raise
+            logger.info(
+                "Agent %s was taken out of room %s, or deleted, while saying "
+                "what row %s left it to say; it is not said",
+                recipient.agent.name,
+                row.room_id,
+                row.event_id,
+            )
 
     return run
 
@@ -1467,6 +1480,8 @@ class MessageRouter:
         this finds nothing to do.
         """
         tenant_id, client_id, room_id = change
+        controllers = self.services.connections.controllers
+        mark = controllers.room_mark()
         async with tenant_session(self.services.session_factory, tenant_id) as session:
             found = (
                 await session.execute(
@@ -1485,13 +1500,9 @@ class MessageRouter:
             return
         agent_id, member = found
         connections = self.services.connections
-        controllers = connections.controllers
+        controllers.room_read(agent_id, room_id, member=member, mark=mark)
         if member:
-            if room_id not in controllers.rooms(agent_id):
-                controllers.room_joined(agent_id, room_id)
             return
-        if room_id in controllers.rooms(agent_id):
-            controllers.room_left(agent_id, room_id)
         if any(room_id in conn.rooms for conn in connections.held_here(agent_id)):
             await self._release_claims(tenant_id, agent_id, room_id)
 
@@ -1505,6 +1516,7 @@ class MessageRouter:
         """
         connections = self.services.connections
         controllers = connections.controllers
+        mark = controllers.room_mark()
         claimed = connections.claims_held_here()
         kept = controllers.rooms_kept()
         agents = {
@@ -1539,10 +1551,10 @@ class MessageRouter:
             for room_id in sorted(claimed.get(agent_id, set()) - rooms):
                 await self._release_claims(tenant_id, agent_id, room_id)
             if agent_id in kept:
-                for room_id in kept[agent_id] - rooms:
-                    controllers.room_left(agent_id, room_id)
-                for room_id in rooms - controllers.rooms(agent_id):
-                    controllers.room_joined(agent_id, room_id)
+                for room_id in kept[agent_id] | rooms:
+                    controllers.room_read(
+                        agent_id, room_id, member=room_id in rooms, mark=mark
+                    )
 
     def _held_tenant(self, agent_id: str) -> str | None:
         """The tenant of an agent this process holds a connection or a

@@ -1,0 +1,84 @@
+properties:
+  - id: connector.token-only-to-granted
+    title: A service token goes only where it was granted
+    statement: >
+      The broker issues a service token only to an agent whose owner connected
+      that account and granted it to the agent, and nothing else decrypts the
+      secret.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: proposed
+    gaps:
+      system: no lane asks for service tokens through the agent routes
+    notes: >
+      Security-critical (`connections/broker.py`). The code-level machine
+      holds a reference model of who may hold what, and checks every issue
+      against it and, after each upkeep pass, that every token whose grant,
+      owner's membership, sign-in or controller is gone was revoked. A lapsed
+      sign-in stops new tokens but leaves issued ones live until they expire
+      (an hour at most), and the machine allows that. Agent ownership transfer
+      is not modelled, because a transfer is refused while the agent holds a
+      grant. Outside the broker, key rotation re-encrypts the secrets in place
+      and the one-off GitHub move reads the account id from the old rows; the
+      static half of the check names both and fails on any other code that
+      decrypts a connection's secret or an issued token.
+  - id: connector.refresh-single-flight
+    title: Concurrent requests refresh a token once
+    statement: >
+      Concurrent requests whose token is about to expire cause one refresh under
+      the connection's lock, never two that invalidate each other's refresh
+      token.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The machine runs three brokers on one database, as three processes,
+      against a vendor that rotates refresh tokens and refuses a spent one.
+      Bursts of callers arrive while the token is fresh, about to expire or
+      expired; some callers give up part way, refreshes fail now and then, and
+      the owner signs in again during a burst. One process's callers sharing
+      one fetch saves database connections rather than refreshes (the lock
+      would keep them apart without it), so removing that is not a failure
+      here.
+  - id: connector.tool-level-enforced
+    title: Vendor-labelled connectors require host-side tool-level enforcement
+    statement: >
+      Core refuses to issue a token for any `vendor_labels` connector to a
+      session host that does not declare tool-level enforcement, and connector
+      tool definitions keep read, write, and never-offered lists well-formed
+      and disjoint.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `connections/broker.py` (`require_level_enforcement`) and
+      `connections/loader.py` (`ConnectionTools`). Checked by
+      `test_tool_levels.py` over the loaded connector catalog and generated
+      tool lists. Host-side filtering of `readOnlyHint` and `never` tools is
+      additionally covered by `console/packages/agent-providers/src/host/vendor-mcp.test.ts`.
+  - id: connector.github-grant-reach-sound
+    title: GitHub grant placement only reaches valid chosen repositories
+    statement: >
+      Placing a GitHub grant across installations never places a repository
+      the owner did not choose, never places through a suspended installation,
+      never places a non-writable repository on a write grant, always picks an
+      installation that maximizes placed repositories (breaking ties in favor
+      of the previous installation), and never silently drops chosen
+      repositories.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `connections/adapters/github_placement.py` (`place`, `grant_state`,
+      `missing_repositories`). Checked by `test_github_placement.py` over
+      generated chosen repository sets, multi-account installations,
+      suspensions, SSO-hidden orgs, read/write permissions, and re-placement
+      idempotence.

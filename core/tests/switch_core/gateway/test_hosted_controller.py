@@ -40,6 +40,7 @@ from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
     record_controller_status,
     set_cloud_enrollment,
+    wake_controller_machine,
 )
 from switch_core.gateway.dependencies import (
     get_config,
@@ -858,6 +859,26 @@ async def test_each_workspace_s_controller_reports_on_its_own(controller_app):
     assert not controller_machine_idle(machine, timedelta(0), now)
     with tenant_scope(there.tenant_id):
         await report_status(app, there.controller_id, sessions_running=0)
+    machine = await machine_of(app.factory, app.machine_id)
+    assert not controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
+    await report_status(app, here, sessions_running=0, disk_free_bytes=1)
+    machine = await machine_of(app.factory, app.machine_id)
+    assert controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
+
+
+async def test_a_message_after_the_last_report_keeps_the_machine_busy(controller_app):
+    app = controller_app
+    controller_id = await _idle_ready(app, minutes=30)
+    machine = await machine_of(app.factory, app.machine_id)
+    assert controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
+    async with app.factory() as session:
+        await wake_controller_machine(
+            session, controller_id, datetime.now(UTC), "message"
+        )
+        await session.commit()
+    machine = await machine_of(app.factory, app.machine_id)
+    assert not controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
+    await report_status(app, controller_id, sessions_running=0)
     machine = await machine_of(app.factory, app.machine_id)
     assert controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
 

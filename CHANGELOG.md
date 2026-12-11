@@ -91,6 +91,10 @@ version of their own to them without also giving them a release of their own.
   random id in the browser for 30 days, sent on only as a keyed hash, so a
   visitor who has not signed in is one person rather than part of the server,
   and their visit joins their account when they sign in.
+- **Database connections name the server they belong to.** Each carries its
+  process id and what it is for (`pool`, `signals`, `messages`, ...) as its
+  `application_name`, so `pg_stat_activity` shows which replica holds which
+  connection.
 
 #### Added
 - **Dev box images on every merge.** A new workflow builds and signs the box
@@ -106,6 +110,157 @@ version of their own to them without also giving them a release of their own.
 - **A request to an agent from Switch Console or the web is reported as
   coming from there**, not from Switch itself, and a room adopted from a
   messaging app's channel is reported as the person's who caused it.
+- **A server notices at once when the database closes a connection it
+  listens on.** A failover, a restart or an ended backend used to go unseen
+  until the connection's next heartbeat, up to 20 seconds later: messages
+  reached that server's bridges and agents late, and a membership or
+  controller revoked elsewhere could still be honored there all that time.
+  Now it reconnects within a second and catches up, and a revocation takes
+  effect within the cache TTL (`AGENT_AUTH_CACHE_TTL_SECONDS`). Its reconnect
+  delay also starts again from one second after each successful connection,
+  where before it stayed at 15 seconds once a few connections had been lost
+  over the server's life.
+- **Deleting an agent no longer fails, leaving the agent in place, when it
+  is added to a room at the same moment.** A room membership written between
+  the delete clearing the agent's memberships and removing the agent made the
+  delete fail with a server error. The delete now waits for a membership in
+  progress and removes it too.
+- **Renaming an agent no longer leaves a second Mattermost bot when Switch
+  runs more than one server process.** A process that does not hold the
+  bridge could create a bot under the new name before the bot was renamed.
+- **An agent registered moments before its room was created is now in the
+  room's Mattermost channel when Switch runs more than one server process.**
+  The process creating the channel had not yet set up the agent's bot, and
+  left the agent out, so the agent never heard that channel. It now adopts the
+  bot and puts it on the team before adding it. Two processes creating the
+  same bot at once no longer log an error, a failed bot lookup is reported
+  instead of being read as "no bot". An agent deleted while another process
+  was still adding it to a room, or posting its greeting there, is no longer
+  an error.
+- **An agent's first message after a server process takes over a
+  Mattermost bridge is posted as the agent, not as the Switch admin
+  account.** When the process holding the bridge stopped and another took it
+  over, a message waiting to be relayed could be posted before the new holder
+  had set up the agent's bot, under the admin account and with an error
+  logged. The bot is now set up first.
+- **A server process paused for longer than its lease no longer relays
+  Mattermost messages it received before the pause once it runs again.**
+  Another process holds the bridge by then; the paused one now drops what its
+  connections buffered, with a warning, instead of writing it into rooms
+  more than a minute late.
+- **The warm pool no longer grows past the launch capacity.** Pool boxes count
+  towards `HOSTED_LAUNCH_CAPACITY` when a person claims one, but the pool's
+  refill was bounded only by the box ceiling, so with live boxes near the
+  capacity it could ask for more and leave live and pooled boxes over it. The
+  refill now stops at the capacity too.
+- **A deleted account's cloud box no longer keeps a live controller
+  credential when its first revoke is lost.** Deleting or resetting an account
+  revoked each box's controllers once, after wanting the box deleted; if that
+  revoke failed or the server stopped in between, no later attempt made it, and
+  the deletion could finish with the credential still valid on the box's disk.
+  The controllers are now revoked again when the box reaches zero, before it
+  counts as deleted and its disk is removed.
+- **Rolling back a move to a box gives the agents back after an interrupted
+  flip.** If the move's flip stopped partway (the v1 controller already
+  revoked and the agents held on it, the move still recorded at its snapshot),
+  a rollback restarted the v1 machine but left the agents held, so its new
+  controller never took them. The rollback now lets go of them.
+- **The cluster contract lists the box scaler's read of a box's enrolment
+  Secret.** The scaler reads `switch-enrol` in a box's namespace before it
+  writes a new code, but `deploy/hosted/contract/rbac.json` recorded only the
+  write. On RBAC granted from the contract, the read was refused and the box
+  never got its registration code, so it never started. Check RBAC built from
+  an earlier contract for `get` on `secrets/switch-enrol` in box namespaces.
+- **The v1 to v2 move's copy works on nodes that protect FIFOs, and fails fast
+  when one side never starts.** The copy job's reader opened the stream to the
+  writer in a way that creates it if missing. On a node with
+  `fs.protected_fifos` set (systemd's default), that open of the writer's FIFO
+  in the shared volume was refused even to the reader's root, so every copy
+  failed. The reader now opens the FIFO as it is. And a reader that died before
+  connecting left the writer waiting until the job's 4-hour deadline: the
+  reader now says hello as it connects, and the writer gives up after 5 minutes
+  without one.
+- **A critical box update no longer stops a box in the middle of a turn that
+  began after the last controller report.** Past a critical update's deadline
+  Core stopped a box as soon as its controller's last report said nothing ran,
+  even if a message had reached the box since and started a turn the report
+  could not show. A box now counts as quiet only when every report is at least
+  as new as its last message. The same check keeps a box from going idle
+  early when its idle stop is set under five minutes.
+- **A cached controller token or room membership no longer outlives its TTL
+  after a slow read.** The TTL counted from when the read was stored, so a
+  change missed while the read was in flight could be served for the TTL plus
+  however long the read took. It now counts from when the read began.
+- **A machine whose connections changed quickly no longer stays online after
+  it has gone.** When a machine opened a new connection, attached and opened
+  another before switch-core had recorded the first change, the record that
+  its earlier connection was taken over could be dropped. The machine and its
+  agents then read as online until it connected again.
+- **A machine whose server came back after an outage reads as connected again
+  everywhere.** When a switch-core process stopped renewing its lease for a
+  while and then recovered, the other processes kept showing the machines it
+  held, and their agents, as offline until something about those machines
+  changed. They now read them again on their next periodic check.
+- **A message the platform refuses is tried again instead of being lost.** When
+  Slack, Mattermost or another platform answered a message from Switch with an
+  error, the bridge logged it and never posted it, even after a deploy handed
+  the bridge to another process. It is now tried again after 2, 10 and 60
+  seconds, and if the bridge is handed over meanwhile the next process posts
+  it. Later messages in the same room wait behind it, so a reply is not posted
+  before the message it answers. A message that still fails after that, or
+  that the platform refuses for good, is given up on, with an error in the
+  log. The same goes for the files of a multi-file message posted incomplete
+  because the rest did not arrive in time.
+- **Slack mentions and links come through as written.** A mention at the end
+  of a sentence ("thanks @alice.") is now a real Slack mention, a mention of
+  someone on an Enterprise Grid org reads as their name in the room rather
+  than a raw id, and a link whose address has parentheses in it (an
+  encyclopedia page such as `Mercury_(planet)`) is no longer cut short. Text
+  an agent writes that happens to look like Slack's own markup, such as
+  `<@U123>`, is shown as written instead of becoming a mention or a link.
+- **A change made in one process reaches the others within a bound.** A
+  re-read a signal queues now gives up after 15 seconds and is tried again,
+  so one stuck on the database no longer holds up every change behind it.
+- **A connector app saved in the dashboard is no longer briefly replaced by
+  the one before it.** A re-read of the app already under way when an
+  administrator saved a new one could finish last and put the older app back
+  on that server until the next re-check. A service's app is now resolved
+  one read at a time.
+- **A managed agent no longer shows as present in a room it just left.** A
+  slow re-read of an agent's memberships could put back a room it had left
+  (or drop one it had joined) after this process applied the change, so its
+  controller was told the old room list and the agent showed as present
+  there until the next re-check. Which messages reach the agent was not
+  affected.
+- **A messaging app connected during a re-check is no longer stopped by it.**
+  The periodic re-check of messaging apps read their rows, then compared them
+  with the apps running here, so an app connected while it read looked removed
+  and was stopped until the next re-check. A slow re-read of an app's rooms
+  could likewise map a room again that was just unbridged. Neither now acts
+  over a newer change or a re-read that began after it.
+- **A slow re-read of a workspace's clients no longer undoes a newer change.**
+  A re-check or resync that read the clients before a rename or deletion, and
+  finished after it, could put an agent's old name back, or start again a
+  deleted client with no agent behind it, until the next re-check. A
+  workspace's re-reads and renames now take turns.
+- **Erasing a person takes their name off the cards they answered.** A card
+  pressed on a chat app now reads "erased" as its answerer once they are
+  erased; which button was pressed stays. A card answer now records who
+  pressed by id as well as by the name the platform showed. One answered
+  before this release is found by the person's username, which misses an
+  answer shown under a different display name.
+- **Erasing someone from a disconnected chat app takes their name off their
+  direct rooms.** Disconnecting an app detached its rooms in a way erasure
+  could no longer recognise, so their name stayed on every direct room,
+  including ones they wrote in. A detached room now remembers which app it was
+  on and that it was a direct chat, and erasure finds it whether or not they
+  wrote in it. Rooms detached before this release are found as before, by the
+  messages they wrote there.
+- **Work no longer stays unowned after a server recovers from a short
+  stall.** A server whose lease renewals stalled stopped its work but kept its
+  claims, so work that had meanwhile moved to another server, such as a
+  bridged workspace, could not start there until the first server restarted.
+  A recovered server now lets its claims go and takes back only its share.
 
 #### Security
 - **The agent-registration service account can't be deleted.** Agents added

@@ -1,0 +1,18 @@
+properties:
+  - id: accounts.org-offboarding-complete
+    title: Agent ownership transfers never leak grants or bypass transfer blocks
+    statement: >
+      An agent holding connector grants, managed on its owner's device, able
+      to manage agents, part of a sub-agent family, or linked to an OAuth
+      client is always refused ownership transfer; and a refusal shown to
+      anyone other than the owner never names the owner's granted services.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `accounts/transfer.py` (`agent_transfer_refusal`, `AgentTransferFacts`)
+      and `accounts/member_belongings.py` (`owns_agents_refusal`, `Belongings`).
+      Checked by `test_org_offboarding.py` over generated `AgentTransferFacts`
+      combinations and `to_owner` flags.

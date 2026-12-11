@@ -85,6 +85,7 @@ def _adapter(
     adapter._admin_driver = _Driver(channels)  # type: ignore[assignment]
     adapter._team_id = "team-1"
     adapter._bot_id_to_username[_BOT] = "worker"
+    adapter.set_hold_check(lambda: True)
     adapter.set_member_sync_hooks(
         bridged_channels=lambda: connected, request_sync=lambda ids: None
     )

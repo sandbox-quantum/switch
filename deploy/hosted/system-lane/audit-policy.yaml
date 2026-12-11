@@ -1,0 +1,12 @@
+# The lane API server's audit policy: every write to a StatefulSet and its scale, with what was asked and what the
+# API server answered, so the history check sees each box's replicas and image through every change. Nothing else.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived, ResponseStarted]
+rules:
+  - level: RequestResponse
+    verbs: [create, update, patch]
+    resources:
+      - group: apps
+        resources: [statefulsets, statefulsets/scale]
+  - level: None

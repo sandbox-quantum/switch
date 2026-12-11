@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -156,8 +157,13 @@ class ProcessLease:
         key_ids: list[str],
         booting: bool,
         renewal_session_factory: async_sessionmaker[AsyncSession] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.process_id = process_id
+        # This process's monotonic clock, the one `held_until` is on; a test
+        # moves it, and drifts one process's against another's, without
+        # sleeping.
+        self.monotonic = monotonic
         self._session_factory = session_factory
         self._renewal_session_factory = renewal_session_factory or session_factory
         self._processes = processes
@@ -176,10 +182,20 @@ class ProcessLease:
         # answered: the database stamped the lease at some moment after this,
         # so a deadline counted from here can only be early.
         self._renewed_at: float | None = None
+        # How many times the lease stopped being sure before a renewal came
+        # back: a renewal sent too late, or one that answered too late. A
+        # renewal makes the lease sure again but cannot say no other process
+        # read it as lapsed meanwhile, so `Ownership` treats its work as
+        # unsure until it has stopped it once for each.
+        self._lapses = 0
         # The task running `run`, which `stop` ends before it writes: the
         # lease's one connection is then free, and no renewal can land after
         # the stop and clear `stopped_at` again.
         self._renewing: asyncio.Task[None] | None = None
+
+    @property
+    def lapses(self) -> int:
+        return self._lapses
 
     def surely_held(self) -> bool:
         """Whether no other process can yet read this lease as lapsed.
@@ -191,7 +207,7 @@ class ProcessLease:
         however far the two clocks have drifted.
         """
         held_until = self.held_until()
-        return held_until is not None and time.monotonic() < held_until
+        return held_until is not None and self.monotonic() < held_until
 
     def held_until(self) -> float | None:
         """On this process's monotonic clock, when `surely_held` turns false
@@ -221,7 +237,7 @@ class ProcessLease:
     async def _renew(self, *, booting: bool) -> None:
         if self._stopped:
             return
-        sent_at = time.monotonic()
+        sent_at = self.monotonic()
         async with self._renewal_session_factory() as session:
             await self._processes.renew(
                 session, self.process_id, self._key_ids, booting=booting
@@ -231,6 +247,9 @@ class ProcessLease:
         if self._stopped:
             # `stop` ran while this was in flight: its release stands.
             return
+        held_until = self.held_until()
+        if held_until is not None and self.monotonic() >= held_until:
+            self._lapses += 1
         self._renewed_at = sent_at
         if pruned:
             logger.info("Pruned %d switch-core process lease(s) long stale", pruned)
@@ -285,4 +304,4 @@ class ProcessLease:
     def _until_next_renewal(self) -> float:
         if self._renewed_at is None:
             return 0.0 if not self._stopped else RENEW_EVERY_SECONDS
-        return max(0.0, self._renewed_at + RENEW_EVERY_SECONDS - time.monotonic())
+        return max(0.0, self._renewed_at + RENEW_EVERY_SECONDS - self.monotonic())
