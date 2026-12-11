@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import posixpath
 import re
 import uuid
@@ -56,6 +57,7 @@ from switch_core.skill_import import (
     extract_folder_skill,
     extract_zip_skill,
     fetch_github_skill,
+    parse_github_skill_url,
 )
 from switch_core.skill_validation import (
     MAX_SKILLS,
@@ -74,6 +76,7 @@ from switch_core.trust.client import NullTrustClient, TrustClient
 from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 _skill_store = SkillStore()
 _definition_store = AgentDefinitionStore()
 
@@ -748,12 +751,29 @@ def _raise_import_http_error(exc: SkillImportError) -> None:
 
 
 async def _fetch_draft_from_payload(
-    session: AsyncSession, config: SwitchConfig, payload: _ParsedImportPayload
+    session: AsyncSession,
+    config: SwitchConfig,
+    payload: _ParsedImportPayload,
+    *,
+    user_id: str,
+    action: str,
 ) -> ImportedSkillDraft:
     try:
         if payload.source == "github":
             await require_github_import_enabled(session, config)
             assert payload.url is not None
+            parsed = parse_github_skill_url(payload.url)
+            ref_hint = parsed.rest_segments[0] if parsed.rest_segments else "default"
+            logger.info(
+                "Fetching GitHub skill: action=%s mode=%s user_id=%s workspace_id=%s repo=%s/%s ref=%s",
+                action,
+                "confirm" if payload.confirm else "preview",
+                user_id,
+                require_tenant_id(),
+                parsed.owner,
+                parsed.repo,
+                ref_hint,
+            )
             return await fetch_github_skill(payload.url)
         if payload.source == "zip":
             assert payload.zip_bytes is not None
@@ -871,7 +891,9 @@ async def import_skill(
     ],
 ) -> SkillImportResponse:
     payload = await _parse_import_payload(request, allow_empty_for_reimport=False)
-    draft = await _fetch_draft_from_payload(session, config, payload)
+    draft = await _fetch_draft_from_payload(
+        session, config, payload, user_id=user.id, action="import"
+    )
     final_slug, renamed_from, existing_skill_id = await _resolve_unique_slug(
         session, store, user.id, draft.slug
     )
@@ -1025,7 +1047,9 @@ async def reimport_skill(
                 },
             )
 
-    draft = await _fetch_draft_from_payload(session, config, payload)
+    draft = await _fetch_draft_from_payload(
+        session, config, payload, user_id=user.id, action="reimport"
+    )
     next_desc = draft.description if draft.description else skill.description
     try:
         canonical_content = render_skill_markdown(

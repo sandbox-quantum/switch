@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import io
+import logging
 import posixpath
 import re
 import stat
@@ -59,6 +60,8 @@ MAX_ZIP_UPLOAD_BYTES = (
 MAX_FOLDER_UPLOAD_BYTES = 512 * 1024
 MAX_REF_PROBE_SEGMENTS = 5
 IMPORT_CONCURRENCY_LIMIT = 4
+
+logger = logging.getLogger(__name__)
 
 _GITHUB_OWNER_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _PUBLIC_ONLY_POLICY = OutboundPolicy(allowed_hostnames=frozenset(), allowed_networks=())
@@ -599,8 +602,9 @@ def _extract_tarball_entries(
     except SkillImportError:
         raise
     except (tarfile.TarError, gzip.BadGzipFile, OSError, EOFError) as exc:
+        logger.warning("Could not read GitHub archive: %s", exc)
         raise SkillImportError(
-            f"Could not read GitHub archive: {exc}", code="invalid_archive"
+            "Could not read the GitHub archive.", code="invalid_archive"
         ) from exc
     return entries, pre_skipped
 
@@ -680,8 +684,9 @@ def _extract_zip_skill_sync(
     except SkillImportError:
         raise
     except (zipfile.BadZipFile, OSError, EOFError, RuntimeError) as exc:
+        logger.warning("Invalid zip archive: %s", exc)
         raise SkillImportError(
-            f"Invalid zip archive: {exc}", code="invalid_archive"
+            "That file doesn't look like a valid .zip archive.", code="invalid_archive"
         ) from exc
 
     return _assemble_imported_skill(
@@ -746,8 +751,9 @@ async def _probe_github_ref(
                 code="github_unreachable",
             ) from exc
         except OutboundURLRefused as exc:
+            logger.warning("GitHub skill fetch refused by outbound policy: %s", exc)
             raise SkillImportError(
-                f"GitHub fetch refused by outbound policy: {exc}",
+                "This server's network policy refused the GitHub fetch.",
                 status_code=400,
                 code="outbound_refused",
             ) from exc
@@ -832,8 +838,9 @@ async def fetch_github_skill(
                     code="github_unreachable",
                 ) from exc
             except OutboundURLRefused as exc:
+                logger.warning("GitHub skill fetch refused by outbound policy: %s", exc)
                 raise SkillImportError(
-                    f"GitHub fetch refused by outbound policy: {exc}",
+                    "This server's network policy refused the GitHub fetch.",
                     status_code=400,
                     code="outbound_refused",
                 ) from exc

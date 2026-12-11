@@ -21,6 +21,8 @@ MAX_SKILL_BYTES = 64 * 1024
 MAX_SKILL_EXTRA_FILES = 20
 MAX_SKILL_TOTAL_BYTES = 256 * 1024
 MAX_SKILL_DESCRIPTION_CHARS = 1024
+MAX_SKILL_FILE_PATH_CHARS = 200
+MAX_SKILL_FILE_SEGMENT_BYTES = 255
 
 # Strict allowlist for companion files (no scripts, binaries, or active web files).
 ALLOWED_SKILL_FILE_EXTENSIONS: frozenset[str] = frozenset(
@@ -166,6 +168,17 @@ def normalize_skill_file_path(
             return "SKILL.md"
         raise ValueError(f"invalid skill file path: {rel_path!r}")
     if strict:
+        if len(normalized) > MAX_SKILL_FILE_PATH_CHARS:
+            raise ValueError(
+                f"skill file path must be at most {MAX_SKILL_FILE_PATH_CHARS} characters: {rel_path!r}"
+            )
+        if any(
+            len(seg.encode("utf-8")) > MAX_SKILL_FILE_SEGMENT_BYTES
+            for seg in normalized.split("/")
+        ):
+            raise ValueError(
+                f"each path segment must be at most {MAX_SKILL_FILE_SEGMENT_BYTES} UTF-8 bytes: {rel_path!r}"
+            )
         if is_hidden_skill_path(normalized):
             raise ValueError(f"hidden skill file path is not allowed: {rel_path!r}")
         if has_os_invalid_skill_segment(normalized):

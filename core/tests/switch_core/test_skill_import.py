@@ -454,3 +454,26 @@ class TestGitHubUrlAndCodeloadFetch:
 
         assert draft.slug == "deploy"
         assert draft.files == {"notes.md": "notes"}
+
+    def test_strict_path_length_and_segment_utf8_limits(self) -> None:
+        from switch_core.skill_validation import normalize_skill_file_path
+
+        ok_path = f"{'a' * 197}.md"
+        assert normalize_skill_file_path(ok_path, strict=True) == ok_path
+
+        with pytest.raises(ValueError, match="at most 200 characters"):
+            normalize_skill_file_path(f"{'a' * 198}.md", strict=True)
+
+        # 64 4-byte emoji = 256 UTF-8 bytes (< 200 characters)
+        with pytest.raises(ValueError, match="at most 255 UTF-8 bytes"):
+            normalize_skill_file_path(f"{'😀' * 64}.md", strict=True)
+
+    @pytest.mark.asyncio
+    async def test_invalid_zip_returns_fixed_message_without_exception_details(
+        self,
+    ) -> None:
+        with pytest.raises(SkillImportError) as exc_info:
+            await extract_zip_skill(b"not-a-zip-at-all")
+        assert (
+            str(exc_info.value) == "That file doesn't look like a valid .zip archive."
+        )

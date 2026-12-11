@@ -649,35 +649,59 @@ async def check_message(
         )
     except GuardrailsTimeoutError:
         metrics().increment(TRUST_CHECK_FAILURES, {"reason": "timeout"})
-        logger.warning(
-            "Switch Trust did not answer in time; message allowed through "
-            "unchecked in room %s",
-            room_id,
-            exc_info=True,
-        )
+        if target_type == "skill":
+            logger.warning(
+                "Switch Trust did not answer in time; skill %s saved unchecked",
+                target_id or room_id,
+                exc_info=True,
+            )
+        else:
+            logger.warning(
+                "Switch Trust did not answer in time; message allowed through "
+                "unchecked in room %s",
+                room_id,
+                exc_info=True,
+            )
         unanswered = True
         result = TrustCheckResult(outcome="errored", policy_id=None, policy_name=None)
     except GuardrailsCheckError as error:
         reason = "refused" if isinstance(error, GuardrailsRefusedError) else "error"
         metrics().increment(TRUST_CHECK_FAILURES, {"reason": reason})
-        logger.warning(
-            "Switch Trust check failed (%s); message allowed through unchecked "
-            "in room %s",
-            reason,
-            room_id,
-            exc_info=True,
-        )
+        if target_type == "skill":
+            logger.warning(
+                "Switch Trust check failed (%s); skill %s saved unchecked",
+                reason,
+                target_id or room_id,
+                exc_info=True,
+            )
+        else:
+            logger.warning(
+                "Switch Trust check failed (%s); message allowed through unchecked "
+                "in room %s",
+                reason,
+                room_id,
+                exc_info=True,
+            )
         unanswered = True
         result = TrustCheckResult(outcome="errored", policy_id=None, policy_name=None)
     if len(checked) < len(content) and not unanswered:
         checked_part = f"the first {TRUST_MESSAGE_TEXT_LIMIT:,} characters"
-        logger.warning(
-            "Switch Trust checked only %s of a %d-character message in room %s; "
-            "the rest reaches the room unchecked",
-            checked_part,
-            len(content),
-            room_id,
-        )
+        if target_type == "skill":
+            logger.warning(
+                "Switch Trust checked only %s of a %d-character skill %s; "
+                "the rest is saved unchecked",
+                checked_part,
+                len(content),
+                target_id or room_id,
+            )
+        else:
+            logger.warning(
+                "Switch Trust checked only %s of a %d-character message in room %s; "
+                "the rest reaches the room unchecked",
+                checked_part,
+                len(content),
+                room_id,
+            )
         result = replace(
             result,
             checked_part=checked_part,

@@ -287,6 +287,15 @@ export async function readDroppedSkillPath(
   const resolvedPath = await confineUserSkillPath(filePath, { homeDir: options?.homeDir });
   const st = await fs.stat(resolvedPath);
   if (st.isDirectory()) {
+    const rootEntries = await fs.readdir(resolvedPath);
+    const skillMdName = rootEntries.find((name) => name.toLowerCase() === 'skill.md');
+    if (!skillMdName) {
+      throw new Error('Dropped folder must contain a SKILL.md file at its root.');
+    }
+    const skillMdStat = await fs.lstat(path.join(resolvedPath, skillMdName));
+    if (skillMdStat.isSymbolicLink() || !skillMdStat.isFile()) {
+      throw new Error('Dropped folder must contain a SKILL.md file at its root.');
+    }
     return { kind: 'folder', picked: await readSkillFolderSafe(resolvedPath) };
   }
   if (st.isFile() && path.extname(resolvedPath).toLowerCase() === '.zip') {

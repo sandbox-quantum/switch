@@ -3,6 +3,8 @@ import type { SkippedImportFile } from "../../data/api";
 export const MAX_SKILL_BYTES = 64 * 1024;
 export const MAX_SKILL_EXTRA_FILES = 20;
 export const MAX_SKILL_TOTAL_BYTES = 256 * 1024;
+export const MAX_SKILL_FILE_PATH_CHARS = 200;
+export const MAX_SKILL_FILE_SEGMENT_BYTES = 255;
 export const MAX_FOLDER_UPLOAD_BYTES = 512 * 1024;
 export const MAX_ZIP_UPLOAD_BYTES = 3_800_000;
 export const ZIP_TOO_BIG_MESSAGE =
@@ -125,6 +127,12 @@ export function validateCompanionFilePath(
   const segments = trimmed.split("/");
   if (segments.some((s) => s === "" || s === "." || s === "..")) {
     return "Invalid folder path.";
+  }
+  if (trimmed.length > MAX_SKILL_FILE_PATH_CHARS) {
+    return `File path must be at most ${MAX_SKILL_FILE_PATH_CHARS} characters.`;
+  }
+  if (segments.some((s) => utf8ByteLength(s) > MAX_SKILL_FILE_SEGMENT_BYTES)) {
+    return `Each folder or file name must be at most ${MAX_SKILL_FILE_SEGMENT_BYTES} bytes.`;
   }
   if (trimmed.toLowerCase() === "skill.md") {
     return "SKILL.md is the main file. Choose another name.";

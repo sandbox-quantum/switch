@@ -18,6 +18,9 @@ describe("validateCompanionFilePath", () => {
     expect(validateCompanionFilePath("cafe\u0301.md", ["caf\u00e9.md"])).toMatch(/already a file/);
     expect(validateCompanionFilePath("README", ["README/extra.md"])).toMatch(/already a folder/);
     expect(validateCompanionFilePath("README/extra.md", ["README"])).toMatch(/already a file/);
+    expect(validateCompanionFilePath(`${"a".repeat(198)}.md`, [])).toMatch(/at most 200 characters/);
+    expect(validateCompanionFilePath(`${"😀".repeat(64)}.md`, [])).toMatch(/at most 255 bytes/);
+    expect(validateCompanionFilePath(`${"a".repeat(197)}.md`, [])).toBeNull();
   });
 });
 

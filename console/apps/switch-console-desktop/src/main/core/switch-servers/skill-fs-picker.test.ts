@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { validateCompanionFilePath } from '@shared/core/skills/validation';
 import {
   _clearPickedZipPathsForTests,
   readDroppedSkillPath,
@@ -221,5 +222,26 @@ describe('readDroppedSkillPath and readSkillZipSafe confinement', () => {
     await expect(readDroppedSkillPath(fx.nonZip, { homeDir: fx.home })).rejects.toThrow(
       /Drop a folder or a \.zip/
     );
+  });
+
+  it('refuses a dropped folder that has no SKILL.md at its root', async () => {
+    const fx = await setupFixture();
+    const emptyFolder = path.join(fx.home, 'skills', 'no-skill-md');
+    await fs.mkdir(emptyFolder, { recursive: true });
+    await fs.writeFile(path.join(emptyFolder, 'notes.md'), '# Not a skill\n');
+
+    await expect(readDroppedSkillPath(emptyFolder, { homeDir: fx.home })).rejects.toThrow(
+      /SKILL\.md/
+    );
+  });
+});
+
+describe('validateCompanionFilePath path length limits', () => {
+  it('enforces the 200-character total path limit and 255-byte UTF-8 segment limit', () => {
+    expect(validateCompanionFilePath(`${'a'.repeat(197)}.md`, [])).toBeNull();
+    expect(validateCompanionFilePath(`${'a'.repeat(198)}.md`, [])).toMatch(
+      /at most 200 characters/
+    );
+    expect(validateCompanionFilePath(`${'😀'.repeat(64)}.md`, [])).toMatch(/at most 255 bytes/);
   });
 });
