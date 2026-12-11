@@ -231,6 +231,12 @@ export {
   vertexLoginSchema,
 } from './vertex-login';
 export {
+  type BedrockLogin,
+  bedrockLoginCredential,
+  bedrockLoginSchema,
+  parseBedrockLogin,
+} from './bedrock-login';
+export {
   MODEL_PROVIDERS,
   type ModelKeyLogin,
   modelKeyLoginCredential,

@@ -16,6 +16,11 @@ from __future__ import annotations
 
 MODEL_LOGIN_PREFIX = "model:"
 
+MODEL_LOGIN_CONFIG_KEY = "modelLogin"
+"""The managed agent definition's advanced config key naming the box model
+login the agent uses (a model provider id), where more than one fits its
+provider. Not a provider field: New agent sets it beside them."""
+
 BOX_MODEL_PROVIDERS: tuple[str, ...] = (
     "anthropic",
     "openai",

@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import { cn } from '../model/cn';
+import { type ModelProvider, modelProviderLabel } from '../model/model-key-login';
 import type { NewAgentFormState } from '../model/new-agent-form';
 import type { MachineProviderOption } from '../model/provider-catalogue';
 import { Alert, AlertAction, AlertDescription } from '../primitives/alert';
@@ -472,6 +473,7 @@ export function MachineProviderPicker<P extends string>({
   loginOffered,
   loginInCard,
   giveLogin,
+  note,
 }: {
   machineName: string;
   /** The person's Switch Cloud machine: a provider missing there is one still to come. */
@@ -498,6 +500,8 @@ export function MachineProviderPicker<P extends string>({
   loginInCard: boolean;
   /** The form giving the machine a login for the provider. */
   giveLogin: (providerId: P, onClose: () => void) => ReactNode;
+  /** More about a provider, under its status on its card (the box model login it uses); null for nothing. */
+  note?: (providerId: P) => string | null;
 }) {
   const ready = useMemo(
     () => options.filter((option) => option.ready).map((option) => option.id),
@@ -561,6 +565,9 @@ export function MachineProviderPicker<P extends string>({
               {icon(option.id)}
               <span className="w-full truncate text-sm text-foreground">{option.name}</span>
               <span className="text-xs text-foreground-muted">{status(option)}</span>
+              {note?.(option.id) && (
+                <span className="text-xs text-foreground-muted">{note(option.id)}</span>
+              )}
             </button>
             {loginInCard && givable.includes(option) && (
               <Button
@@ -598,6 +605,55 @@ export function MachineProviderPicker<P extends string>({
               ))}
             </div>
           )}
+    </Field>
+  );
+}
+
+/**
+ * Which of the box's model logins a new agent uses, where more than one
+ * fits its provider (`fitting`, in the order the provider would pick them).
+ * Stored on the agent as its `modelLogin`.
+ */
+export function ModelLoginPicker({
+  providerName,
+  machineName,
+  fitting,
+  value,
+  onChange,
+}: {
+  providerName: string;
+  machineName: string;
+  fitting: readonly ModelProvider[];
+  value: ModelProvider;
+  onChange: (provider: ModelProvider) => void;
+}) {
+  return (
+    <Field>
+      <FieldLabel htmlFor="agent-model-login">Model login</FieldLabel>
+      <Select
+        value={value}
+        onValueChange={(next) => {
+          if (next !== null) onChange(next as ModelProvider);
+        }}
+      >
+        <SelectTrigger id="agent-model-login" aria-label="Model login">
+          <SelectValue>
+            {(chosen: string) => modelProviderLabel(chosen as ModelProvider)}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {fitting.map((provider) => (
+            <SelectItem key={provider} value={provider}>
+              {modelProviderLabel(provider)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <FieldDescription>
+        {providerName} can use {fitting.length === 2 ? 'both' : 'each'} of {machineName}’s{' '}
+        {fitting.map(modelProviderLabel).join(fitting.length === 2 ? ' and ' : ', ')} logins. The
+        agent uses the one you pick.
+      </FieldDescription>
     </Field>
   );
 }

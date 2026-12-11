@@ -8,6 +8,8 @@ import {
   RunLocationLine,
 } from '@switch-console/chat-ui/components/new-agent-form';
 import { newAgentMessage } from '@switch-console/chat-ui/model/ask-buddy-messages';
+import { MODEL_LOGIN_CONFIG_KEY } from '@switch-console/chat-ui/model/box-model-logins';
+import type { ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { DialogContentArea } from '@switch-console/chat-ui/primitives/dialog';
 import { Field, FieldLabel } from '@switch-console/chat-ui/primitives/field';
@@ -499,6 +501,8 @@ export const NewAgentForm = observer(function NewAgentForm({
   // The managed agent's model and advanced configuration, held in a ref for the
   // same reason as the Console agent's attributes above.
   const managedSettingsRef = useRef<ManagedDefinitionSettings>({ model: null, advancedConfig: {} });
+  // Which of a Switch Cloud box's model logins the agent uses, where it was asked among several.
+  const [modelLogin, setModelLogin] = useState<ModelProvider | null>(null);
   const onManagedSettingsChange = useCallback((settings: ManagedDefinitionSettings) => {
     managedSettingsRef.current = settings;
   }, []);
@@ -696,7 +700,10 @@ export const NewAgentForm = observer(function NewAgentForm({
           machineId: serverMachine.id,
           dir: trimmedRemoteDir || null,
           model: managedSettingsRef.current.model,
-          advancedConfig: managedSettingsRef.current.advancedConfig,
+          advancedConfig: {
+            ...managedSettingsRef.current.advancedConfig,
+            ...(isMachineRun && modelLogin ? { [MODEL_LOGIN_CONFIG_KEY]: modelLogin } : {}),
+          },
           // A Switch Cloud machine runs every agent in a process of its own; on a
           // box they all share one OS user and disk.
           isolation: serverMachine.cloud ? 'isolated' : 'shared',
@@ -937,6 +944,7 @@ export const NewAgentForm = observer(function NewAgentForm({
             value={pickState.providerId}
             onChange={pickState.setProviderId}
             defaultAgent={defaultAgent}
+            onModelLoginChange={setModelLogin}
           />
         )}
 

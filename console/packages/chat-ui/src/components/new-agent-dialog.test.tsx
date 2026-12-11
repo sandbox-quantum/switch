@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatHost } from '../host';
+import type { ModelProvider } from '../model/model-key-login';
 import { Dialog, DialogContent } from '../primitives/dialog';
 import { withChatHost } from '../testing';
 import {
@@ -391,5 +393,68 @@ describe('NewAgentDialog', () => {
     cleanup();
     show(hostWith({}), { useAskBuddy: () => null });
     expect(screen.queryByRole('button', { name: 'Ask switch-buddy' })).toBeNull();
+  });
+
+  describe('box model logins', () => {
+    const goose = { provider: 'goose', ready: true, problem: null };
+    const boxWith = (fits: Record<string, ModelProvider[]>): NewAgentDevice => ({
+      ...cloud,
+      providers: [...cloud.providers, goose],
+      modelLoginsFor: (provider) => fits[provider] ?? [],
+    });
+    const withGoose = [...providers, { id: 'goose', name: 'Goose', fields: [] }];
+
+    it('says on a card which box login a provider uses, with no picker for one', async () => {
+      const host = hostWith({
+        devices: [boxWith({ goose: ['anthropic'] })],
+        providers: withGoose,
+      });
+      show(host);
+      const card = screen.getByRole('button', { name: /^Goose/ });
+      expect(within(card).getByText("Uses the box's Anthropic login")).toBeTruthy();
+      expect(
+        within(screen.getByRole('button', { name: /^Claude/ })).queryByText(/Uses the box/)
+      ).toBeNull();
+      fireEvent.click(card);
+      expect(screen.queryByRole('combobox', { name: 'Model login' })).toBeNull();
+      fill('helper', 'Helps');
+      await act(async () => screen.getByRole('button', { name: 'Add agent' }).click());
+      expect(host.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'goose', advancedConfig: {} })
+      );
+    });
+
+    it('asks which login to use where several fit, and stores it as modelLogin', async () => {
+      const host = hostWith({
+        devices: [boxWith({ goose: ['anthropic', 'amazon-bedrock'] })],
+        providers: withGoose,
+      });
+      show(host);
+      fireEvent.click(screen.getByRole('button', { name: /^Goose/ }));
+      const picker = screen.getByRole('combobox', { name: 'Model login' });
+      expect(picker.textContent).toContain('Anthropic');
+      expect(
+        screen.getByText(
+          'Goose can use both of Switch Cloud’s Anthropic and Amazon Bedrock logins. The agent uses the one you pick.'
+        )
+      ).toBeTruthy();
+      await userEvent.click(picker);
+      await userEvent.click(await screen.findByRole('option', { name: 'Amazon Bedrock' }));
+      await waitFor(() =>
+        expect(
+          within(screen.getByRole('button', { name: /^Goose/ })).getByText(
+            "Uses the box's Amazon Bedrock login"
+          )
+        ).toBeTruthy()
+      );
+      fill('helper', 'Helps');
+      await act(async () => screen.getByRole('button', { name: 'Add agent' }).click());
+      expect(host.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'goose',
+          advancedConfig: { modelLogin: 'amazon-bedrock' },
+        })
+      );
+    });
   });
 });

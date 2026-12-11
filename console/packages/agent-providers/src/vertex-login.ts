@@ -33,7 +33,7 @@ const authorizedUserSchema = z.looseObject({
   refresh_token: nonEmpty,
 });
 
-const serviceAccountSchema = z.looseObject({
+export const serviceAccountSchema = z.looseObject({
   type: z.literal('service_account'),
   client_email: z.email(),
   private_key: z.string().includes('PRIVATE KEY'),

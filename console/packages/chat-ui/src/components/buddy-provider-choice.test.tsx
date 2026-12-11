@@ -183,6 +183,7 @@ describe('BuddyProviderChoice', () => {
       model: 'claude-sonnet-5',
       baseUrl: '',
       region: '',
+      project: '',
     });
   });
 });

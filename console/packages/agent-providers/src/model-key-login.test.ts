@@ -60,7 +60,10 @@ describe('a model provider key (`model-key`)', () => {
     );
     expect(() =>
       modelKeyLoginCredential({ provider: 'openai', key: KEY, region: 'eu-central-1' })
-    ).toThrow('Only an Amazon Bedrock key takes a region.');
+    ).toThrow('Only an Amazon Bedrock or Vertex AI login takes a region.');
+    expect(() =>
+      modelKeyLoginCredential({ provider: 'amazon-bedrock', key: KEY, region: 'europe-west1' })
+    ).toThrow('The region must be an AWS region, such as eu-central-1.');
     expect(() =>
       modelKeyLoginCredential({ provider: 'openai', key: KEY, baseUrl: 'ftp://x.test' })
     ).toThrow();
@@ -121,7 +124,83 @@ describe('a model provider key (`model-key`)', () => {
       'google',
       'openrouter',
       'amazon-bedrock',
+      'xai',
+      'groq',
+      'vertex',
     ]);
+  });
+
+  it('is a key and a model for xAI and Groq, like the other API keys', () => {
+    for (const provider of ['xai', 'groq'] as const) {
+      const credential = modelKeyLoginCredential({ provider, key: KEY, model: 'some-model' });
+      expect(parseModelKeyLogin(credential)).toEqual({
+        v: 1,
+        provider,
+        key: KEY,
+        model: 'some-model',
+      });
+      expect(() =>
+        modelKeyLoginCredential({ provider, key: KEY, baseUrl: 'https://x.test' })
+      ).toThrow('Only an Anthropic or OpenAI key takes an endpoint.');
+    }
+  });
+
+  it('is a service account key, a project and a region for Vertex AI, with no API key', () => {
+    const serviceAccount = {
+      type: 'service_account',
+      client_email: 'vertex-user@example-project.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n',
+    };
+    const credential = modelKeyLoginCredential({
+      provider: 'vertex',
+      key: JSON.stringify(serviceAccount),
+      project: ' example-project ',
+      region: 'europe-west1',
+      model: 'gemini-2.5-pro',
+    });
+    expect(parseModelKeyLogin(credential)).toEqual({
+      v: 1,
+      provider: 'vertex',
+      serviceAccount,
+      project: 'example-project',
+      region: 'europe-west1',
+      model: 'gemini-2.5-pro',
+    });
+    expect(providerLoginSchema.safeParse({ kind: 'model-key', credential }).success).toBe(true);
+    const vertex = (extra: Partial<Parameters<typeof modelKeyLoginCredential>[0]>) => () =>
+      modelKeyLoginCredential({
+        provider: 'vertex',
+        key: JSON.stringify(serviceAccount),
+        project: 'example-project',
+        region: 'global',
+        ...extra,
+      });
+    expect(vertex({})).not.toThrow();
+    expect(vertex({ key: '' })).toThrow('Paste the service account key.');
+    expect(vertex({ key: 'not json' })).toThrow('The service account key is not JSON.');
+    expect(vertex({ key: JSON.stringify({ type: 'authorized_user' }) })).toThrow(/service_account/);
+    expect(vertex({ key: JSON.stringify({ type: 'service_account' }) })).toThrow(
+      /client_email and private_key/
+    );
+    expect(vertex({ project: '' })).toThrow('A Vertex AI login needs its Google Cloud project.');
+    expect(vertex({ project: 'Bad_Project' })).toThrow(/Google Cloud project id/);
+    expect(vertex({ region: '' })).toThrow('A Vertex AI login needs the region to call it in.');
+    expect(vertex({ region: 'eu-central-1' })).toThrow(/Google Cloud region/);
+    expect(() =>
+      modelKeyLoginCredential({ provider: 'openai', key: KEY, project: 'example-project' })
+    ).toThrow('Only a Vertex AI login takes a project.');
+    expect(() =>
+      parseModelKeyLogin(
+        JSON.stringify({
+          v: 1,
+          provider: 'vertex',
+          key: KEY,
+          serviceAccount,
+          project: 'example-project',
+          region: 'global',
+        })
+      )
+    ).toThrow(/not an API key/);
   });
 });
 
