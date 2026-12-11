@@ -17,9 +17,12 @@ vi.mock('@main/db/client', () => ({
 
 const {
   clearActiveWorkspaceOnServer,
+  clearWorkspaceRole,
+  createTenantWorkspace,
   ensureServerWorkspace,
   getActiveWorkspaceId,
   listWorkspacesForServer,
+  moveOffWorkspaceLeft,
   renameServerWorkspaces,
   requireWorkspaceForServer,
   requireWorkspace,
@@ -207,6 +210,62 @@ describe('workspaces-store', () => {
       await clearActiveWorkspaceOnServer('srv-2');
 
       expect(await getActiveWorkspaceId()).toBe(created.id);
+    });
+  });
+
+  describe('moveOffWorkspaceLeft', () => {
+    function tenant(id: string, name: string) {
+      return {
+        id,
+        slug: name.toLowerCase(),
+        name,
+        role: 'member' as const,
+        organizationId: `org-${id}`,
+        organizationName: name,
+        organizationRole: null,
+      };
+    }
+
+    /** A workspace on `serverId` the account has just left: matched once, its role gone. */
+    async function left(serverId: string, name: string) {
+      const row = await createTenantWorkspace(serverId, tenant(`t-${name}`, name));
+      await clearWorkspaceRole(row.id);
+      return row;
+    }
+
+    it('moves the selection to a workspace still open on another server', async () => {
+      await seedServer('srv-1', 'Cloud');
+      await seedServer('srv-2', 'Local');
+      const acme = await left('srv-1', 'Acme');
+      const home = await createTenantWorkspace('srv-2', tenant('t-home', 'Home'));
+      await setActiveWorkspaceId(acme.id);
+
+      await moveOffWorkspaceLeft();
+
+      expect(await getActiveWorkspaceId()).toBe(home.id);
+    });
+
+    // The window opens the first-run picker instead; a selection left naming
+    // the row is where every way back out of it would land.
+    it('drops the selection when no workspace is open anywhere', async () => {
+      await seedServer('srv-1', 'Cloud');
+      const acme = await left('srv-1', 'Acme');
+      await setActiveWorkspaceId(acme.id);
+
+      await moveOffWorkspaceLeft();
+
+      expect(await getActiveWorkspaceId()).toBeNull();
+    });
+
+    it('leaves a selection that can still be opened where it is', async () => {
+      await seedServer('srv-1', 'Cloud');
+      await left('srv-1', 'Acme');
+      const globex = await createTenantWorkspace('srv-1', tenant('t-globex', 'Globex'));
+      await setActiveWorkspaceId(globex.id);
+
+      await moveOffWorkspaceLeft();
+
+      expect(await getActiveWorkspaceId()).toBe(globex.id);
     });
   });
 

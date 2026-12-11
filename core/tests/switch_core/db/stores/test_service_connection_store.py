@@ -90,6 +90,7 @@ async def _grant(
         tool_mode="allow",
         tools=[],
         resources={"installation_id": 7, "repository_ids": [70]},
+        chosen_resources={},
         account_id=account_id,
         created_by=owner_id,
     )
@@ -207,6 +208,7 @@ class TestGrants:
                 tool_mode="deny",
                 tools=[],
                 resources={"installation_id": 7, "repository_ids": [70, 71]},
+                chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
             )
@@ -272,6 +274,7 @@ class TestGrants:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id="ex-1",
                 created_by=ada.id,
             )
@@ -462,6 +465,7 @@ class TestTenantIsolation:
                     tool_mode="allow",
                     tools=[],
                     resources={},
+                    chosen_resources={},
                     account_id="1001",
                     created_by=user_b,
                 )

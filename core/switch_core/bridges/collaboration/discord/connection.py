@@ -4,7 +4,8 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import discord
@@ -21,13 +22,13 @@ logger = logging.getLogger(__name__)
 
 _READY_TIMEOUT = 30.0
 
-# The client's default, and passed again on every post that carries text
-# Switch did not write, so no single path depends on the other. Escaping the
-# text is not enough on its own: Discord decides who a message pings from the
-# raw content it receives, so `@everyone` is refused here rather than in
-# markup. Only the mass mentions are withheld; a user or role the agent
-# deliberately mentioned still resolves.
-NO_MASS_MENTIONS = discord.AllowedMentions(everyone=False)
+# The client's default, for a post that does not say who it may ping: nobody.
+# Discord decides who a message pings from the raw content it receives, so
+# escaping the text is not enough on its own. Every post that carries a
+# message's text lists who it may ping instead (`DiscordAdapter.
+# _mentions_allowed`): the people and agent roles the bridge itself wrote a
+# mention of, and `@everyone` only for a message marked room-wide.
+NO_MENTIONS = discord.AllowedMentions.none()
 
 # A member search is a Gateway send, and discord.py holds every send past 110 a
 # minute on one socket until the minute is up. On the shared connection that
@@ -36,6 +37,15 @@ NO_MASS_MENTIONS = discord.AllowedMentions(everyone=False)
 _MEMBER_SEARCHES_PER_WINDOW = 60
 _MEMBER_SEARCH_WINDOW = 60.0
 _clock = time.monotonic
+
+
+@dataclass(frozen=True)
+class _TakebackHandlers:
+    message_delete: Callable[[discord.RawMessageDeleteEvent], Awaitable[None]]
+    bulk_message_delete: Callable[[discord.RawBulkMessageDeleteEvent], Awaitable[None]]
+    message_edit: Callable[[discord.RawMessageUpdateEvent], Awaitable[None]]
+    channel_delete: Callable[[discord.abc.GuildChannel], Awaitable[None]]
+    thread_delete: Callable[[discord.RawThreadDeleteEvent], Awaitable[None]]
 
 
 class DiscordConnection:
@@ -148,11 +158,46 @@ class DiscordConnection:
             ]
             | None
         ) = None
+        self._takeback_handlers: _TakebackHandlers | None = None
+        self._reaction_handler: (
+            Callable[[discord.RawReactionActionEvent, bool], Awaitable[None]] | None
+        ) = None
 
     def set_interaction_handler(
         self, handler: Callable[[discord.Interaction], Awaitable[None]] | None
     ) -> None:
         self._interaction_handler = handler
+
+    def set_takeback_handlers(
+        self,
+        *,
+        on_message_delete: Callable[[discord.RawMessageDeleteEvent], Awaitable[None]],
+        on_bulk_message_delete: Callable[
+            [discord.RawBulkMessageDeleteEvent], Awaitable[None]
+        ],
+        on_message_edit: Callable[[discord.RawMessageUpdateEvent], Awaitable[None]],
+        on_channel_delete: Callable[[discord.abc.GuildChannel], Awaitable[None]],
+        on_thread_delete: Callable[[discord.RawThreadDeleteEvent], Awaitable[None]],
+    ) -> None:
+        """Handlers for what is taken back on Discord: a message deleted (one
+        or in bulk) or edited, a channel or thread deleted. One each for the
+        whole socket, as for presses; unset means the event is dropped."""
+        self._takeback_handlers = _TakebackHandlers(
+            message_delete=on_message_delete,
+            bulk_message_delete=on_bulk_message_delete,
+            message_edit=on_message_edit,
+            channel_delete=on_channel_delete,
+            thread_delete=on_thread_delete,
+        )
+
+    def set_reaction_handler(
+        self,
+        handler: Callable[[discord.RawReactionActionEvent, bool], Awaitable[None]]
+        | None,
+    ) -> None:
+        """One handler for every reaction added (`True`) or taken off
+        (`False`) on the socket. Unset means the event is dropped."""
+        self._reaction_handler = handler
 
     def set_channel_update_handler(
         self,
@@ -178,6 +223,14 @@ class DiscordConnection:
         """Whether this connection asks Discord for the server-members
         intent, which live member events and whole member lists need."""
         return bool(self._intents.members)
+
+    @property
+    def has_message_content_intent(self) -> bool:
+        """Whether this connection asks Discord for the message-content
+        intent. Without it Discord sends the text of a server message only
+        when the message mentions the bot or replies to one of the bot's own
+        posts, and a slash command is the one other way in."""
+        return bool(self._intents.message_content)
 
     def register_message_handler(
         self, guild_id: int, handler: Callable[[discord.Message], Awaitable[None]]
@@ -270,7 +323,7 @@ class DiscordConnection:
         """
         client = discord.Client(
             intents=self._intents,
-            allowed_mentions=NO_MASS_MENTIONS,
+            allowed_mentions=NO_MENTIONS,
             **self._client_options,
         )
         self._client = client
@@ -281,7 +334,9 @@ class DiscordConnection:
     async def connect(
         self,
         *,
-        commands: list[app_commands.Command[Any, ..., Any]],
+        commands: Sequence[
+            app_commands.Command[Any, ..., Any] | app_commands.ContextMenu
+        ],
     ) -> None:
         """Open the Gateway connection and block until it is ready.
 
@@ -296,7 +351,7 @@ class DiscordConnection:
         """
         client = discord.Client(
             intents=self._intents,
-            allowed_mentions=NO_MASS_MENTIONS,
+            allowed_mentions=NO_MENTIONS,
             **self._client_options,
         )
         client.event(self._make_on_message())
@@ -314,6 +369,10 @@ class DiscordConnection:
             client.event(self._make_on_member_join())
             client.event(self._make_on_raw_member_remove())
             self._hook_member_updates(client)
+        for takeback_event in self._make_takeback_events():
+            client.event(takeback_event)
+        for reaction_event in self._make_reaction_events():
+            client.event(reaction_event)
         if self._guild_remove_handler is not None:
             client.event(self._make_on_guild_remove())
         if self._guild_join_handler is not None:
@@ -619,6 +678,91 @@ class DiscordConnection:
                 member=member,
             )
         )
+
+    def _make_takeback_events(self) -> list[Callable[..., Coroutine[Any, Any, None]]]:
+        """The raw delete and edit events, and channel and thread deletion,
+        each routed to its handler from `set_takeback_handlers`, looked up
+        live. The raw events are delivered whether or not discord.py still
+        holds the message in its cache."""
+
+        async def on_raw_message_delete(payload: discord.RawMessageDeleteEvent) -> None:
+            handlers = self._takeback_handlers
+            if handlers is None:
+                return
+            try:
+                await handlers.message_delete(payload)
+            except Exception:
+                logger.exception("Failed to handle a Discord message deletion")
+
+        async def on_raw_bulk_message_delete(
+            payload: discord.RawBulkMessageDeleteEvent,
+        ) -> None:
+            handlers = self._takeback_handlers
+            if handlers is None:
+                return
+            try:
+                await handlers.bulk_message_delete(payload)
+            except Exception:
+                logger.exception("Failed to handle a bulk Discord message deletion")
+
+        async def on_raw_message_edit(payload: discord.RawMessageUpdateEvent) -> None:
+            handlers = self._takeback_handlers
+            if handlers is None:
+                return
+            try:
+                await handlers.message_edit(payload)
+            except Exception:
+                logger.exception("Failed to handle a Discord message edit")
+
+        async def on_guild_channel_delete(channel: discord.abc.GuildChannel) -> None:
+            handlers = self._takeback_handlers
+            if handlers is None:
+                return
+            try:
+                await handlers.channel_delete(channel)
+            except Exception:
+                logger.exception("Failed to handle a Discord channel deletion")
+
+        async def on_raw_thread_delete(payload: discord.RawThreadDeleteEvent) -> None:
+            handlers = self._takeback_handlers
+            if handlers is None:
+                return
+            try:
+                await handlers.thread_delete(payload)
+            except Exception:
+                logger.exception("Failed to handle a Discord thread deletion")
+
+        return [
+            on_raw_message_delete,
+            on_raw_bulk_message_delete,
+            on_raw_message_edit,
+            on_guild_channel_delete,
+            on_raw_thread_delete,
+        ]
+
+    def _make_reaction_events(self) -> list[Callable[..., Coroutine[Any, Any, None]]]:
+        """The raw reaction events, routed to the handler from
+        `set_reaction_handler`, looked up live. Raw, so a reaction on a
+        message discord.py no longer holds is delivered too."""
+
+        async def _route(payload: discord.RawReactionActionEvent, added: bool) -> None:
+            handler = self._reaction_handler
+            if handler is None:
+                return
+            try:
+                await handler(payload, added)
+            except Exception:
+                logger.exception("Failed to handle a Discord reaction")
+
+        async def on_raw_reaction_add(payload: discord.RawReactionActionEvent) -> None:
+            await _route(payload, True)
+
+        async def on_raw_reaction_remove(
+            payload: discord.RawReactionActionEvent,
+        ) -> None:
+            await _route(payload, False)
+
+        return [on_raw_reaction_add, on_raw_reaction_remove]
 
     def _make_on_guild_join(
         self,

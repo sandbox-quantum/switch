@@ -1,8 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
-import ArrowBack from "@mui/icons-material/ArrowBack";
-import Close from "@mui/icons-material/Close";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import EditOutlined from "@mui/icons-material/EditOutlined";
+import { Pencil, Plus, Trash2, X } from "lucide-react";
 import {
   Alert,
   Box,
@@ -20,7 +16,6 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SearchablePickerDialog, {
   type PickerOption,
@@ -250,7 +245,7 @@ function GroupTree({
                 }}
                 aria-label={`Edit ${group.name}`}
               >
-                <EditOutlined fontSize="small" />
+                <Pencil size={18} />
               </IconButton>
               <IconButton
                 size="small"
@@ -260,7 +255,7 @@ function GroupTree({
                 }}
                 aria-label={`Delete ${group.name}`}
               >
-                <DeleteOutline fontSize="small" />
+                <Trash2 size={18} />
               </IconButton>
             </Stack>
             )}
@@ -316,7 +311,8 @@ function MembershipPanel({
   group: RoomGroupDetail | null;
   byId: Map<string, RoomGroupDetail>;
   rooms: RoomSummary[];
-  /** Only a workspace admin may put rooms in a group. */
+  /** Only a workspace admin may put rooms in a group: any room they can see,
+   * which is every room in `rooms`. They may take any of them out too. */
   canAddRooms: boolean;
   onChanged: () => void;
 }) {
@@ -332,12 +328,13 @@ function MembershipPanel({
     [rooms, selectedId, isStandalone],
   );
 
-  // Rooms eligible to add: those the viewer may change (filing a room takes
-  // write access to it) that are not already directly in this group.
+  // Rooms eligible to add: any room an admin can see (the server lists only
+  // those) that is not already directly in this group. Filing someone's room
+  // takes seeing it, not changing it.
   const addableOptions = useMemo<PickerOption[]>(
     () =>
       rooms
-        .filter((r) => r.can_write && r.group_id !== selectedId)
+        .filter((r) => canAddRooms && r.group_id !== selectedId)
         .map((r) => ({
           id: r.id,
           primary: r.name,
@@ -346,7 +343,7 @@ function MembershipPanel({
             : "Standalone",
           search: `${r.name} ${r.group_name ?? ""}`.toLowerCase(),
         })),
-    [rooms, selectedId, byId],
+    [rooms, selectedId, byId, canAddRooms],
   );
 
   const handleAdd = useCallback(
@@ -404,7 +401,7 @@ function MembershipPanel({
           <Button
             variant="contained"
             size="small"
-            startIcon={<AddIcon />}
+            startIcon={<Plus size="1em" />}
             onClick={() => setPickerOpen(true)}
           >
             Add rooms
@@ -439,13 +436,13 @@ function MembershipPanel({
               <Typography variant="body2" sx={{ flexGrow: 1 }} noWrap>
                 {room.name}
               </Typography>
-              {!isStandalone && room.can_write && (
+              {!isStandalone && (room.can_write || canAddRooms) && (
                 <IconButton
                   size="small"
                   onClick={() => handleRemove(room.id)}
                   aria-label={`Remove ${room.name} from group`}
                 >
-                  <Close fontSize="small" />
+                  <X size={18} />
                 </IconButton>
               )}
             </Stack>
@@ -469,7 +466,6 @@ function MembershipPanel({
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function GroupsPage() {
-  const navigate = useNavigate();
   // Groups are shared by the workspace, so only an admin creates, edits or
   // deletes them, or puts rooms in one; anyone who can write to a room may
   // take it out.
@@ -521,16 +517,13 @@ export default function GroupsPage() {
   return (
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
-        <IconButton onClick={() => navigate("/rooms")} size="small" aria-label="Back to rooms">
-          <ArrowBack />
-        </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           Room groups
         </Typography>
         {canManageGroups && (
           <Button
             variant="contained"
-            startIcon={<AddIcon />}
+            startIcon={<Plus size="1em" />}
             onClick={() => {
               setEditGroup(null);
               setFormOpen(true);

@@ -87,7 +87,6 @@ async def loaded_connector_apps(
                 keyring=config.keyring,
                 public_url=config.gateway_public_url,
                 server_name=config.id_server_name,
-                redirects=config.service_sign_in_redirect,
             ),
         )
         await apps.load()

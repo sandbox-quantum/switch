@@ -47,6 +47,22 @@ const SWITCH_RULES: readonly string[] = RECOGNISED_SWITCH_TOOL_RULES;
 
 const MD_SUFFIX = '.md';
 
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+
+/**
+ * Whether an agent name that arrived from outside may become one segment of a path:
+ * letters, digits, `.`, `_` and `-`, starting with a letter or digit, with no separator and no `..`.
+ */
+export function isSafeId(value: string): boolean {
+  return typeof value === 'string' && SAFE_ID.test(value) && !value.includes('..');
+}
+
+/** `value`, when it may be a path segment; otherwise an error naming `what` it is. */
+export function safeId(value: string, what: string): string {
+  if (!isSafeId(value)) throw new Error(`The ${what} '${value}' cannot be used in a file name.`);
+  return value;
+}
+
 /**
  * The markdown body is the subagent's system prompt, and it is written from
  * the agent's provider-agnostic `instructions` (CHOO-2228) rather than from a
@@ -96,23 +112,57 @@ type SubagentFrontmatter = {
   tools: string[] | null;
 };
 
-function stripQuotes(value: string): string {
+/**
+ * A frontmatter value as written. A double-quoted one is read as JSON — what
+ * {@link yamlString} writes, and valid YAML — falling back to stripping the
+ * quotes for a hand-written value JSON does not read (a YAML-only escape).
+ */
+function readScalar(value: string): string {
   const trimmed = value.trim();
   if (trimmed.length >= 2) {
     const first = trimmed[0];
     const last = trimmed[trimmed.length - 1];
-    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+    if (first === '"' && last === '"') {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (typeof parsed === 'string') return parsed;
+      } catch {
+        // Not JSON: a YAML escape JSON lacks. Taken as written, as before.
+      }
       return trimmed.slice(1, -1);
     }
+    if (first === "'" && last === "'") return trimmed.slice(1, -1).replace(/''/g, "'");
   }
   return trimmed;
+}
+
+/**
+ * A frontmatter value as a YAML double-quoted scalar. A JSON string is one, so
+ * nothing in it — `: `, ` #`, `[`, `!`, `&`, `*` — is read as YAML syntax.
+ * JSON leaves DEL, the C1 controls and U+2028/U+2029 bare, which YAML does not
+ * allow or reads as a line break, so they are escaped too.
+ */
+function yamlString(value: string): string {
+  return JSON.stringify(value).replace(
+    /[\x7f-\x9f\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
+}
+
+/**
+ * One line of frontmatter. Each value is written on its own `key: value` line
+ * and read back a line at a time, so line breaks (YAML's Unicode ones too) are
+ * folded to a space.
+ */
+function oneLine(value: string): string {
+  return value.replace(/\s*[\r\n\u0085\u2028\u2029]+\s*/g, ' ').trim();
 }
 
 function splitList(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
     .split(',')
-    .map((t) => t.trim())
+    .map(oneLine)
     .filter((t) => t.length > 0);
 }
 
@@ -140,7 +190,7 @@ function parseFrontmatterFields(content: string): Record<string, string> {
     const sep = line.indexOf(':');
     if (sep <= 0) continue;
     const key = line.slice(0, sep).trim().toLowerCase();
-    const value = stripQuotes(line.slice(sep + 1));
+    const value = readScalar(line.slice(sep + 1));
     if (value.length > 0) fields[key] = value;
   }
   return fields;
@@ -173,7 +223,7 @@ const TERMINAL_ONLY_KEYS = new Set(['color', 'isolation']);
  * when there are no instructions.
  */
 function launchDefinitionFor(attributes: RepoAgentAttributes): RepoAgentLaunchDefinition {
-  const description = toScalar(attributes.description).replace(/\s*\r?\n\s*/g, ' ');
+  const description = sanitizeScalar(attributes.description);
   const definition: RepoAgentLaunchDefinition = {
     description,
     prompt: toScalar(attributes[BODY_KEY]) || description,
@@ -201,7 +251,7 @@ function launchDefinitionFor(attributes: RepoAgentAttributes): RepoAgentLaunchDe
       if (Number.isFinite(n) && n > 0) definition[key] = n;
       continue;
     }
-    const scalar = toScalar(raw);
+    const scalar = sanitizeScalar(raw);
     if (scalar.length > 0) definition[key] = scalar;
   }
   return definition;
@@ -220,8 +270,14 @@ function toScalar(value: RepoAgentAttributes[string] | undefined): string {
   return String(value).trim();
 }
 
+function sanitizeScalar(value: RepoAgentAttributes[string] | undefined): string {
+  return oneLine(toScalar(value));
+}
+
 function toList(value: RepoAgentAttributes[string] | undefined): string[] {
-  if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter((v) => v.length > 0);
+  if (Array.isArray(value)) {
+    return value.map((v) => oneLine(String(v))).filter((v) => v.length > 0);
+  }
   if (typeof value === 'string') return splitList(value);
   return [];
 }
@@ -234,22 +290,22 @@ function toList(value: RepoAgentAttributes[string] | undefined): string[] {
  * the description when no system prompt is given.
  */
 function serializeDefinition(attributes: RepoAgentAttributes): string {
-  const name = toScalar(attributes.name);
-  const description = toScalar(attributes.description).replace(/\s*\r?\n\s*/g, ' ');
-  const lines = ['---', `name: ${name}`, `description: ${description}`];
+  const name = safeId(sanitizeScalar(attributes.name), 'agent name');
+  const description = sanitizeScalar(attributes.description);
+  const lines = ['---', `name: ${yamlString(name)}`, `description: ${yamlString(description)}`];
 
   for (const key of FRONTMATTER_FIELD_KEYS) {
     const raw = attributes[key];
     if (key === 'tools') {
       const list = toList(raw);
       if (list.length > 0) {
-        lines.push(`tools: ${dedupe([...list, ...SWITCH_TOOL_RULES]).join(', ')}`);
+        lines.push(`tools: ${yamlString(dedupe([...list, ...SWITCH_TOOL_RULES]).join(', '))}`);
       }
       continue;
     }
     if (key === 'disallowedTools') {
       const list = toList(raw).filter((t) => !SWITCH_RULES.includes(t));
-      if (list.length > 0) lines.push(`disallowedTools: ${list.join(', ')}`);
+      if (list.length > 0) lines.push(`disallowedTools: ${yamlString(list.join(', '))}`);
       continue;
     }
     if (BOOLEAN_KEYS.has(key)) {
@@ -261,8 +317,8 @@ function serializeDefinition(attributes: RepoAgentAttributes): string {
       if (Number.isFinite(n) && n > 0) lines.push(`${key}: ${n}`);
       continue;
     }
-    const scalar = toScalar(raw);
-    if (scalar.length > 0) lines.push(`${key}: ${scalar}`);
+    const scalar = sanitizeScalar(raw);
+    if (scalar.length > 0) lines.push(`${key}: ${yamlString(scalar)}`);
   }
 
   lines.push('---');
@@ -303,12 +359,12 @@ function parseSettingsObject(raw: string | null): Record<string, unknown> {
 
 /** Legacy per-subagent credentials file under `.claude/switch-subagents/`. */
 function settingsRelPath(name: string): string {
-  return `${CLAUDE_SUBAGENTS.dirRelative}/${name}${CLAUDE_SUBAGENTS.settingsSuffix}`;
+  return `${CLAUDE_SUBAGENTS.dirRelative}/${safeId(name, 'agent name')}${CLAUDE_SUBAGENTS.settingsSuffix}`;
 }
 
 /** Provider-neutral per-agent credentials file (the current location). */
 function neutralSettingsRelPath(name: string): string {
-  return `${SWITCH_AGENT_SETTINGS_DIR}/${name}.json`;
+  return `${SWITCH_AGENT_SETTINGS_DIR}/${safeId(name, 'agent name')}.json`;
 }
 
 /**
@@ -326,7 +382,7 @@ async function readCredsObject(
 }
 
 function definitionRelPath(name: string): string {
-  return `${CLAUDE_SUBAGENTS.definitionsDirRelative}/${name}${MD_SUFFIX}`;
+  return `${CLAUDE_SUBAGENTS.definitionsDirRelative}/${safeId(name, 'agent name')}${MD_SUFFIX}`;
 }
 
 /** Description/model from a subagent's definition, project scope then user scope. */
@@ -359,7 +415,7 @@ export const claudeRepoAgentsBehavior: IRepoAgentsBehavior = {
     const neutralCandidates = (await workdirFs.list(SWITCH_AGENT_SETTINGS_DIR))
       .filter((entry) => entry.endsWith('.json'))
       .map((entry) => entry.slice(0, -'.json'.length))
-      .filter((name) => name.length > 0);
+      .filter((name) => isSafeId(name));
     const neutralNames: string[] = [];
     for (const name of neutralCandidates) {
       if (
@@ -371,7 +427,8 @@ export const claudeRepoAgentsBehavior: IRepoAgentsBehavior = {
     }
     const legacyNames = (await workdirFs.list(CLAUDE_SUBAGENTS.dirRelative))
       .filter((entry) => entry.endsWith(CLAUDE_SUBAGENTS.settingsSuffix))
-      .map((entry) => entry.slice(0, -CLAUDE_SUBAGENTS.settingsSuffix.length));
+      .map((entry) => entry.slice(0, -CLAUDE_SUBAGENTS.settingsSuffix.length))
+      .filter((name) => isSafeId(name));
     const names = [...new Set([...neutralNames, ...legacyNames])]
       .filter((name) => name.length > 0)
       .sort((a, b) => a.localeCompare(b));
@@ -404,7 +461,7 @@ export const claudeRepoAgentsBehavior: IRepoAgentsBehavior = {
           (await workdirFs.read(`${CLAUDE_SUBAGENTS.definitionsDirRelative}/${file}`)) ?? '';
         const fm = parseFrontmatter(content);
         const name = fm.name ?? file.slice(0, -MD_SUFFIX.length);
-        const registered = await workdirFs.exists(settingsRelPath(name));
+        const registered = isSafeId(name) ? await workdirFs.exists(settingsRelPath(name)) : false;
         return {
           name,
           description: fm.description,
@@ -418,7 +475,7 @@ export const claudeRepoAgentsBehavior: IRepoAgentsBehavior = {
 
   launchArgs(workingDir, agentName): string[] {
     // `path.posix`: workingDir is the agent's dir on whatever host it runs on,
-    // which for a remote agent is a POSIX path on the VM. Plain `path.join` on a
+    // which for a remote agent is a POSIX path on that host. Plain `path.join` on a
     // Windows Switch Console would emit backslash separators into a flag that a
     // Linux shell then has to parse.
     return [
@@ -457,7 +514,7 @@ export const claudeRepoAgentsBehavior: IRepoAgentsBehavior = {
   },
 
   async writeDefinition(workdirFs, attributes: RepoAgentAttributes): Promise<void> {
-    const name = toScalar(attributes.name);
+    const name = safeId(sanitizeScalar(attributes.name), 'agent name');
     await workdirFs.write(definitionRelPath(name), serializeDefinition(attributes));
   },
 
@@ -495,7 +552,8 @@ export const claudeRepoAgentsBehavior: IRepoAgentsBehavior = {
   },
 
   async removeLocal(workdirFs, name): Promise<void> {
-    await workdirFs.delete(definitionRelPath(name));
-    await workdirFs.delete(settingsRelPath(name));
+    const safeName = safeId(name, 'agent name');
+    await workdirFs.delete(definitionRelPath(safeName));
+    await workdirFs.delete(settingsRelPath(safeName));
   },
 };

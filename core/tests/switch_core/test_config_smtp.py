@@ -62,6 +62,11 @@ def test_the_daily_cap_must_allow_at_least_one() -> None:
         _config(gateway_invite_emails_per_day=0)
 
 
+def test_the_daily_confirmation_cap_must_allow_at_least_one() -> None:
+    with pytest.raises(ValueError, match="gateway_email_confirmations_per_day"):
+        _config(gateway_email_confirmations_per_day=0)
+
+
 def test_empty_values_from_an_uncommented_env_file_mean_unset() -> None:
     config = _config(
         gateway_smtp_host="", gateway_smtp_username="", gateway_smtp_password=""

@@ -1,4 +1,4 @@
-import { formatBytes } from '@renderer/utils/formatBytes';
+import { formatBytes } from '@switch-console/chat-ui/model/format-bytes';
 import type { ResourceAppProcess, ResourceSnapshot } from '@shared/resource-monitor';
 export function formatReport(snapshot: ResourceSnapshot): string {
   return snapshot.appProcesses

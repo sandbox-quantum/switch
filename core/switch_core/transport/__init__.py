@@ -12,6 +12,7 @@ from switch_core.transport.port import (
     TransportHandlers,
 )
 from switch_core.transport.types import (
+    DeliveryDeferred,
     DownloadResult,
     HistoryPage,
     InboundCustomEvent,
@@ -29,6 +30,7 @@ from switch_core.transport.types import (
 )
 
 __all__ = [
+    "DeliveryDeferred",
     "DownloadResult",
     "Handler",
     "HistoryPage",

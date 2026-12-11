@@ -1,13 +1,20 @@
+import {
+  type ConnectorFix,
+  type ConnectorsTab,
+  throughApp,
+} from '@switch-console/chat-ui/contracts/connectors';
 import { filterConnections } from '@renderer/features/switch-servers/connections-filter';
 import {
   FLAGS_NOT_READ_YET,
   type ServerFeatureFlags,
 } from '@shared/core/feature-flags/feature-flags';
-import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
+import {
+  type ConnectionCatalogEntry,
+  githubThroughApp,
+} from '@shared/core/switch-servers/connection-catalog';
+import { SWITCH_CONSOLE_REPO_URL } from '@shared/urls';
 import { lifetimeText, pasteAgainMethod, pastedConnection } from './connect-flow';
-import type { ConnectorCardState, ConnectorFix } from './connector-card-state';
-
-export type ConnectorsTab = 'yours' | 'discover';
+import type { ConnectorCardState } from './connector-card-state';
 
 /** Whether a service belongs on Yours: the person has a connection to it, working or not. */
 export function isYours(entry: ConnectionCatalogEntry): boolean {
@@ -35,6 +42,19 @@ export function connectorsInTab(
   );
   return filterConnections(inTab, '');
 }
+
+/**
+ * Whether Discover lists anything for `query` that Yours does not: the
+ * trailing card and the empty search on Yours point there when it does. No
+ * number is given, since one would have to say whether it counts services
+ * that are off here, not set up or coming soon.
+ */
+export function moreOnDiscover(entries: ConnectionCatalogEntry[], query: string): boolean {
+  return connectorsInTab(entries, 'discover', query).some((entry) => !isYours(entry));
+}
+
+/** Where to ask for a service the catalog does not list. */
+export const CONNECTOR_REQUEST_URL = `${SWITCH_CONSOLE_REPO_URL}/issues/new?template=connector_request.yml`;
 
 /**
  * The card's own control, beside the part that opens the profile: the fix
@@ -170,12 +190,35 @@ export function keyAccessText(entry: ConnectionCatalogEntry): string | null {
   return `Whatever the key allows at ${entry.name}. Switch can't read a key's scopes.`;
 }
 
+/**
+ * GitHub's sign-in through its App, said as other connectors' are, with the
+ * App's name after it: "Sign in with GitHub, through your organization's app
+ * (acme-switch)".
+ */
+function githubAppLabel(
+  entry: Pick<ConnectionCatalogEntry, 'app_source' | 'github_app_slug'>
+): string {
+  const how = entry.app_source
+    ? `Sign in with GitHub, ${throughApp(entry.app_source)}`
+    : 'Sign in with GitHub';
+  return entry.github_app_slug ? `${how} (${entry.github_app_slug})` : how;
+}
+
 /** How the service is connected, for the profile's side column. */
 export function signInLabel(entry: ConnectionCatalogEntry): string {
-  if (entry.slug === 'github') return 'GitHub App';
   const pasted = pastedConnection(entry);
   if (pasted !== null) return pasted.way;
-  return entry.auth_type === 'api_key' ? 'Key' : `Sign in at ${entry.name}`;
+  if (githubThroughApp(entry)) {
+    if (entry.sign_in_unavailable_reason !== null)
+      return 'A personal access token (the Switch GitHub App isn’t set up here)';
+    const token = entry.paste.find((way) => way.method === 'token');
+    return token && !isYours(entry)
+      ? `Switch GitHub App, or a ${token.label.toLowerCase()}`
+      : githubAppLabel(entry);
+  }
+  if (entry.auth_type === 'api_key') return 'Key';
+  const at = `Sign in at ${entry.publisher ?? entry.name}`;
+  return entry.sign_in_app ? `${at}, ${throughApp(entry.sign_in_app)}` : at;
 }
 
 /** How long what an agent is handed lasts, for the profile's side column. */

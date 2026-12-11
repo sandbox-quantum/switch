@@ -1,4 +1,4 @@
-import SearchIcon from "@mui/icons-material/Search";
+import { Search } from "lucide-react";
 import {
   Alert,
   Button,
@@ -164,7 +164,7 @@ export default function SearchablePickerDialog({
               input: {
                 startAdornment: (
                   <InputAdornment position="start">
-                    <SearchIcon fontSize="small" />
+                    <Search size={18} />
                   </InputAdornment>
                 ),
               },

@@ -125,6 +125,7 @@ describe('reading the library', () => {
       instructions: 'Read the README first',
       ownerId: 'u1',
       ownerName: 'Ada',
+      ownerInWorkspace: true,
       readVisibility: 'public',
       writeVisibility: 'private',
       type: 'github',
@@ -136,6 +137,18 @@ describe('reading the library', () => {
       documentsCount: 0,
       createdAt: '2026-11-01T09:00:00+00:00',
     });
+  });
+
+  it('says when the owner has left the workspace, and reads an older server as saying they have not', async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse([
+        { ...REFERENCE, owner_name: 'Carol', owner_in_workspace: false },
+        { ...REFERENCE, id: 'ref-2' },
+      ])
+    );
+    const [left, older] = await fetchLibraryItems(SERVER, 'references');
+    expect(left).toMatchObject({ ownerName: 'Carol', ownerInWorkspace: false });
+    expect(older?.ownerInWorkspace).toBe(true);
   });
 
   it('leaves agents’ room-only documents out of the library', async () => {

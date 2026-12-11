@@ -50,14 +50,21 @@ PAGE_PATHS: tuple[str, ...] = (
     "/",
     "/login",
     "/invite",
+    # Where the link confirming an account's address opens.
+    "/confirm-email",
     # Where Switch Console's sign-in link opens.
     "/auth/handoff",
     "/ecosystem",
+    "/chats",
+    "/chats/agents/{agent_id}",
+    "/chats/rooms/{room_id}",
+    "/chats/{room_id}",
     "/rooms",
     "/rooms/new",
     "/rooms/groups",
     "/rooms/graph",
     "/rooms/{room_id}",
+    "/rooms/{room_id}/manage",
     "/rooms/{room_id}/documents/{document_id}",
     "/resources",
     "/resources/references/{id}",
@@ -66,6 +73,7 @@ PAGE_PATHS: tuple[str, ...] = (
     "/resources/templates/{id}",
     "/agents",
     "/agents/{agent_id}",
+    "/agents/{agent_id}/manage",
     "/machines",
     "/collaborations",
     "/registration-keys",
@@ -74,6 +82,8 @@ PAGE_PATHS: tuple[str, ...] = (
     "/workspace",
     "/workspace/private-channel-rooms",
     "/organization",
+    # Getting started, on a server with cloud machines (`hosted_agents`).
+    "/get-started",
     "/overview",
     "/templates",
     "/templates/{id}",
@@ -82,11 +92,16 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/general",
     "/settings/general/private-channel-rooms",
     "/settings/users",
+    "/settings/room-groups",
+    "/settings/room-graph",
     "/settings/messaging-apps",
     "/settings/connectors",
     "/settings/api-keys",
     "/settings/guardrails",
+    "/settings/message-routing",
+    "/settings/ai-providers",
     "/settings/devices",
+    "/settings/devices/{device_id}",
     "/settings/account",
     "/settings/org",
     "/settings/org/general",
@@ -97,6 +112,10 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/org/guardrails",
     "/settings/org/devices",
     "/settings/org/audit-log",
+    "/settings/org/billing",
+    # A link to a Switch Console page, which `/deeplink/open/…` sends a
+    # browser to: any path under it.
+    "/open/*",
     # Pages the dashboard no longer has, which it redirects.
     "/users",
     "/operator/workspaces",
@@ -108,11 +127,16 @@ PAGE_PATHS: tuple[str, ...] = (
 
 _PARAM = re.compile(r"\{[^/}]+\}")
 
+# A `{param}` segment is one segment; a final `*` is any path under its parent.
 _PAGE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(
         "^"
         + "/".join(
-            "[^/]+" if _PARAM.fullmatch(segment) else re.escape(segment)
+            "[^/]+"
+            if _PARAM.fullmatch(segment)
+            else ".+"
+            if segment == "*"
+            else re.escape(segment)
             for segment in path.split("/")
         )
         + "$"

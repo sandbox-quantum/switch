@@ -47,7 +47,6 @@ export const STABLE_MANAGED_SERVER_FLAGS: readonly string[] = [
   'service_connections',
   'group_chats',
   'buddy_slack_handoff',
-  'gateway_v2',
 ];
 
 /**
@@ -66,7 +65,15 @@ export const STABLE_MANAGED_SERVER_FLAGS: readonly string[] = [
 export const CANARY_MANAGED_SERVER_FLAGS: readonly string[] = [...STABLE_MANAGED_SERVER_FLAGS];
 
 /** Flags this repo's switch-core has always on, so a stack run from a checkout is not sent them. */
-const ALWAYS_ON_IN_CHECKOUT: readonly string[] = ['agent_management', 'agent_chats', 'group_chats'];
+const ALWAYS_ON_IN_CHECKOUT: readonly string[] = [
+  'agent_management',
+  'agent_chats',
+  'group_chats',
+  'switch_buddy',
+  'follow_the_conversation',
+  'service_connections',
+  'buddy_slack_handoff',
+];
 
 /**
  * The feature flags a server Console runs is started with: the canary list
@@ -129,6 +136,7 @@ export function buildEnvFile(params: LocalServerEnvParams): string {
     `SWITCH_IMAGE_NAMESPACE=${namespace}`,
     `SWITCH_VERSION=${version}`,
     `SWITCH_BIND_ADDR=${LOCAL_SERVER_BIND_ADDR}`,
+    `POSTGRES_BIND_ADDR=${LOCAL_SERVER_BIND_ADDR}`,
     `GATEWAY_HOST_PORT=${ports.gateway}`,
     `API_HOST_PORT=${ports.api}`,
     `POSTGRES_HOST_PORT=${ports.postgres}`,

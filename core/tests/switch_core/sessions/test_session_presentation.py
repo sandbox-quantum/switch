@@ -126,9 +126,9 @@ async def test_an_asker_with_no_account_here_still_reaches_the_owner():
 @pytest.mark.parametrize(
     "turn_status,online,expected",
     [
-        ("error", True, "could not complete"),
-        ("running", False, "host is offline"),
-        ("queued", False, "host is offline"),
+        ("error", True, "Its owner can see what went wrong in Switch Console."),
+        ("running", False, "The agent has gone offline"),
+        ("queued", False, "The agent has gone offline"),
         ("completed", False, None),
         ("running", True, None),
     ],

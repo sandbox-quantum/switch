@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import insert, select
@@ -11,6 +12,7 @@ from switch_core.db.models import (
     Agent,
     ApiKey,
     Client,
+    CollaborationBridge,
     Package,
     Reference,
     Room,
@@ -248,3 +250,42 @@ class TestAddAgents:
 
         async with session_factory() as session:
             assert await store.get_agent_ids(session, room.id) == [agent.id]
+
+
+class TestCountByBridge:
+    async def test_counts_the_bridges_rooms_that_are_not_archived(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        store = RoomStore()
+        async with session_factory() as session:
+            bridge_ids = []
+            for name in ("slack", "discord"):
+                client = Client(
+                    transport_user_id=f"@{name}-bridge:test.local",
+                    display_name=name,
+                    type="collaboration_bridge",
+                )
+                session.add(client)
+                await session.flush()
+                bridge = CollaborationBridge(
+                    type=name, display_name=name, client_id=client.id, status="active"
+                )
+                session.add(bridge)
+                await session.flush()
+                bridge_ids.append(bridge.id)
+            slack, discord = bridge_ids
+
+            for transport_room_id, bridge_id, archived in [
+                ("!live-1:test.local", slack, False),
+                ("!live-2:test.local", slack, False),
+                ("!archived:test.local", slack, True),
+                ("!other-bridge:test.local", discord, False),
+                ("!unbridged:test.local", None, False),
+            ]:
+                room = await _make_room(session, transport_room_id)
+                room.bridge_id = bridge_id
+                room.archived_at = datetime.now(UTC) if archived else None
+            await session.flush()
+
+            assert await store.count_by_bridge(session, slack) == 2
+            assert await store.count_by_bridge(session, discord) == 1

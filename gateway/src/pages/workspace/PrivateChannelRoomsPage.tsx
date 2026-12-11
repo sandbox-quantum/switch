@@ -1,4 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import {
   Alert,
   Box,
@@ -101,7 +101,7 @@ export function describeAsk(result: AskPlatformResult): string {
 
 export function confirmText(untyped: number): string {
   const base =
-    "Only the people in each room will see it in Switch. The channels aren't changed. A room's owner or an admin can make it Public again in its settings.";
+    "Only the people in each room will see it in Switch. The channels aren't changed. A room's owner can make it Public again in its settings.";
   if (!untyped) return base;
   return `${base} ${untyped === 1 ? "1 of these has" : `${untyped} of these have`} no recorded channel type: if its channel is public, it will still become Private.`;
 }
@@ -240,7 +240,7 @@ export default function PrivateChannelRoomsPage() {
 
   return (
     <Box sx={{ pb: 10 }}>
-      <Button startIcon={<ArrowBack />} onClick={() => navigate("/settings/general")} sx={{ mb: 1 }}>
+      <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate("/settings/general")} sx={{ mb: 1 }}>
         General
       </Button>
       <Typography variant="h5" mb={1}>

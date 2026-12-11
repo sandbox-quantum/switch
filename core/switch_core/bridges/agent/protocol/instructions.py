@@ -136,6 +136,8 @@ def _room_setup(room: Room, bridge: CollaborationBridge | None) -> str:
         )
     else:
         lines.append(
-            "- Room is **not bridged** — only the agents listed above are participants."
+            "- Room is on **no messaging app**: its people read and write it in "
+            "Switch Console or the web dashboard, and are listed above with "
+            "the agents, each by their Switch name."
         )
     return "\n".join(lines)

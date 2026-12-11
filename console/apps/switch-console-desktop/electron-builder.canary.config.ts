@@ -4,6 +4,7 @@ import {
   APP_ID,
   APP_NAME_LOWER,
   ARTIFACT_PREFIX,
+  OWN_DEEPLINK_SCHEME,
   PRODUCT_NAME,
   RELEASE_REPO_NAME,
   RELEASE_REPO_OWNER,
@@ -23,6 +24,14 @@ const config: Configuration = {
     desktopName: `${APP_NAME_LOWER}.desktop`,
   },
   artifactName: `${ARTIFACT_PREFIX}-\${arch}.\${ext}`,
+  // Its own scheme first, for the links canary makes for itself; `switchdash`
+  // too, so a canary installed on its own still opens the links servers post.
+  protocols: [
+    {
+      name: 'Switch Console Canary deeplink',
+      schemes: [OWN_DEEPLINK_SCHEME, 'switchdash'],
+    },
+  ],
   publish: [
     {
       provider: 'github',

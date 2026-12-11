@@ -254,7 +254,7 @@ which you need either way.
 {
     "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.29/MicrosoftTeams.schema.json",
     "manifestVersion": "1.29",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "id": "00000000-0000-0000-0000-000000000000",
     "developer": {
         "name": "Agent Switch",
@@ -268,7 +268,7 @@ which you need either way.
     },
     "description": {
         "short": "Work with your AI agents in Teams channels and chats.",
-        "full": "Agent Switch puts your AI agents into Microsoft Teams. Mention an agent by name in a channel and it answers there, in the same conversation, with its progress shown on the message while it works. Each Switch room is a Teams channel, so the people and the agents share one thread of context rather than one per tool.\n\nThis app is the Teams end of a Switch deployment you run yourself. It talks only to your own Switch server: no conversation data reaches the app's authors, and there is no hosted service behind it.\n\nIn a chat, type /help. In a channel, mention the app first: @Agent Switch /help."
+        "full": "Agent Switch puts your AI agents into Microsoft Teams. Mention an agent by name in a channel and it answers there, in the same conversation, with its progress shown on the message while it works. Each Switch room is a Teams channel, so the people and the agents share one thread of context rather than one per tool.\n\nThis app is the Teams end of a Switch deployment you run yourself. It talks only to your own Switch server: no conversation data reaches the app's authors, and there is no hosted service behind it.\n\nIn your one-to-one chat with the app, type !help. In a channel or group chat, mention the app first: @Agent Switch !help."
     },
     "icons": {
         "color": "color.png",
@@ -1090,8 +1090,12 @@ for 1.5 — a card with nothing to stop stays where it was.
 
 ## Commands
 
-Both `!list-agents` and `/list-agents` work, and reach the same place. `!help`
-lists every command Switch understands.
+Type commands with `!`: `!list-agents`, `!invite-agent @agent-name`. `!help`
+lists every command Switch understands. In a channel or group chat a command can
+also be picked from Teams' `/` menu ([below](#putting-the-commands-in-the-teams-ui)).
+Don't tell people to type `/list-agents` at the start of a message: a `/` there
+opens Teams' own menu, and in a 1:1 chat, where that menu has no app commands,
+the typed text does nothing.
 
 **Whether a channel command needs the bot mentioned depends on capture**, and
 this is the one thing people get wrong:
@@ -1103,12 +1107,12 @@ this is the one thing people get wrong:
   the mention:
 
   ```text
-  @Agent Switch /list-agents
+  @Agent Switch !list-agents
   ```
 
   The mention is stripped before the command is parsed, so
-  `@Agent Switch /help`, `@Agent Switch !invite-agent @agent-name` and the rest
-  behave as they do elsewhere.
+  `@Agent Switch !help`, `@Agent Switch !invite-agent @agent-name` and the rest
+  behave as they do elsewhere. After the mention `/list-agents` works too.
 
 In a 1:1 chat no mention is ever needed.
 
@@ -1154,7 +1158,10 @@ Hence two lists with the same commands.
 Picking from the `/` picker also sends the message **privately to Switch** —
 other people in the channel do not see it, and no `@`-mention is needed. It
 works in channels, group chats and meeting chats, but not in a 1:1 chat, where
-you can simply type the command.
+you type the command with `!`. Switch answers privately too, with a targeted
+message only that person sees, since Teams takes no reply to a targeted one.
+When the command changed the room (an agent added or removed, an alias, the
+routing, its admins) Switch also tells everyone in the conversation who did it.
 
 If the menu does not appear after you edit it, the manifest almost certainly
 reached nobody: an edit only lands if you raise `version` and upload again —

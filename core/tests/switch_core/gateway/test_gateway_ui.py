@@ -34,6 +34,11 @@ from tests.db_buffer import QuietRooms
 _GATEWAY_SRC = Path(__file__).resolve().parents[4] / "gateway/src"
 _APP_TSX = _GATEWAY_SRC / "App.tsx"
 _ROUTE_TABLE = _GATEWAY_SRC / "routes/routeTable.tsx"
+_REPO = Path(__file__).resolve().parents[4]
+_NGINX_CONFIGS = (
+    _REPO / "deploy/shared_resources/gateway-nginx.conf",
+    _REPO / "deploy/remote/helm/switch/templates/gateway/configmap-nginx.yaml",
+)
 
 _INDEX = "<!doctype html><title>dashboard</title>"
 _SCRIPT = "console.log('dashboard')"
@@ -144,6 +149,9 @@ def test_the_page_list_is_exactly_the_dashboards_routes() -> None:
         "/agents",
         "/agents/4b1d",
         "/workspace",
+        "/open/rooms",
+        "/open/agent/a-1",
+        "/open/messaging-apps/connect",
     ],
 )
 def test_a_dashboard_path_is_a_page(path: str) -> None:
@@ -162,6 +170,8 @@ def test_a_dashboard_path_is_a_page(path: str) -> None:
         "/v1/management/controllers",
         "/version",
         "",
+        "/open",
+        "/opened/rooms",
     ],
 )
 def test_any_other_path_is_not_a_page(path: str) -> None:
@@ -173,12 +183,28 @@ def _agent_bridge_app(gateway_ui: GatewayUi | None) -> FastAPI:
         agent_auth_cache_ttl_seconds = 1
         agent_auth_cache_max_entries = 16
         agent_open_limit = 8
+        request_max_bytes = 4 * 1024 * 1024
+        upload_max_bytes = 64 * 1024 * 1024
         keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
         oauth_issuer_url = None
         oauth_audience = None
+        quota_agents_per_user = 100
+        quota_agents_per_workspace = 500
+        quota_subagents_per_agent = 100
+        quota_rooms_per_workspace = 5000
+        quota_rooms_per_user_per_hour = 100
+        quota_api_keys_per_user = 50
+        quota_controllers_per_user = 20
+        quota_enrollment_codes_per_user = 10
         oauth_verify_issuer = True
         id_server_name = "test"
         service_connections_enabled = True
+        db_pool_size = 30
+        db_max_overflow = 10
+        agent_pool_share = 0.5
+        agent_requests_per_caller = 4
+        agent_unknown_token_lookups = 4
+        agent_open_caller_share = 0.5
 
     app, _ = create_agent_bridge_app(
         agent_store=object(),  # type: ignore[arg-type]
@@ -433,3 +459,18 @@ def test_every_page_load_is_counted_under_one_label(
     }
     # A label per page would be a series per room id.
     assert counts == {GATEWAY_UI_ROUTE: 4.0}
+
+
+@pytest.mark.parametrize("config", _NGINX_CONFIGS, ids=lambda p: p.name)
+def test_the_gateway_containers_nginx_caches_like_switch_core(config: Path) -> None:
+    """A deploy that serves the dashboard from the gateway container's nginx
+    must revalidate index.html too, or a browser holding the last build's
+    index.html asks for chunks the deploy removed."""
+    text = config.read_text()
+    assert re.search(
+        r"map \$uri \$gateway_cache_control \{\s*"
+        r'~\^/assets/ "public, max-age=31536000, immutable";\s*'
+        r'default "no-cache";\s*\}',
+        text,
+    )
+    assert "add_header Cache-Control $gateway_cache_control always;" in text

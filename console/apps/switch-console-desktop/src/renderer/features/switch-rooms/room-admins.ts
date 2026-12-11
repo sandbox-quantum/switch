@@ -54,7 +54,7 @@ export type RoomAdminAction = {
 
 /**
  * What the viewer may do about someone being a room admin: the room's owner
- * or a workspace admin chooses them, and a room admin may step down.
+ * or the platform operator chooses them, and a room admin may step down.
  */
 export function roomAdminAction(
   standing: RoomAdminStanding,

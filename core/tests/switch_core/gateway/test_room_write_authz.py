@@ -124,7 +124,8 @@ class TestAttachReferenceRoomWriteAuthz:
                     await _is_admin(session, other),
                 )
 
-            assert exc.value.status_code == 403
+            # A private room they are not in is not there for them.
+            assert exc.value.status_code == 404
             assert await svc.list_room_references(session, room.id) == []
 
     async def test_owner_can_attach(
@@ -284,7 +285,8 @@ class TestCreateLinkedRoomWriteAuthz:
                     await _is_admin(session, other),
                 )
 
-            assert exc.value.status_code == 403
+            # A private room they are not in is not there for them.
+            assert exc.value.status_code == 404
             assert await svc.list_linked_rooms_for_room(session, source.id) == []
 
     async def test_owner_can_link(
@@ -362,7 +364,8 @@ class TestDeleteLinkedRoomWriteAuthz:
                     await _is_admin(session, other),
                 )
 
-            assert exc.value.status_code == 403
+            # A private room they are not in is not there for them.
+            assert exc.value.status_code == 404
             links = await svc.list_linked_rooms_for_room(session, source.id)
             assert [link["target_room_id"] for link in links] == [target.id]
 

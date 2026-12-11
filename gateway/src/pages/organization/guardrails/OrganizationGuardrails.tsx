@@ -1,5 +1,4 @@
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
-import SwapHoriz from "@mui/icons-material/SwapHoriz";
+import { ArrowRightLeft, Unlink } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Stack, TextField, Typography } from "@mui/material";
 import { useCallback, useState } from "react";
 import ConfirmDialog from "../../../components/ConfirmDialog";
@@ -88,12 +87,12 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
                 actions={[
                   {
                     label: "Connect another policy",
-                    icon: <SwapHoriz fontSize="small" />,
+                    icon: <ArrowRightLeft size={18} />,
                     onClick: () => setSetting(true),
                   },
                   {
                     label: "Disconnect",
-                    icon: <LinkOffOutlined fontSize="small" />,
+                    icon: <Unlink size={18} />,
                     onClick: () => setDisconnecting(true),
                     destructive: true,
                   },

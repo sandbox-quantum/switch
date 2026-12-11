@@ -84,6 +84,30 @@ describe("RoomGroupSection", () => {
     expect(screen.getByText("Partners")).toBeTruthy();
   });
 
+  it("lets an admin who may not change the room still file it and take it out", async () => {
+    renderSection({ groupId: "g1", canFile: true, canWrite: false, groups: [group] });
+    const picker = screen.getByLabelText("Group");
+    expect(picker.getAttribute("aria-disabled")).toBeNull();
+
+    fireEvent.mouseDown(picker);
+    fireEvent.click(await screen.findByRole("option", { name: /standalone/i }));
+    await waitFor(() => expect(setRoomGroup).toHaveBeenCalledWith("r1", null));
+  });
+
+  it("lets such an admin take it out when the groups can't be listed", async () => {
+    vi.mocked(hooks.useRoomGroups).mockReturnValue({
+      data: null,
+      loading: false,
+      error: "boom",
+      refetch: vi.fn(),
+    });
+    const room = { id: "r1", group_id: "g1", group_name: "Customers" } as RoomDetail;
+    render(<RoomGroupSection room={room} canWrite={false} canFile={true} onChanged={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /remove from group/i }));
+    await waitFor(() => expect(setRoomGroup).toHaveBeenCalledWith("r1", null));
+  });
+
   it("offers no removal without write access", () => {
     renderSection({ groupId: "g1", canFile: false, canWrite: false, groups: [group] });
     expect(screen.getByText("Customers")).toBeTruthy();

@@ -13,9 +13,11 @@
  * test fails until the two agree.
  *
  * Plain data with no imports, because the harness reads it too. Every page
- * assumes the server has `agent_management`, `service_connections` and
- * `organization_connector_apps` on, as the harness's stack does, and more
- * than one organization: the server's default one and the harness's own. */
+ * assumes the server has `agent_management` and `hosted_agents` on, as the
+ * harness's stack does, and more than one organization: the server's
+ * default one and the harness's own. A page that needs a flag beyond those
+ * names it (`MatrixPage.flag`, `MENU_FLAGS`), and is held to the dashboard
+ * with the flag on and off. */
 
 /** The roles, each a real account in the harness:
  *
@@ -37,11 +39,22 @@ const ORGANIZATION_ADMIN_OR_OPERATOR: readonly Persona[] = ["orgAdmin", "operato
 const ORGANIZATION_ADMIN: readonly Persona[] = ["orgAdmin"];
 const OPERATOR: readonly Persona[] = ["operator"];
 
+/** Pages that fill the window, with no rail or top bar, as Console's first
+ * run does. The shell draws them bare, and the harness, which follows the
+ * rail from page to page, comes back to one with a rail after each. */
+export const FULL_WINDOW: readonly string[] = ["/get-started"];
+
 export interface MatrixPage {
   /** The route's own path, `:name` parameters included. */
   path: string;
   /** Who may open it. Everyone else is shown the no-access page. */
   open: readonly Persona[];
+  /** A flag the page needs beyond the ones every page assumes. Where it is
+   * off, whoever `open` admits is told the page is not turned on. */
+  flag?: string;
+  /** A page it moves on to by itself once its data loads, when there is one
+   * to show: Chats opens the first agent. */
+  opens?: string;
 }
 
 /** A settings area's own URL, which opens a page of the area. */
@@ -58,18 +71,24 @@ export interface MatrixRedirect {
   to: string;
 }
 
-function page(path: string, open: readonly Persona[]): MatrixPage {
-  return { path, open };
+function page(path: string, open: readonly Persona[], flag?: string): MatrixPage {
+  return flag === undefined ? { path, open } : { path, open, flag };
+}
+
+function pageOpening(path: string, open: readonly Persona[], opens: string): MatrixPage {
+  return { path, open, opens };
 }
 
 export const PAGES: readonly MatrixPage[] = [
   page("/overview", EVERYONE),
   page("/ecosystem", EVERYONE),
+  page("/get-started", EVERYONE),
+  pageOpening("/chats", EVERYONE, "/chats/agents/:agentId"),
+  page("/chats/agents/:agentId", EVERYONE),
+  page("/chats/rooms/:roomId", EVERYONE),
+  page("/chats/:roomId", EVERYONE),
   page("/rooms", EVERYONE),
-  page("/rooms/new", EVERYONE),
-  page("/rooms/groups", EVERYONE),
-  page("/rooms/graph", EVERYONE),
-  page("/rooms/:roomId", EVERYONE),
+  page("/rooms/:roomId/manage", EVERYONE),
   page("/rooms/:roomId/documents/:documentId", EVERYONE),
   page("/resources", EVERYONE),
   page("/resources/references/:id", EVERYONE),
@@ -78,18 +97,21 @@ export const PAGES: readonly MatrixPage[] = [
   page("/templates", EVERYONE),
   page("/templates/:id", EVERYONE),
   page("/agents", EVERYONE),
-  page("/agents/:agentId", EVERYONE),
+  page("/agents/:agentId/manage", EVERYONE),
   page("/connectors", EVERYONE),
   page("/connectors/:connectorId", EVERYONE),
 
   page("/settings/general", EVERYONE),
   page("/settings/general/private-channel-rooms", ADMINS),
   page("/settings/users", EVERYONE),
+  page("/settings/room-groups", EVERYONE),
   page("/settings/messaging-apps", EVERYONE),
   page("/settings/connectors", EVERYONE),
-  page("/settings/api-keys", EVERYONE),
   page("/settings/guardrails", EVERYONE),
+  page("/settings/message-routing", ADMINS),
+  page("/settings/ai-providers", EVERYONE),
   page("/settings/devices", EVERYONE),
+  page("/settings/devices/:deviceId", EVERYONE),
   page("/settings/account", EVERYONE),
 
   page("/settings/org/general", ORGANIZATION_ADMIN_OR_OPERATOR),
@@ -102,6 +124,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/org/guardrails", ORGANIZATION_ADMIN),
   page("/settings/org/devices", ORGANIZATION_ADMIN),
   page("/settings/org/audit-log", ORGANIZATION_ADMIN),
+  page("/settings/org/billing", ORGANIZATION_ADMIN),
 ];
 
 export const AREAS: readonly MatrixArea[] = [
@@ -116,10 +139,17 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/resources/templates/:id", to: "/templates/:id" },
   { from: "/machines", to: "/settings/devices" },
   { from: "/collaborations", to: "/settings/messaging-apps" },
-  { from: "/registration-keys", to: "/settings/api-keys" },
+  { from: "/registration-keys", to: "/settings" },
+  { from: "/settings/api-keys", to: "/settings" },
+  { from: "/settings/room-graph", to: "/settings" },
   { from: "/workspace", to: "/settings/users" },
   { from: "/workspace/private-channel-rooms", to: "/settings/general/private-channel-rooms" },
   { from: "/organization", to: "/settings/org" },
+  { from: "/rooms/new", to: "/rooms?new=room" },
+  { from: "/rooms/:roomId", to: "/chats/rooms/:roomId" },
+  { from: "/agents/:agentId", to: "/chats/agents/:agentId" },
+  { from: "/rooms/groups", to: "/settings/room-groups" },
+  { from: "/rooms/graph", to: "/settings" },
   { from: "/usage", to: "/settings" },
   { from: "/users", to: "/settings/org/users" },
   { from: "/operator/workspaces", to: "/settings/org/workspaces" },
@@ -129,9 +159,11 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/platform/connectors", to: "/settings/org/connector-apps" },
 ];
 
-// The ecosystem graph has no rail item of its own: Home links to it.
+// The ecosystem graph has no rail item of its own: Home links to it. Nor does Get
+// started: a first visit opens it, and Home leads back while setup is unfinished.
 const RAIL_EVERYONE = [
   "Home",
+  "Chats",
   "Agents",
   "Rooms",
   "Templates",
@@ -150,19 +182,39 @@ export const RAIL: Record<Persona, readonly string[]> = {
 
 export type MatrixSettingsArea = "workspace" | "organization";
 
-const WORKSPACE_MENU_EVERYONE = [
+const WORKSPACE_MENU_MEMBER = [
   "General",
-  "Users",
   "Messaging apps",
+  "AI providers",
   "Connectors",
-  "API keys",
+  "Devices",
+  "Users",
+  "Room groups",
   "Guardrails",
+  "Your account",
 ];
-const WORKSPACE_MENU_MEMBER = [...WORKSPACE_MENU_EVERYONE, "Devices", "Your account"];
-const WORKSPACE_MENU_ADMIN = WORKSPACE_MENU_MEMBER;
+const WORKSPACE_MENU_ADMIN = [
+  "General",
+  "Messaging apps",
+  "AI providers",
+  "Connectors",
+  "Devices",
+  "Users",
+  "Room groups",
+  "Guardrails",
+  "Message routing",
+  "Your account",
+];
 
-/** Each settings area's menu, in order: the pages it lists, not the link
- * across to the other area. Null where the role may not
+/** The menu rows that need a flag beyond the ones every page assumes, by
+ * label, and the flag: where it is off, the menu leaves the row out. */
+export const MENU_FLAGS: Record<MatrixSettingsArea, Readonly<Record<string, string>>> = {
+  workspace: {},
+  organization: {},
+};
+
+/** Each settings area's menu, in order, with every flag on: the pages it
+ * lists, not the link across to the other area. Null where the role may not
  * enter the area. */
 export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly string[] | null>> =
   {
@@ -181,9 +233,39 @@ export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly
         "Guardrails",
         "Devices",
         "Audit log",
+        "Plans & billing",
       ],
       workspaceAdmin: null,
       member: null,
       operator: ["General", "Workspaces", "Users", "Connector apps"],
     },
   };
+
+/** What a role is shown at a page or area: the page, the no-access page, or
+ * the page saying a flag it needs is off, which only someone it would admit
+ * is told. */
+export type MatrixState = "page" | "refused" | "not-enabled";
+
+export function stateAt(
+  row: MatrixPage | MatrixArea,
+  persona: Persona,
+  flags: ReadonlySet<string>,
+): MatrixState {
+  if (!row.open.includes(persona)) return "refused";
+  return "flag" in row && row.flag !== undefined && !flags.has(row.flag) ? "not-enabled" : "page";
+}
+
+/** A role's menu in a settings area on a server with `flags` on, or null
+ * where it may not enter the area. */
+export function settingsMenu(
+  area: MatrixSettingsArea,
+  persona: Persona,
+  flags: ReadonlySet<string>,
+): readonly string[] | null {
+  const menu = SETTINGS_MENUS[area][persona];
+  if (menu === null) return null;
+  return menu.filter((label) => {
+    const flag = MENU_FLAGS[area][label];
+    return flag === undefined || flags.has(flag);
+  });
+}

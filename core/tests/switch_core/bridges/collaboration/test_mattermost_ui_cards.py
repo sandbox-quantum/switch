@@ -95,7 +95,7 @@ async def test_a_card_draws_as_attachments_under_its_body() -> None:
 
     post = _posts(adapter).created[-1]
     assert ref == "post-1"
-    assert post["message"] == "the body"
+    assert post["message"] == "**worker (AI agent):** the body"
     assert post["root_id"] == "root-1"
     # A part Mattermost would draw above one already in the attachment (text
     # above an image, text above fields) starts the next attachment.

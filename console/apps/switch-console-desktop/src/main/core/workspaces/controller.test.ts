@@ -9,6 +9,7 @@ const disconnectBridgeOnServer = vi.hoisted(() => vi.fn());
 const bridgeInstallState = vi.hoisted(() => vi.fn());
 const deleteRoom = vi.hoisted(() => vi.fn());
 const fetchBridges = vi.hoisted(() => vi.fn());
+const beginMessagingAppInstall = vi.hoisted(() => vi.fn());
 const fetchBridgeTeams = vi.hoisted(() => vi.fn());
 const addBridgeTeam = vi.hoisted(() => vi.fn());
 const removeBridgeTeam = vi.hoisted(() => vi.fn());
@@ -29,7 +30,9 @@ const managedAgentLocator = vi.hoisted(() =>
   vi.fn(async () => (controllerId: string) => (controllerId === 'c1' ? 'local' : 'remote'))
 );
 const trackEventAt = vi.hoisted(() =>
-  vi.fn((name: string, properties: unknown, _at: number) => trackEvent(name, properties))
+  vi.fn((name: string, properties: unknown, _at: number, about?: unknown) =>
+    about === undefined ? trackEvent(name, properties) : trackEvent(name, properties, about)
+  )
 );
 const canSend = vi.hoisted(() => vi.fn(async () => true));
 const getServer = vi.hoisted(() => vi.fn());
@@ -109,6 +112,7 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({
   addBridgeTeam,
   addRoomAgents,
   agentExistsOnServer: vi.fn(),
+  beginMessagingAppInstall,
   connectServiceWithKey,
   disconnectGitHub,
   disconnectService,
@@ -163,6 +167,7 @@ vi.mock('./workspaces-store', () => ({
 }));
 
 const { workspacesController } = await import('./controller');
+const { createBridgeOnServer } = await import('@main/core/switch-servers/create-bridge');
 const { GatewayError } = await import('@main/core/switch-servers/gateway-client');
 const { log } = await import('@main/lib/logger');
 
@@ -201,10 +206,11 @@ describe('disconnecting a bridge', () => {
     await workspacesController.deleteBridge({ workspaceId: 'ws', bridgeId: 'b1' });
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_disconnected', {
-        bridge_platform: 'slack',
-        outcome: 'success',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_disconnected',
+        { bridge_platform: 'slack', outcome: 'success', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 
@@ -216,11 +222,167 @@ describe('disconnecting a bridge', () => {
     await workspacesController.deleteBridge({ workspaceId: 'ws', bridgeId: 'b1' });
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_disconnected', {
-        bridge_platform: 'slack',
-        outcome: 'failure',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_disconnected',
+        { bridge_platform: 'slack', outcome: 'failure', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
+  });
+});
+
+describe('connecting a messaging app', () => {
+  const createParams = {
+    workspaceId: 'ws',
+    bridgeType: 'slack',
+    displayName: 'Slack',
+    connectionConfig: {},
+    setAsDefault: false,
+    channelCreationEnabled: true,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    managedServerHostBlocked.mockReturnValue(null);
+    getServer.mockResolvedValue(server({}));
+    requireWorkspace.mockResolvedValue(workspace());
+    fetchBridges.mockResolvedValue([{ id: 'b-new', type: 'slack' }]);
+  });
+
+  it('reports tokens pasted in, by how it was connected', async () => {
+    vi.mocked(createBridgeOnServer).mockResolvedValue({ kind: 'created' } as never);
+
+    await workspacesController.createBridge(createParams as never);
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      'bridge_connected',
+      {
+        bridge_platform: 'slack',
+        method: 'credentials',
+        outcome: 'success',
+        failure_reason: 'none',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
+  });
+
+  it('reports a connect its host was known to be down for', async () => {
+    getServer.mockResolvedValue(server({ managed: true, managementKind: 'remote', sshHost: 'h' }));
+    managedServerHostBlocked.mockReturnValue({
+      sshHost: 'h',
+      status: 'unreachable',
+      lastError: 'no route to host',
+      lastCheckedAt: null,
+    });
+
+    await expect(workspacesController.createBridge(createParams as never)).rejects.toBeInstanceOf(
+      HostUnreachableError
+    );
+
+    expect(createBridgeOnServer).not.toHaveBeenCalled();
+    expect(trackEvent).toHaveBeenCalledTimes(1);
+    expect(trackEvent).toHaveBeenCalledWith(
+      'bridge_connected',
+      {
+        bridge_platform: 'slack',
+        method: 'credentials',
+        outcome: 'failure',
+        failure_reason: 'unreachable',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
+  });
+
+  it('reports a connect the server failed once, not twice', async () => {
+    vi.mocked(createBridgeOnServer).mockRejectedValue(new Error('boom'));
+
+    await expect(workspacesController.createBridge(createParams as never)).rejects.toThrow('boom');
+
+    expect(trackEvent).toHaveBeenCalledTimes(1);
+    expect(trackEvent).toHaveBeenCalledWith(
+      'bridge_connected',
+      expect.objectContaining({ outcome: 'failure', failure_reason: 'error' }),
+      { serverId: 'srv' }
+    );
+  });
+
+  it('reports an app install that could not start', async () => {
+    beginMessagingAppInstall.mockRejectedValue(new Error('refused'));
+
+    await expect(
+      workspacesController.beginMessagingAppInstall({ workspaceId: 'ws', platform: 'slack' })
+    ).rejects.toThrow('refused');
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      'bridge_connected',
+      {
+        bridge_platform: 'slack',
+        method: 'app_install',
+        outcome: 'failure',
+        failure_reason: 'error',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
+  });
+
+  it('reports nothing for an install that has only started', async () => {
+    beginMessagingAppInstall.mockResolvedValue('https://slack.example/oauth');
+
+    await workspacesController.beginMessagingAppInstall({ workspaceId: 'ws', platform: 'slack' });
+
+    expect(trackEvent).not.toHaveBeenCalled();
+  });
+
+  it('reports an install once its connection shows up, once', async () => {
+    await workspacesController.messagingAppInstalled({ workspaceId: 'ws', bridgeId: 'b-new' });
+    await workspacesController.messagingAppInstalled({ workspaceId: 'ws', bridgeId: 'b-new' });
+
+    expect(trackEvent).toHaveBeenCalledTimes(1);
+    expect(trackEvent).toHaveBeenCalledWith(
+      'bridge_connected',
+      {
+        bridge_platform: 'slack',
+        method: 'app_install',
+        outcome: 'success',
+        failure_reason: 'none',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
+  });
+
+  it('reports an install once when two calls for it overlap', async () => {
+    let answer: (bridges: unknown[]) => void = () => {};
+    fetchBridges.mockImplementationOnce(
+      () =>
+        new Promise((settle) => {
+          answer = settle;
+        })
+    );
+
+    const first = workspacesController.messagingAppInstalled({
+      workspaceId: 'ws',
+      bridgeId: 'b-overlap',
+    });
+    const second = workspacesController.messagingAppInstalled({
+      workspaceId: 'ws',
+      bridgeId: 'b-overlap',
+    });
+    await vi.waitFor(() => expect(fetchBridges).toHaveBeenCalled());
+    answer([{ id: 'b-overlap', type: 'slack' }]);
+    await Promise.all([first, second]);
+
+    expect(fetchBridges).toHaveBeenCalledTimes(1);
+    expect(trackEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports no install for a connection the server does not list', async () => {
+    await workspacesController.messagingAppInstalled({ workspaceId: 'ws', bridgeId: 'b-made-up' });
+
+    expect(trackEvent).not.toHaveBeenCalled();
   });
 });
 
@@ -243,10 +405,11 @@ describe('linking a messaging account', () => {
     await workspacesController.claimBridgeIdentity(PARAMS);
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_claimed', {
-        bridge_platform: 'slack',
-        outcome: 'pending',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_claimed',
+        { bridge_platform: 'slack', outcome: 'pending', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 
@@ -256,10 +419,25 @@ describe('linking a messaging account', () => {
     await workspacesController.claimBridgeIdentity(PARAMS);
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_claimed', {
-        bridge_platform: 'slack',
-        outcome: 'success',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_claimed',
+        { bridge_platform: 'slack', outcome: 'success', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
+    );
+  });
+
+  it('reports a claim the server refused by throwing as a failure', async () => {
+    claimIdentityOnServer.mockRejectedValue(new Error('403 forbidden'));
+
+    await expect(workspacesController.claimBridgeIdentity(PARAMS)).rejects.toThrow('403');
+
+    await vi.waitFor(() =>
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_claimed',
+        { bridge_platform: 'slack', outcome: 'failure', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 
@@ -288,10 +466,11 @@ describe('linking a messaging account', () => {
 
       await workspacesController.reportIdentityConfirmed(REPORT);
 
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_confirmed', {
-        bridge_platform: 'slack',
-        link_kind: 'new',
-      });
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_confirmed',
+        { bridge_platform: 'slack', link_kind: 'new', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      );
     });
 
     it('names a link made before confirming as existing', async () => {
@@ -299,10 +478,11 @@ describe('linking a messaging account', () => {
 
       await workspacesController.reportIdentityConfirmed({ ...REPORT, kind: 'unverified' });
 
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_confirmed', {
-        bridge_platform: 'slack',
-        link_kind: 'existing',
-      });
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_confirmed',
+        { bridge_platform: 'slack', link_kind: 'existing', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      );
     });
 
     it('reports a kind it does not recognise as unknown rather than passing it on', async () => {
@@ -310,10 +490,11 @@ describe('linking a messaging account', () => {
 
       await workspacesController.reportIdentityConfirmed({ ...REPORT, kind: 'whatever' });
 
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_confirmed', {
-        bridge_platform: 'slack',
-        link_kind: 'unknown',
-      });
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_confirmed',
+        { bridge_platform: 'slack', link_kind: 'unknown', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      );
     });
 
     it('is not reported when the server does not list the link as confirmed', async () => {
@@ -374,10 +555,11 @@ describe('linking a messaging account', () => {
     await workspacesController.claimBridgeIdentity(PARAMS);
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('bridge_identity_claimed', {
-        bridge_platform: 'slack',
-        outcome: 'failure',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'bridge_identity_claimed',
+        { bridge_platform: 'slack', outcome: 'failure', server_kind: 'remote_managed' },
+        { serverId: 'srv' }
+      )
     );
   });
 });
@@ -600,24 +782,32 @@ describe('reporting what a template made', () => {
     await workspacesController.createRoomFromTemplate('ws', 'version: 1', {}, 'Triage');
 
     await vi.waitFor(() => expect(trackEvent).toHaveBeenCalledTimes(2));
-    expect(trackEvent).toHaveBeenCalledWith('room_created', {
-      server_kind: 'remote_managed',
-      bridge_platform: 'slack',
-      agent_count: 2,
-      has_instructions: true,
-      outcome: 'success',
-      failure_reason: 'none',
-      source: 'template',
-    });
-    expect(trackEvent).toHaveBeenCalledWith('room_created', {
-      server_kind: 'remote_managed',
-      bridge_platform: 'unknown',
-      agent_count: 0,
-      has_instructions: false,
-      outcome: 'success',
-      failure_reason: 'none',
-      source: 'template',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'room_created',
+      {
+        server_kind: 'remote_managed',
+        bridge_platform: 'slack',
+        agent_count: 2,
+        has_instructions: true,
+        outcome: 'success',
+        failure_reason: 'none',
+        source: 'template',
+      },
+      { serverId: 'srv' }
+    );
+    expect(trackEvent).toHaveBeenCalledWith(
+      'room_created',
+      {
+        server_kind: 'remote_managed',
+        bridge_platform: 'unknown',
+        agent_count: 0,
+        has_instructions: false,
+        outcome: 'success',
+        failure_reason: 'none',
+        source: 'template',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it('reports the agents a run made from what the run declared, reading none back', async () => {
@@ -636,13 +826,18 @@ describe('reporting what a template made', () => {
     });
 
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-        agent_type: 'codex',
-        location: 'local',
-        outcome: 'success',
-        failure_reason: 'none',
-        entry_point: 'template',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'agent_created',
+        {
+          agent_type: 'codex',
+          location: 'local',
+          outcome: 'success',
+          failure_reason: 'none',
+          entry_point: 'template',
+          server_kind: 'remote_managed',
+        },
+        { serverId: 'srv' }
+      )
     );
     expect(managedAgentLocator).toHaveBeenCalledWith('srv');
     expect(fetchManagedAgent).not.toHaveBeenCalled();
@@ -666,16 +861,22 @@ describe('reporting what a template made', () => {
     });
 
     await vi.waitFor(() => expect(trackEvent).toHaveBeenCalledTimes(2));
-    expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-      agent_type: 'claude',
-      location: 'local',
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: 'onboarding',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      {
+        agent_type: 'claude',
+        location: 'local',
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: 'onboarding',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
     expect(trackEvent).toHaveBeenCalledWith(
       'room_created',
-      expect.objectContaining({ source: 'template', agent_count: 2 })
+      expect.objectContaining({ source: 'template', agent_count: 2 }),
+      { serverId: 'srv' }
     );
   });
 
@@ -695,7 +896,9 @@ describe('reporting what a template made', () => {
     await workspacesController.createRoomFromTemplate('ws', 'version: 1', {}, 'T');
 
     await vi.waitFor(() =>
-      expect(trackEventAt).toHaveBeenCalledWith('room_created', expect.anything(), 1_000)
+      expect(trackEventAt).toHaveBeenCalledWith('room_created', expect.anything(), 1_000, {
+        serverId: 'srv',
+      })
     );
     now.mockRestore();
   });
@@ -824,12 +1027,17 @@ describe('adding agents to a room', () => {
 
     await workspacesController.addRoomAgents(params);
 
-    expect(trackEvent).toHaveBeenCalledExactlyOnceWith('room_agents_added', {
-      agent_count: 2,
-      direction: 'agents_to_room',
-      outcome: 'success',
-      failure_reason: 'none',
-    });
+    expect(trackEvent).toHaveBeenCalledExactlyOnceWith(
+      'room_agents_added',
+      {
+        agent_count: 2,
+        direction: 'agents_to_room',
+        outcome: 'success',
+        failure_reason: 'none',
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it.each([
@@ -844,12 +1052,17 @@ describe('adding agents to a room', () => {
 
     await expect(workspacesController.addRoomAgents(params)).rejects.toBe(refusal);
 
-    expect(trackEvent).toHaveBeenCalledExactlyOnceWith('room_agents_added', {
-      agent_count: 2,
-      direction: 'agents_to_room',
-      outcome: 'failure',
-      failure_reason: reason,
-    });
+    expect(trackEvent).toHaveBeenCalledExactlyOnceWith(
+      'room_agents_added',
+      {
+        agent_count: 2,
+        direction: 'agents_to_room',
+        outcome: 'failure',
+        failure_reason: reason,
+        server_kind: 'remote_managed',
+      },
+      { serverId: 'srv' }
+    );
   });
 
   it('reports a host known to be down without asking it', async () => {
@@ -868,7 +1081,12 @@ describe('adding agents to a room', () => {
     expect(addRoomAgents).not.toHaveBeenCalled();
     expect(trackEvent).toHaveBeenCalledWith(
       'room_agents_added',
-      expect.objectContaining({ outcome: 'failure', failure_reason: 'unreachable' })
+      expect.objectContaining({
+        outcome: 'failure',
+        failure_reason: 'unreachable',
+        server_kind: 'remote_managed',
+      }),
+      { serverId: 'srv' }
     );
   });
 });
@@ -907,15 +1125,19 @@ describe('an action a workspace whose host has gone down cannot take', () => {
 
     expect(createRoomOnServer).not.toHaveBeenCalled();
     await vi.waitFor(() =>
-      expect(trackEvent).toHaveBeenCalledWith('room_created', {
-        server_kind: 'remote_managed',
-        bridge_platform: 'unknown',
-        agent_count: 1,
-        has_instructions: false,
-        outcome: 'failure',
-        failure_reason: 'unreachable',
-        source: 'dialog',
-      })
+      expect(trackEvent).toHaveBeenCalledWith(
+        'room_created',
+        {
+          server_kind: 'remote_managed',
+          bridge_platform: 'unknown',
+          agent_count: 1,
+          has_instructions: false,
+          outcome: 'failure',
+          failure_reason: 'unreachable',
+          source: 'dialog',
+        },
+        { serverId: 'srv' }
+      )
     );
   });
 
@@ -925,10 +1147,11 @@ describe('an action a workspace whose host has gone down cannot take', () => {
     ).rejects.toBeInstanceOf(HostUnreachableError);
 
     expect(deleteRoom).not.toHaveBeenCalled();
-    expect(trackEvent).toHaveBeenCalledWith('room_deleted', {
-      server_kind: 'remote_managed',
-      outcome: 'failure',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'room_deleted',
+      { server_kind: 'remote_managed', outcome: 'failure' },
+      { serverId: 'srv' }
+    );
   });
 });
 

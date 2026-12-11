@@ -75,7 +75,7 @@ async def test_unscoped_sign_in_records_explicit_consent_without_invented_scopes
     stored = Mock(spec=StoredFlow)
     repository = Mock(spec=SignInFlows)
     repository.start = AsyncMock(return_value=stored)
-    flows = ServiceFlows(None, {}, repository)
+    flows = ServiceFlows(None, {}, repository, "auto", frozenset())
     await flows.start(
         definition=_definition(),
         tenant_id="example-tenant",
@@ -113,11 +113,11 @@ def test_consent_does_not_mistake_empty_scopes_for_read_only(
     }
     exchange = Exchange(
         stored,
-        SignIn(ConnectionSecret({}), granted, "example-client"),
+        SignIn(ConnectionSecret({}), granted, "example-client", {}),
         Identity("example-account", "Example"),
         {},
     )
-    flows = ServiceFlows(None, {}, Mock(spec=SignInFlows))
+    flows = ServiceFlows(None, {}, Mock(spec=SignInFlows), "auto", frozenset())
     if expected is None:
         with pytest.raises(FlowError):
             flows.consent(exchange)
@@ -155,7 +155,7 @@ def test_unscoped_access_is_only_valid_for_oauth(adapter):
     body = {
         "slug": "example",
         "name": "Example",
-        "category": "Example",
+        "category": "Observability",
         "description": "Example service.",
         "enabled": False,
         "adapter": adapter,

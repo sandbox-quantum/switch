@@ -38,8 +38,8 @@ _MACHINES = [
 ]
 
 
-def _rooms(switch_buddy: bool) -> list:
-    return [t for t in official_templates(switch_buddy) if t.kind == "room"]
+def _rooms() -> list:
+    return [t for t in official_templates() if t.kind == "room"]
 
 
 def _inputs(params: dict) -> dict:
@@ -56,17 +56,16 @@ def _inputs(params: dict) -> dict:
 
 
 def test_the_34_room_templates_are_served():
-    for switch_buddy in (True, False):
-        rooms = _rooms(switch_buddy)
-        assert len(rooms) == 34 == len({t.id for t in rooms})
-        assert all(t.removable for t in rooms)
-        assert [t.id for t in rooms] == [f"official:{p.stem}" for p in _DOCUMENTS]
-    agents = [t for t in official_templates(True) if t.kind == "agent"]
+    rooms = _rooms()
+    assert len(rooms) == 34 == len({t.id for t in rooms})
+    assert all(t.removable for t in rooms)
+    assert [t.id for t in rooms] == [f"official:{p.stem}" for p in _DOCUMENTS]
+    agents = [t for t in official_templates() if t.kind == "agent"]
     assert agents and not any(t.removable for t in agents)
 
 
 def test_every_room_template_plans_its_room_and_agents():
-    for template in _rooms(False):
+    for template in _rooms():
         assert template.name and template.description, template.id
         assert template.use_case, template.id
         assert template.version == 1
@@ -102,7 +101,7 @@ def test_every_room_template_plans_its_room_and_agents():
 def test_room_template_runs_without_bridge():
     """Templates with optional bridge param should plan successfully when bridge is omitted."""
     incident_template = next(
-        t for t in _rooms(False) if t.id == "official:incident-war-room"
+        t for t in _rooms() if t.id == "official:incident-war-room"
     )
 
     inputs = {

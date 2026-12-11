@@ -3,8 +3,8 @@ bridged chat.
 
 Run against real Postgres with real stores for everything that decides who
 may act: the sender is a person on a chat platform, known to Switch only
-through the Switch users who linked that account, and only the agent's owner
-or a workspace admin may rename or delete it. The rename and delete
+through the Switch users who linked that account. Only the agent's owner, or
+the operator, may rename it; its owner or a workspace admin may delete it. The rename and delete
 themselves are AgentCore's, covered in their own tests; here they are faked
 so each test can say exactly what the command asked for.
 """
@@ -30,7 +30,7 @@ from switch_core.bridges.agent.protocol.agent_core import (
     AgentRenameRefused,
     AgentRenameResult,
 )
-from switch_core.clients.agent_admin import AgentDeletionRequests
+from switch_core.clients.agent_admin import AgentRequests
 from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -96,8 +96,12 @@ class _World:
     owner_chat: str
     stranger_chat: str
     admin_chat: str
+    operator_chat: str
     unlinked_chat: str
     agent_chat: str
+    owner_console: str
+    stranger_console: str
+    admin_console: str
     announced: list[tuple[str, str]]
     session_factory: async_sessionmaker[AsyncSession]
 
@@ -147,8 +151,29 @@ async def _person(
     return client.transport_user_id
 
 
-async def _user(session: AsyncSession, name: str, *, role: str | None) -> str:
-    user = User(name=name, email=f"{name}@test", role="user", password_hash="x")
+async def _console_person(session: AsyncSession, name: str, user_id: str) -> str:
+    """A person signed in to Switch Console: their member client, tied
+    directly to their Switch user. Returns their transport id."""
+    client = Client(
+        transport_user_id=f"@console-{name}:test",
+        display_name=name,
+        type="member",
+        user_id=user_id,
+    )
+    session.add(client)
+    await session.flush()
+    return client.transport_user_id
+
+
+async def _user(
+    session: AsyncSession, name: str, *, role: str | None, operator: bool = False
+) -> str:
+    user = User(
+        name=name,
+        email=f"{name}@test",
+        role="admin" if operator else "user",
+        password_hash="x",
+    )
     session.add(user)
     await session.flush()
     if role is not None:
@@ -162,13 +187,20 @@ async def world(session_factory: async_sessionmaker[AsyncSession]) -> _World:
         owner = await _user(session, "owner", role="member")
         stranger = await _user(session, "stranger", role="member")
         admin = await _user(session, "admin", role="admin")
+        operator = await _user(session, "operator", role=None, operator=True)
         bridge_id = await _bridge(session)
         owner_chat = await _person(session, bridge_id, "owner", claimed_by=owner)
         stranger_chat = await _person(
             session, bridge_id, "stranger", claimed_by=stranger
         )
         admin_chat = await _person(session, bridge_id, "admin", claimed_by=admin)
+        operator_chat = await _person(
+            session, bridge_id, "operator", claimed_by=operator
+        )
         unlinked_chat = await _person(session, bridge_id, "unlinked", claimed_by=None)
+        owner_console = await _console_person(session, "owner", owner)
+        stranger_console = await _console_person(session, "stranger", stranger)
+        admin_console = await _console_person(session, "admin", admin)
         await session.commit()
 
     svc = make_service(session_factory)
@@ -202,8 +234,10 @@ async def world(session_factory: async_sessionmaker[AsyncSession]) -> _World:
         send_admin=send_admin,
     )
     host._room_store = RoomStore()
+    host._room_role_store = SimpleNamespace()  # type: ignore[assignment]
+    host._connections = SimpleNamespace(live_connection_ids=lambda: set())  # type: ignore[assignment]
     host._resolve_room_meta = resolve_room_meta  # type: ignore[method-assign]
-    host._deletion_requests = AgentDeletionRequests()
+    host._agent_requests = AgentRequests()
     host._agent_store = AgentStore()
     host._external_user_store = ExternalUserStore()
     host._user_store = UserStore()
@@ -218,8 +252,12 @@ async def world(session_factory: async_sessionmaker[AsyncSession]) -> _World:
         owner_chat=owner_chat,
         stranger_chat=stranger_chat,
         admin_chat=admin_chat,
+        operator_chat=operator_chat,
         unlinked_chat=unlinked_chat,
         agent_chat=agent_chat,
+        owner_console=owner_console,
+        stranger_console=stranger_console,
+        admin_console=admin_console,
         announced=announced,
         session_factory=session_factory,
     )
@@ -283,16 +321,26 @@ class TestRenameCommand:
 
         assert world.core.renamed[0]["new_name"] == "meeting-scribe"
 
-    async def test_an_admin_may_rename_someone_elses_agent(self, world: _World) -> None:
-        await _rename(world, "@notes-taker meeting-scribe", world.admin_chat)
+    async def test_the_operator_may_rename_someone_elses_agent(
+        self, world: _World
+    ) -> None:
+        await _rename(world, "@notes-taker meeting-scribe", world.operator_chat)
 
         assert len(world.core.renamed) == 1
+
+    async def test_an_admin_may_not_rename_someone_elses_agent(
+        self, world: _World
+    ) -> None:
+        await _rename(world, "@notes-taker hijacked", world.admin_chat)
+
+        assert world.core.renamed == []
+        assert "Only the agent's owner can rename it" in world.replies[0]
 
     async def test_someone_else_is_refused(self, world: _World) -> None:
         await _rename(world, "@notes-taker hijacked", world.stranger_chat)
 
         assert world.core.renamed == []
-        assert "Only the agent's owner or a workspace admin" in world.replies[0]
+        assert "Only the agent's owner can rename it" in world.replies[0]
 
     async def test_an_unlinked_chat_account_is_told_how_to_link(
         self, world: _World
@@ -384,14 +432,12 @@ class TestDeleteCommand:
 
         assert world.core.deleted == []
 
-    async def test_a_lapsed_ask_does_not_count(
-        self, world: _World, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_a_lapsed_ask_does_not_count(self, world: _World) -> None:
         await _delete(world, "@notes-taker", world.owner_chat)
-        monkeypatch.setattr(
-            "switch_core.clients.command_consumer.DELETE_CONFIRM_SECONDS", 0.0
-        )
-        world.host._pending_deletes = {key: 0.0 for key in world.host._pending_deletes}
+        waiting = world.host._agent_requests._person_deletes
+        assert waiting, "the ask was not kept"
+        for key in waiting:
+            waiting[key] = 0.0
         await _delete(world, "@notes-taker confirm", world.owner_chat)
 
         assert world.core.deleted == []
@@ -424,7 +470,7 @@ class TestAnAgentsRequest:
     can carry it out, by confirming in the same room."""
 
     async def test_a_person_confirms_what_an_agent_asked(self, world: _World) -> None:
-        world.host._deletion_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
+        world.host._agent_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
 
         await _delete(world, "notes-taker confirm", world.owner_chat)
 
@@ -432,7 +478,7 @@ class TestAnAgentsRequest:
         assert "as helper asked" in world.replies[0]
 
     async def test_someone_else_cannot_confirm_it(self, world: _World) -> None:
-        world.host._deletion_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
+        world.host._agent_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
 
         await _delete(world, "notes-taker confirm", world.stranger_chat)
         await _delete(world, "notes-taker confirm", world.unlinked_chat)
@@ -441,7 +487,7 @@ class TestAnAgentsRequest:
         assert world.core.deleted == []
 
     async def test_an_admin_may_confirm_it(self, world: _World) -> None:
-        world.host._deletion_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
+        world.host._agent_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
 
         await _delete(world, "notes-taker confirm", world.admin_chat)
 
@@ -450,14 +496,14 @@ class TestAnAgentsRequest:
     async def test_a_request_from_another_room_does_not_count(
         self, world: _World
     ) -> None:
-        world.host._deletion_requests.add("another-room", world.agent_id, "helper")
+        world.host._agent_requests.add("another-room", world.agent_id, "helper")
 
         await _delete(world, "notes-taker confirm", world.owner_chat)
 
         assert world.core.deleted == []
 
     async def test_a_request_is_used_once(self, world: _World) -> None:
-        world.host._deletion_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
+        world.host._agent_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
 
         await _delete(world, "notes-taker confirm", world.owner_chat)
         await _delete(world, "notes-taker confirm", world.owner_chat)
@@ -469,7 +515,7 @@ class TestAfterADelete:
     async def test_it_is_recorded_in_the_audit_log_with_who_confirmed(
         self, world: _World
     ) -> None:
-        world.host._deletion_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
+        world.host._agent_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
 
         await _delete(world, "notes-taker confirm", world.owner_chat)
 
@@ -505,6 +551,73 @@ class TestAfterADelete:
 
         assert [room for room, _ in world.announced] == ["!other:test"]
         assert "was deleted" in world.announced[0][1]
+
+
+class TestConsoleChatUsers:
+    """Signed-in Switch Console users (member clients) can rename and delete
+    agents under the same rules as linked chat accounts."""
+
+    async def test_the_owner_renames_from_console(self, world: _World) -> None:
+        await _rename(world, "@notes-taker meeting-scribe", world.owner_console)
+
+        assert world.core.renamed == [
+            {
+                "agent_id": world.agent_id,
+                "new_name": "meeting-scribe",
+                "display_name": "Meeting Scribe",
+            }
+        ]
+        assert "Renamed `notes-taker`" in world.replies[0]
+
+    async def test_an_admin_is_refused_rename_from_console(self, world: _World) -> None:
+        await _rename(world, "@notes-taker meeting-scribe", world.admin_console)
+
+        assert world.core.renamed == []
+
+    async def test_someone_else_in_console_is_refused_rename(
+        self, world: _World
+    ) -> None:
+        await _rename(world, "@notes-taker hijacked", world.stranger_console)
+
+        assert world.core.renamed == []
+        assert "Only the agent's owner can rename it" in world.replies[0]
+
+    async def test_the_owner_deletes_from_console(self, world: _World) -> None:
+        await _delete(world, "@notes-taker", world.owner_console)
+        await _delete(world, "@notes-taker confirm", world.owner_console)
+
+        assert world.core.deleted == [world.agent_id]
+        assert world.replies[1].startswith("Deleted **Notes Taker")
+
+    async def test_the_owner_confirms_an_agents_delete_request_from_console(
+        self, world: _World
+    ) -> None:
+        world.host._agent_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
+
+        await _delete(world, "notes-taker confirm", world.owner_console)
+
+        assert world.core.deleted == [world.agent_id]
+        assert "as helper asked" in world.replies[0]
+
+    async def test_an_admin_confirms_an_agents_delete_request_from_console(
+        self, world: _World
+    ) -> None:
+        world.host._agent_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
+
+        await _delete(world, "notes-taker confirm", world.admin_console)
+
+        assert world.core.deleted == [world.agent_id]
+
+    async def test_someone_else_in_console_cannot_delete_or_confirm(
+        self, world: _World
+    ) -> None:
+        world.host._agent_requests.add(_SWITCH_ROOM_ID, world.agent_id, "helper")
+
+        await _delete(world, "@notes-taker", world.stranger_console)
+        await _delete(world, "notes-taker confirm", world.stranger_console)
+
+        assert world.core.deleted == []
+        assert all("Only the agent's owner" in reply for reply in world.replies)
 
 
 class TestRegistration:

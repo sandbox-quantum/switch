@@ -1,5 +1,4 @@
-import ContentCopy from "@mui/icons-material/ContentCopy";
-import OpenInNew from "@mui/icons-material/OpenInNew";
+import { Copy, ExternalLink } from "lucide-react";
 import { Card, CardActions, CardContent, IconButton, Link, Stack, Tooltip, Typography } from "@mui/material";
 import { type ReactNode, useState } from "react";
 import PageHeader from "../../components/PageHeader";
@@ -61,7 +60,7 @@ export default function GuardrailPolicyCard({
                 </Typography>
                 <Tooltip title="Copy the policy ID">
                   <IconButton size="small" aria-label="Copy the policy ID" onClick={() => void copy()}>
-                    <ContentCopy fontSize="small" />
+                    <Copy size={18} />
                   </IconButton>
                 </Tooltip>
               </Stack>
@@ -86,7 +85,7 @@ export default function GuardrailPolicyCard({
           <Link href={policyUrl} target="_blank" rel="noopener noreferrer" underline="hover">
             <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
               <span>View on Switch Trust</span>
-              <OpenInNew aria-hidden sx={{ fontSize: 16 }} />
+              <ExternalLink aria-hidden size={16} />
             </Stack>
           </Link>
         </CardActions>

@@ -2,8 +2,10 @@ import {
   addJoinDomain,
   createInvitation,
   fetchInvitations,
+  fetchDirectoryOrganization,
   fetchInviteEmailEnabled,
   fetchJoinDomains,
+  inviteToOrganization,
   removeJoinDomain,
   revokeInvitation,
 } from '@main/core/switch-servers/gateway-client';
@@ -13,9 +15,12 @@ import {
   type CreatedInvitation,
   type CreateInvitationParams,
   type Invitation,
+  type InviteWay,
+  type OrganizationInvitation,
   type WorkspaceInvitations,
   type WorkspaceJoinDomains,
 } from '@shared/core/workspaces/invitations';
+import type { OrganizationRole } from '@shared/core/workspaces/workspaces';
 import { withReachableWorkspaceSession } from './workspace-session';
 import { requireWorkspace } from './workspaces-store';
 
@@ -33,6 +38,29 @@ async function requireTenantId(workspaceId: string): Promise<string> {
     );
   }
   return workspace.tenantId;
+}
+
+/** How people are invited to the workspace: see {@link InviteWay}. */
+export async function workspaceInviteWay(workspaceId: string): Promise<InviteWay> {
+  await requireTenantId(workspaceId);
+  const organization = await withReachableWorkspaceSession(workspaceId, fetchDirectoryOrganization);
+  return organization === null ? { kind: 'links' } : { kind: 'directory', organization };
+}
+
+/** Invite `email` to the workspace's `directory` organization, by an e-mail its account sends. */
+export async function inviteToWorkspaceOrganization({
+  workspaceId,
+  email,
+  role,
+}: {
+  workspaceId: string;
+  email: string;
+  role: OrganizationRole;
+}): Promise<OrganizationInvitation> {
+  await requireTenantId(workspaceId);
+  return withReachableWorkspaceSession(workspaceId, (server) =>
+    inviteToOrganization(server, email, role)
+  );
 }
 
 export async function listWorkspaceInvitations(workspaceId: string): Promise<WorkspaceInvitations> {

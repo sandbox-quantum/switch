@@ -99,3 +99,34 @@ describe('what a workspace is called where the Console says where you are', () =
     expect(workspaceDisplayName(builtIn, { ...local, name: '  ' })).toBe('Default');
   });
 });
+
+describe('the only workspace the account has in its organization', () => {
+  function inOrganization(id: string, name: string, organization: string): Workspace {
+    return {
+      ...workspace(name, `t-${id}`, name.toLowerCase()),
+      id,
+      organizationId: `org-${organization}`,
+      organizationName: organization,
+      organizationRole: 'member',
+    };
+  }
+
+  it("goes by the organization's name, in its own case", () => {
+    const only = inOrganization('ws-1', 'Default', 'sxaq org');
+    state.onServer = [only, inOrganization('ws-2', 'Default', 'Globex')];
+    expect(workspaceDisplayName(only, server)).toBe('sxaq org');
+  });
+
+  it('goes by it on the breadcrumb too', () => {
+    const only = inOrganization('ws-1', 'Default', 'sxaq org');
+    state.inScope = only;
+    state.onServer = [only];
+    expect(breadcrumbTitle(server)).toBe('sxaq org');
+  });
+
+  it('keeps its own name beside other workspaces of the organization', () => {
+    const first = inOrganization('ws-1', 'Default', 'sxaq org');
+    state.onServer = [first, inOrganization('ws-2', 'Research', 'sxaq org')];
+    expect(workspaceDisplayName(first, server)).toBe('Default');
+  });
+});

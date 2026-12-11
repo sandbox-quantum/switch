@@ -29,7 +29,7 @@ from switch_core.addressing import (
 )
 from switch_core.agent_display_name import normalise_display_name
 from switch_core.agent_icon import normalise_icon_url, refuse_third_party_avatar
-from switch_core.authz import Principal, can_manage
+from switch_core.authz import Principal, can_manage, can_oversee
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.statuses import agent_statuses_by_room
 from switch_core.db.models import (
@@ -57,29 +57,36 @@ from switch_core.gateway.schemas import (
     AgentRoomMembership,
     AgentSessionDetail,
     AgentSummary,
+    AgentSuspension,
     AgentToolSummary,
     NamedEntry,
 )
+from switch_core.text_limits import DESCRIPTION_MAX_CHARS, check_length
 
 # How an agent is set up on its owner's machine: its options, which hold the
 # directory its sessions run in, and its OAuth client. Shown to its owner and
-# the workspace's admins; anyone else may still find the agent, invite it and
-# talk to it, and has no use for them.
+# the operator; anyone else, a workspace admin included, may still find the
+# agent, invite it and talk to it, and has no use for them.
 OWNER_ONLY_FIELDS = ("known_agent_options", "oauth_client_id")
 
 
 def shown_to[S: (AgentSummary, AgentDetail)](viewer: Principal, agent: S) -> S:
     """`agent`, a summary or a detail, as `viewer` is shown it: whole if they
-    may manage it (`can_manage`), else without `OWNER_ONLY_FIELDS` and, for a
-    detail, without the device a session runs on. A detail's children are
-    each shown by the same rule."""
+    may manage it (`can_manage`), else without `OWNER_ONLY_FIELDS`. A detail
+    keeps the device each session runs on for whoever may oversee the agent
+    (`can_oversee`), since a workspace admin sees every device in it. A
+    detail's children are each shown by the same rule."""
     if isinstance(agent, AgentDetail):
         children = [shown_to(viewer, child) for child in agent.children]
         if can_manage(viewer, agent.owner_id):
             return agent.model_copy(update={"children": children})
-        sessions = [
-            row.model_copy(update={"controller_id": None}) for row in agent.sessions
-        ]
+        sessions = (
+            agent.sessions
+            if can_oversee(viewer, agent.owner_id)
+            else [
+                row.model_copy(update={"controller_id": None}) for row in agent.sessions
+            ]
+        )
         return agent.model_copy(
             update={
                 **dict.fromkeys(OWNER_ONLY_FIELDS),
@@ -146,6 +153,7 @@ def agent_summary(
         agent.integration_profile if isinstance(agent.integration_profile, dict) else {}
     )
     return AgentSummary(
+        suspension=agent_suspension(agent),
         id=agent.id,
         name=agent.name,
         description=agent.description,
@@ -172,6 +180,17 @@ def agent_summary(
             if isinstance(agent.addressing_policy, dict)
             else None
         ),
+    )
+
+
+def agent_suspension(agent: Agent) -> AgentSuspension | None:
+    if agent.suspended_at is None or agent.suspended_by_role is None:
+        return None
+    return AgentSuspension(
+        suspended_at=agent.suspended_at,
+        reason=agent.suspended_reason,
+        by_role=agent.suspended_by_role,
+        with_owner=agent.suspended_with_owner,
     )
 
 
@@ -627,6 +646,7 @@ class AgentProfileUpdate:
         if description is not None:
             if not description.strip():
                 raise ValueError("description must not be blank")
+            check_length("description", description.strip(), DESCRIPTION_MAX_CHARS)
             columns["description"] = description.strip()
         if display_name is not None:
             columns["display_name"] = normalise_display_name(display_name)

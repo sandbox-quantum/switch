@@ -1,0 +1,77 @@
+slug: amplitude
+name: Amplitude
+category: Analytics
+description: Query Amplitude charts, events and cohorts, and change dashboards, notebooks, experiments and flags, as you.
+enabled: true
+publisher: Amplitude
+links:
+  documentation: https://amplitude.com/docs/amplitude-ai/amplitude-mcp
+  support: https://help.amplitude.com
+  privacy: https://amplitude.com/privacy
+adapter: oauth
+auth:
+  type: oauth
+  # A refresh spends the refresh token, which then answers invalid_grant,
+  # and ends the old access token (measured).
+  refresh: rotating
+  oauth:
+    # The MCP server's authorization server (on the MCP host itself, in each
+    # region) advertises a registration endpoint, PKCE S256 and a revocation
+    # endpoint, so Core registers its own public client in each region and
+    # nothing is set up on the server.
+    registration: dynamic
+    # Back through Core where the server has a public address, else straight
+    # to Switch Console on fixed loopback ports.
+    redirect: [core, loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    prompt: consent
+    # Amplitude keeps US and EU data apart: each region has its own accounts,
+    # MCP server and authorization server, and signing in at the wrong one
+    # fails or shows no projects. The value is the host people open Amplitude
+    # at, without app.
+    choices:
+      - name: region
+        label: Amplitude region
+        secret: false
+        help: "Pick eu.amplitude.com if you open Amplitude at app.eu.amplitude.com, else amplitude.com."
+        choices:
+          - amplitude.com
+          - eu.amplitude.com
+    # Amplitude advertises a revocation endpoint. Its metadata lists only
+    # client_secret_post there, but it takes a revocation from Core's public
+    # client (measured).
+    revocation_discovered: true
+    # Revoking the refresh token also ends the access token, the copies
+    # handed to agents included (measured: 401 at the MCP server and the
+    # context API afterwards).
+    revocation_ends_tokens: true
+  # Amplitude's Developer API answers whose credential this is, in the region
+  # signed in at. The principal is one login in one organization (Amplitude
+  # signs in to one organization at a time), so one person in two
+  # organizations is two accounts. The API takes a token issued for the MCP
+  # server (measured).
+  identity:
+    url: "https://developer-api.{region}/v1/context"
+    account_id: [data.principal.org_id, data.principal.login_id]
+    label: data.principal.login_id
+# Amplitude's access tokens live 86400 s (measured). An agent's copy may
+# outlive a removed grant by up to that long, though agents still ask again
+# hourly.
+token: { kind: pass_through, max_lifetime: 86400 }
+mcp:
+  servers:
+    # One Streamable HTTP endpoint per region. Organization admins can turn
+    # MCP off for everyone (Settings, Content Access, Model Context Protocol),
+    # and the Use MCP (read) and Use MCP (write) role permissions decide what
+    # each person, admins too, may do through it.
+    - { name: amplitude, url: "https://mcp.{region}/mcp" }
+access:
+  # Amplitude offers all:read and all:write, and offline_access for a refresh
+  # token, and grants all three (measured). Switch asks for the write level
+  # on every connect. Not yet measured:
+  # whether a token with all:read alone lists only read-only tools.
+  read:
+    scopes: [all:read, offline_access]
+  write:
+    scopes: [all:read, all:write, offline_access]
+tools: { mode: pass_through }

@@ -56,6 +56,39 @@ export function organizationName(
   return organizations.find((o) => o.id === organizationId)?.name ?? null;
 }
 
+function sameName(a: string, b: string): boolean {
+  return a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
+}
+
+/** Whether `workspace` goes by its organization's name, `organizationName`,
+ * in the breadcrumb: it is the only one of its organization among
+ * `workspaces`, or it is called after it. Either way both names would say
+ * the same thing twice, as sign-up names an organization and its first
+ * workspace alike. */
+export function goesByOrganization(
+  workspace: TenantMembership,
+  organizationName: string | null,
+  workspaces: TenantMembership[],
+): boolean {
+  if (organizationName === null) return false;
+  if (sameName(workspace.name, organizationName)) return true;
+  return workspaces.filter((w) => w.organization_id === workspace.organization_id).length === 1;
+}
+
+/** The name a switcher section's one workspace goes by: its organization's,
+ * so the section is one row rather than a heading over a row of the same
+ * name. Null where it has several, or no organization name to show. */
+export function soleRowName(section: WorkspaceGroup): string | null {
+  return section.name !== null && section.workspaces.length === 1 ? section.name : null;
+}
+
+/** What the switcher says under a row's name, `shown`: the workspace's own
+ * name where the row goes by another, and how many users and agents it has. */
+export function rowCaption(workspace: TenantMembership, shown: string, counts: string): string {
+  const own = sameName(workspace.name, shown) ? null : workspace.name;
+  return [own, counts].filter((part) => part !== null && part !== "").join(" · ");
+}
+
 function byName(a: string | null, b: string | null): number {
   if (a === b) return 0;
   if (a === null) return 1;

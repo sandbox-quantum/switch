@@ -57,6 +57,8 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
   switchRoomsStore: {
     watchMembership: () => () => {},
     roomsFor: () => rooms.list,
+    // The user is in each of the agent's rooms here themselves, so each is listed.
+    isYourRoom: () => true,
     errorFor: () => null,
     roomNameById: () => undefined,
     roomBridgeTypeById: (roomId: string) => rooms.bridges[roomId] ?? null,
@@ -71,6 +73,12 @@ vi.mock('@renderer/features/switch-rooms/room-configuration-panel', () => ({
 vi.mock('@renderer/features/managed-agents/use-managed-agents', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useRunsOnThisComputer: () => machine.thisComputer,
+}));
+// Whether a Switch Cloud machine is resting is read from the server through a
+// query; the agent here has no machine, so it is never resting.
+vi.mock('@renderer/features/managed-agents/use-machine-rest', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useMachineRest: () => null,
 }));
 // The profile's power and move buttons start and stop the agent through the
 // server; what they call is covered where they are drawn (rooms-sidebar-polish).
@@ -97,22 +105,32 @@ vi.mock('@renderer/lib/stores/use-avatar-settings', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useAvatarSettings: () => ({ thirdPartyAvatarsEnabled: null, error: null, retry: () => {} }),
 }));
-vi.mock('@renderer/features/chats/components/chat-panel', async (importOriginal) => ({
+vi.mock('@switch-console/chat-ui/components/chat-panel', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ChatPanel: () => null,
 }));
 
 import '@renderer/index.css';
+import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import { chatDraftKey, unsavedChatKey } from '@switch-console/chat-ui/stores/chat-drafts';
 import { runInAction } from 'mobx';
+import { ConsoleChatHost } from '@renderer/features/chats/console-chat-host';
 import { directChats } from '@renderer/features/chats/start-direct-chat';
-import { chatDraftKey, unsavedChatKey } from '@renderer/features/chats/stores/chat-drafts';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { AgentChats, openAgentChat } from '@renderer/features/managed-agents/agent-chats';
 import { roomEmbedSlotStore } from '@renderer/features/switch-rooms/room-embed-slot';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { appState } from '@renderer/lib/stores/app-state';
-import type { ChatSummary } from '@shared/core/chats/chats';
+
+/** A root that draws everything under Console's chat host, as the app does. */
+function hosted(root: Root): Root {
+  return {
+    ...root,
+    render: (node) => root.render(<ConsoleChatHost>{node}</ConsoleChatHost>),
+    unmount: () => root.unmount(),
+  };
+}
 
 const AGENT: ManagedAgentView = {
   serverId: 'server-1',
@@ -152,7 +170,7 @@ beforeEach(() => {
   container.style.width = '1100px';
   container.style.height = '700px';
   document.body.appendChild(container);
-  root = createRoot(container);
+  root = hosted(createRoot(container));
 });
 
 afterEach(() => {
@@ -318,7 +336,7 @@ it('lets the room go when a section is picked or the page is left', async () => 
 
   act(() => root.unmount());
   expect(roomEmbedSlotStore.slot).toBeNull();
-  root = createRoot(container);
+  root = hosted(createRoot(container));
 });
 
 it("opens a room on its conversation even where it can't be drawn here, and one with none on its settings", async () => {
@@ -455,7 +473,7 @@ it('lists an unsent New chat kept from before a restart, with its draft, and reo
 
     // Emptied before the restart: there is nothing to come back to.
     act(() => root.unmount());
-    root = createRoot(container);
+    root = hosted(createRoot(container));
     localStorage.removeItem(chatDraftKey({ ...scope, roomId: 'unsaved-chat:kept-request' }));
     navigation.reset({ serverId: 'server-1', agentId: 'agent-2', name: 'pm-agent' });
     localStorage.setItem(unsavedChatKey({ ...scope, agentId: 'agent-2' })!, 'emptied');

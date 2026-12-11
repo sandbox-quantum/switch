@@ -1,0 +1,118 @@
+# The agent box base image: one container per user with the Switch agent controller, its agent and session hosts, and
+# the provider CLIs. Built for linux/arm64 and linux/amd64 by build.sh (stage 1). Dockerfile.controller-update (stage 2)
+# then puts the controller package and the entrypoint in, so a controller update never changes anything else.
+# Public bases are pinned by digest; CONTROLLER_TGZ is required (the packed switch-agent-controller).
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
+
+ARG CLAUDE_CODE_VERSION=2.1.308
+ARG CODEX_VERSION=0.163.0
+# OpenCode 1 (`opencode-ai`): the box's browser sign-in and provider gateway are built for it (BOX-MODE.md).
+ARG OPENCODE_VERSION=1.19.6
+# Cursor's and Google's CLIs ship as release tarballs, not npm packages: pinned by version and checksum.
+ARG CURSOR_AGENT_VERSION=2026.12.01-2cce722
+ARG CURSOR_AGENT_SHA256_AMD64=c4eb58806b21affc0e84f52501f3429c5acc3c7d9307282e7924f16975396cb6
+ARG CURSOR_AGENT_SHA256_ARM64=b0e67e5c4d0c3f21b2d3971be5eec0bb48b8ef8bb1dfd40b88160988c30c4be1
+ARG AGY_VERSION=1.5.21-6662629461196800
+ARG AGY_SHA512_AMD64=bc704c0539f15dcf6f9b0661a68a2a5c18d63ef5e87061b677200e0c2f44cb93ab8920fd3db609cd54b061559620734955112fdc64900ddaa7c48ad621dc06ae
+ARG AGY_SHA512_ARM64=1a8bba2c2a1397b614be1df2101c5dad3f238a56332831ff464079ddafa1e893f6b5a68fb05a0f316e50ae4b5297acba93c1ddef230bcfe1192d23c14c49623d
+ARG CONTROLLER_TGZ
+
+# Tools agents expect on a dev box, plus tini as PID 1 to reap the detached
+# agent and session hosts. No sudo, no compilers beyond what git needs.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      tini ca-certificates git gh openssh-client curl jq ripgrep less procps python3 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Provider CLIs and the controller live under /opt, owned by root and
+# read-only to the agents. Nothing installs into a home directory.
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_FUND=false
+RUN test -n "${CONTROLLER_TGZ}" || { echo "CONTROLLER_TGZ is required" >&2; exit 1; }
+COPY ${CONTROLLER_TGZ} /tmp/controller.tgz
+# The saved-pid code reads start times with `ps -o etime=`. Without procps every saved id reads "unknown"
+# and each adopt waits out its 60 s. Fail the build if ps is missing or broken.
+RUN ps -o etime= -p 1 >/dev/null && echo "ps check ok"
+RUN npm install --global --prefix /opt/switch/providers \
+      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
+      "opencode-ai@${OPENCODE_VERSION}" \
+ && npm install --global --prefix /opt/switch/controller /tmp/controller.tgz \
+ && rm -f /tmp/controller.tgz \
+ && npm cache clean --force \
+ && /opt/switch/controller/bin/switch-agent-controller --version \
+ && /opt/switch/providers/bin/claude --version \
+ && /opt/switch/providers/bin/codex --version \
+ && HOME=/tmp/check /opt/switch/providers/bin/opencode --version \
+ && rm -rf /tmp/check
+
+# Cursor's `agent` (the tarball's own launcher and bundled node) and Google's `agy` (one Go binary), each checked
+# against its pinned checksum before it is unpacked. Cursor's installer puts the same tarball under the home and
+# links `agent` and `cursor-agent` to its launcher; here it goes under /opt with the other CLIs.
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) cursor_arch=x64; cursor_sha=${CURSOR_AGENT_SHA256_AMD64}; agy_path=linux-x64/cli_linux_x64; agy_sha=${AGY_SHA512_AMD64} ;; \
+      arm64) cursor_arch=arm64; cursor_sha=${CURSOR_AGENT_SHA256_ARM64}; agy_path=linux-arm/cli_linux_arm64; agy_sha=${AGY_SHA512_ARM64} ;; \
+      *) echo "no Cursor or agy build for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    p=/opt/switch/providers; cursor=$p/cursor-agent/${CURSOR_AGENT_VERSION}; \
+    curl -fsSL -o /tmp/cursor.tgz "https://downloads.cursor.com/lab/${CURSOR_AGENT_VERSION}/linux/${cursor_arch}/agent-cli-package.tar.gz"; \
+    echo "${cursor_sha}  /tmp/cursor.tgz" | sha256sum -c -; \
+    mkdir -p "$cursor"; tar -xzf /tmp/cursor.tgz --strip-components=1 --no-same-owner -C "$cursor"; \
+    ln -s "../cursor-agent/${CURSOR_AGENT_VERSION}/cursor-agent" "$p/bin/agent"; \
+    ln -s "../cursor-agent/${CURSOR_AGENT_VERSION}/cursor-agent" "$p/bin/cursor-agent"; \
+    curl -fsSL -o /tmp/agy.tgz "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY_VERSION}/${agy_path}.tar.gz"; \
+    echo "${agy_sha}  /tmp/agy.tgz" | sha512sum -c -; \
+    tar -xzf /tmp/agy.tgz --no-same-owner -C /tmp antigravity; \
+    install -m 0755 /tmp/antigravity "$p/bin/agy"; \
+    rm -f /tmp/cursor.tgz /tmp/agy.tgz /tmp/antigravity; \
+    chmod -R go-w "$p"; \
+    HOME=/tmp/check "$p/bin/agent" --version; \
+    HOME=/tmp/check AGY_CLI_DISABLE_AUTO_UPDATE=true "$p/bin/agy" --version; \
+    rm -rf /tmp/check
+
+# No setuid or setgid file anywhere in the image: agents run as uid 2000 with privilege escalation off, so nothing
+# needs one, and this keeps that true if a pod setting ever changes. The list is printed before the bits are removed.
+# `find` runs with its errors visible and its exit code checked, so an unreadable tree fails the build rather than
+# passing as empty, and /bin/su (setuid in Debian's base) is checked directly, so the step proves it really looked.
+RUN set -e; \
+    find / -xdev -perm /6000 -type f > /tmp/setid.txt; \
+    echo "setuid/setgid files before stripping:"; cat /tmp/setid.txt; \
+    xargs -r chmod u-s,g-s < /tmp/setid.txt; \
+    find / -xdev -perm /6000 -type f > /tmp/setid-left.txt; \
+    if [ -s /tmp/setid-left.txt ]; then echo "setuid/setgid files left:" >&2; cat /tmp/setid-left.txt >&2; exit 1; fi; \
+    if [ -e /bin/su ] && { [ -u /bin/su ] || [ -g /bin/su ]; }; then echo "/bin/su still setuid or setgid" >&2; exit 1; fi; \
+    rm -f /tmp/setid.txt /tmp/setid-left.txt; \
+    echo "no setuid/setgid files in the image"
+
+# One unprivileged user for the controller and its agents. Per-agent
+# users inside the pod would be a later step (they need CAP_SETUID for the
+# controller only). Fixed ids so the volume's files keep their owner.
+RUN groupadd --gid 2000 switch \
+ && useradd --uid 2000 --gid 2000 --home-dir /data/home --no-create-home \
+      --shell /usr/sbin/nologin --comment "Switch agents" switch
+
+COPY --chown=0:0 --chmod=0755 entrypoint.sh /usr/local/bin/switch-box
+COPY --chown=0:0 --chmod=0644 switch-session-path.sh /etc/profile.d/switch-session-path.sh
+# The box marker: the controller and agent host run in box mode only with it (and the controller only with --box
+# too, which the entrypoint passes). Root-owned, read-only, on a root filesystem every box container mounts
+# read-only, so nothing in a box can remove it.
+RUN mkdir -p /etc/switch && printf 'hosted agents box\n' > /etc/switch/box \
+ && chown 0:0 /etc/switch/box && chmod 0444 /etc/switch/box
+
+# OpenCode's own free backend (OpenCode Zen) is off: a box's egress doesn't reach it, and OpenCode's sign-in check would
+# read signed in with no login at all, so the box would never take up the ChatGPT sign-in Switch gives it.
+ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/usr/bin:/bin \
+    HOME=/data/home \
+    SWITCH_CONTROLLER_DATA_DIR=/data/controller \
+    SWITCH_SESSION_PARK_AFTER_MS=900000 \
+    DISABLE_AUTOUPDATER=1 \
+    OPENCODE_DISABLE_AUTOUPDATE=1 \
+    OPENCODE_CONFIG_CONTENT='{"disabled_providers":["opencode"]}' \
+    AGY_CLI_DISABLE_AUTO_UPDATE=true \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+
+USER 2000:2000
+# Not /data/home: the runtime would create it as root inside the user's
+# volume before the entrypoint runs. The entrypoint makes it and cds there.
+WORKDIR /
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/switch-box"]

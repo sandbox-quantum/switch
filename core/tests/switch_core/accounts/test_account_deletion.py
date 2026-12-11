@@ -24,8 +24,22 @@ from switch_core.accounts.deletion import (
     USER_REFERENCES,
     AccountDeletion,
     AccountDeletionIncomplete,
+    AccountDeletionRefused,
     Workspace,
+    delete_account_rows,
 )
+from switch_core.accounts.organization_purge import OrganizationPurge
+from switch_core.accounts.own_organizations import OutsideSwitch
+from switch_core.accounts.service_account import (
+    SERVICE_ACCOUNT_DELETION_REFUSAL,
+)
+from switch_core.accounts.workos_offboarding import WorkOSOffboarding
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_OWNER_EMAIL,
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+    BOOTSTRAP_OWNER_NAME,
+)
+from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
@@ -36,7 +50,6 @@ from switch_core.db.models import (
     AuditEvent,
     Client,
     ClientRoom,
-    CloudMachine,
     Invitation,
     Message,
     MessagingInstall,
@@ -70,6 +83,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.invite_mail import AdminChangeEmail, InviteEmail, InviteMailer
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.tenant_context import current_tenant_id
+from tests.conftest import TEST_KEYRING
 
 ADMIN_EMAIL = "admin@switch.local"
 
@@ -124,7 +138,12 @@ class _Rooms:
         self.archived: list[str] = []
 
     async def set_rooms_archived(
-        self, tenant_id: str, room_ids: Collection[str], archived: bool
+        self,
+        tenant_id: str,
+        room_ids: Collection[str],
+        archived: bool,
+        *,
+        acting_user_id: str | None,
     ) -> list[str]:
         assert archived
         self.archived.extend(room_ids)
@@ -158,6 +177,27 @@ class _RecordingMailer:
         self.sent.append(email)
 
 
+class NoTrust:
+    """Switch Trust for organizations that connected no policy."""
+
+    async def session_eraser(self, organization_id: str) -> None:
+        return None
+
+
+def outside_switch(
+    session_factory: async_sessionmaker[AsyncSession],
+    workos: WorkOSOffboarding | None = None,
+    sign_in_issuer: str | None = None,
+) -> OutsideSwitch:
+    """What a deletion reaches outside Switch with: by default, nothing."""
+    return OutsideSwitch(
+        session_factory=session_factory,
+        trust=NoTrust(),
+        workos=workos,
+        sign_in_issuer=sign_in_issuer,
+    )
+
+
 def _deletion(
     session_factory: async_sessionmaker[AsyncSession],
     mailer: InviteMailer | None = None,
@@ -189,8 +229,23 @@ def _deletion(
         admin_notices=OrganizationAdminNotices(
             session_factory, mailer, "https://dashboard.example.test"
         ),
+        machines=OrganizationPurge(
+            session_factory=session_factory,
+            broker=_Broker(),  # type: ignore[arg-type]
+            installers=MessagingInstallerRegistry(),
+            keyring=TEST_KEYRING,
+            signals=_NoSignals(),  # type: ignore[arg-type]
+            controller_removed=lambda _controller_id: None,
+            admin_email=ADMIN_EMAIL,
+            sign_in_issuer=None,
+        ),
     )
     return deletion, protocol, rooms
+
+
+class _NoSignals:
+    def publish(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
 
 
 async def _user(session: AsyncSession, name: str, role: str = "user") -> User:
@@ -299,6 +354,162 @@ async def test_the_servers_admin_account_is_refused(
         session.add(admin)
         await session.commit()
         assert "administrator" in (await deletion.refusal(session, admin, []) or "")
+
+
+def _service_account(*, seeded: bool) -> User:
+    """An account at the agent-registration service account's address:
+    the one startup seeding made, or with `seeded` False one something else
+    put there."""
+    return User(
+        name=BOOTSTRAP_OWNER_NAME,
+        email=BOOTSTRAP_OWNER_EMAIL,
+        role="user",
+        metadata_={BOOTSTRAP_OWNER_MARKER_META_KEY: True} if seeded else {},
+    )
+
+
+async def test_the_agent_registration_service_account_is_refused(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    deletion, _, _ = _deletion(session_factory)
+    async with session_factory() as session:
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.commit()
+        assert (
+            await deletion.refusal(session, account, [])
+            == SERVICE_ACCOUNT_DELETION_REFUSAL
+        )
+
+
+async def test_an_account_squatting_the_service_accounts_address_can_be_deleted(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Startup seeding refuses to run while it is there, so deleting it is
+    how an operator clears the way for the real one."""
+    deletion, _, _ = _deletion(session_factory)
+    async with session_factory() as session:
+        squatter = _service_account(seeded=False)
+        session.add(squatter)
+        await session.commit()
+        squatter_id = squatter.id
+        assert await deletion.refusal(session, squatter, []) is None
+        await deletion.delete(session, squatter, [], actor_id=None)
+
+    async with session_factory() as session:
+        assert await session.get(User, squatter_id) is None
+
+
+async def test_deleting_the_service_account_is_refused_before_anything_goes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A caller that skipped `refusal` is stopped before its agents and its
+    place in the workspace are taken, not at the last step."""
+    deletion, _, _ = _deletion(session_factory)
+    async with session_factory() as session:
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.flush()
+        await _member(session, TENANT_ZERO_ID, account, "member")
+        agent = await _agent(session, TENANT_ZERO_ID, account, "helper")
+        await session.commit()
+        account_id, agent_id = account.id, agent.id
+        with pytest.raises(
+            AccountDeletionRefused, match="agent-registration service account"
+        ):
+            await deletion.delete(
+                session,
+                account,
+                [Workspace(TENANT_ZERO_ID, "Default", "member")],
+                actor_id=None,
+            )
+        await session.rollback()
+
+    async with session_factory() as session:
+        assert await session.get(User, account_id) is not None
+        assert await session.get(Agent, agent_id) is not None
+        assert await session.get(TenantMember, (TENANT_ZERO_ID, account_id)) is not None
+
+
+async def test_the_service_account_is_nobody_to_hand_the_default_workspace_to(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """It can be neither made an admin nor removed there, so the last admin
+    of the default workspace and of its organization is not told to do
+    either first, and the deletion goes through."""
+    deletion, _, _ = _deletion(session_factory)
+    async with session_factory() as session:
+        leaving = await _user(session, "last-admin")
+        await _member(session, TENANT_ZERO_ID, leaving, "admin")
+        session.add(
+            OrganizationMember(
+                organization_id=TENANT_ZERO_ID, user_id=leaving.id, role="org_admin"
+            )
+        )
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.flush()
+        await _member(session, TENANT_ZERO_ID, account, "member")
+        session.add(
+            OrganizationMember(
+                organization_id=TENANT_ZERO_ID, user_id=account.id, role="member"
+            )
+        )
+        await session.commit()
+        leaving_id, account_id = leaving.id, account.id
+
+    default = [Workspace(TENANT_ZERO_ID, "Default", "admin")]
+    async with session_factory() as session:
+        user = await session.get(User, leaving_id)
+        assert user is not None
+        assert await deletion.refusal(session, user, default) is None
+        await deletion.delete(session, user, default, actor_id=leaving_id)
+
+    async with session_factory() as session:
+        assert await session.get(User, leaving_id) is None
+        assert await session.get(TenantMember, (TENANT_ZERO_ID, account_id)) is not None
+
+
+async def test_elsewhere_the_service_account_still_counts_as_someone_else(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Outside the default workspace it can be removed, so the last admin is
+    still asked to remove it first rather than leave it there alone."""
+    deletion, _, _ = _deletion(session_factory)
+    async with session_factory() as session:
+        session.add(Tenant(id="elsewhere", slug="elsewhere", name="Elsewhere"))
+        await session.flush()
+        leaving = await _user(session, "last-admin-elsewhere")
+        await _member(session, "elsewhere", leaving, "admin")
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.flush()
+        await _member(session, "elsewhere", account, "member")
+        await session.commit()
+        reason = await deletion.refusal(
+            session, leaving, [Workspace("elsewhere", "Elsewhere", "admin")]
+        )
+    assert reason is not None and "only admin of Elsewhere" in reason
+
+
+async def test_deleting_the_service_accounts_rows_fails_without_the_refusal(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Every account deletion ends in `delete_account_rows`, so a path that
+    never asked for the refusal still cannot delete it."""
+    async with session_factory() as session:
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.commit()
+        account_id = account.id
+        with pytest.raises(
+            AccountDeletionRefused, match="agent-registration service account"
+        ):
+            await delete_account_rows(session_factory, session, account, ADMIN_EMAIL)
+        await session.rollback()
+
+    async with session_factory() as session:
+        assert await session.get(User, account_id) is not None
 
 
 async def test_another_operator_is_refused_only_as_the_last_one(
@@ -472,6 +683,8 @@ async def test_an_org_admin_deleted_is_recorded_as_removed_and_their_admins_told
     }
     assert sorted(email.to for email in mailer.sent) == sorted(
         ["leaving-admin@example.test", staying_email]
+        if by_operator
+        else [staying_email]
     )
     expected = (
         "operator (operator@example.test) deleted the Switch account of "
@@ -831,7 +1044,7 @@ async def test_a_workspace_that_gains_something_meanwhile_stays_and_the_account_
         )
         await session.commit()
 
-    async def found_empty(*_args: Any) -> None:
+    async def found_empty(*_args: Any, members_block_deletion: bool) -> None:
         return None
 
     monkeypatch.setattr(deletion_module, "workspace_refusal", found_empty)
@@ -883,26 +1096,6 @@ async def test_a_workspace_left_with_a_room_stays_empty(
         assert await session.get(Tenant, solo) is not None
     async with tenant_session(session_factory, solo) as session:
         assert await session.scalar(select(TenantMember.user_id)) is None
-
-
-@pytest.mark.parametrize("state", ["ready", "stopped"])
-async def test_an_account_with_a_cloud_machine_is_refused(
-    session_factory: async_sessionmaker[AsyncSession], state: str
-) -> None:
-    deletion, _, _ = _deletion(session_factory)
-    async with session_factory() as session:
-        user = await _user(session, "cloudy")
-        session.add(
-            CloudMachine(
-                id=uuid.uuid4().hex,
-                owner_id=user.id,
-                state=state,
-                active_at=datetime.now(UTC),
-            )
-        )
-        await session.commit()
-        reason = await deletion.refusal(session, user, [])
-    assert reason is not None and "cloud machine" in reason
 
 
 async def test_a_messaging_app_left_in_a_workspace_since_emptied_does_not_refuse(

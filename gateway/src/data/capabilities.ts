@@ -1,11 +1,5 @@
 import type { CurrentTenant, Session } from "./api";
-import {
-  AGENT_MANAGEMENT,
-  type FeatureFlagKey,
-  type FeatureFlags,
-  ORGANIZATION_CONNECTOR_APPS,
-  SERVICE_CONNECTIONS,
-} from "./featureFlags";
+import { AGENT_MANAGEMENT, type FeatureFlagKey, type FeatureFlags, HOSTED_AGENTS } from "./featureFlags";
 
 /** What the signed-in person may do across the dashboard, from the server's
  * own answers: the session, the current workspace and the deployment's
@@ -29,6 +23,10 @@ export interface Capabilities {
    * retention window and erasing people's data, which take an admin
    * membership of the caller's, as deleting it does. */
   canManageDataProtection: boolean;
+  /** The current workspace's own `members_from_directory`. Its
+   * organization's members come from a directory, so its workspace and its
+   * members are not changed here. */
+  membersFromDirectory: boolean;
   /** The session's `can_manage_connector_apps`: setting up the deployment's
    * connector apps, which the operator may, and the admins of its only
    * organization while it has no other. */
@@ -53,6 +51,7 @@ export function capabilitiesOf(
     inOrganization: (session?.tenant?.organization_id ?? null) !== null,
     canDeleteWorkspace: tenant?.can_delete ?? false,
     canManageDataProtection: tenant?.can_manage_data_protection ?? false,
+    membersFromDirectory: tenant?.members_from_directory ?? false,
     canManageConnectorApps: session?.can_manage_connector_apps ?? false,
     connectorAppsInDashboard: session?.connector_apps_in_dashboard ?? null,
     features,
@@ -114,11 +113,7 @@ function feature(flag: FeatureFlagKey, what: string): Rule {
 }
 
 export const agentManagement = feature(AGENT_MANAGEMENT, "Agent management isn't");
-export const serviceConnections = feature(SERVICE_CONNECTIONS, "Connectors aren't");
-export const organizationConnectorApps = feature(
-  ORGANIZATION_CONNECTOR_APPS,
-  "Organization connector apps aren't",
-);
+export const gatewayOnboarding = feature(HOSTED_AGENTS, "Getting started on the web isn't");
 
 /** Allowed when any rule allows; otherwise the first rule's refusal. */
 export function anyOf(first: Rule, ...rest: Rule[]): Rule {
@@ -138,4 +133,16 @@ export function allOf(...rules: Rule[]): Rule {
     }
     return ALLOWED;
   };
+}
+
+/** Whether switch-buddy can be set up here: Get started is on (Switch Cloud's
+ * hosted agents) and Switch runs agents. The `/get-started` route's rule, so
+ * an entry that leads to setting the buddy up never leads to a page the
+ * person cannot open. */
+export const buddySetup: Rule = allOf(gatewayOnboarding, agentManagement);
+
+/** Whether `buddySetup` allows: Home, Agents and Chats offer a switch-buddy
+ * that is not set up yet only when it does. */
+export function buddySetupOffered(caps: Capabilities): boolean {
+  return buddySetup(caps).allowed;
 }

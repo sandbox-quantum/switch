@@ -384,7 +384,10 @@ controller; `isolated` runs it as a process of its own.
 
 **`auto_mode`**. Auto mode: the provider's own automatic review decides
 which actions need approval, so safe ones run without asking and risky ones
-still ask a person. Default `true`.
+still ask a person. Default `true`, except for `opencode`: OpenCode's auto
+mode has no review and runs every command without asking, so an OpenCode
+agent defaults to `false` and asks before each action. Set `true` for one only
+when that is what its owner wants.
 
 **`auto_approve`**. Bypass: the agent runs every tool without any permission
 check. It overrides `auto_mode`, and is unsafe. Default `false`.
@@ -682,11 +685,11 @@ whose agent says `allow_existing: true`.
 
 Every template lives on the server. Besides the ones people and agents save
 on a workspace, the server serves the official templates that come with
-Switch, under `official:` ids (`official:switch-expert`), first in every
+Switch, under `official:` ids (`official:switch-buddy`), first in every
 listing, to people and agents alike. Their source is in the repository
-(`core/switch_core/official_templates/`, the Switch expert copied from
-`switch-expert/`); where a template has a version for servers without agent
-management, Switch Console serves it to those older servers.
+(`core/switch_core/official_templates/`). The Switch expert in
+`switch-expert/` is no longer served, since switch-buddy supersedes it;
+Switch Console still serves it to older servers.
 Nobody can change or delete an official template: save a copy under another
 name to change it.
 

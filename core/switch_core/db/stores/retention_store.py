@@ -2,33 +2,55 @@
 
 The workspace's policy lives here, and so does every deletion retention makes
 apart from messages themselves, which `MessageStore.delete_sent_before` owns
-because deleting them has to keep the room's numbering intact.
+because deleting them has to keep the room's numbering intact. Erasing a
+person and following a platform's deletions (`retention/platform_deletes.py`)
+clean up after the messages they delete with the same methods.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Result, delete, func, select, text
+from sqlalchemy import (
+    CursorResult,
+    Result,
+    Text,
+    delete,
+    func,
+    literal_column,
+    select,
+    text,
+    update,
+)
+from sqlalchemy import cast as cast_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
+    AgentControllerEnrollmentCode,
+    AgentControllerOperation,
     AgentEventRow,
+    ApiKey,
     ApprovalRequest,
     BridgeMessageMap,
     Invitation,
     Message,
     MessagingInstallState,
+    PendingAttachmentGroup,
+    PendingDecision,
     TenantRetentionPolicy,
     require_tenant_id,
 )
+from switch_core.db.stores.agent_controller_operation_store import OPEN_STATES
 
 #: A stored file no attachment names and no staged chat upload is still
 #: waiting to send, for a `media_blobs` row aliased `b`. Shared with erasing a
-#: person, which deletes files by the same rule without the age condition.
+#: person, which deletes files by the same rule without the age condition. A
+#: staged upload no message used goes after a while
+#: (`delete_expired_staged_uploads`), and its file becomes one of these.
 UNREFERENCED_BLOB = """
     NOT EXISTS (
         SELECT 1 FROM message_attachments a
@@ -39,16 +61,63 @@ UNREFERENCED_BLOB = """
           AND o.result->>'uri' = b.uri)
 """
 
-# A blob is written before the message that carries it, in a separate
-# transaction, so it is only a candidate once it has had time to gain one.
-_UNREFERENCED_BLOBS = f"""
-    SELECT b.id FROM media_blobs b
-    WHERE b.tenant_id = :tenant_id
-      AND b.created_at < :created_before
-      AND {UNREFERENCED_BLOB}
-    ORDER BY b.created_at
-    LIMIT :limit
+# Console chat uploads staged before `created_before` that no message
+# carries: each operation row names a file no attachment does.
+_EXPIRED_STAGED_UPLOADS = """
+    DELETE FROM chat_operations o
+    WHERE o.tenant_id = :tenant_id
+      AND (o.user_id, o.request_id) IN (
+          SELECT s.user_id, s.request_id FROM chat_operations s
+          WHERE s.tenant_id = :tenant_id
+            AND s.kind = 'upload'
+            AND s.created_at < :created_before
+            AND NOT EXISTS (
+                SELECT 1 FROM message_attachments a
+                WHERE a.tenant_id = s.tenant_id AND a.uri = s.result->>'uri')
+          ORDER BY s.created_at
+          LIMIT :limit)
 """
+
+# The bound tenant's next stored files after a place, in the order the sweep
+# walks them (`ix_media_blobs_tenant_created`), each with whether nothing
+# refers to it. A blob is written before the message that carries it, in a
+# separate transaction, so it is only looked at once it has had time to gain
+# one (`created_before`).
+_FILES_AFTER = f"""
+    SELECT b.id, b.created_at, ({UNREFERENCED_BLOB}) AS unreferenced
+    FROM (
+        SELECT f.id, f.uri, f.tenant_id, f.created_at FROM media_blobs f
+        WHERE f.tenant_id = :tenant_id
+          AND f.created_at < :created_before
+          AND (f.created_at, f.id) > (:after_at, :after_id)
+        ORDER BY f.created_at, f.id
+        LIMIT :limit
+    ) b
+    ORDER BY b.created_at, b.id
+"""
+
+
+@dataclass(frozen=True)
+class MediaPlace:
+    """Where the orphaned-file sweep has got to in a tenant's files: the last
+    one it looked at."""
+
+    created_at: datetime
+    id: str
+
+
+#: Before every file.
+MEDIA_START = MediaPlace(datetime.min.replace(tzinfo=UTC), "")
+
+
+@dataclass(frozen=True)
+class MediaPage:
+    """One page of the sweep: how many files it looked at, how many of them
+    it deleted, and the last one it looked at (None when there were none)."""
+
+    examined: int
+    deleted: int
+    last: MediaPlace | None
 
 
 def _rowcount(result: Result[Any]) -> int:
@@ -135,28 +204,154 @@ class RetentionStore:
             )
         )
 
+    async def delete_pending_decisions(
+        self, session: AsyncSession, message_keys: Collection[str]
+    ) -> None:
+        """Drop the questions to the decision service about these (deleted)
+        messages, so nothing is decided, and nobody answers, for a message
+        that is no longer there."""
+        if not message_keys:
+            return
+        await session.execute(
+            delete(PendingDecision).where(
+                PendingDecision.tenant_id == require_tenant_id(),
+                PendingDecision.message_key.in_(list(message_keys)),
+            )
+        )
+
+    async def delete_pending_attachment_groups(
+        self,
+        session: AsyncSession,
+        room_ids: Collection[str],
+        group_ids: Collection[str],
+    ) -> None:
+        """Forget the multi-file posts among `group_ids` still assembling in
+        `room_ids`, whose files were deleted, so none is decided later with
+        the files that are left."""
+        if not room_ids or not group_ids:
+            return
+        await session.execute(
+            delete(PendingAttachmentGroup).where(
+                PendingAttachmentGroup.tenant_id == require_tenant_id(),
+                PendingAttachmentGroup.room_id.in_(list(room_ids)),
+                PendingAttachmentGroup.group_id.in_(list(group_ids)),
+            )
+        )
+
+    async def replace_agent_copy_bodies(
+        self, session: AsyncSession, message_key: str, body: str
+    ) -> None:
+        """Make the copies of an edited message stored as events for agents
+        (`agent_events`), keyed as `DeletedMessages.message_keys`, say `body`,
+        so an agent reading one from now on is not handed the old words."""
+        await session.execute(
+            update(AgentEventRow)
+            .where(
+                AgentEventRow.tenant_id == require_tenant_id(),
+                AgentEventRow.message_key == message_key,
+                AgentEventRow.type == "message",
+            )
+            .values(
+                payload=func.jsonb_set(
+                    AgentEventRow.payload,
+                    literal_column("'{payload,body}'"),
+                    func.to_jsonb(cast_(body, Text)),
+                )
+            )
+        )
+
+    async def delete_unreferenced_files(
+        self, session: AsyncSession, uris: Collection[str]
+    ) -> int:
+        """Delete the stored files among `uris` that nothing refers to now.
+
+        No grace period, unlike `delete_unreferenced_media`: the caller knows
+        each was attached to a message it just deleted, so none is an upload
+        still waiting for its message.
+        """
+        if not uris:
+            return 0
+        result = await session.execute(
+            text(
+                f"""
+                DELETE FROM media_blobs b
+                WHERE b.tenant_id = :t AND b.uri = ANY(:uris)
+                  AND {UNREFERENCED_BLOB}
+                """
+            ),
+            {"t": require_tenant_id(), "uris": list(uris)},
+        )
+        return _rowcount(result)
+
+    async def media_span(
+        self, session: AsyncSession
+    ) -> tuple[datetime, datetime] | None:
+        """When the bound tenant's oldest and newest stored files were made, or
+        None when it has none: two ends of `ix_media_blobs_tenant_created`."""
+        oldest, newest = (
+            await session.execute(
+                text(
+                    "SELECT min(created_at), max(created_at) FROM media_blobs "
+                    "WHERE tenant_id = :tenant_id"
+                ),
+                {"tenant_id": require_tenant_id()},
+            )
+        ).one()
+        if oldest is None or newest is None:
+            return None
+        return oldest, newest
+
     async def delete_unreferenced_media(
+        self,
+        session: AsyncSession,
+        *,
+        created_before: datetime,
+        after: MediaPlace,
+        limit: int,
+    ) -> MediaPage:
+        """Look at up to `limit` stored files after `after`, and delete those
+        nothing refers to any more."""
+        rows = (
+            await session.execute(
+                text(_FILES_AFTER),
+                {
+                    "tenant_id": require_tenant_id(),
+                    "created_before": created_before,
+                    "after_at": after.created_at,
+                    "after_id": after.id,
+                    "limit": limit,
+                },
+            )
+        ).all()
+        if not rows:
+            return MediaPage(examined=0, deleted=0, last=None)
+        ids = [row.id for row in rows if row.unreferenced]
+        if ids:
+            await session.execute(
+                text("DELETE FROM media_blobs WHERE id = ANY(:ids)"), {"ids": ids}
+            )
+        last = rows[-1]
+        return MediaPage(
+            examined=len(rows),
+            deleted=len(ids),
+            last=MediaPlace(created_at=last.created_at, id=last.id),
+        )
+
+    async def delete_expired_staged_uploads(
         self, session: AsyncSession, *, created_before: datetime, limit: int
     ) -> int:
-        """Delete up to `limit` stored files nothing refers to any more."""
-        ids = list(
-            (
-                await session.execute(
-                    text(_UNREFERENCED_BLOBS),
-                    {
-                        "tenant_id": require_tenant_id(),
-                        "created_before": created_before,
-                        "limit": limit,
-                    },
-                )
-            ).scalars()
+        """Delete up to `limit` Console chat uploads staged before
+        `created_before` that no message uses. Their files are then
+        unreferenced, for `delete_unreferenced_media`."""
+        result = await session.execute(
+            text(_EXPIRED_STAGED_UPLOADS),
+            {
+                "tenant_id": require_tenant_id(),
+                "created_before": created_before,
+                "limit": limit,
+            },
         )
-        if not ids:
-            return 0
-        await session.execute(
-            text("DELETE FROM media_blobs WHERE id = ANY(:ids)"), {"ids": ids}
-        )
-        return len(ids)
+        return _rowcount(result)
 
     async def delete_settled_approvals(
         self, session: AsyncSession, before: datetime
@@ -203,6 +398,47 @@ class RetentionStore:
                 Invitation.tenant_id == require_tenant_id(),
                 (Invitation.expires_at < before) | (Invitation.revoked_at < before),
             )
+        )
+        return _rowcount(result)
+
+    async def delete_finished_operations(
+        self, session: AsyncSession, before: datetime
+    ) -> int:
+        """Delete controller operations that finished before `before`, and any
+        still open that were created before it: an open operation expires an
+        hour after it was created, so one that old is not going to finish."""
+        result = await session.execute(
+            delete(AgentControllerOperation).where(
+                AgentControllerOperation.tenant_id == require_tenant_id(),
+                AgentControllerOperation.updated_at < before,
+                AgentControllerOperation.state.not_in(OPEN_STATES)
+                | (AgentControllerOperation.created_at < before),
+            )
+        )
+        return _rowcount(result)
+
+    async def delete_expired_enrollment_codes(
+        self, session: AsyncSession, before: datetime
+    ) -> int:
+        """Delete controller enrollment codes a person issued that expired
+        unused before `before`, and the credential each was. A code a Switch
+        Cloud machine was given is its machine's to replace, and is left."""
+        lapsed = (
+            AgentControllerEnrollmentCode.tenant_id == require_tenant_id(),
+            AgentControllerEnrollmentCode.used_at.is_(None),
+            AgentControllerEnrollmentCode.expires_at < before,
+            AgentControllerEnrollmentCode.machine_workspace_id.is_(None),
+        )
+        await session.execute(
+            delete(ApiKey).where(
+                ApiKey.tenant_id == require_tenant_id(),
+                ApiKey.id.in_(
+                    select(AgentControllerEnrollmentCode.api_key_id).where(*lapsed)
+                ),
+            )
+        )
+        result = await session.execute(
+            delete(AgentControllerEnrollmentCode).where(*lapsed)
         )
         return _rowcount(result)
 

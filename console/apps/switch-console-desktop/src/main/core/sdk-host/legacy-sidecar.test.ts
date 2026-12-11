@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('@main/lib/logger', () => ({ log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 const { LocalExecutionContext } =
   await import('@main/core/execution-context/local-execution-context');
-const { stopLegacySidecar } = await import('./legacy-sidecar');
+const { legacySidecarSlug, stopLegacySidecar } = await import('./legacy-sidecar');
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -91,4 +91,37 @@ it('leaves another agent in the same directory alone', async () => {
   } finally {
     sidecar.kill('SIGKILL');
   }
+});
+
+it('extracts a safe agent slug and rejects traversal or separator payloads', async () => {
+  expect(legacySidecarSlug('/work/.switch/agents/scout.json')).toBe('scout');
+  expect(legacySidecarSlug('/work/.switch/agents/codex.repo_1-a.json')).toBe('codex.repo_1-a');
+
+  for (const unsafe of [
+    '',
+    '.',
+    '..',
+    'path/to/..',
+    'path/to/.',
+    '/work/.switch/agents/..json',
+    '/work/.switch/agents/...json',
+    '/work/.switch/agents/.hidden.json',
+    '/work/.switch/agents/a..b.json',
+    '..\\..\\arbitrary.json',
+    'C:\\evil\\target.json',
+    '../../arbitrary.json',
+    '/work/.switch/agents/../../arbitrary.json',
+  ]) {
+    expect(() => legacySidecarSlug(unsafe)).toThrow(
+      'Cannot identify the agent whose superseded sidecar should stop.'
+    );
+  }
+
+  const { repoDir } = await agentDirectory('safe-agent');
+  await expect(
+    stopLegacySidecar(new LocalExecutionContext(), repoDir, '..\\..\\arbitrary.json')
+  ).rejects.toThrow('Cannot identify the agent whose superseded sidecar should stop.');
+  await expect(
+    stopLegacySidecar(new LocalExecutionContext(), repoDir, 'path/to/..')
+  ).rejects.toThrow('Cannot identify the agent whose superseded sidecar should stop.');
 });

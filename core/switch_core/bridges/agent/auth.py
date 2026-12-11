@@ -4,30 +4,51 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 import jwt
 from fastapi import HTTPException
 from jwt import PyJWKClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from switch_core.accounts.suspension import (
+    ACCOUNT_SUSPENDED_CODE,
+    ACCOUNT_SUSPENDED_MESSAGE,
+    AGENT_SUSPENDED_CODE,
+    agent_suspended_message,
+)
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
+from switch_core.box_cluster import box_cluster_on
+from switch_core.bridges.agent.admission import (
+    RETRY_AFTER_S,
+    TokenLookups,
+    TokenLookupsBusy,
+)
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.controller_presence import (
     Binding,
     ControllerPresence,
 )
+from switch_core.bridges.agent.refusals import (
+    RefusalGuard,
+    client_address,
+    method_of,
+    refusal_guard,
+    route_kind,
+)
 from switch_core.bridges.agent.registration_bootstrap import REGISTRATION_KEY_TYPES
 from switch_core.bridges.collaboration.install import (
     PUBLIC_PATH_PREFIX as MESSAGING_INSTALL_PREFIX,
 )
-from switch_core.db.models import Agent, ApiKey
+from switch_core.db.models import Agent, ApiKey, User
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
@@ -37,8 +58,10 @@ from switch_core.db.tenant_lookup import (
 )
 from switch_core.logging_context import log_context
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
-from switch_core.observability.hosted import record_credential_refusal, route_kind
+from switch_core.observability.hosted import record_credential_refusal
 from switch_core.observability.metrics import metrics
+from switch_core.open_gate import refuse_busy
+from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -49,6 +72,15 @@ class ApiKeyExpired(Exception):
 
     def __init__(self, api_key: ApiKey) -> None:
         super().__init__(f"API key {api_key.id} expired at {api_key.expires_at}")
+        self.api_key = api_key
+
+
+class AccountSuspendedError(Exception):
+    """A presented key belongs to a suspended account
+    (`accounts/suspension.py`)."""
+
+    def __init__(self, api_key: ApiKey) -> None:
+        super().__init__(f"API key {api_key.id} belongs to a suspended account")
         self.api_key = api_key
 
 
@@ -77,9 +109,6 @@ PUBLIC_PATH_PREFIXES: tuple[str, ...] = (
     # Slack event carries no credential of ours — so each route proves its own
     # origin from the platform's signature before it does anything else.
     MESSAGING_INSTALL_PREFIX,
-    # A cloud machine's supervisor, which holds a machine capability rather
-    # than an agent key; the routes check the capability themselves.
-    "/hosted/machines",
 )
 
 
@@ -160,12 +189,17 @@ class ControllerPrincipal:
 
 
 class ControllerAuthError(Exception):
-    """A controller credential was refused; ``code`` is a contract reason code."""
+    """A controller credential was refused; ``code`` is a contract reason code.
+    Answered with ``status_code``: 401 for a credential that is no good, 403
+    for one refused while its standing lasts."""
 
-    def __init__(self, code: str, message: str) -> None:
+    status_code = 401
+
+    def __init__(self, code: str, message: str, status_code: int = 401) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.status_code = status_code
 
 
 class ControllerAuthenticator(Protocol):
@@ -184,6 +218,9 @@ class ControllerAuthenticator(Protocol):
     `auth_cache` memoises the rows a controller token makes the server read,
     and is kept in step with `presence`.
 
+    `authenticate` is told the path, since what a controller may still do
+    while its owner is suspended depends on the route.
+
     `stopped_by_archive` says whether a binding is stopped because its
     workspace is archived, when a controller may not act for the agent at
     all, as the agent's own key may not.
@@ -201,9 +238,14 @@ class ControllerAuthenticator(Protocol):
 
     def is_controller_token(self, token: str) -> bool: ...
 
-    async def authenticate(self, token: str) -> ControllerPrincipal: ...
+    async def authenticate(self, token: str, path: str) -> ControllerPrincipal: ...
 
     async def stopped_by_archive(self, binding: Binding) -> bool: ...
+
+    def signature_valid(self, token: str) -> bool:
+        """Whether the token's signature and expiry check out, with no
+        database read: what a locked-out address must pass to be served."""
+        ...
 
 
 class BearerAuthMiddleware:
@@ -263,8 +305,13 @@ class BearerAuthMiddleware:
         session_factory: async_sessionmaker[AsyncSession],
         oidc_validator: OIDCTokenValidator | None = None,
         controller_auth: ControllerAuthenticator | None = None,
+        refusals: RefusalGuard | None = None,
+        token_lookups: TokenLookups | None = None,
     ) -> None:
         self.app = app
+        self._refusals = refusals if refusals is not None else refusal_guard()
+        # None: lookups of unknown tokens are not bounded.
+        self._token_lookups = token_lookups
         self._agent_store = agent_store
         self._api_key_store = api_key_store
         self._api_key_cache = api_key_cache
@@ -320,6 +367,17 @@ class BearerAuthMiddleware:
             api_key, agent = await self._resolve_api_key(token)
             if agent is None and api_key is None and self._oidc_validator is not None:
                 agent = await self._try_oidc(token)
+        except TokenLookupsBusy:
+            await refuse_busy(
+                scope,
+                receive,
+                send,
+                status=503,
+                message="Switch is checking as many unknown credentials as it can "
+                "take right now.",
+                retry_after_s=RETRY_AFTER_S,
+            )
+            return
         except ApiKeyExpired as exc:
             logger.warning(
                 "Refused API key %s (%s): it expired at %s",
@@ -335,8 +393,22 @@ class BearerAuthMiddleware:
                 scope, receive, send
             )
             return
+        except AccountSuspendedError as exc:
+            logger.warning(
+                "Refused API key %s (%s) of suspended user %s",
+                exc.api_key.id,
+                exc.api_key.type,
+                exc.api_key.user_id,
+            )
+            await _controller_refusal(
+                ACCOUNT_SUSPENDED_CODE, ACCOUNT_SUSPENDED_MESSAGE, 403
+            )(scope, receive, send)
+            return
 
         if agent is not None:
+            if agent.suspended_at is not None:
+                await _refuse_suspended(agent, scope, receive, send)
+                return
             if (
                 self._controller_auth is not None
                 and self._controller_auth.presence.is_bound(agent.id)
@@ -358,6 +430,7 @@ class BearerAuthMiddleware:
             with (
                 tenant_scope(tenant_id),
                 log_context(agent_id=agent.id, tenant_id=tenant_id),
+                attributed("agent", person=None),
             ):
                 await self.app(scope, receive, send)
             return
@@ -395,22 +468,30 @@ class BearerAuthMiddleware:
         send: Send,
     ) -> None:
         if controller_auth.is_public(path):
-            await self.app(scope, receive, send)
+            await self._serve_public_controller_route(path, scope, receive, send)
             return
-        if not auth_header.startswith("Bearer "):
+        token = auth_header[7:] if auth_header.startswith("Bearer ") else None
+        if await self._locked_out(controller_auth, token, path, scope, receive, send):
+            return
+        if token is None:
+            self._record_refusal("missing_credential", path, scope)
             await _controller_refusal(
                 "invalid_credential", "Missing or invalid Authorization header", 401
             )(scope, receive, send)
             return
         try:
-            principal = await controller_auth.authenticate(auth_header[7:])
+            principal = await controller_auth.authenticate(token, path)
         except ControllerAuthError as exc:
-            await _controller_refusal(exc.code, exc.message, 401)(scope, receive, send)
+            self._record_refusal(exc.code, path, scope)
+            await _controller_refusal(exc.code, exc.message, exc.status_code)(
+                scope, receive, send
+            )
             return
         scope["controller"] = principal
         with (
             tenant_scope(principal.tenant_id),
             log_context(tenant_id=principal.tenant_id, user_id=principal.owner_id),
+            attributed("agent", person=None),
         ):
             await self.app(scope, receive, send)
 
@@ -441,10 +522,15 @@ class BearerAuthMiddleware:
         itself is checked against `presence` every time, and an agent stopped
         because its workspace is archived is refused as its own key is.
         """
+        if await self._locked_out(controller_auth, token, path, scope, receive, send):
+            return
         try:
-            principal = await controller_auth.authenticate(token)
+            principal = await controller_auth.authenticate(token, path)
         except ControllerAuthError as exc:
-            await _controller_refusal(exc.code, exc.message, 401)(scope, receive, send)
+            self._record_refusal(exc.code, path, scope)
+            await _controller_refusal(exc.code, exc.message, exc.status_code)(
+                scope, receive, send
+            )
             return
 
         header = headers.get(AGENT_ID_HEADER, b"").decode() or None
@@ -502,6 +588,9 @@ class BearerAuthMiddleware:
                 NOT_ASSIGNED, f"Agent {agent_id} does not exist.", 403
             )(scope, receive, send)
             return
+        if agent.suspended_at is not None:
+            await _refuse_suspended(agent, scope, receive, send)
+            return
 
         scope["agent"] = agent
         scope["agent_id"] = agent.id
@@ -509,8 +598,89 @@ class BearerAuthMiddleware:
         with (
             tenant_scope(principal.tenant_id),
             log_context(agent_id=agent.id, tenant_id=principal.tenant_id),
+            attributed("agent", person=None),
         ):
             await self.app(scope, receive, send)
+
+    async def _serve_public_controller_route(
+        self, path: str, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        """Enrollment and token exchange, authenticated by the secret in the
+        body: served as before, and a 401 from either logs one WARN.
+        They are never locked out: their secrets are long and random, so a
+        lockout would add nothing against guessing, and behind a shared proxy
+        it would let one client's bad secret block everyone's enrollment.
+        Without a box cluster, served as before (no WARN); a 401 is still
+        counted, by the management routes' error envelope."""
+        status: list[int] = []
+
+        async def watching_send(message: MutableMapping[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                status.append(int(message.get("status", 0)))
+            await send(message)
+
+        await self.app(scope, receive, watching_send)
+        if status and status[0] == 401:
+            reason = (
+                "enrollment_code_invalid"
+                if path.endswith("/enroll")
+                else "invalid_credential"
+            )
+            self._record_refusal(reason, path, scope)
+
+    def _record_refusal(self, reason: str, path: str, scope: Scope) -> None:
+        """One WARN for a refused controller credential: the reason
+        code, the kind of route, the method and the address the server saw.
+        Never the token, and never text the client chose. Without a box
+        cluster, no log line and no lockout, as before. Not counted here: the
+        401 that follows is counted where it is sent (`_controller_refusal`,
+        or the management routes' error envelope)."""
+        if not box_cluster_on():
+            return
+        self._refusals.refused(
+            client_address(scope),
+            reason=reason,
+            route=route_kind(path),
+            method=method_of(scope),
+            count=False,
+        )
+
+    async def _locked_out(
+        self,
+        controller_auth: ControllerAuthenticator,
+        token: str | None,
+        path: str,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> bool:
+        """Answers a locked-out address's request with a 429 at once, unless
+        it carries a token whose signature and expiry check out: that one is
+        served as usual, so controllers sharing an address behind a proxy are
+        never locked out by another client's bad credential. True when the
+        request has been answered here. Without a box cluster, never: as
+        before, no lockout."""
+        if not box_cluster_on():
+            return False
+        address = client_address(scope)
+        if not self._refusals.locked(address):
+            return False
+        verify = getattr(controller_auth, "signature_valid", None)
+        if token is not None and verify is not None and verify(token):
+            return False
+        self._refusals.refused(
+            address,
+            reason="locked_out",
+            route=route_kind(path),
+            method=method_of(scope),
+        )
+        await _controller_refusal(
+            "invalid_credential",
+            "Too many refused credentials from this address; try again later.",
+            429,
+            retry_after_s=self._refusals.retry_after_s(address),
+        )(scope, receive, send)
+        return True
 
     async def _read_agents_of(
         self,
@@ -570,16 +740,40 @@ class BearerAuthMiddleware:
         # An unknown token resolves to no tenant and stops here, without a
         # second round trip — which is also the shape that matters for load,
         # since an unauthenticated flood never reaches the second query.
+        lookups = self._token_lookups
+        if lookups is None or lookups.vouched(token_hash):
+            found = await self._look_up(token_hash)
+        else:
+            async with lookups.unknown():
+                found = await self._look_up(token_hash)
+        if found is None:
+            if lookups is not None:
+                lookups.forget(token_hash)
+            return None, None
+        api_key, agent = found
+        if lookups is not None:
+            lookups.vouch(token_hash)
+        # A suspended agent is refused on every request, and not remembered,
+        # so it is let in again as soon as the suspension is lifted.
+        if agent is not None and agent.suspended_at is None:
+            self._api_key_cache.put(token_hash, api_key, agent)
+        return api_key, agent
+
+    async def _look_up(self, token_hash: str) -> tuple[ApiKey, Agent | None] | None:
+        """The key row the hash names, and its agent if it is an agent key,
+        or None when no workspace holds it. Raises as `_resolve_api_key`
+        documents for an expired key, an archived workspace or a suspended
+        account."""
         tenant_id = await tenant_of_api_key(self._session_factory, token_hash)
         if tenant_id is None:
-            return None, None
+            return None
 
         async with tenant_session(self._session_factory, tenant_id) as session:
             found = await self._api_key_store.get_with_agent_by_hash(
                 session, token_hash
             )
             if found is None:
-                return None, None
+                return None
             api_key, agent = found
             if api_key.expired(datetime.now(UTC)):
                 raise ApiKeyExpired(api_key)
@@ -589,10 +783,11 @@ class BearerAuthMiddleware:
                 raise WorkspaceArchivedError(tenant_id)
             if api_key.type != "agent":
                 agent = None
+                if await session.scalar(
+                    select(User.suspended_at).where(User.id == api_key.user_id)
+                ):
+                    raise AccountSuspendedError(api_key)
             session.expunge_all()
-
-        if agent is not None:
-            self._api_key_cache.put(token_hash, api_key, agent)
         return api_key, agent
 
     async def _try_oidc(self, token: str) -> Agent | None:
@@ -621,16 +816,29 @@ class BearerAuthMiddleware:
             return await self._agent_store.get_by_oauth_client_id(session, client_id)
 
 
-def _controller_refusal(code: str, message: str, status_code: int) -> ASGIApp:
+async def _refuse_suspended(
+    agent: Agent, scope: Scope, receive: Receive, send: Send
+) -> None:
+    logger.info("Refused suspended agent %s", agent.id)
+    await _controller_refusal(
+        AGENT_SUSPENDED_CODE, agent_suspended_message(agent.id), 403
+    )(scope, receive, send)
+
+
+def _controller_refusal(
+    code: str, message: str, status_code: int, *, retry_after_s: int = 0
+) -> ASGIApp:
     """A controller refusal, in the contract's error envelope.
 
     On a WebSocket, which cannot read a refused handshake (see
     `_unauthorized`), the same refusal the agent connection sends: a `refused`
-    frame carrying the code, then a close with 4000 plus the status.
+    frame carrying the code, then a close with 4000 plus the status. A
+    lockout's 429 carries `Retry-After` on HTTP.
     """
     response = JSONResponse(
         {"error": {"code": code, "message": message, "retryable": False}},
         status_code=status_code,
+        headers={"Retry-After": str(retry_after_s)} if retry_after_s > 0 else None,
     )
 
     async def refuse(scope: Scope, receive: Receive, send: Send) -> None:

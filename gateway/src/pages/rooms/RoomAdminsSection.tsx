@@ -4,10 +4,11 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import { addRoomAdmin, removeRoomAdmin, type RoomDetail } from "../../data/api";
 
 /**
- * The room's room admins: people in the room its owner, or a workspace admin,
- * lets change it as the owner does. Choosing them takes `can_manage_admins`;
- * a room admin may also step down. Who can be made one comes from the server
- * (`room_admin_candidates`), which refuses anyone else with its reason.
+ * The room's room admins: people in the room its owner, or the platform
+ * operator, lets change it as the owner does. Choosing them takes
+ * `can_manage_admins`; a room admin may also step down. Who can be made one
+ * comes from the server (`room_admin_candidates`), which refuses anyone else
+ * with its reason.
  */
 export default function RoomAdminsSection({
   room,
@@ -133,7 +134,7 @@ export default function RoomAdminsSection({
       <ConfirmDialog
         open={steppingDown}
         title="Step down as room admin?"
-        description="You will no longer be able to change this room. Its owner or a workspace admin can make you a room admin again."
+        description="You will no longer be able to change this room. Its owner can make you a room admin again."
         confirmLabel="Step down"
         tone="destructive"
         onConfirm={async () => {

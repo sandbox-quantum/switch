@@ -185,6 +185,19 @@ def test_a_public_channel_puts_its_creator_in_except_on_teams() -> None:
     assert service.adds_creator_to_public_channel("telegram") is False
 
 
+def test_a_platform_that_takes_no_files_is_named_for_the_agent() -> None:
+    """Teams shows a notice naming an agent's files, so a send there is told
+    which platform did not get them; Slack uploads them, and a type nobody
+    registered is not claimed to fall short."""
+    service = _service()
+    service.register_adapter("slack", SlackAdapter, SlackConnectionConfig)
+    service.register_adapter("teams", TeamsAdapter, TeamsConnectionConfig)
+
+    assert service.file_relay_gap("teams") == "Microsoft Teams"
+    assert service.file_relay_gap("slack") is None
+    assert service.file_relay_gap("unregistered") is None
+
+
 def test_a_teams_connection_with_no_default_team_cannot_create_a_channel_yet() -> None:
     """Asked of the stored config, so a stopped bridge and every process answer
     alike."""

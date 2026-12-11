@@ -61,6 +61,14 @@ const INSERT_ID_ATTRIBUTE = 'flint.insert_id';
  */
 const SESSION_ID_ATTRIBUTE = 'flint.session_id';
 
+/**
+ * The person an event about one server is about, as that server reports them
+ * (`./server-user-ids`): a pseudonym the server makes from their account, which
+ * the relay sends as Amplitude's user id. Only on an event about a server whose
+ * session gave one; never on any other. Reserved: no event may declare it.
+ */
+export const USER_ID_ATTRIBUTE = 'user_id';
+
 export type TelemetrySendErrorCode =
   | 'timeout'
   | 'network'
@@ -97,6 +105,8 @@ export type TelemetryContext = {
   timeMs: number;
   /** When the session began, in epoch milliseconds; -1 for an event nobody caused. */
   sessionId: number;
+  /** The server's pseudonym for the person, for an event about that server; else null. */
+  userId: string | null;
 };
 
 /**
@@ -217,6 +227,7 @@ export function buildOtlpPayload<K extends TelemetryEventName>(
                   build: context.build,
                   [INSERT_ID_ATTRIBUTE]: randomUUID(),
                   [SESSION_ID_ATTRIBUTE]: context.sessionId,
+                  ...(context.userId !== null ? { [USER_ID_ATTRIBUTE]: context.userId } : {}),
                 }),
               },
             ],

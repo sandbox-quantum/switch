@@ -24,6 +24,7 @@ from switch_core.bridges.collaboration.lifecycle_service import (
 )
 from switch_core.db.models import CollaborationBridge
 from switch_core.telemetry.deployment import claim_milestone
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding import (
     _make_bridge,
@@ -175,6 +176,7 @@ class TestTheConnectorAPersonAdds:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
             session_factory=session_factory,
             installed_at=INSTALLED,
         )
@@ -294,6 +296,7 @@ class TestRegisteringRecordsTheFlag:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
         service._session_factory = session_factory
         service._client_lifecycle.create_client = AsyncMock(  # type: ignore[method-assign]

@@ -1,5 +1,4 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { Check, X } from "lucide-react";
 import { IconButton, Snackbar, Stack } from "@mui/material";
 import { useEffect, useState } from "react";
 
@@ -31,13 +30,13 @@ export default function SuccessSnackbar({
       anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
       message={
         <Stack direction="row" spacing={1.25} sx={{ alignItems: "center" }}>
-          <CheckOutlined fontSize="small" sx={{ color: "success.light" }} aria-hidden />
+          <Check aria-hidden size={18} style={{ color: "var(--mui-palette-success-light)" }} />
           <span>{shown}</span>
         </Stack>
       }
       action={
         <IconButton size="small" color="inherit" aria-label="Dismiss notification" onClick={onClose}>
-          <CloseOutlined fontSize="small" />
+          <X size={18} />
         </IconButton>
       }
     />

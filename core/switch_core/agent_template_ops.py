@@ -36,6 +36,7 @@ from switch_core.telemetry import TelemetryService, emit_after_commit
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.snapshot import normalise_template_kind
 from switch_core.template_lint import lint_template
+from switch_core.template_yaml import load_template_yaml
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,7 +61,7 @@ class ActingFor:
 
     @property
     def reader(self) -> Principal:
-        return Principal(self.owner.id, False)
+        return Principal(self.owner.id, is_admin=False, is_operator=False)
 
 
 def _visibility(template: Template | Any) -> str:
@@ -82,7 +83,7 @@ def _params(content: str) -> list[dict[str, Any]]:
     A stored document may be malformed (saving checks only what would block
     it), and an agent still needs to read it to repair it."""
     try:
-        doc = yaml.safe_load(content)
+        doc = load_template_yaml(content)
     except yaml.YAMLError:
         return []
     raw = doc.get("params") if isinstance(doc, dict) else None
@@ -108,7 +109,6 @@ class AgentTemplates:
         store: TemplateStore,
         *,
         max_bytes: int,
-        switch_buddy: bool,
         telemetry: TelemetryService | None,
     ) -> None:
         self._store = store
@@ -116,8 +116,6 @@ class AgentTemplates:
         # commits.
         self._telemetry = telemetry
         self._max_bytes = max_bytes
-        # Whether switch-buddy is among the official templates.
-        self._switch_buddy = switch_buddy
 
     # ── Reading ───────────────────────────────────────────────────────────
 
@@ -130,7 +128,10 @@ class AgentTemplates:
         kind: str | None,
     ) -> list[dict[str, Any]]:
         rows = await self._store.list_all(
-            session, viewer_id=acting.owner.id, is_admin=False, query=query, kind=kind
+            session,
+            viewer=Principal(acting.owner.id, is_admin=False, is_operator=False),
+            query=query,
+            kind=kind,
         )
         hidden = await self._store.hidden_official_slugs(session)
         official = [
@@ -143,7 +144,7 @@ class AgentTemplates:
                 "saved_by": "Switch",
                 "can_edit": False,
             }
-            for t in official_templates(self._switch_buddy)
+            for t in official_templates()
             if matches(t, query, kind) and slug_of(t.id) not in hidden
         ]
         return official + [
@@ -166,7 +167,7 @@ class AgentTemplates:
         read does not exist for it, as for a person. An ``official:`` id is
         one that comes with Switch, unless the workspace removed it."""
         if is_official(template_id):
-            official = official_template(template_id, self._switch_buddy)
+            official = official_template(template_id)
             if official is None or slug_of(
                 template_id
             ) in await self._store.hidden_official_slugs(session):

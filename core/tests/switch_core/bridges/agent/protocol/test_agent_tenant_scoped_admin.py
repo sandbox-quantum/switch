@@ -174,10 +174,16 @@ class TestAgentInheritsOwnerTenantScopedAdmin:
         room_id = await _private_room(session_factory, TENANT_ZERO_ID, someone_else)
 
         async with session_factory() as session:
-            room = await svc._require_room_action(
-                session, agent_id, room_id, "configure"
+            acting = await svc._acting_principal(session, agent_id)
+            assert (acting.id, acting.is_admin, acting.is_operator) == (
+                owner,
+                True,
+                False,
             )
-            assert room.id == room_id
+            # Administering the workspace reaches nobody's room, through an
+            # agent as directly.
+            with pytest.raises(PermissionError):
+                await svc._require_room_action(session, agent_id, room_id, "configure")
 
     async def test_agent_cannot_administer_a_tenant_where_owner_is_only_a_member(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -194,8 +200,13 @@ class TestAgentInheritsOwnerTenantScopedAdmin:
         room_id = await _private_room(session_factory, TENANT_B, someone_else)
 
         async with session_factory() as session:
-            with tenant_scope(TENANT_B), pytest.raises(PermissionError):
-                await svc._require_room_action(session, agent_id, room_id, "configure")
+            with tenant_scope(TENANT_B):
+                acting = await svc._acting_principal(session, agent_id)
+                assert acting.is_admin is False
+                with pytest.raises(PermissionError):
+                    await svc._require_room_action(
+                        session, agent_id, room_id, "configure"
+                    )
 
     async def test_operator_owned_agent_administers_every_tenant(
         self, session_factory: async_sessionmaker[AsyncSession]

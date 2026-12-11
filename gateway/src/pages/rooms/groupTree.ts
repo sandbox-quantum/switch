@@ -1,8 +1,7 @@
 // Shared helpers for the room-group tree, used by the rooms list, the room
-// detail group picker, the groups manager, and the room graph colouring.
+// detail group picker and the groups manager.
 //
-// Generic over any node carrying {id, name, color, parent_group_id} so both
-// RoomGroupDetail (gateway CRUD) and RoomGraphGroup (graph payload) work.
+// Generic over any node carrying {id, name, color, parent_group_id}.
 
 export interface GroupNode {
   id: string;
@@ -48,13 +47,6 @@ export function ancestorChain<T extends GroupNode>(
   return chain.reverse();
 }
 
-export function topAncestor<T extends GroupNode>(
-  groupId: string,
-  byId: Map<string, T>,
-): T | null {
-  return ancestorChain(groupId, byId)[0] ?? null;
-}
-
 /** Human-readable path for a group, e.g. "Parent / Child / Leaf". */
 export function groupPathName<T extends GroupNode>(
   groupId: string,
@@ -94,18 +86,6 @@ export function effectiveColor<T extends GroupNode>(
     if (c) return c;
   }
   return paletteColor(chain[0]?.id ?? groupId);
-}
-
-/**
- * Colour keyed strictly on the top-level ancestor — used by the graph so an
- * entire branch shares one hue regardless of per-subgroup colours.
- */
-export function branchColor<T extends GroupNode>(
-  groupId: string,
-  byId: Map<string, T>,
-): string {
-  const top = topAncestor(groupId, byId);
-  return top ? effectiveColor(top.id, byId) : paletteColor(groupId);
 }
 
 /**

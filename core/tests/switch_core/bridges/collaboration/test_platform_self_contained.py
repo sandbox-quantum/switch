@@ -37,7 +37,8 @@ from switch_core.db.stores.messaging_event_store import MessagingEventReceiptSto
 from switch_core.gateway.collaborations import list_bridge_types
 from switch_core.sessions.contract import DecidedBy
 from switch_core.telemetry.catalogue import validate
-from switch_core.telemetry.snapshot import UsageCounts, normalise_platform
+from switch_core.telemetry.snapshot import normalise_platform
+from switch_core.tenant_context import tenant_scope
 
 from .dummy_platform.adapter import (
     SIGNATURE_HEADER,
@@ -94,17 +95,6 @@ class TestEverythingLearnsThePlatformFromItsAdapter:
             },
         )
 
-    async def test_the_daily_snapshot_counts_its_connections(
-        self, lifecycle: CollaborationBridgeLifecycleService
-    ) -> None:
-        counts = UsageCounts()
-        counts.connector_counts["dummychat"] += 2
-        properties = counts.as_event_properties(session_live_count=0)
-
-        assert properties["connector_dummychat_count"] == 2
-        assert properties["connector_slack_count"] == 0
-        validate("usage_snapshot", properties)
-
     async def test_a_platform_nobody_registered_is_unknown_not_no_bridge(self) -> None:
         assert normalise_platform("neverregistered") == "unknown"
         assert normalise_platform(None) == "none"
@@ -144,13 +134,16 @@ class TestEverythingLearnsThePlatformFromItsAdapter:
 class _RunningBridge:
     """What the lifecycle keeps for a running bridge, as far as webhooks look."""
 
-    def __init__(self, adapter: Any) -> None:
+    def __init__(self, tenant_id: str, adapter: Any) -> None:
+        self.tenant_id = tenant_id
         self.adapter = adapter
 
 
 async def _hook_bridge(
     session_factory: async_sessionmaker[AsyncSession], *, bridge_type: str
-) -> str:
+) -> tuple[str, str]:
+    """A bridge's rows in a workspace of its own: the workspace's id and the
+    bridge's."""
     tenant = f"tenant-{uuid.uuid4().hex[:8]}"
     async with session_factory() as session:
         session.add(Tenant(id=tenant, slug=tenant, name=tenant))
@@ -175,17 +168,20 @@ async def _hook_bridge(
         await session.flush()
         bridge_id = bridge.id
         await session.commit()
-    return bridge_id
+    return tenant, bridge_id
 
 
+@pytest.mark.no_ambient_tenant
 class TestAWebhookPlatformReceivesAVerifiedEventEndToEnd:
+    """A platform's webhook arrives unauthenticated, so nothing is bound."""
+
     @pytest.fixture
     async def hook(
         self,
         lifecycle: CollaborationBridgeLifecycleService,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> tuple[httpx.AsyncClient, str, DummyHookAdapter, list[InboundMessage]]:
-        bridge_id = await _hook_bridge(session_factory, bridge_type="dummyhook")
+        tenant, bridge_id = await _hook_bridge(session_factory, bridge_type="dummyhook")
         adapter = DummyHookAdapter(
             config=DummyHookConnectionConfig(signing_secret="s3cret")
         )
@@ -198,7 +194,7 @@ class TestAWebhookPlatformReceivesAVerifiedEventEndToEnd:
             return None
 
         await adapter.start(on_message, ignore, ignore, ignore, ignore)
-        lifecycle._bridges[bridge_id] = _RunningBridge(adapter)  # type: ignore[assignment]
+        lifecycle._bridges[bridge_id] = _RunningBridge(tenant, adapter)  # type: ignore[assignment]
 
         app = FastAPI()
         app.include_router(
@@ -328,7 +324,7 @@ class TestAWebhookPlatformReceivesAVerifiedEventEndToEnd:
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
         client, _bridge_id, _adapter, _heard = hook
-        chat_bridge = await _hook_bridge(session_factory, bridge_type="dummychat")
+        _, chat_bridge = await _hook_bridge(session_factory, bridge_type="dummychat")
 
         response = await client.post(webhook_path(chat_bridge), content=b"{}")
 
@@ -355,7 +351,7 @@ class TestAWebhookAdapterIsToldItsOwnAddress:
         lifecycle: CollaborationBridgeLifecycleService,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        bridge_id = await _hook_bridge(session_factory, bridge_type="dummyhook")
+        tenant, bridge_id = await _hook_bridge(session_factory, bridge_type="dummyhook")
 
         async def _run(*_: object) -> None:
             return None
@@ -363,7 +359,8 @@ class TestAWebhookAdapterIsToldItsOwnAddress:
         lifecycle._run_bridge = _run  # type: ignore[method-assign]
         try:
             await lifecycle.start(bridge_id)
-            adapter = lifecycle.get_adapter(bridge_id)
+            with tenant_scope(tenant):
+                adapter = lifecycle.get_adapter(bridge_id)
             assert adapter is not None
             assert adapter.webhook_url == (
                 f"https://switch.example/messaging/bridges/{bridge_id}/events"
@@ -376,7 +373,7 @@ class TestAWebhookAdapterIsToldItsOwnAddress:
         lifecycle: CollaborationBridgeLifecycleService,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        bridge_id = await _hook_bridge(session_factory, bridge_type="dummychat")
+        tenant, bridge_id = await _hook_bridge(session_factory, bridge_type="dummychat")
         async with session_factory() as session:
             bridge = await session.get(CollaborationBridge, bridge_id)
             assert bridge is not None
@@ -389,7 +386,8 @@ class TestAWebhookAdapterIsToldItsOwnAddress:
         lifecycle._run_bridge = _run  # type: ignore[method-assign]
         try:
             await lifecycle.start(bridge_id)
-            adapter = lifecycle.get_adapter(bridge_id)
+            with tenant_scope(tenant):
+                adapter = lifecycle.get_adapter(bridge_id)
             assert adapter is not None
             assert adapter.webhook_url is None
         finally:

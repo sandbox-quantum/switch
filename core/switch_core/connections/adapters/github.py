@@ -8,6 +8,13 @@ App. Before every grant and every issue the person's own sign-in is asked
 which of those repositories they still see, and for write, can push to, so a
 grant never reaches further than its owner does.
 
+A person may instead paste a personal access token of their own (the
+entry's `auth.paste` method `token`). It reaches whatever they let it, acts
+as them, and only GitHub can revoke it, so a grant on it is on or off and
+names no repositories, and the token is handed out as it is. Before every
+grant and every issue GitHub is asked whose it is (`GET /user`), and a token
+GitHub names no expiration date for is reported as one that never ends.
+
 An App whose permissions stop short of what the catalog's write level asks
 for, as GitHub answered when it was saved or last checked
 (`connections/app_checks.py`), lets agents read only: the broker refuses a
@@ -20,25 +27,48 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from switch_core.config import SwitchConfig
 from switch_core.connections.adapters import (
     AccessToken,
+    ConnectionNotRevocable,
     ConnectionSecret,
+    GrantResourceGroup,
+    GrantResourceItem,
+    GrantResources,
+    Identity,
     IssuedToken,
     IssueRequest,
+    Pasted,
     ReauthorizationRequiredError,
     ServiceAdapterError,
     ServiceUnavailableError,
 )
-from switch_core.connections.loader import AccessLevel, ConnectionDefinition
+from switch_core.connections.adapters.api_key import checked_fields
+from switch_core.connections.adapters.github_placement import (
+    Placement,
+    chosen_repositories,
+    initial_chosen,
+    missing_repositories,
+    place,
+)
+from switch_core.connections.loader import (
+    AccessLevel,
+    ConnectionDefinition,
+    PasteExpiry,
+    PasteMethod,
+    render,
+)
 from switch_core.providers.github import (
     GitHubAuthorizationError,
     GitHubConnections,
     GitHubError,
+    GitHubLocated,
     GitHubUnavailableError,
     repository_writable,
+    token_owner,
 )
 from switch_core.providers.github_installation import (
     MAX_REPOSITORIES,
@@ -153,6 +183,17 @@ def _reach(resources: dict[str, Any]) -> tuple[int, list[int]]:
     return installation_id, sorted(repository_ids)
 
 
+# How long a grant with repositories missing goes before a token request
+# looks for them again.
+RECHECK_MISSING_AFTER = timedelta(minutes=2)
+
+
+class PlacementStale(ServiceAdapterError):
+    """The grant's placement no longer holds: the owner no longer reaches
+    its installation or one of its repositories, or can't push to one. The
+    broker places it again, rather than refusing at once."""
+
+
 def _vendor_error(error: GitHubError) -> ServiceAdapterError:
     if isinstance(error, GitHubAuthorizationError):
         return ReauthorizationRequiredError(str(error))
@@ -161,23 +202,133 @@ def _vendor_error(error: GitHubError) -> ServiceAdapterError:
     return ServiceAdapterError(str(error))
 
 
+def _pasted_error(error: GitHubError) -> ServiceAdapterError:
+    if isinstance(error, GitHubAuthorizationError):
+        return ReauthorizationRequiredError(
+            "GitHub refused the pasted token, which may be wrong, revoked or expired."
+        )
+    return _vendor_error(error)
+
+
 class GitHubAdapter:
     def __init__(
         self,
-        connections: GitHubConnections,
+        definition: ConnectionDefinition,
+        connections: GitHubConnections | None,
         signer: GitHubInstallationCredentials | None,
         *,
         read_only: bool,
     ) -> None:
+        """`connections` is the App people sign in through; None where no App
+        is set up, so GitHub is connected only with a pasted token."""
+        if definition.adapter != "github":
+            raise ValueError(f"{definition.slug} is not a github entry.")
+        if connections is None and not definition.auth.paste:
+            raise ValueError("GitHub without its App needs a way to paste a token.")
+        self._paste = definition.auth.paste
         self._connections = connections
         self._signer = signer
-        self.can_issue = signer is not None
+        self.app_set_up = connections is not None
+        # Without the App only a pasted token is issued, which needs no
+        # signing key; with it, an App token does.
+        self.can_issue = signer is not None or connections is None
         self.read_only = read_only
 
+    def _app(self) -> GitHubConnections:
+        """The App, for what only a sign-in through it does."""
+        if self._connections is None:
+            raise ServiceAdapterError(
+                "The Switch GitHub App isn't set up on this server, so only a "
+                "pasted personal access token connects GitHub here."
+            )
+        return self._connections
+
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
-        return self._connections.client_id
+        return None if self._connections is None else self._connections.client_id
+
+    @property
+    def app_slug(self) -> str | None:
+        """The App's name as its GitHub URL has it, or None with no App."""
+        return None if self._connections is None else self._connections.slug
+
+    # ── A personal access token pasted in place of the sign-in ───────────────
+
+    def paste_method(self, name: str) -> PasteMethod:
+        method = next((m for m in self._paste if m.name == name), None)
+        if method is None:
+            raise ServiceAdapterError(f"GitHub takes no pasted {name}.")
+        return method
+
+    def checked_paste(
+        self, method: PasteMethod, submitted: Mapping[str, str]
+    ) -> dict[str, str]:
+        """The pasted token, one printable line, and nothing else."""
+        return checked_fields("GitHub", method.fields, submitted, {})
+
+    def pasted_secret(
+        self, method: PasteMethod, values: Mapping[str, str], choices: Mapping[str, str]
+    ) -> ConnectionSecret:
+        """What a connection made with a pasted token stores: the token
+        itself, which is what git and gh are handed."""
+        if choices:
+            raise ServiceAdapterError("GitHub takes no choices with a pasted token.")
+        return ConnectionSecret(
+            {"access_token": values[method.fields[0].name], "method": method.name}
+        )
+
+    def pasted(self, secret: ConnectionSecret) -> Pasted | None:
+        name = secret.values.get("method")
+        if name is None:
+            return None
+        method = (
+            next((m for m in self._paste if m.name == name), None)
+            if isinstance(name, str)
+            else None
+        )
+        if method is None:
+            raise ReauthorizationRequiredError(
+                "The GitHub connector was made with a credential Switch no longer "
+                "takes."
+            )
+        token = secret.access_token
+        if token is None:
+            raise ReauthorizationRequiredError(
+                "The GitHub connector holds no pasted token."
+            )
+        return Pasted(method, {method.fields[0].name: token}, {})
+
+    def _paste_headers(
+        self, method: PasteMethod, values: Mapping[str, str]
+    ) -> dict[str, str]:
+        return {name: render(value, values) for name, value in method.headers.items()}
+
+    async def check_pasted(
+        self, method: PasteMethod, values: Mapping[str, str], choices: Mapping[str, str]
+    ) -> PasteExpiry:
+        """Whether GitHub takes the token, and whether it names an expiration
+        date for it: `never` for a token made without one."""
+        try:
+            owner = await token_owner(self._paste_headers(method, values))
+        except GitHubError as error:
+            raise _pasted_error(error) from None
+        return "vendor" if owner.expires else "never"
+
+    async def identify_pasted(
+        self, method: PasteMethod, values: Mapping[str, str], choices: Mapping[str, str]
+    ) -> Identity:
+        """The GitHub account the token acts as: its id, and its login."""
+        try:
+            owner = await token_owner(self._paste_headers(method, values))
+        except GitHubError as error:
+            raise _pasted_error(error) from None
+        return Identity(str(owner.user_id), owner.login)
+
+    # ── ServiceAdapter ───────────────────────────────────────────────────────
 
     async def refresh(self, secret: ConnectionSecret) -> ConnectionSecret:
+        if secret.values.get("method") is not None:
+            # The broker checks a pasted token instead, and never asks.
+            raise ServiceAdapterError("A token pasted for GitHub is not refreshed.")
         refresh_token = secret.values.get("refresh_token")
         refresh_expires_at = secret.values.get("refresh_expires_at")
         if (
@@ -188,12 +339,84 @@ class GitHubAdapter:
         ):
             raise ReauthorizationRequiredError("The GitHub sign-in has expired.")
         try:
-            refreshed = await self._connections.exchange(
+            refreshed = await self._app().exchange(
                 {"grant_type": "refresh_token", "refresh_token": refresh_token}
             )
         except GitHubError as error:
             raise _vendor_error(error) from None
         return ConnectionSecret({**secret.values, **refreshed})
+
+    async def list_grant_resources(
+        self, access_token: str, *, pasted: bool
+    ) -> GrantResources | None:
+        """Installations and repositories the owner can choose from, or None
+        for a pasted GitHub token (which grants whatever the token allows)."""
+        if pasted:
+            return None
+        try:
+            reach = await self._app().repositories(access_token)
+        except GitHubError as error:
+            raise _vendor_error(error) from None
+        groups = tuple(
+            GrantResourceGroup(
+                id=str(installation["id"]),
+                label=str(installation["account"]),
+                items=tuple(
+                    GrantResourceItem(
+                        id=str(repo["name"]),
+                        label=str(repo["name"]),
+                        writable=repository_writable(repo),
+                    )
+                    for repo in installation["repositories"]
+                ),
+            )
+            for installation in reach.installations
+        )
+        hint = (
+            'Pass resources={"repositories": ["owner/name", ...]} to '
+            "set_agent_service (repositories in one grant must belong to "
+            "one GitHub account)."
+        )
+        if reach.sso_hidden:
+            hint += (
+                " Some organizations hide repositories until you authorize "
+                "SSO for the GitHub App."
+            )
+        return GrantResources(
+            resource_kind="repositories",
+            resource_key="repositories",
+            groups=groups,
+            hint=hint,
+        )
+
+    async def resolve_grant_resources(
+        self, access_token: str, resources: dict[str, Any], *, pasted: bool
+    ) -> dict[str, Any]:
+        """Translate `{"repositories": ["owner/name", ...]}` into the
+        installation and repository IDs `check_grant` expects; pass already-
+        normalized dicts through unchanged."""
+        if pasted or "repositories" not in resources:
+            return resources
+        extra = set(resources) - {"repositories"}
+        if extra:
+            raise ServiceAdapterError(
+                'Pass only {"repositories": ["owner/name", ...]} when naming '
+                "GitHub repositories."
+            )
+        raw = resources["repositories"]
+        if (
+            not isinstance(raw, list)
+            or not raw
+            or len(raw) > MAX_REPOSITORIES
+            or not all(isinstance(name, str) and name.strip() for name in raw)
+        ):
+            raise ServiceAdapterError(
+                f"Choose 1 to {MAX_REPOSITORIES} GitHub repositories as "
+                '"owner/name" strings.'
+            )
+        return await self.resolve_repositories(
+            access_token, [name.strip() for name in raw]
+        )
 
     async def resolve_repositories(
         self, access_token: str, names: list[str]
@@ -201,7 +424,7 @@ class GitHubAdapter:
         """A grant's resources for repositories named `owner/name`: the one
         installation of the App that reaches them all, and their ids."""
         try:
-            reach = await self._connections.repositories(access_token)
+            reach = await self._app().repositories(access_token)
         except GitHubError as error:
             raise _vendor_error(error) from None
         wanted = {name.lower(): name for name in names}
@@ -236,22 +459,44 @@ class GitHubAdapter:
     async def check_grant(
         self, access_token: str, request: IssueRequest
     ) -> dict[str, Any]:
+        resources, _ = await self.check_grant_placement(access_token, request)
+        return resources
+
+    async def check_grant_placement(
+        self, access_token: str, request: IssueRequest
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """`check_grant`, and what the grant chose (`chosen_resources`): the
+        repositories just checked, every one reached."""
+        if request.pasted:
+            if request.resources:
+                raise PlacementStale(
+                    "A grant on a pasted GitHub token reaches what the token does; "
+                    "it names no repositories. Grant GitHub to the agent again, "
+                    "or sign in through the GitHub App again."
+                )
+            return {}, {}
+        if request.resources.get("installation_id") is None and isinstance(
+            request.resources.get("repository_ids"), list
+        ):
+            raise PlacementStale(
+                "The GitHub App in use reaches none of this grant's repositories."
+            )
         installation_id, repository_ids = _reach(request.resources)
         try:
-            reached = await self._connections.installation_repositories(
+            reached = await self._app().installation_repositories(
                 access_token, installation_id, set(repository_ids)
             )
         except GitHubError as error:
             raise _vendor_error(error) from None
         if reached is None:
-            raise ServiceAdapterError(
+            raise PlacementStale(
                 "Your GitHub account no longer reaches the chosen installation of "
                 "the GitHub App."
             )
         visible = {repo["id"]: repo for repo in reached}
         unseen = [i for i in repository_ids if i not in visible]
         if unseen:
-            raise ServiceAdapterError(
+            raise PlacementStale(
                 "Your GitHub account no longer has access to "
                 f"{len(unseen)} of the chosen repositories."
             )
@@ -262,14 +507,67 @@ class GitHubAdapter:
                 if not repository_writable(visible[i])
             )
             if read_only:
-                raise ServiceAdapterError(
+                raise PlacementStale(
                     "Your GitHub account cannot push to "
                     f"{', '.join(read_only)}, so it cannot be granted for writing."
                 )
-        return {"installation_id": installation_id, "repository_ids": repository_ids}
+        return {
+            "installation_id": installation_id,
+            "repository_ids": repository_ids,
+            # By name, for the agent and its owner to read; never checked.
+            "repository_names": sorted(visible[i]["name"] for i in repository_ids),
+        }, initial_chosen([visible[i] for i in repository_ids])
+
+    async def locate(self, access_token: str, wanted: set[int]) -> GitHubLocated:
+        """Where the owner reaches `wanted` through this App now."""
+        try:
+            return await self._app().locate(access_token, wanted)
+        except GitHubError as error:
+            raise _vendor_error(error) from None
+
+    def placement(
+        self,
+        resources: dict[str, Any],
+        chosen: dict[str, Any],
+        access: AccessLevel,
+        located: GitHubLocated,
+    ) -> Placement:
+        """A grant placed again on what `locate` found."""
+        previous = resources.get("installation_id")
+        return place(
+            chosen_repositories(resources, chosen),
+            previous_installation=previous if type(previous) is int else None,
+            write=access == "write",
+            located=located,
+            app_slug=self.app_slug,
+        )
+
+    @staticmethod
+    def wanted(resources: dict[str, Any], chosen: dict[str, Any]) -> set[int]:
+        return {repo["id"] for repo in chosen_repositories(resources, chosen)}
+
+    @staticmethod
+    def due_for_check(
+        chosen: dict[str, Any], checked_at: datetime | None, now: datetime
+    ) -> bool:
+        """Whether a grant with repositories missing was last checked long
+        enough ago to look again before a token is issued, so one added back
+        on GitHub comes back without anyone asking."""
+        return bool(missing_repositories(chosen)) and (
+            checked_at is None or now - checked_at > RECHECK_MISSING_AFTER
+        )
 
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
         resources = await self.check_grant(access.token, request)
+        if request.pasted:
+            # The owner's own token, which only GitHub can revoke: the broker
+            # checked it with GitHub under the connection's lock.
+            return IssuedToken(
+                token=access.token,
+                expires_at=access.expires_at,
+                resources=resources,
+                revocable=False,
+            )
         permissions = request.reach.get("permissions")
         if not isinstance(permissions, dict):
             raise ServiceAdapterError("GitHub grants name App permissions.")
@@ -297,11 +595,17 @@ class GitHubAdapter:
             raise _vendor_error(error) from None
 
     async def revoke_connection(self, secret: ConnectionSecret, method: str) -> bool:
+        if method != "oauth":
+            raise ConnectionNotRevocable(
+                "Switch has forgotten the pasted GitHub token but cannot revoke "
+                "it. Delete it in GitHub to stop it working: "
+                "https://github.com/settings/personal-access-tokens"
+            )
         token = secret.access_token
         if token is None:
             return False
         try:
-            await self._connections.revoke(token)
+            await self._app().revoke(token)
         except GitHubError as error:
             raise _vendor_error(error) from None
         return True
@@ -309,7 +613,17 @@ class GitHubAdapter:
     def summary(
         self, agent_name: str, access: AccessLevel, resources: dict[str, Any]
     ) -> str:
+        if not resources:
+            return (
+                f"{agent_name} can use GitHub with your personal access token, "
+                "as far as it allows, acting as you."
+            )
+        verb = "read and push to" if access == "write" else "read"
+        names = resources.get("repository_names")
+        if isinstance(names, list) and names:
+            return (
+                f"{agent_name} can {verb} {', '.join(names)}, acting as the GitHub App."
+            )
         count = len(resources.get("repository_ids", []))
         noun = "repository" if count == 1 else "repositories"
-        verb = "read and push to" if access == "write" else "read"
         return f"{agent_name} can {verb} {count} {noun}, acting as the GitHub App."

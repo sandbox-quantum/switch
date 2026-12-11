@@ -1,0 +1,95 @@
+"""Settings for the whole server that the operator changes while it runs
+(`server_settings`): one row per key, the value in the shape its key's owner
+reads. No row means the setting's default.
+
+The table belongs to no workspace, so these are read and written in a session
+bound to none.
+
+`auto_route_disabled` is the operator's switch for auto-route
+(`switch-auto-route`): `{"disabled": bool, "reason": str | null}`. Every
+replica reads it (`decision/gate.py`).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from switch_core.db.models import ServerSetting
+
+AUTO_ROUTE_DISABLED_KEY = "auto_route_disabled"
+
+
+@dataclass(frozen=True)
+class AutoRouteSwitch:
+    """Whether the operator has turned auto-route off for the whole server,
+    and why. `updated_at` is None when nobody ever set it: auto-route is on."""
+
+    disabled: bool
+    reason: str | None
+    updated_at: datetime | None
+
+
+AUTO_ROUTE_NEVER_SET = AutoRouteSwitch(disabled=False, reason=None, updated_at=None)
+
+
+def _auto_route(row: ServerSetting) -> AutoRouteSwitch:
+    value: Any = row.value
+    disabled = value.get("disabled") if isinstance(value, dict) else None
+    reason = value.get("reason") if isinstance(value, dict) else None
+    if not isinstance(disabled, bool) or not (
+        reason is None or isinstance(reason, str)
+    ):
+        raise ValueError(
+            f"server_settings[{AUTO_ROUTE_DISABLED_KEY!r}] holds {value!r}, not "
+            '{"disabled": true|false, "reason": text|null}'
+        )
+    return AutoRouteSwitch(disabled=disabled, reason=reason, updated_at=row.updated_at)
+
+
+class ServerSettingsStore:
+    async def get(self, session: AsyncSession, key: str) -> ServerSetting | None:
+        result = await session.execute(
+            select(ServerSetting)
+            .where(ServerSetting.key == key)
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def put(
+        self, session: AsyncSession, key: str, value: dict[str, Any]
+    ) -> ServerSetting:
+        """Write `key`'s value, replacing any there."""
+        await session.execute(
+            insert(ServerSetting)
+            .values(key=key, value=value)
+            .on_conflict_do_update(
+                index_elements=[ServerSetting.key],
+                set_={"value": value, "updated_at": func.now()},
+            )
+        )
+        await session.flush()
+        saved = await self.get(session, key)
+        assert saved is not None
+        return saved
+
+    async def auto_route(self, session: AsyncSession) -> AutoRouteSwitch:
+        """The operator's auto-route switch. A stored value of another shape
+        raises rather than reading as either on or off."""
+        row = await self.get(session, AUTO_ROUTE_DISABLED_KEY)
+        return AUTO_ROUTE_NEVER_SET if row is None else _auto_route(row)
+
+    async def set_auto_route(
+        self, session: AsyncSession, *, disabled: bool, reason: str | None
+    ) -> AutoRouteSwitch:
+        row = await self.put(
+            session,
+            AUTO_ROUTE_DISABLED_KEY,
+            {"disabled": disabled, "reason": reason},
+        )
+        return _auto_route(row)

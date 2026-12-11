@@ -4,6 +4,7 @@ from sqlalchemy import ColumnElement, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.fingerprint import Fingerprint, row_hash
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import Agent, Client, ClientRoom, require_tenant_id
 
 
@@ -34,12 +35,13 @@ class ClientStore:
         self, session: AsyncSession, tenant_id: str, client_ids: Collection[str]
     ) -> list[Client]:
         """The tenant's clients among `client_ids`, in one query. An id with
-        no row in the tenant is left out."""
+        no row in the tenant is left out. The ids go as one array, so a bridge
+        that knows more people than a statement takes binds still reads."""
         if not client_ids:
             return []
         result = await session.execute(
             select(Client).where(
-                Client.tenant_id == tenant_id, Client.id.in_(list(client_ids))
+                Client.tenant_id == tenant_id, any_of(Client.id, client_ids)
             )
         )
         return list(result.scalars().all())

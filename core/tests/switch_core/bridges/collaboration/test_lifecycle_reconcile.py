@@ -22,8 +22,10 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration import lifecycle_service as lifecycle_module
+from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import BridgeCredentialError
-from switch_core.db.models import CollaborationBridge, Tenant
+from switch_core.db.models import CollaborationBridge, Room, Tenant
+from switch_core.db.stores.room_store import RoomStore
 from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding import (
     _make_bridge,
     _make_tenant,
@@ -31,6 +33,7 @@ from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding impor
     _StubAdapter,
     _StubConfig,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 
 async def _bridge(session_factory: async_sessionmaker[AsyncSession]) -> str:
@@ -363,3 +366,121 @@ async def test_reconcile_and_announce_tells_every_other_process_too(
         assert announced == [bridge_id]
     finally:
         await service.stop_all()
+
+
+def _mapping_bridge(
+    session_factory: async_sessionmaker[AsyncSession], tenant_id: str, bridge_id: str
+) -> CollaborationCore:
+    """A bridge with only what mapping its rooms to channels uses."""
+    bridge = object.__new__(CollaborationCore)
+    bridge._session_factory = session_factory
+    bridge._bridge_id = bridge_id
+    bridge._bridge_tenant_id = tenant_id
+    bridge._room_store = RoomStore()
+    bridge._room_to_channel = {}
+    bridge._channel_to_room = {}
+    bridge._room_tenants = {}
+    bridge._channel_map_fingerprint = None
+    return bridge
+
+
+async def test_a_room_recheck_with_nothing_changed_reads_no_room(
+    session_factory: async_sessionmaker[AsyncSession],
+    statement_counts: StatementCounts,
+) -> None:
+    """The bridge maps its rooms in full once; after that a re-check that
+    finds them as they were is one aggregate, however many rooms there are,
+    and a channel changed with no signal is mapped on the next one."""
+    tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        await _make_tenant(session, tenant)
+        bridge_id, _ = await _make_bridge(session, tenant_id=tenant)
+        rooms = [
+            Room(
+                tenant_id=tenant,
+                transport_room_id=f"!room-{i}-{uuid.uuid4().hex[:8]}:test",
+                name=f"room {i}",
+                description="",
+                bridge_id=bridge_id,
+                external_channel_id=f"C{i}",
+            )
+            for i in range(5)
+        ]
+        session.add_all(rooms)
+        await session.commit()
+        first = (rooms[0].id, rooms[0].transport_room_id)
+    bridge = _mapping_bridge(session_factory, tenant, bridge_id)
+
+    await bridge.recheck_channel_map()
+    assert len(bridge._room_to_channel) == 5
+    with statement_counts.scope("quiet") as quiet:
+        await bridge.recheck_channel_map()
+
+    async with session_factory() as session:
+        await session.execute(
+            update(Room).where(Room.id == first[0]).values(external_channel_id="moved")
+        )
+        await session.commit()
+    await bridge.recheck_channel_map()
+
+    reads = [s for s in quiet.statements if "set_config" not in s]
+    assert len(reads) == 1
+    assert "count(" in reads[0]
+    assert bridge._room_to_channel[first] == "moved"
+
+
+async def test_a_lookup_that_read_before_an_unlink_does_not_stay_mapped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A lookup reads a room's row, the room is unlinked and the bridge maps
+    its rooms again, and only then does the lookup install what it read. The
+    next re-check reads the rooms in full and drops the stale mapping."""
+    tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        await _make_tenant(session, tenant)
+        bridge_id, _ = await _make_bridge(session, tenant_id=tenant)
+        room = Room(
+            tenant_id=tenant,
+            transport_room_id=f"!room-{uuid.uuid4().hex[:8]}:test",
+            name="room",
+            description="",
+            bridge_id=bridge_id,
+            external_channel_id="C1",
+        )
+        session.add(room)
+        await session.commit()
+        read_before_the_unlink = Room(
+            id=room.id,
+            tenant_id=tenant,
+            transport_room_id=room.transport_room_id,
+            name="room",
+            description="",
+            bridge_id=bridge_id,
+            external_channel_id="C1",
+        )
+        transport_room_id = room.transport_room_id
+        room_id = room.id
+    bridge = _mapping_bridge(session_factory, tenant, bridge_id)
+
+    async with session_factory() as session:
+        await session.execute(
+            update(Room)
+            .where(Room.id == room_id)
+            .values(bridge_id=None, external_channel_id=None)
+        )
+        await session.commit()
+    await bridge.recheck_channel_map()
+    assert bridge._room_to_channel == {}
+
+    class _ReadEarlier(RoomStore):
+        async def get_by_transport_room_id(
+            self, session: AsyncSession, transport_room_id: str
+        ) -> Room | None:
+            return read_before_the_unlink
+
+    bridge._room_store = _ReadEarlier()
+    assert await bridge._channel_for_room(transport_room_id) == "C1"
+    bridge._room_store = RoomStore()
+
+    await bridge.recheck_channel_map()
+    assert bridge._room_to_channel == {}

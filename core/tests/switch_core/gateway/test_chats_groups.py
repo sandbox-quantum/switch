@@ -147,13 +147,13 @@ async def test_a_second_agent_that_fails_to_commit_leaves_the_chat_direct(
     helper = await chats.agent("helper", owner=chats.alice)
     other = await chats.agent("other", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, helper, "c1")
-    convert = chats.service._group_if_several_agents
+    convert = chats.service.group_if_several_agents
 
     async def convert_then_fail(session: AsyncSession, room: Room) -> None:
         await convert(session, room)
         raise RuntimeError("lost before commit")
 
-    monkeypatch.setattr(chats.service, "_group_if_several_agents", convert_then_fail)
+    monkeypatch.setattr(chats.service, "group_if_several_agents", convert_then_fail)
     with pytest.raises(RuntimeError, match="lost before commit"):
         await _add_agent(chats, chats.alice.id, room_id, other)
     assert await _agent_ids(chats, room_id) == {helper.id}
@@ -163,7 +163,7 @@ async def test_a_second_agent_that_fails_to_commit_leaves_the_chat_direct(
 async def test_concurrent_agent_adds_make_one_group(
     chats: _Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    convert = chats.service._group_if_several_agents
+    convert = chats.service.group_if_several_agents
     both_written = asyncio.Barrier(2)
 
     async def after_both_agents_are_written(session: AsyncSession, room: Room) -> None:
@@ -171,7 +171,7 @@ async def test_concurrent_agent_adds_make_one_group(
         await convert(session, room)
 
     monkeypatch.setattr(
-        chats.service, "_group_if_several_agents", after_both_agents_are_written
+        chats.service, "group_if_several_agents", after_both_agents_are_written
     )
     helper = await chats.agent("helper", owner=chats.alice)
     ann = await chats.agent("ann", owner=chats.alice)
@@ -219,7 +219,7 @@ async def test_a_person_who_fails_to_commit_leaves_the_chat_direct(
     with pytest.raises(RuntimeError, match="lost before commit"):
         await chats.invite(chats.alice, room_id, chats.bob)
     assert await _channel_type(chats, room_id) == "direct"
-    assert await _reads(chats, chats.bob, room_id) == 403
+    assert await _reads(chats, chats.bob, room_id) == 404
     async with chats.factory() as session:
         bob = await chats.service.member_client(session, chats.bob.id)
         assert bob is not None
@@ -566,20 +566,22 @@ async def test_adding_an_agent_needs_its_permission_in_this_room(
     assert await _agent_ids(chats, allowed_room) == {helper.id, scoped.id}
 
 
-async def test_only_a_manager_adds_or_removes_an_agent(chats: _Harness) -> None:
+async def test_anyone_in_the_chat_adds_an_agent_only_a_manager_removes_one(
+    chats: _Harness,
+) -> None:
     helper = await chats.agent("helper", owner=chats.alice)
     other = await chats.agent("other", owner=chats.bob)
     room_id = await chats.new_chat(chats.alice, helper, "c1")
     assert (await chats.invite(chats.alice, room_id, chats.bob)).status_code == 200
 
     added = await _add_agent(chats, chats.bob.id, room_id, other)
-    assert added.status_code == 403
-    assert _code(added) == "NOT_A_MANAGER"
+    assert added.status_code == 200, added.text
+    assert await _agent_ids(chats, room_id) == {helper.id, other.id}
     removed = await chats.client.delete(
         f"/chats/{room_id}/agents/{helper.id}", headers=chats.as_user(chats.bob)
     )
     assert removed.status_code == 403
-    assert await _agent_ids(chats, room_id) == {helper.id}
+    assert await _agent_ids(chats, room_id) == {helper.id, other.id}
 
 
 async def test_adding_and_removing_an_agent_are_idempotent(chats: _Harness) -> None:
@@ -645,8 +647,8 @@ async def test_agent_candidates_are_the_agents_the_caller_may_add(
     assert set(in_room.json()["agentIds"]) == {spare.id, scoped.id}
 
     outsider = await _candidates(chats, chats.bob, room_id)
-    assert outsider.status_code == 403
-    assert _code(outsider) == "NOT_A_MANAGER"
+    assert outsider.status_code == 404
+    assert _code(outsider) == "ROOM_NOT_FOUND"
 
 
 # ── Mentions ─────────────────────────────────────────────────────────────────
@@ -766,7 +768,7 @@ async def test_a_thread_is_read_only_by_members_and_only_in_its_room(
         f"/chats/{room_id}/threads/{root['messageId']}/messages",
         headers=chats.as_user(chats.bob),
     )
-    assert outsider.status_code == 403
+    assert outsider.status_code == 404
 
 
 async def test_history_stays_readable_once_the_agents_are_gone(
@@ -824,7 +826,7 @@ async def test_unread_counts_others_messages_past_the_read_position(
     assert ahead.status_code == 422
     assert _code(ahead) == "SEQ_OUT_OF_RANGE"
     outsider = await _read(chats, chats.admin, room_id, first["seq"])
-    assert outsider.status_code == 403
+    assert outsider.status_code == 404
 
 
 async def test_reading_re_sends_the_readers_summary(chats: _Harness) -> None:
@@ -902,7 +904,7 @@ async def test_an_ordinary_member_leaves_without_managing(chats: _Harness) -> No
         f"/chats/{room_id}/members/{chats.bob.id}", headers=chats.as_user(chats.bob)
     )
     assert left.status_code == 204
-    assert await _reads(chats, chats.bob, room_id) == 403
+    assert await _reads(chats, chats.bob, room_id) == 404
 
 
 # ── Creating across processes ────────────────────────────────────────────────
@@ -939,6 +941,7 @@ async def test_one_create_on_two_processes_makes_one_room(
             greeting=None,
             bridge_id=None,
             resume_only=False,
+            announce_room_id=None,
         )
 
     first, second = await asyncio.gather(create(chats.service), create(other))
@@ -1174,6 +1177,7 @@ async def test_one_request_id_with_two_payloads_on_two_processes_is_one_request(
                 greeting=None,
                 bridge_id=None,
                 resume_only=False,
+                announce_room_id=None,
             )
         except ChatError as refused:
             return refused

@@ -131,6 +131,7 @@ async def _granted(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=f"{service}-account",
             created_by=owner.id,
         )
@@ -213,7 +214,7 @@ class TestWhoMayCall:
 
 
 class TestRequests:
-    @pytest.mark.parametrize("service", ["nowhere", "asana"])
+    @pytest.mark.parametrize("service", ["nowhere", "clickup"])
     async def test_an_unknown_or_placeholder_service_is_not_found(
         self, harness: Harness, service: str
     ) -> None:
@@ -241,21 +242,33 @@ class TestResults:
     async def test_untouched_services_take_the_workspaces_default_with_nobody_named(
         self, harness: Harness, on_by_default: bool
     ) -> None:
-        if on_by_default:
-            await services_on_by_default(harness.session_factory)
+        await services_on_by_default(harness.session_factory, on_by_default)
         admin = await _person(harness.session_factory, "admin", member_role="admin")
         listed = await _get(harness, admin)
         services = _by_slug(listed)
         assert set(services) == {
             "airtable",
+            "amplitude",
+            "asana",
             "atlassian",
+            "bigquery",
+            "bitbucket",
+            "cloudflare",
             "datadog",
             "github",
             "gitlab",
             "google-workspace",
             "linear",
+            "marketo",
+            "monday",
             "notion",
+            "pendo",
             "sentry",
+            "salesforce",
+            "snowflake",
+            "stripe",
+            "supabase",
+            "trello",
         }
         assert services["datadog"] == {
             "slug": "datadog",

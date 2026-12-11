@@ -9,10 +9,11 @@ headers, a CLI run's environment) and redacts every secret one.
 
 A key is the owner's own and does not expire, so nothing is refreshed and
 nothing can be revoked: disconnecting forgets it, and only the vendor can
-revoke it. For the same reason it is never handed to an agent: whatever ran
-beside the agent could keep it for good, and neither a removed grant nor a
-disconnect would end it. The catalog says so (`token.max_lifetime: null`),
-and the broker refuses before it gets here.
+revoke it. For the same reason it is handed to an agent's session host only
+where the entry gives it a lifetime and the server allows keys that never
+expire (`ALLOW_NON_EXPIRING_KEYS`): whatever ran beside the agent could keep
+it for good, and neither a removed grant nor a disconnect would end it. The
+broker refuses before it gets here otherwise.
 """
 
 from __future__ import annotations
@@ -40,7 +41,9 @@ from switch_core.connections.loader import (
     ApiKeyField,
     ApiKeySignIn,
     ConnectionDefinition,
+    fits_placement,
     render,
+    url_placements,
 )
 
 # A key may carry any printable character but a space, which keeps it a
@@ -78,11 +81,15 @@ def key_token(sign_in: ApiKeySignIn, values: dict[str, str]) -> str:
 
 
 def checked_fields(
-    name: str, fields: list[ApiKeyField], submitted: Mapping[str, str]
+    name: str,
+    fields: list[ApiKeyField],
+    submitted: Mapping[str, str],
+    placements: Mapping[str, set[str]],
 ) -> dict[str, str]:
     """The submitted fields, each as `fields` allows, and nothing else: a
-    choice among its choices, a secret one line of printable characters.
-    `name` is the service's, for the refusal."""
+    choice among its choices, a pattern field to its pattern and to where
+    `placements` says the entry's URLs put it, a secret one line of printable
+    characters. `name` is the service's, for the refusal."""
     expected = {field.name: field for field in fields}
     unknown = sorted(set(submitted) - set(expected))
     if unknown:
@@ -97,6 +104,14 @@ def checked_fields(
                 raise InvalidKeyError(
                     f"{field.label} must be one of {', '.join(field.choices)}."
                 )
+        elif field.pattern is not None:
+            places = placements.get(field_name, set())
+            if (
+                not FIELD_VALUE_RE.fullmatch(value)
+                or not re.fullmatch(field.pattern, value)
+                or not fits_placement(value, places)
+            ):
+                raise InvalidKeyError(f"{field.label} is not in the form {name} uses.")
         elif not FIELD_VALUE_RE.fullmatch(value):
             raise InvalidKeyError(
                 f"{field.label} must be one line of printable characters, "
@@ -122,7 +137,8 @@ def _path_value(document: Any, path: str) -> Any:
 
 
 class ApiKeyAdapter:
-    can_issue = False
+    # The broker hands a key out only where the entry and the server allow it.
+    can_issue = True
     read_only = False
 
     def __init__(self, definition: ConnectionDefinition, http: httpx.AsyncClient):
@@ -132,13 +148,23 @@ class ApiKeyAdapter:
         self._name = definition.name
         self._sign_in = sign_in
         self._http = http
+        # Where each pattern field lands in the entry's URLs.
+        self._placements: dict[str, set[str]] = {}
+        urls = [sign_in.identity.url]
+        if definition.mcp is not None:
+            urls += [server.url for server in definition.mcp.servers]
+        for url in urls:
+            for name, places in url_placements(url).items():
+                self._placements.setdefault(name, set()).update(places)
 
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return None
 
     def checked_fields(self, submitted: dict[str, str]) -> dict[str, str]:
         """The submitted fields, each as the entry allows, and nothing else."""
-        return checked_fields(self._name, self._sign_in.fields, submitted)
+        return checked_fields(
+            self._name, self._sign_in.fields, submitted, self._placements
+        )
 
     async def identify(self, values: dict[str, str]) -> KeyIdentity:
         """Check the key with the vendor and say whose it is.
@@ -158,6 +184,9 @@ class ApiKeyAdapter:
                 "Accept": "application/json",
             },
             json=identity.body,
+            data=None
+            if identity.form is None
+            else {name: render(value, values) for name, value in identity.form.items()},
         )
         try:
             response = await self._http.send(request, follow_redirects=False)
@@ -240,9 +269,9 @@ class ApiKeyAdapter:
         return {}
 
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
-        raise ServiceAdapterError(
-            f"A {self._name} key does not expire, so it is never handed to an agent."
-        )
+        """The key itself, for the session host to put in each request and
+        hide from the agent. Only the vendor ends it, so it carries no expiry."""
+        return IssuedToken(access.token, access.expires_at, {}, revocable=False)
 
     async def revoke_issued(self, token: str) -> None:
         raise ServiceAdapterError(
@@ -250,6 +279,10 @@ class ApiKeyAdapter:
         )
 
     async def revoke_connection(self, secret: ConnectionSecret, method: str) -> bool:
+        if self._sign_in.revoke is not None:
+            raise ConnectionNotRevocable(
+                f"Switch removed the stored credentials. {self._sign_in.revoke}"
+            )
         raise ConnectionNotRevocable(
             f"Switch has forgotten the {self._name} key but cannot revoke it. "
             f"Revoke it in {self._name} if it should stop working."

@@ -10,7 +10,10 @@ Model:
   - A rule constrains four dimensions of the *incoming* addressing attempt:
       * `rooms`       — the room the message is in
       * `room_groups` — the group that room belongs to (``None`` if ungrouped)
-      * `users`       — matched when the sender is a human
+      * `users`       — matched when the sender is a human: the id of the
+                        account they speak from on a messaging app, or the id
+                        of a Switch user, which admits that person in a Switch
+                        chat and from any messaging app account they claimed
       * `agents`      — matched when the sender is another agent
   - Each dimension is either ``"*"`` (any), or an explicit list of ids. An
     empty list ``[]`` is the "none" value: it matches nothing. The sender is
@@ -115,8 +118,11 @@ class AddressingRule(BaseModel):
             sender_owner_user_id, owner_user_id
         ):
             return True
-        sender_dim = self.users if sender_kind == "user" else self.agents
-        return _dim_contains(sender_dim, sender_id)
+        if sender_kind == "agent":
+            return _dim_contains(self.agents, sender_id)
+        return _dim_contains(self.users, sender_id) or (
+            self.users != ANY and any(user in self.users for user in sender_user_ids)
+        )
 
     def _is_owner(self, sender_user_ids: list[str], owner_user_id: str | None) -> bool:
         """Whether this rule admits the sender as the agent's owner.

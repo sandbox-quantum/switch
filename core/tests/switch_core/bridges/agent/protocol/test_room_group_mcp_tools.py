@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import Room, User
@@ -38,7 +39,7 @@ def _acting_as(*, owner_is_admin: bool, owner_id: str = "owner") -> Any:
 
     async def resolve(session: AsyncSession, agent_id: str) -> Any:
         agent = SimpleNamespace(id=agent_id, owner_id=owner_id)
-        return agent, owner_id, owner_is_admin
+        return agent, Principal(owner_id, is_admin=owner_is_admin, is_operator=False)
 
     return resolve
 

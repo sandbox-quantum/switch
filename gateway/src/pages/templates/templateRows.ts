@@ -1,5 +1,4 @@
 import type { TemplateSummary, TemplateUseCase } from "../../data/api";
-import { absoluteTitle, formatRelative } from "../../theme/format";
 
 /** The longest name the server stores (`TEMPLATE_NAME_MAX`). */
 export const TEMPLATE_NAME_MAX = 200;
@@ -7,23 +6,16 @@ export const TEMPLATE_NAME_MAX = 200;
 /** What the catalogue calls an owner who has left the workspace. */
 export const FORMER_MEMBER = "Former member";
 
-export type TemplateKind = "agent" | "room" | "group";
-
-export const TEMPLATE_KINDS: readonly { value: TemplateKind; label: string }[] = [
-  { value: "agent", label: "Agent" },
-  { value: "room", label: "Room" },
-  { value: "group", label: "Group" },
-];
-
-/** A template's kind as the catalogue files it. The column is free text, so
- * anything the product does not name is shown as a room, as Switch Console
- * shows it. */
-export function kindOf(template: Pick<TemplateSummary, "kind">): TemplateKind {
-  return template.kind === "agent" || template.kind === "group" ? template.kind : "room";
+/** An owner who has left the workspace, in a sentence: "Carol, a former
+ * member", or "a former member" when the server has no name for them. */
+export function formerMember(name: string | null): string {
+  return name === null ? "a former member" : `${name}, a former member`;
 }
 
-export function kindLabel(kind: TemplateKind): string {
-  return TEMPLATE_KINDS.find((k) => k.value === kind)?.label ?? kind;
+/** Whether a template's owner has left the workspace, and with it the
+ * standing to change it. */
+export function ownerHasLeft(template: TemplateSummary): boolean {
+  return template.owner_id !== null && (!template.owner_in_workspace || template.owner_name === null);
 }
 
 /** The server's list of use cases, in the order a picker offers them. */
@@ -43,7 +35,8 @@ export function useCaseLabel(useCase: TemplateUseCase): string {
 }
 
 export function ownerLabel(template: TemplateSummary): string {
-  return template.owner_name ?? FORMER_MEMBER;
+  if (!ownerHasLeft(template)) return template.owner_name ?? FORMER_MEMBER;
+  return template.owner_name === null ? FORMER_MEMBER : `${template.owner_name} (former member)`;
 }
 
 const plural = (n: number, noun: string) => `${n} ${n === 1 ? noun : `${noun}s`}`;
@@ -61,23 +54,14 @@ export function createsLine(template: TemplateSummary): string | null {
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-/** "used 2 days ago", with the exact time for a hover title; null for a
- * template never run. */
-export function lastUsed(template: TemplateSummary): { text: string; title: string } | null {
-  if (template.last_run_at === null) return null;
-  const relative = formatRelative(template.last_run_at);
-  // Past a week the recency ladder gives a date, which reads as "used on".
-  const text = /^\d{4}-/.test(relative) ? `used on ${relative}` : `used ${relative.toLowerCase()}`;
-  return { text, title: `Last used ${absoluteTitle(template.last_run_at)}` };
-}
-
 /** Why the viewer may not change or delete someone else's template, beside
- * the greyed item. */
+ * the greyed item. A former member can do neither, so only the platform
+ * operator can. */
 function ownedElsewhere(template: TemplateSummary, verb: "change" | "delete"): string {
-  if (template.owner_name === null) {
-    return `“${template.name}” belongs to a former member. Only a workspace admin can ${verb} it.`;
+  if (ownerHasLeft(template)) {
+    return `“${template.name}” belongs to ${formerMember(template.owner_name)}. Only the platform operator can ${verb} it.`;
   }
-  return `“${template.name}” belongs to ${template.owner_name}. Only they or a workspace admin can ${verb} it.`;
+  return `“${template.name}” belongs to ${template.owner_name}. Only they can ${verb} it.`;
 }
 
 export const OFFICIAL_EDIT_REASON = "Maintained by Switch. Duplicate it to make your own version.";
@@ -94,7 +78,7 @@ export interface TemplateMenuItem {
  * Duplicate is everyone's; Edit follows `can_edit` and Delete `can_manage`.
  * A template that comes with Switch is changed by nobody, and removing one
  * from the workspace is done from its page, so it has no Delete here. Using
- * a template is the card's own button, not an item here. */
+ * a template leads the card's menu, ahead of these. */
 export function templateMenu(template: TemplateSummary): TemplateMenuItem[] {
   const duplicate: TemplateMenuItem = { action: "duplicate", disabledReason: null };
   if (template.official) {
@@ -135,10 +119,4 @@ export function consoleRunLink(templateId: string, workspaceId: string, origin: 
 /** The link that opens a chat with the person's own agent, switch-buddy. */
 export function consoleBuddyLink(workspaceId: string, origin: string): string {
   return consoleLink("buddy", workspaceId, origin, {});
-}
-
-/** The link that opens Switch Console's Templates page, where a template is
- * imported, written or made from a room. */
-export function consoleTemplatesLink(workspaceId: string, origin: string): string {
-  return consoleLink("templates", workspaceId, origin, {});
 }

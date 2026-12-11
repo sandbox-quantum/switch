@@ -1,6 +1,10 @@
+import {
+  attachableResources,
+  opensInResources,
+  resourcesByOrigin,
+} from '@switch-console/chat-ui/model/room-resources';
 import { describe, expect, it } from 'vitest';
 import type { RoomResource } from '@shared/core/switch-servers/switch-servers';
-import { attachableResources, opensInResources, resourcesByOrigin } from './room-resources';
 
 const resource = (overrides: Partial<RoomResource>): RoomResource => ({
   id: 'r',

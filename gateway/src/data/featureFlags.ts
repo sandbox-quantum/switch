@@ -5,13 +5,15 @@
  * page load. */
 
 export const AGENT_MANAGEMENT = "agent_management";
-export const SERVICE_CONNECTIONS = "service_connections";
-export const ORGANIZATION_CONNECTOR_APPS = "organization_connector_apps";
-/** Each person gets their own agent, switch-buddy, set up by Switch Console.
- * The server offers it only with agent management on as well. */
-export const SWITCH_BUDDY = "switch_buddy";
+export const HOSTED_AGENTS = "hosted_agents";
+/** The server is Switch Cloud, rather than one someone hosts themselves. */
+export const SWITCH_CLOUD = "switch_cloud";
 
-const KNOWN = [AGENT_MANAGEMENT, SERVICE_CONNECTIONS, ORGANIZATION_CONNECTOR_APPS, SWITCH_BUDDY] as const;
+const KNOWN = [
+  AGENT_MANAGEMENT,
+  HOSTED_AGENTS,
+  SWITCH_CLOUD,
+] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];
 

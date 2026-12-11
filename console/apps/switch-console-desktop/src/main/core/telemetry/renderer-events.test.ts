@@ -9,13 +9,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * against the set the catalogue allows rather than taken on the caller's word.
  */
 
-vi.mock('./telemetry-service', () => ({ trackEvent: vi.fn() }));
+vi.mock('./telemetry-service', () => ({ trackEvent: vi.fn(), trackEventAt: vi.fn() }));
+vi.mock('@main/core/switch-servers/server-kind', () => ({
+  serverKindById: vi.fn(async (id: string | null) => (id === null ? 'unknown' : 'cloud')),
+}));
 vi.mock('@main/lib/logger', () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 const { trackFromRenderer } = await import('./renderer-events');
-const { trackEvent } = await import('./telemetry-service');
+const { trackEvent, trackEventAt } = await import('./telemetry-service');
 const { log } = await import('@main/lib/logger');
 
 beforeEach(() => {
@@ -25,6 +28,17 @@ beforeEach(() => {
 describe('what the interface is allowed to report', () => {
   it('passes a catalogued event with permitted values through to the emitter', () => {
     trackFromRenderer({ name: 'view_opened', properties: { view_id: 'settings' } });
+
+    expect(trackEvent).toHaveBeenCalledWith('view_opened', { view_id: 'settings' });
+  });
+
+  it('sends an event that is not about one server under no server, whatever the interface names', () => {
+    // Only an event about one server may be sent under a person's id.
+    trackFromRenderer({
+      name: 'view_opened',
+      properties: { view_id: 'settings' },
+      serverId: 'srv-1',
+    });
 
     expect(trackEvent).toHaveBeenCalledWith('view_opened', { view_id: 'settings' });
   });
@@ -117,4 +131,59 @@ describe('what the interface is allowed to report', () => {
       expect(trackEvent).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('a moment about one server', () => {
+  it('carries the kind of the server it named, read here, and its id only to find the person', async () => {
+    trackFromRenderer({
+      name: 'buddy_step',
+      properties: { action: 'computer_turned_on', provider: 'codex', rehearsal: false },
+      serverId: 'srv-1',
+    });
+
+    await vi.waitFor(() => expect(trackEventAt).toHaveBeenCalled());
+    expect(trackEventAt).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'computer_turned_on', provider: 'codex', rehearsal: false, server_kind: 'cloud' },
+      expect.any(Number),
+      { serverId: 'srv-1' }
+    );
+  });
+
+  it('does not let the interface choose the kind of server', async () => {
+    trackFromRenderer({
+      name: 'home_action',
+      properties: { action: 'connect_ai', chip: 'none', server_kind: 'local' },
+      serverId: null,
+    });
+
+    await vi.waitFor(() => expect(trackEventAt).toHaveBeenCalled());
+    expect(vi.mocked(trackEventAt).mock.calls[0]![1]).toEqual({
+      action: 'connect_ai',
+      chip: 'none',
+      server_kind: 'unknown',
+    });
+  });
+
+  it('reads a server id that is not a string as no server', async () => {
+    trackFromRenderer({
+      name: 'onboarding_action',
+      properties: { action: 'intro_skipped', outcome: 'success', rehearsal: true },
+      serverId: { id: 'srv-1' },
+    });
+
+    await vi.waitFor(() => expect(trackEventAt).toHaveBeenCalled());
+    expect(vi.mocked(trackEventAt).mock.calls[0]![3]).toEqual({ serverId: null });
+  });
+
+  it('refuses a new buddy step value nobody catalogued', () => {
+    trackFromRenderer({
+      name: 'buddy_step',
+      properties: { action: 'made_up', provider: 'codex', rehearsal: false },
+      serverId: 'srv-1',
+    });
+
+    expect(trackEventAt).not.toHaveBeenCalled();
+    expect(trackEvent).not.toHaveBeenCalled();
+  });
 });

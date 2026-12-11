@@ -3,8 +3,8 @@
 The Gateway offers a room's, an agent's and a resource's controls from flags the
 server works out with `switch_core.authz` and, for rooms, `switch_core.room_policy`,
 so the rules live in one place. These pin the flags against those rules: owner,
-workspace admin, someone in the room, and a member who only has what the
-resource's visibility gives everyone.
+the operator, a workspace admin (who has what any member has), someone in the
+room, and a member who only has what the resource's visibility gives everyone.
 """
 
 from __future__ import annotations
@@ -14,10 +14,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_detail import (
     agent_facing_summary,
@@ -49,7 +50,6 @@ from switch_core.gateway.schemas import (
 )
 from tests.switch_core.accounts.test_ownership_transfer import _grant_github
 from tests.switch_core.gateway.agent_route_harness import (
-    SERVICES_ON,
     add_agent,
     add_user,
 )
@@ -85,7 +85,8 @@ class TestRoomPermissions:
         ("caller", "write_visibility", "expected"),
         [
             ("owner", "private", OWNER_TIER),
-            ("admin", "private", OWNER_TIER),
+            ("operator", "private", OWNER_TIER),
+            ("admin", "private", BYSTANDER),
             ("in_room", "private", IN_ROOM),
             ("in_room", "public", IN_ROOM),
             ("bystander", "public", BYSTANDER),
@@ -115,6 +116,8 @@ class TestRoomPermissions:
                     insert(room_agents).values(room_id=room.id, agent_id=theirs.id)
                 )
             user = owner if caller == "owner" else member
+            if caller == "operator":
+                member.role = "admin"
 
             detail = await get_room(
                 room.id,
@@ -125,7 +128,7 @@ class TestRoomPermissions:
                 _protocol(),
                 _NO_DECISIONS,
                 user,
-                caller == "admin",
+                caller in ("admin", "operator"),
             )
 
             assert (
@@ -151,11 +154,21 @@ class TestAgentPermissions:
 
             async def manageable(user: User, admin: bool) -> dict[str, bool]:
                 summaries = await list_agents(
-                    session, AgentStore(), UserStore(), _detail_protocol(), user, admin
+                    session,
+                    AgentStore(),
+                    UserStore(),
+                    _detail_protocol(),
+                    user,
+                    admin,
+                    Response(),
                 )
                 return {s.name: s.can_manage for s in summaries}
 
             assert await manageable(owner, False) == {"mine": True, "theirs": False}
+            # Administering the workspace manages nobody else's agent; the
+            # operator manages every one.
+            assert await manageable(owner, True) == {"mine": True, "theirs": False}
+            owner.role = "admin"
             assert await manageable(owner, True) == {"mine": True, "theirs": True}
 
     async def test_each_child_in_an_agents_detail_says_whether_the_caller_may_manage_it(
@@ -179,12 +192,13 @@ class TestAgentPermissions:
                     _detail_protocol(),  # type: ignore[arg-type]
                     user,
                     admin,
-                    SERVICES_ON,  # type: ignore[arg-type]
                 )
                 return detail.can_manage, [c.can_manage for c in detail.children]
 
             assert await manageable(owner, False) == (True, [True])
             assert await manageable(member, False) == (False, [False])
+            assert await manageable(member, True) == (False, [False])
+            member.role = "admin"
             assert await manageable(member, True) == (True, [True])
 
     @staticmethod
@@ -212,7 +226,13 @@ class TestAgentPermissions:
             self._deleted_meanwhile(monkeypatch, gone.id)
 
             summaries = await list_agents(
-                session, AgentStore(), UserStore(), _detail_protocol(), owner, False
+                session,
+                AgentStore(),
+                UserStore(),
+                _detail_protocol(),
+                owner,
+                False,
+                Response(),
             )
 
             assert [s.name for s in summaries] == ["stays"]
@@ -245,7 +265,6 @@ class TestAgentPermissions:
                     _detail_protocol(),  # type: ignore[arg-type]
                     owner,
                     False,
-                    SERVICES_ON,  # type: ignore[arg-type]
                 )
 
             if deleted == "child":
@@ -287,7 +306,13 @@ class TestAgentPermissions:
             await session.flush()
 
             summaries = await list_agents(
-                session, AgentStore(), UserStore(), _detail_protocol(), owner, False
+                session,
+                AgentStore(),
+                UserStore(),
+                _detail_protocol(),
+                owner,
+                False,
+                Response(),
             )
 
             assert {s.name: (s.can_manage, s.can_rename) for s in summaries} == {
@@ -314,7 +339,13 @@ class TestAgentPermissions:
 
             async def editable(user: User, admin: bool) -> dict[str, bool]:
                 summaries = await list_agents(
-                    session, AgentStore(), UserStore(), _detail_protocol(), user, admin
+                    session,
+                    AgentStore(),
+                    UserStore(),
+                    _detail_protocol(),
+                    user,
+                    admin,
+                    Response(),
                 )
                 return {s.name: s.can_edit_options for s in summaries}
 
@@ -323,8 +354,10 @@ class TestAgentPermissions:
                 "retired": False,
                 "own-runtime": False,
             }
-            assert await editable(member, True) == await editable(owner, False)
             assert set((await editable(member, False)).values()) == {False}
+            assert set((await editable(member, True)).values()) == {False}
+            member.role = "admin"
+            assert await editable(member, True) == await editable(owner, False)
 
     async def test_each_listed_agent_says_whether_it_can_be_transferred_and_why_not(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -339,7 +372,13 @@ class TestAgentPermissions:
 
             async def transfer(user: User) -> dict[str, tuple[bool, str | None]]:
                 summaries = await list_agents(
-                    session, AgentStore(), UserStore(), _detail_protocol(), user, False
+                    session,
+                    AgentStore(),
+                    UserStore(),
+                    _detail_protocol(),
+                    user,
+                    False,
+                    Response(),
                 )
                 return {
                     s.name: (s.can_transfer, s.transfer_blocked_reason)
@@ -373,6 +412,7 @@ class TestAgentPermissions:
                     _detail_protocol(),
                     user,
                     is_admin,
+                    Response(),
                 )
                 assert summary.can_transfer is False
                 return summary.transfer_blocked_reason or ""
@@ -381,27 +421,19 @@ class TestAgentPermissions:
             assert "github" not in await reason(admin, True)
 
     @pytest.mark.parametrize(
-        (
-            "caller",
-            "services_on",
-            "known_type",
-            "change_manage_agents",
-            "grant_services",
-        ),
+        ("caller", "known_type", "change_manage_agents", "grant_services"),
         [
-            ("owner", True, "claude-code", True, True),
-            ("owner", False, "claude-code", True, False),
-            ("owner", True, None, True, False),
-            ("owner", True, "retired-type", True, False),
-            ("admin", True, "claude-code", False, False),
-            ("member", True, "claude-code", False, False),
+            ("owner", "claude-code", True, True),
+            ("owner", None, True, False),
+            ("owner", "retired-type", True, False),
+            ("admin", "claude-code", False, False),
+            ("member", "claude-code", False, False),
         ],
     )
     async def test_only_the_owner_may_change_what_the_agent_itself_may_do(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         caller: str,
-        services_on: bool,
         known_type: str | None,
         change_manage_agents: bool,
         grant_services: bool,
@@ -421,9 +453,8 @@ class TestAgentPermissions:
                 _ROOM_STORE,
                 UserStore(),
                 _detail_protocol(),  # type: ignore[arg-type]
-                owner if caller == "owner" else member,
-                caller == "admin",
-                SimpleNamespace(service_connections_enabled=services_on),  # type: ignore[arg-type]
+                owner if caller == "owner" else _as(member, caller),
+                caller in ("admin", "operator"),
             )
 
             assert (detail.can_change_manage_agents, detail.can_grant_services) == (
@@ -469,8 +500,7 @@ class TestRoomPackagePermissions:
                     session,
                     room.id,
                     package.id,
-                    user_id=owner.id,
-                    is_admin=False,
+                    principal=Principal(owner.id, is_admin=False, is_operator=False),
                 )
 
             async def readable(user: User) -> dict[str, bool]:
@@ -488,7 +518,9 @@ class TestRoomPackagePermissions:
             assert await readable(member) == {"shared": True, "private": True}
             assert await readable(owner) == {"shared": True, "private": True}
             opened = await svc.open_package(
-                session, private.id, member.id, is_admin=False
+                session,
+                private.id,
+                Principal(member.id, is_admin=False, is_operator=False),
             )
             assert opened.id == private.id
 
@@ -498,10 +530,18 @@ class TestRoomPackagePermissions:
 # a member is editing, never deleting, transferring or changing who may see it.
 _RESOURCE_CASES = [
     ("owner", "private", True, True),
-    ("admin", "private", True, True),
+    ("operator", "private", True, True),
+    ("admin", "private", False, False),
     ("member", "public", True, False),
     ("member", "private", False, False),
 ]
+
+
+def _as(member: User, caller: str) -> User:
+    """`member`, made the operator when the case asks as the operator."""
+    if caller == "operator":
+        member.role = "admin"
+    return member
 
 
 def _visible(owner: User, write_visibility: str) -> dict[str, object]:
@@ -543,8 +583,8 @@ class TestResourcePermissions:
                 session,
                 _svc(session_factory),
                 _USER_STORE,
-                owner if caller == "owner" else member,
-                caller == "admin",
+                owner if caller == "owner" else _as(member, caller),
+                caller in ("admin", "operator"),
             )
 
             assert (detail.can_edit, detail.can_manage) == (can_edit, can_manage)
@@ -573,8 +613,8 @@ class TestResourcePermissions:
                 _svc(session_factory),
                 _USER_STORE,
                 AgentStore(),
-                owner if caller == "owner" else member,
-                caller == "admin",
+                owner if caller == "owner" else _as(member, caller),
+                caller in ("admin", "operator"),
             )
 
             assert (detail.can_edit, detail.can_manage, detail.can_transfer) == (
@@ -606,15 +646,17 @@ class TestResourcePermissions:
                 session,
                 _svc(session_factory),
                 _USER_STORE,
-                owner if caller == "owner" else member,
-                caller == "admin",
+                owner if caller == "owner" else _as(member, caller),
+                caller in ("admin", "operator"),
             )
 
             assert (detail.can_edit, detail.can_manage) == (can_edit, can_manage)
 
-    @pytest.mark.parametrize("caller", ["owner", "admin"])
+    @pytest.mark.parametrize(
+        ("caller", "may"), [("owner", True), ("operator", True), ("admin", False)]
+    )
     async def test_a_managed_reference_type_says_it_may_be_changed(
-        self, session_factory: async_sessionmaker[AsyncSession], caller: str
+        self, session_factory: async_sessionmaker[AsyncSession], caller: str, may: bool
     ) -> None:
         async with session_factory() as session:
             owner = await add_user(session, name="owner")
@@ -636,11 +678,11 @@ class TestResourcePermissions:
                 session,
                 _svc(session_factory),
                 _USER_STORE,
-                owner if caller == "owner" else member,
-                caller == "admin",
+                owner if caller == "owner" else _as(member, caller),
+                caller in ("admin", "operator"),
             )
 
-            assert (listed.can_edit, listed.can_manage) == (True, True)
+            assert (listed.can_edit, listed.can_manage) == (may, may)
 
     @pytest.mark.parametrize(
         ("write_visibility", "can_edit"), [("private", False), ("public", True)]
