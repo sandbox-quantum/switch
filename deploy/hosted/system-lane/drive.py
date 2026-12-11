@@ -396,6 +396,47 @@ def _in_box(namespace: str, command: str) -> None:
     )
 
 
+def _start_turn(machine_id: str, run: str) -> tuple[str, str]:
+    """Record a running turn on an agent placed on `machine_id`'s controller
+    so Core's `box_updates.turn_activity` sees the box as mid-turn."""
+    row = _sql(
+        "SELECT mw.tenant_id, mw.controller_id, m.owner_id "
+        "FROM machine_workspaces mw JOIN cloud_machines m ON m.id = mw.machine_id "
+        f"WHERE m.id = '{machine_id}' AND mw.controller_id IS NOT NULL LIMIT 1"
+    )[0]
+    tenant_id, controller_id, owner_id = row[0], row[1], row[2]
+    client_id = f"lane-client-{run}"
+    key_id = f"lane-key-{run}"
+    agent_id = f"lane-agent-{run}"
+    name = f"lane-turn-{run}"
+    _sql(
+        f"INSERT INTO clients (id, tenant_id, display_name, type, created_at) "
+        f"VALUES ('{client_id}', '{tenant_id}', '{name}', 'agent', now()); "
+        f"INSERT INTO api_keys (id, tenant_id, user_id, key_hash, encrypted_key, label, type, created_at) "
+        f"VALUES ('{key_id}', '{tenant_id}', '{owner_id}', 'hash-{run}', 'enc-{run}', '{name}', 'agent', now()); "
+        f"INSERT INTO agents (id, tenant_id, name, description, agent_type, connector_type, "
+        f"integration_profile, client_id, api_key_id, owner_id, created_at) "
+        f"VALUES ('{agent_id}', '{tenant_id}', '{name}', 'rollout turn', 'session_passive', 'external', "
+        f"'{{\"connection_model\": \"session_passive\"}}'::jsonb, '{client_id}', '{key_id}', '{owner_id}', now()); "
+        f"INSERT INTO agent_definitions (tenant_id, agent_id, owner_id, controller_id, revision, "
+        f"desired_state, definition, created_at, updated_at) "
+        f"VALUES ('{tenant_id}', '{agent_id}', '{owner_id}', '{controller_id}', 1, 'running', "
+        f"'{{\"provider\": \"claude\"}}'::jsonb, now(), now()); "
+        f"INSERT INTO session_activity_items (tenant_id, agent_id, session_id, turn_id, item_id, "
+        f"kind, revision, status, title, text, occurred_at, updated_at) "
+        f"VALUES ('{tenant_id}', '{agent_id}', 's1', 'rollout-turn', 'turn', 'turn', 1, 'running', "
+        f"'', '', now(), now());"
+    )
+    return tenant_id, agent_id
+
+
+def _end_turn(tenant_id: str, agent_id: str) -> None:
+    _sql(
+        f"UPDATE session_activity_items SET status = 'completed', revision = 2, updated_at = now() "
+        f"WHERE tenant_id = '{tenant_id}' AND agent_id = '{agent_id}' AND turn_id = 'rollout-turn'"
+    )
+
+
 def _wake(core: Core, machine_id: str) -> None:
     revision = core.call("GET", f"/gateway/hosted-machines/{machine_id}")["revision"]
     core.call(
@@ -427,6 +468,7 @@ def rollout(state: Path, forward: Forward, timeout_s: float) -> int:
         timeout_s,
     ):
         return 1
+    turn_tenant, turn_agent = _start_turn(boxes["ada"], run)
     start = _machine_row(boxes["ada"])["now"]
     _say(turn="started", machine=boxes["ada"], at=start)
     subprocess.run(
@@ -471,6 +513,7 @@ def rollout(state: Path, forward: Forward, timeout_s: float) -> int:
     kept.append({"machine_id": boxes["ada"], "start": start, "end": end})
     turns.write_text(json.dumps(kept))
     _in_box(ns["ada"], f"rm {BUSY}")
+    _end_turn(turn_tenant, turn_agent)
     _say(turn="ended", machine=boxes["ada"], at=end)
     if not _until("Ada's and Cy's boxes to move", lambda: all(
             _box_spec(ns[n]) == (0, new) for n in ("ada", "cy")), timeout_s):  # fmt: skip
