@@ -12,6 +12,10 @@ The capability is the agent's, so it is checked on the agent the call is made
 as, however that call authenticated: with the agent's own key, or a controller
 acting as the agent. Listing is gated too, since it discloses the owner's
 infrastructure.
+
+`request_room_settings` is the exception: any managed agent may ask for
+settings of its own in the room it is in, because asking changes nothing. Its
+owner approves it there.
 """
 
 from __future__ import annotations
@@ -22,7 +26,9 @@ from typing import Any
 
 from switch_core.bridges.agent.agent_change_requests import (
     hold_new_agent,
+    hold_room_settings,
     new_agent_fields_to_confirm,
+    owner_of,
     record_new_agent_by_agent,
 )
 from switch_core.bridges.agent.operations.context import (
@@ -174,7 +180,9 @@ def refuse_managing_self(agent_id: str) -> None:
             "An agent can't change its own settings, permissions or services. "
             "Your owner changes them on your page in Switch Console. To let "
             "more people or agents talk to you, call request_agent_rule: your "
-            "owner approves it in the room."
+            "owner approves it in the room. To run with another model, advanced "
+            "settings or extra instructions in the room you are in, call "
+            "request_room_settings: your owner approves that there too."
         )
 
 
@@ -420,4 +428,101 @@ async def list_managed_agents() -> list[dict[str, Any]]:
     permitted = await permitted_to_manage()
     return await _management().list_managed_agents(
         permitted.tenant_id, permitted.owner.id
+    )
+
+
+@gated_operation(AGENT_MANAGEMENT_OPERATIONS)
+async def request_room_settings(
+    model: str | None = None,
+    advanced_config: dict[str, Any] | None = None,
+    instructions: str | None = None,
+    reset: bool = False,
+) -> dict[str, Any]:
+    """Ask your owner to let you run with settings of your own in the room
+    you are connected to: another model, advanced settings, or instructions
+    added to yours.
+
+    Use it when someone asks you to work differently in this room ("use a
+    stronger model here", "higher effort in this room"). This call changes
+    nothing: the request is posted in the room and waits for your owner to
+    press Approve on Switch's notice or send `!agent-change <your name>
+    confirm` there within ten minutes. Only your owner can approve it, never
+    you or another agent. Approved, the settings apply to this room alone,
+    from your next conversation there; everywhere else you run as before.
+    Tell the person what it changes and how your owner approves it, and do
+    not report it as done.
+
+    Only an agent Switch runs on a machine has settings to change. What an
+    agent may do (its provider, folder, permission mode, tools) is the same
+    in every room and is not set here. Needs no "can manage agents".
+
+    Args:
+        model: The model to run in this room.
+        advanced_config: Advanced settings for this room, merged over your
+            own key by key, such as {"effort": "high"}. `get_advanced_config`
+            lists your provider's; `permissionMode`, `tools`,
+            `disallowedTools`, `isolation` and `webSearch` cannot be set for
+            one room.
+        instructions: Instructions for this room, added after your own.
+        reset: True to ask to run in this room as you do everywhere, with
+            none of the above; give nothing else with it.
+
+    What you leave out stays as the room has it now.
+
+    Returns:
+        {status: "awaiting_confirmation", agent_name, owner, fields,
+        needs_confirmation_for, confirm_with, expires_in_seconds, message}.
+        Everything is checked first, so a setting your provider does not
+        take, or one a room cannot have, is refused with the reason and
+        nothing is posted. Refused too while another request about you waits
+        in this room.
+    """
+    caller_id = get_agent_id()
+    protocol = get_protocol()
+    room_id = await require_connected_room()
+    port = management_port()
+    if port is None:
+        raise PermissionError(management_off_reason())
+    change = {
+        key: value
+        for key, value in (
+            ("model", model),
+            ("advanced_config", advanced_config),
+            ("instructions", instructions),
+        )
+        if value is not None
+    }
+    if reset and change:
+        raise ValueError(
+            "Nothing was asked: give reset alone, or the settings to change."
+        )
+    tenant_id = require_tenant_id()
+    was = await port.room_settings(tenant_id, caller_id, room_id)
+    if reset:
+        if was is None:
+            raise ValueError(
+                "Nothing was asked: you have no settings of your own in this room."
+            )
+        settings = None
+    else:
+        settings = await port.changed_room_settings(
+            tenant_id, caller_id, room_id, change
+        )
+        if settings == was:
+            raise ValueError(
+                "Nothing was asked: you already run with those settings in this room."
+            )
+    owner = await owner_of(protocol, caller_id)
+    async with protocol.session_factory() as session:
+        agent = await protocol.agent_store.get(session, caller_id)
+    if agent is None:
+        raise ValueError(f"Unknown agent: {caller_id}")
+    return await hold_room_settings(
+        protocol,
+        room_id=room_id,
+        caller_id=caller_id,
+        owner=owner,
+        agent=agent,
+        settings=settings,
+        was=was,
     )

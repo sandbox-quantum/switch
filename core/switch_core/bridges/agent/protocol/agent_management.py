@@ -14,6 +14,7 @@ reason code and a sentence the agent can relay to a person as it is.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -184,4 +185,41 @@ class AgentManagementPort(Protocol):
     ) -> dict[str, Any]:
         """Change a managed agent's definition, machine or desired state, as
         the owner's gateway PATCH would; returns it as `managed_agent` does."""
+        ...
+
+    async def room_settings(
+        self, tenant_id: str, agent_id: str, room_id: str
+    ) -> dict[str, Any] | None:
+        """The managed agent's own settings in the room (`model`,
+        `advanced_config`, `instructions`, each only when set), or None when
+        it runs there as it does everywhere."""
+        ...
+
+    async def changed_room_settings(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        room_id: str,
+        change: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """The agent's settings in the room with `change` applied over them,
+        once checked, without changing anything. Refused for an agent that is
+        not managed or not in the room, a setting a room cannot have, a value
+        the agent's provider does not take, and a change that leaves nothing
+        set."""
+        ...
+
+    async def set_room_settings(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        room_id: str,
+        settings: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Replace the agent's own settings in the room with `settings`; None
+        has it run there as it does everywhere. Returns what is stored, and is
+        refused as `changed_room_settings` would be.
+
+        Unlike the rest of the port these three act for no owner: whoever
+        calls has made sure the change may be made."""
         ...

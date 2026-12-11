@@ -33,6 +33,7 @@ from switch_core.bridges.agent.agent_change_requests import (
     owner_can_reply,
     record_confirmed,
     reopen_refusal,
+    room_settings_lines,
     settled_extra,
     suspension_refusal,
     waiting_text,
@@ -40,6 +41,9 @@ from switch_core.bridges.agent.agent_change_requests import (
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentExistsError,
     AgentRenameRefused,
+)
+from switch_core.bridges.agent.protocol.agent_management import (
+    AgentManagementRefused,
 )
 from switch_core.bridges.agent.protocol.statuses import compute_agent_statuses
 from switch_core.bridges.agent.protocol.types import (
@@ -1701,6 +1705,122 @@ async def _cmd_remove_alias(
         await session.commit()
 
     await _reply_room_changed(client, room, event, f"Removed the `{token}` alias.")
+
+
+# ── An agent's settings in this room ──────────────────────────────────────────
+
+AGENT_SETTINGS_COMMAND = "agent-settings"
+
+AGENT_SETTINGS_USAGE = (
+    f"Usage: `!{AGENT_SETTINGS_COMMAND} @agent` to see what an agent runs with "
+    f"in this room, `!{AGENT_SETTINGS_COMMAND} @agent model <model>`, "
+    f"`… effort <effort>` or `… instructions <text>` to change it for this "
+    f"room alone, and `!{AGENT_SETTINGS_COMMAND} @agent reset` to have it run "
+    "here as it does everywhere."
+)
+
+# What `!agent-settings` sets, and how each is written into a room's settings.
+_AGENT_SETTINGS_WORDS: dict[str, Callable[[str], dict[str, Any]]] = {
+    "model": lambda value: {"model": value},
+    "effort": lambda value: {"advanced_config": {"effort": value}},
+    "instructions": lambda value: {"instructions": value},
+}
+
+
+async def _cmd_agent_settings(
+    client: AgentRecipient, room: RoomRef, event: CommandEvent, _is_direct: bool
+) -> None:
+    """See or change what an agent runs with in this room alone: its model,
+    effort and instructions added to its own (`management/room_settings.py`).
+    Anyone in the room may see them; changing them is for the room's owner or
+    a room admin, or the agent's own owner."""
+    host = cast("CommandConsumer", client)
+    parts = (event.args or "").split(None, 2)
+    meta = await host._resolve_room_meta(room.room_id)
+    if meta is None:
+        await _reply(host, room, event, "Room not found.")
+        return
+    if not parts:
+        await _reply(host, room, event, AGENT_SETTINGS_USAGE)
+        return
+    token = _bare_name(parts[0]).replace("`", "'")
+    word = parts[1].lower() if len(parts) > 1 else ""
+    value = parts[2].strip() if len(parts) > 2 else ""
+    if word and word != "reset" and (word not in _AGENT_SETTINGS_WORDS or not value):
+        await _reply(host, room, event, AGENT_SETTINGS_USAGE)
+        return
+
+    core = host._agent_admin.core
+    port = core.management_port() if core.management_port is not None else None
+    if port is None:
+        await _reply(
+            host,
+            room,
+            event,
+            "Agent management is turned off here, so an agent has no settings "
+            "Switch can change for one room.",
+        )
+        return
+    tenant_id = require_tenant_id()
+    async with host.session_factory() as session:
+        target = await _room_agent_by_name_or_alias(
+            client, session, meta.room_id, token
+        )
+        if target is None:
+            await _reply(
+                host,
+                room,
+                event,
+                f"No agent named `{token}` in this room. Run `!list-agents`.",
+            )
+            return
+        if word:
+            decision = await _room_decision(
+                host,
+                session,
+                meta.room_id,
+                event,
+                "agent_settings",
+                AGENT_SETTINGS_COMMAND,
+                target=target,
+            )
+            if await _refused(client, room, event, decision):
+                return
+    label = _label(target)
+    if not word:
+        current = await port.room_settings(tenant_id, target.id, meta.room_id)
+        await _reply(
+            host,
+            room,
+            event,
+            f"**{label}** in this room:\n"
+            + "".join(f"- {line}\n" for line in room_settings_lines(current)),
+        )
+        return
+    try:
+        if word == "reset":
+            settings = None
+        else:
+            settings = await port.changed_room_settings(
+                tenant_id,
+                target.id,
+                meta.room_id,
+                _AGENT_SETTINGS_WORDS[word](value),
+            )
+        stored = await port.set_room_settings(
+            tenant_id, target.id, meta.room_id, settings
+        )
+    except AgentManagementRefused as exc:
+        await _reply(host, room, event, f"⚠️ {exc}")
+        return
+    await _reply_room_changed(
+        client,
+        room,
+        event,
+        f"**{label}** in this room:\n"
+        + "".join(f"- {line}\n" for line in room_settings_lines(stored))
+        + "\nIts conversation here restarts with that once it is idle.",
+    )
 
 
 # ── Room admins ───────────────────────────────────────────────────────────────
@@ -3549,6 +3669,35 @@ COMMANDS: list[Command] = [
         args_spec=(
             CommandArg(
                 "alias", "The alias to clear (or the agent's name)", required=True
+            ),
+        ),
+        admin_owned=True,
+    ),
+    Command(
+        AGENT_SETTINGS_COMMAND,
+        "See or change what an agent runs with in this room alone (model, "
+        "effort, extra instructions): the room's owner or a room admin, or the "
+        f"agent's own owner. Usage: `!{AGENT_SETTINGS_COMMAND} @agent`, "
+        f"`!{AGENT_SETTINGS_COMMAND} @agent model <model>` (or `effort <effort>`, "
+        f"`instructions <text>`), `!{AGENT_SETTINGS_COMMAND} @agent reset`.",
+        _cmd_agent_settings,
+        args_spec=(
+            CommandArg(
+                "agent",
+                "The agent whose settings in this room to see or change",
+                required=True,
+                names_agent=True,
+            ),
+            CommandArg(
+                "setting",
+                "model, effort, instructions or reset (leave empty to see them)",
+                required=False,
+            ),
+            CommandArg(
+                "value",
+                "The model, effort or instructions to use in this room",
+                required=False,
+                free_text=True,
             ),
         ),
         admin_owned=True,
