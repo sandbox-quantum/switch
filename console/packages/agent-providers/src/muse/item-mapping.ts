@@ -6,6 +6,7 @@ import type {
   ProviderItem,
   RequestType,
 } from '../events';
+import type { ProviderLogger } from '../transport/stdio-json-rpc';
 import type { MuseApprovalChoice, MuseApprovalRequestParams, MuseItem } from './protocol';
 
 const IGNORED_ITEM_KINDS = new Set([
@@ -64,7 +65,7 @@ const FILE_EDIT_TOOL_NAMES = new Set([
 
 const WEB_SEARCH_TOOL_NAMES = new Set(['web_search', 'websearch', 'search_web']);
 
-export function mapMuseItemStatus(status: string): ItemStatus {
+export function mapMuseItemStatus(status: string, logger?: ProviderLogger): ItemStatus {
   switch (status) {
     case 'inProgress':
     case 'running':
@@ -84,7 +85,8 @@ export function mapMuseItemStatus(status: string): ItemStatus {
     case 'timedOut':
       return 'failed';
     default:
-      return 'completed';
+      logger?.warn('Unknown Muse item status; treating as in_progress', { status });
+      return 'in_progress';
   }
 }
 
@@ -190,10 +192,11 @@ function subagentResultText(result: MuseItem['result']): string | undefined {
  */
 export function mapMuseItem(
   item: MuseItem,
-  mcpServerNames: ReadonlySet<string>
+  mcpServerNames: ReadonlySet<string>,
+  logger?: ProviderLogger
 ): ProviderItem | null {
   if (IGNORED_ITEM_KINDS.has(item.kind)) return null;
-  const status = mapMuseItemStatus(item.status);
+  const status = mapMuseItemStatus(item.status, logger);
 
   switch (item.kind) {
     case 'agentMessage':
@@ -288,11 +291,12 @@ export function mapMuseApprovalRequest(
   connectorMcpServers: ReadonlySet<string>
 ): MappedApprovalRequest {
   const { subject, toolName } = params;
-  const mcpServer = matchMcpServerName(toolName, mcpServerNames);
+  const resolvedToolName = toolName ?? subject.toolName ?? '';
+  const mcpServer = matchMcpServerName(resolvedToolName, mcpServerNames);
   const connector = mcpServer && connectorMcpServers.has(mcpServer) ? mcpServer : undefined;
   const isFileEdit =
     (subject.kind === 'fileAccess' && subject.access === 'write') ||
-    FILE_EDIT_TOOL_NAMES.has(toolName.toLowerCase());
+    FILE_EDIT_TOOL_NAMES.has(resolvedToolName.toLowerCase());
 
   let requestType: RequestType;
   let title: string;
@@ -308,11 +312,11 @@ export function mapMuseApprovalRequest(
     detail = subject.path?.trim() || undefined;
   } else if (mcpServer) {
     requestType = 'mcp_tool_approval';
-    title = `Run MCP tool ${toolName}`;
+    title = `Run MCP tool ${resolvedToolName}`;
     detail = params.rawArgs?.trim() || undefined;
   } else {
     requestType = isFileEdit ? 'file_change_approval' : 'tool_approval';
-    title = `Run ${toolName || subject.toolName || 'tool'}`;
+    title = `Run ${resolvedToolName || 'tool'}`;
     detail =
       subject.command?.trim() ||
       subject.path?.trim() ||
@@ -366,40 +370,41 @@ function mapApprovalOptions(choices: readonly MuseApprovalChoice[]): ApprovalOpt
 
 /**
  * Picks the MSP `choiceId` from `availableChoices` matching Switch's
- * `ApprovalDecision`, never selecting a `localPersistent` choice.
+ * `ApprovalDecision`, never selecting a `localPersistent` or policy-amendment
+ * choice. Returns `undefined` when no safe choice is offered.
  */
 export function pickMuseApprovalChoice(
   choices: readonly MuseApprovalChoice[],
   decision: ApprovalDecision
 ): MuseApprovalChoice | undefined {
-  const nonPersistent = choices.filter((c) => c.scope !== 'localPersistent');
-  const pool = nonPersistent.length > 0 ? nonPersistent : choices;
+  const safe = choices.filter(
+    (c) =>
+      c.scope !== 'localPersistent' &&
+      c.decision !== 'approvedPolicyAmendment' &&
+      c.decision !== 'deniedPolicyAmendment'
+  );
+  if (safe.length === 0) return undefined;
 
   if (decision === 'accept') {
     return (
-      pool.find((c) => c.decision === 'approved' && c.scope === 'once') ??
-      pool.find((c) => c.decision === 'approved') ??
-      pool.find((c) => c.decision.startsWith('approved'))
+      safe.find((c) => c.decision === 'approved' && c.scope === 'once') ??
+      safe.find((c) => c.decision === 'approved')
     );
   }
   if (decision === 'acceptForSession') {
     return (
-      pool.find((c) => c.decision === 'approvedForSession') ??
-      pool.find((c) => c.scope === 'session' && c.decision.startsWith('approved')) ??
-      pool.find((c) => c.decision === 'approved')
+      safe.find((c) => c.decision === 'approvedForSession') ??
+      safe.find((c) => c.scope === 'session' && c.decision === 'approved') ??
+      safe.find((c) => c.decision === 'approved')
     );
   }
   if (decision === 'cancel') {
-    return (
-      pool.find((c) => c.decision === 'abort') ??
-      pool.find((c) => c.decision === 'denied') ??
-      pool.find((c) => !c.decision.startsWith('approved'))
-    );
+    return safe.find((c) => c.decision === 'abort') ?? safe.find((c) => c.decision === 'denied');
   }
   // 'decline'
   return (
-    pool.find((c) => c.decision === 'denied' && c.scope === 'once') ??
-    pool.find((c) => c.decision === 'denied') ??
-    pool.find((c) => !c.decision.startsWith('approved'))
+    safe.find((c) => c.decision === 'denied' && c.scope === 'once') ??
+    safe.find((c) => c.decision === 'denied') ??
+    safe.find((c) => c.decision === 'abort')
   );
 }

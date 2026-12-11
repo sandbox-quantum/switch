@@ -28,6 +28,7 @@ describe('the GA five, as before provider capabilities became data', () => {
       'droid',
       'goose',
       'junie',
+      'muse',
       'opencode',
       'pi',
       'qwen',
@@ -35,7 +36,13 @@ describe('the GA five, as before provider capabilities became data', () => {
   });
 
   it('a box signs the same providers in through a browser', () => {
-    expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual(['antigravity', 'claude', 'codex', 'cursor']);
+    expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual([
+      'antigravity',
+      'claude',
+      'codex',
+      'cursor',
+      'muse',
+    ]);
   });
 
   it('a box asks its proxy for the same sign-in hosts', () => {
@@ -45,12 +52,13 @@ describe('the GA five, as before provider capabilities became data', () => {
       opencode: 'auth.openai.com',
       cursor: 'api2.cursor.sh',
       antigravity: 'oauth2.googleapis.com',
+      muse: 'auth.meta.com',
     });
   });
 
   it('a box keeps the same providers’ logins itself, and the launcher takes only theirs', () => {
-    expect(PROVIDERS.filter(isKeptLoginProvider).sort()).toEqual(['antigravity', 'cursor']);
-    expect(Object.keys(KEPT_LOGIN_FILES).sort()).toEqual(['antigravity', 'cursor']);
+    expect(PROVIDERS.filter(isKeptLoginProvider).sort()).toEqual(['antigravity', 'cursor', 'muse']);
+    expect(Object.keys(KEPT_LOGIN_FILES).sort()).toEqual(['antigravity', 'cursor', 'muse']);
     const takes = (kind: 'keep-login' | 'forget-login') =>
       PROVIDERS.filter(
         (provider) =>
@@ -61,8 +69,8 @@ describe('the GA five, as before provider capabilities became data', () => {
             ...(kind === 'keep-login' ? { files: {} } : {}),
           }).success
       ).sort();
-    expect(takes('keep-login')).toEqual(['antigravity', 'cursor']);
-    expect(takes('forget-login')).toEqual(['antigravity', 'cursor']);
+    expect(takes('keep-login')).toEqual(['antigravity', 'cursor', 'muse']);
+    expect(takes('forget-login')).toEqual(['antigravity', 'cursor', 'muse']);
   });
 
   it('a machine signs the same providers in through a browser, and Copilot and Kiro by their device flows', () => {
@@ -78,6 +86,7 @@ describe('the GA five, as before provider capabilities became data', () => {
     expect(BROWSER_SIGN_IN_PROVIDERS.filter((id) => !ga.includes(id)).sort()).toEqual([
       'copilot',
       'kiro',
+      'muse',
     ]);
   });
 });

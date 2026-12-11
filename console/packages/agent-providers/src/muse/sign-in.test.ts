@@ -83,4 +83,18 @@ describe('checkMuseSignIn', () => {
     });
     expect(result.status).toBe('unauthenticated');
   });
+
+  it('reports unknown when auth.json contains corrupt JSON', async () => {
+    const dir = await makeTempDir();
+    const authPath = museAuthFilePath({ XDG_CONFIG_HOME: dir });
+    await mkdir(join(dir, 'muse'), { recursive: true });
+    await writeFile(authPath, '{not valid json', 'utf8');
+
+    const result = await checkMuseSignIn({
+      binaryPath: 'muse',
+      cwd: dir,
+      env: { HOME: dir, XDG_CONFIG_HOME: dir },
+    });
+    expect(result.status).toBe('unknown');
+  });
 });

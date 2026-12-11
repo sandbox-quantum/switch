@@ -349,7 +349,7 @@ export interface MuseApprovalRequestParams {
   turnId: string;
   itemId: string;
   toolCallId: string;
-  toolName: string;
+  toolName?: string;
   rawArgs: string;
   subject: MuseApprovalSubject;
   availableChoices: MuseApprovalChoice[];
@@ -373,6 +373,13 @@ export interface MuseApprovalResolvedNotification {
   decision: string;
   policyResult: string;
   resolvedBy: string;
+}
+
+export interface MuseApprovalUpdatedNotification {
+  sessionId: string;
+  approvalId: string;
+  availableChoices?: MuseApprovalChoice[];
+  currentRequirementId?: MuseApprovalRequirementRef;
 }
 
 export interface MuseUserInputOption {

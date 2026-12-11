@@ -44,6 +44,7 @@ import {
   type MuseApprovalMode,
   type MuseApprovalRequestParams,
   type MuseApprovalResolvedNotification,
+  type MuseApprovalUpdatedNotification,
   type MuseInitializeParams,
   type MuseItem,
   type MuseItemDeltaNotification,
@@ -98,6 +99,8 @@ interface MuseSessionState {
   model?: string;
   effort?: MuseReasoningEffort;
   activeNativeTurnId?: string;
+  /** Caller turn ids handed to `turn/start` before the native turn id is bound. */
+  unboundTurnIds: string[];
   turnIdByNative: Map<string, string>;
   nativeTurnIdByCaller: Map<string, string>;
   items: Map<string, MuseItem>;
@@ -114,9 +117,12 @@ function approvalModeFor(mode: RuntimeMode): MuseApprovalMode {
   return mode === 'full-access' ? 'allowAll' : 'onRequest';
 }
 
-function permissionProfileFor(mode: RuntimeMode): string | undefined {
+function permissionProfileFor(mode: RuntimeMode, isResume: boolean): string | undefined {
   if (mode === 'approval-required' || mode === 'auto-accept-edits') {
     return ':ask-me';
+  }
+  if (isResume && mode === 'auto') {
+    return ':auto-review';
   }
   return undefined;
 }
@@ -370,6 +376,7 @@ export class MuseAdapter implements ProviderAdapter {
       connectorMcpServers: new Set(input.connectorMcpServers),
       model: input.model?.id,
       effort: reasoningEffortOf(input.model),
+      unboundTurnIds: [],
       turnIdByNative: new Map(),
       nativeTurnIdByCaller: new Map(),
       items: new Map(),
@@ -402,13 +409,13 @@ export class MuseAdapter implements ProviderAdapter {
       client.notify(MUSE_CLIENT_NOTIFICATIONS.initialized, undefined);
 
       const config = toMuseSessionConfig(input);
-      const permissionProfile = permissionProfileFor(input.runtimeMode);
       if (input.resume?.nativeSessionId) {
+        const resumeProfile = permissionProfileFor(input.runtimeMode, true);
         const resumeParams: MuseSessionResumeParams = {
           commandId: uuidv7(),
           sessionId: input.resume.nativeSessionId,
           excludeItems: true,
-          ...(permissionProfile ? { permissionProfile } : {}),
+          ...(resumeProfile ? { permissionProfile: resumeProfile } : {}),
           ...(input.model?.id ? { modelId: input.model.id } : {}),
           ...(config ? { config } : {}),
         };
@@ -437,11 +444,12 @@ export class MuseAdapter implements ProviderAdapter {
           mode: approvalModeFor(input.runtimeMode),
         });
       } else {
+        const startProfile = permissionProfileFor(input.runtimeMode, false);
         const startParams: MuseSessionStartParams = {
           commandId: uuidv7(),
           workspaceRoot: input.cwd,
           approvalMode: approvalModeFor(input.runtimeMode),
-          ...(permissionProfile ? { permissionProfile } : {}),
+          ...(startProfile ? { permissionProfile: startProfile } : {}),
           ...(input.model?.id ? { modelId: input.model.id } : {}),
           ...(config ? { config } : {}),
         };
@@ -542,6 +550,10 @@ export class MuseAdapter implements ProviderAdapter {
       ...(requestedEffort ? { reasoningEffort: requestedEffort } : {}),
     };
 
+    // Enqueue before awaiting so a `turn/started` arriving in the same stdout
+    // chunk as the RPC response binds immediately to the caller's turn id.
+    session.unboundTurnIds.push(input.turnId);
+
     let result: MuseTurnStartResult;
     try {
       result = await session.client.request<MuseTurnStartResult>(
@@ -549,6 +561,8 @@ export class MuseAdapter implements ProviderAdapter {
         startParams
       );
     } catch (error) {
+      const idx = session.unboundTurnIds.indexOf(input.turnId);
+      if (idx >= 0) session.unboundTurnIds.splice(idx, 1);
       throw new ProviderSessionError(
         PROVIDER,
         input.sessionId,
@@ -558,12 +572,13 @@ export class MuseAdapter implements ProviderAdapter {
     }
 
     if (result.disposition === 'steered') {
+      const idx = session.unboundTurnIds.indexOf(input.turnId);
+      if (idx >= 0) session.unboundTurnIds.splice(idx, 1);
       const callerTurnId = session.turnIdByNative.get(result.turnId) ?? input.turnId;
       return { turnId: callerTurnId, steeredInto: callerTurnId };
     }
 
-    session.turnIdByNative.set(result.turnId, input.turnId);
-    session.nativeTurnIdByCaller.set(input.turnId, result.turnId);
+    this.bindTurn(session, result.turnId, input.turnId);
     return { turnId: input.turnId };
   }
 
@@ -594,7 +609,6 @@ export class MuseAdapter implements ProviderAdapter {
         `No Muse approval choice matches decision ${decision}`
       );
     }
-    session.approvals.delete(requestId);
     await session.client.request(MUSE_CLIENT_METHODS.approvalDecide, {
       commandId: uuidv7(),
       sessionId: session.nativeSessionId,
@@ -602,6 +616,7 @@ export class MuseAdapter implements ProviderAdapter {
       choiceId: choice.choiceId,
       requirementId: pending.currentRequirementId,
     });
+    session.approvals.delete(requestId);
     this.emit(sessionId, {
       type: 'request.resolved',
       requestId,
@@ -623,7 +638,6 @@ export class MuseAdapter implements ProviderAdapter {
         `Unknown user-input request: ${requestId}`
       );
     }
-    session.userInputs.delete(requestId);
     const mapped = mapUserInputAnswers(pending.questions, answers);
     await session.client.request(MUSE_CLIENT_METHODS.userInputAnswer, {
       commandId: uuidv7(),
@@ -631,6 +645,7 @@ export class MuseAdapter implements ProviderAdapter {
       userInputId: pending.userInputId,
       answers: mapped,
     });
+    session.userInputs.delete(requestId);
     this.emit(sessionId, {
       type: 'user-input.resolved',
       requestId,
@@ -714,6 +729,33 @@ export class MuseAdapter implements ProviderAdapter {
     return session;
   }
 
+  private bindTurn(
+    session: MuseSessionState,
+    nativeTurnId: string,
+    explicitCallerTurnId?: string
+  ): string {
+    const existing = session.turnIdByNative.get(nativeTurnId);
+    if (existing) {
+      if (explicitCallerTurnId) {
+        const idx = session.unboundTurnIds.indexOf(explicitCallerTurnId);
+        if (idx >= 0) session.unboundTurnIds.splice(idx, 1);
+      }
+      return existing;
+    }
+    let callerTurnId: string | undefined;
+    if (explicitCallerTurnId) {
+      const idx = session.unboundTurnIds.indexOf(explicitCallerTurnId);
+      if (idx >= 0) session.unboundTurnIds.splice(idx, 1);
+      callerTurnId = explicitCallerTurnId;
+    } else {
+      callerTurnId = session.unboundTurnIds.shift();
+    }
+    const resolved = callerTurnId ?? nativeTurnId;
+    session.turnIdByNative.set(nativeTurnId, resolved);
+    session.nativeTurnIdByCaller.set(resolved, nativeTurnId);
+    return resolved;
+  }
+
   private resolveTurnId(session: MuseSessionState, nativeTurnId: string | undefined): string {
     if (nativeTurnId) {
       const mapped = session.turnIdByNative.get(nativeTurnId);
@@ -733,7 +775,7 @@ export class MuseAdapter implements ProviderAdapter {
       const params = raw as MuseTurnStartedNotification;
       if (params.sessionId !== session.nativeSessionId) return;
       session.activeNativeTurnId = params.turnId;
-      const turnId = this.resolveTurnId(session, params.turnId);
+      const turnId = this.bindTurn(session, params.turnId);
       this.emit(session.sessionId, {
         type: 'session.state.changed',
         status: 'running',
@@ -793,7 +835,7 @@ export class MuseAdapter implements ProviderAdapter {
         const sub = session.items.get(itemId);
         if (sub && sub.turnId === params.turnId) {
           session.openSubagents.delete(itemId);
-          const mapped = mapMuseItem(sub, session.mcpServerNames);
+          const mapped = mapMuseItem(sub, session.mcpServerNames, this.logger);
           if (mapped) {
             this.emit(session.sessionId, {
               type: 'item.completed',
@@ -805,6 +847,18 @@ export class MuseAdapter implements ProviderAdapter {
             });
           }
         }
+      }
+
+      // Prune completed turn's items and turn-id mappings so memory stays
+      // bounded and finished turn ids cannot accidentally resolve for steers.
+      for (const [id, item] of session.items) {
+        if (item.turnId === params.turnId) {
+          session.items.delete(id);
+        }
+      }
+      session.turnIdByNative.delete(params.turnId);
+      if (session.nativeTurnIdByCaller.get(turnId) === params.turnId) {
+        session.nativeTurnIdByCaller.delete(turnId);
       }
 
       this.emit(session.sessionId, {
@@ -866,7 +920,7 @@ export class MuseAdapter implements ProviderAdapter {
       if (params.item.kind === 'subagent') {
         session.openSubagents.add(params.item.itemId);
       }
-      const mapped = mapMuseItem(params.item, session.mcpServerNames);
+      const mapped = mapMuseItem(params.item, session.mcpServerNames, this.logger);
       if (!mapped) return;
       this.emit(session.sessionId, {
         type: 'item.started',
@@ -880,7 +934,7 @@ export class MuseAdapter implements ProviderAdapter {
       const params = raw as MuseItemNotification;
       if (params.sessionId !== session.nativeSessionId) return;
       session.items.set(params.item.itemId, params.item);
-      const mapped = mapMuseItem(params.item, session.mcpServerNames);
+      const mapped = mapMuseItem(params.item, session.mcpServerNames, this.logger);
       if (!mapped) return;
       const turnId = this.resolveTurnId(session, params.item.turnId);
       if (
@@ -938,7 +992,7 @@ export class MuseAdapter implements ProviderAdapter {
         if (!session.openSubagents.has(params.item.itemId)) return;
         session.openSubagents.delete(params.item.itemId);
       }
-      const mapped = mapMuseItem(params.item, session.mcpServerNames);
+      const mapped = mapMuseItem(params.item, session.mcpServerNames, this.logger);
       if (!mapped) return;
       this.emit(session.sessionId, {
         type: 'item.completed',
@@ -956,6 +1010,20 @@ export class MuseAdapter implements ProviderAdapter {
       // MSP requires an empty RequestReceipt acknowledgment; the actual decision
       // travels separately via `approval/decide`.
       return {};
+    });
+
+    client.onNotification(MUSE_SERVER_NOTIFICATIONS.approvalUpdated, (raw) => {
+      const params = raw as MuseApprovalUpdatedNotification;
+      if (params.sessionId !== session.nativeSessionId) return;
+      const pending = session.approvals.get(params.approvalId);
+      if (!pending) return;
+      session.approvals.set(params.approvalId, {
+        ...pending,
+        ...(params.availableChoices ? { availableChoices: params.availableChoices } : {}),
+        ...(params.currentRequirementId
+          ? { currentRequirementId: params.currentRequirementId }
+          : {}),
+      });
     });
 
     client.onNotification(MUSE_SERVER_NOTIFICATIONS.approvalResolved, (raw) => {
@@ -1021,21 +1089,26 @@ export class MuseAdapter implements ProviderAdapter {
     if (autoAllow) {
       const choice = pickMuseApprovalChoice(params.availableChoices, 'accept');
       if (choice) {
-        void session.client
-          .request(MUSE_CLIENT_METHODS.approvalDecide, {
-            commandId: uuidv7(),
-            sessionId: session.nativeSessionId,
-            approvalId: params.approvalId,
-            choiceId: choice.choiceId,
-            requirementId: params.currentRequirementId,
-          })
-          .catch((error) => {
-            this.logger.warn('Failed to auto-approve Muse request', {
-              sessionId: session.sessionId,
+        // Defer until after StdioJsonRpcClient flushes the `{}` RequestReceipt
+        // for `approval/request` so MSP never sees a decide before its receipt.
+        setImmediate(() => {
+          if (session.exited) return;
+          void session.client
+            .request(MUSE_CLIENT_METHODS.approvalDecide, {
+              commandId: uuidv7(),
+              sessionId: session.nativeSessionId,
               approvalId: params.approvalId,
-              error: error instanceof Error ? error.message : String(error),
+              choiceId: choice.choiceId,
+              requirementId: params.currentRequirementId,
+            })
+            .catch((error) => {
+              this.logger.warn('Failed to auto-approve Muse request', {
+                sessionId: session.sessionId,
+                approvalId: params.approvalId,
+                error: error instanceof Error ? error.message : String(error),
+              });
             });
-          });
+        });
         return;
       }
     }
