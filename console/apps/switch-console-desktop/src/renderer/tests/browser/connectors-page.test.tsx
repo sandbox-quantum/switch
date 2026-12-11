@@ -1483,16 +1483,6 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
   await act(async () => dialog()!.querySelector<HTMLElement>('button[aria-label="None"]')!.click());
   await userEvent.fill(field('Name'), 'Acme');
-  await userEvent.fill(field('Description'), 'Public tools.');
-  await act(async () =>
-    dialog()!.querySelector<HTMLElement>('[role="combobox"][aria-label="Category"]')!.click()
-  );
-  await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull());
-  await act(async () =>
-    [...document.querySelectorAll<HTMLElement>('[role="option"]')]
-      .find((option) => option.textContent === 'Data')!
-      .click()
-  );
   expect(button(/^Add connector$/, dialog()!)!.disabled).toBe(true);
   await act(async () => button(/^Test connector$/, dialog()!)!.click());
   await vi.waitFor(() => expect(dialog()?.textContent).toContain('Connector works. 1 tools.'));
@@ -1508,8 +1498,8 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
       header_prefix: null,
       api_key: null,
       name: 'Acme',
-      description: 'Public tools.',
-      category: 'Data',
+      description: '',
+      category: null,
       links: null,
       icon_data_url: null,
       audience: 'personal',

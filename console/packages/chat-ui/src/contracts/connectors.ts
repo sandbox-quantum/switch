@@ -105,9 +105,9 @@ export function audienceLabel(
 }
 
 /**
- * A custom connector's card: its own icon, whose it is in place of the
- * state's badge unless that state is a problem, and who added it where
- * nothing more pressing is said.
+ * A custom connector's card: its own icon, its server's host where it has no
+ * description, whose it is in place of the state's badge unless that state
+ * is a problem, and who added it where nothing more pressing is said.
  */
 export function customCardView(
   card: ConnectorCardView,
@@ -115,6 +115,7 @@ export function customCardView(
 ): ConnectorCardView {
   return {
     ...card,
+    description: card.description || new URL(custom.url).hostname,
     iconUrl: custom.icon_data_url,
     badge: card.badge?.tone === 'problem' ? card.badge : customBadge(custom),
     detail: card.detail ?? `Added by ${custom.added_by.name}`,

@@ -649,6 +649,12 @@ describe('a custom connector', () => {
     });
   });
 
+  it('shows its host for a missing description, and no category beside whose it is', () => {
+    expect(
+      connectorCardView(entry({ custom, description: '', category: null }), MEMBER, false)
+    ).toMatchObject({ description: 'mcp.acme.example', meta: '' });
+  });
+
   it('offers to connect one that takes no credentials, and nothing to redo once connected', () => {
     expect(profileConnectAction(entry({ auth_type: 'none', custom }))).toBe('connect');
     expect(

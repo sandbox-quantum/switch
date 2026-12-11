@@ -97,7 +97,14 @@ def _mcp_server() -> FastMCP:
 
 def _network(request: httpx.Request) -> httpx.Response:
     if request.method == "POST" and str(request.url) == URL:
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"instructions": "Example tools.\n\nCall search first."},
+            },
+        )
     if str(request.url) == "https://mcp.example.com/favicon.ico":
         return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
     return httpx.Response(404)
@@ -384,6 +391,39 @@ async def test_a_keyless_connector_is_granted_with_no_header(world, session_fact
     assert token.token
 
 
+async def test_a_connector_needs_no_description_or_category(world, session_factory):
+    ada = await add_member(session_factory, "ada")
+    created = await world.call(
+        "POST", "/custom-connectors", ada, _body(description="", category=None)
+    )
+    assert created.status_code == 201, created.text
+    slug = created.json()["slug"]
+
+    item = (await _listed(world, ada))[slug]
+    assert (item["description"], item["category"]) == ("", None)
+    agent = await _grant(session_factory, world.broker, ada, slug)
+    assert await _servers(session_factory, world.broker, agent.id) == [
+        {"name": slug, "url": URL, "headers": {}}
+    ]
+    patched = await world.call(
+        "PATCH",
+        f"/custom-connectors/{slug}",
+        ada,
+        {"description": "Example tools.", "category": "Data"},
+    )
+    assert (patched.json()["description"], patched.json()["category"]) == (
+        "Example tools.",
+        "Data",
+    )
+    cleared = await world.call(
+        "PATCH",
+        f"/custom-connectors/{slug}",
+        ada,
+        {"description": "", "category": None},
+    )
+    assert (cleared.json()["description"], cleared.json()["category"]) == ("", None)
+
+
 async def test_a_key_connector_is_granted_with_its_key_without_allow_non_expiring_keys(
     world, session_factory
 ):
@@ -634,6 +674,7 @@ async def test_inspect_and_test_ask_the_server(world, session_factory):
         "url": URL,
         "suggested_name": "Example",
         "auth_type": "none",
+        "suggested_description": "Example tools.",
         "icon_data_url": PNG_DATA_URL,
     }
     tested = await world.call(

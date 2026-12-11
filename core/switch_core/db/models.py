@@ -5835,7 +5835,7 @@ class CustomConnector(TenantScoped, Base):
     url: Mapped[str] = mapped_column(Text, nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
-    category: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str | None] = mapped_column(Text, nullable=True)
     auth_type: Mapped[str] = mapped_column(Text, nullable=False)
     header_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     header_prefix: Mapped[str | None] = mapped_column(Text, nullable=True)

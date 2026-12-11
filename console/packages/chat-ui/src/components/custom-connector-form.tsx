@@ -239,22 +239,23 @@ function AudienceChoice({
   );
 }
 
-/** The category, one of those Switch takes. */
+/** The category, one of those Switch takes, or none. */
 function CategoryField({
   value,
   onChange,
 }: {
-  value: string;
-  onChange: (category: string) => void;
+  value: string | null;
+  onChange: (category: string | null) => void;
 }) {
   return (
     <Field>
       <FieldLabel>Category</FieldLabel>
-      <Select value={value} onValueChange={(next) => onChange(String(next ?? ''))}>
+      <Select value={value} onValueChange={(next) => onChange(next ?? null)}>
         <SelectTrigger aria-label="Category" className="w-full">
-          <SelectValue>{value || 'Choose a category'}</SelectValue>
+          <SelectValue>{value ?? 'None'}</SelectValue>
         </SelectTrigger>
         <SelectContent>
+          <SelectItem value={null}>None</SelectItem>
           {CATEGORIES.map((category) => (
             <SelectItem key={category} value={category}>
               {category}
@@ -413,6 +414,46 @@ function DescriptionField({
   );
 }
 
+/** The description, category and links, none of them needed, folded away until opened. */
+function MoreInfo({
+  description,
+  onDescription,
+  category,
+  onCategory,
+  links,
+  onLinks,
+}: {
+  description: string;
+  onDescription: (description: string) => void;
+  category: string | null;
+  onCategory: (category: string | null) => void;
+  links: Links;
+  onLinks: (links: Links) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="-ml-2"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+      >
+        {open ? <ChevronDown /> : <ChevronRight />}
+        More info (optional)
+      </Button>
+      {open && (
+        <div className="flex flex-col gap-3 pt-3">
+          <DescriptionField value={description} onChange={onDescription} />
+          <CategoryField value={category} onChange={onCategory} />
+          <LinkInputs links={links} onChange={onLinks} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Reports `busy` to the app, which keeps its dialog open meanwhile. */
 function useReportBusy(busy: boolean, onBusyChange: (busy: boolean) => void) {
   useEffect(() => {
@@ -453,7 +494,8 @@ export function AddCustomConnectorForm({
   const [name, setName] = useState('');
   const [nameEdited, setNameEdited] = useState(false);
   const [description, setDescription] = useState('');
-  const [category, setCategory] = useState('');
+  const [descriptionEdited, setDescriptionEdited] = useState(false);
+  const [category, setCategory] = useState<string | null>(null);
   const [icon, setIcon] = useState<string | null>(null);
   const [iconChosen, setIconChosen] = useState(false);
   const [signIn, setSignIn] = useState<CustomSignIn>('oauth');
@@ -471,7 +513,6 @@ export function AddCustomConnectorForm({
   >(null);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showLinks, setShowLinks] = useState(false);
   const [links, setLinks] = useState(NO_LINKS);
 
   const address = url.trim();
@@ -509,8 +550,6 @@ export function AddCustomConnectorForm({
   const complete =
     host !== null &&
     name.trim() !== '' &&
-    description.trim() !== '' &&
-    category !== '' &&
     (signIn !== 'api_key' || (key.trim() !== '' && headerName.trim() !== '')) &&
     linksValid(links);
   const passed =
@@ -527,6 +566,7 @@ export function AddCustomConnectorForm({
     setChecked(null);
     untested();
     if (!iconChosen) setIcon(null);
+    if (!descriptionEdited) setDescription('');
     const nextHost = serverHost(next);
     if (!nameEdited) setName(nextHost ? nameFromHost(nextHost) : '');
   };
@@ -540,6 +580,8 @@ export function AddCustomConnectorForm({
       setSignIn(found.auth_type ?? 'api_key');
       setTested(null);
       if (!nameEdited && found.suggested_name) setName(found.suggested_name);
+      if (!descriptionEdited && found.suggested_description)
+        setDescription(found.suggested_description);
       if (!iconChosen && found.icon_data_url) setIcon(found.icon_data_url);
     } catch (err) {
       setError(errorText(err));
@@ -632,27 +674,6 @@ export function AddCustomConnectorForm({
               setIconChosen(true);
             }}
           />
-          <DescriptionField value={description} onChange={setDescription} />
-          <CategoryField value={category} onChange={setCategory} />
-
-          <div>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="-ml-2"
-              onClick={() => setShowLinks(!showLinks)}
-              aria-expanded={showLinks}
-            >
-              {showLinks ? <ChevronDown /> : <ChevronRight />}
-              More info (optional)
-            </Button>
-            {showLinks && (
-              <div className="pt-3">
-                <LinkInputs links={links} onChange={setLinks} />
-              </div>
-            )}
-          </div>
-
           <section aria-label="Sign-in" className="flex flex-col gap-2">
             <SectionTitle>Sign-in</SectionTitle>
             <SegmentedControl
@@ -766,6 +787,18 @@ export function AddCustomConnectorForm({
               </Alert>
             )}
           </section>
+
+          <MoreInfo
+            description={description}
+            onDescription={(next) => {
+              setDescription(next);
+              setDescriptionEdited(true);
+            }}
+            category={category}
+            onCategory={setCategory}
+            links={links}
+            onLinks={setLinks}
+          />
         </div>
       </DialogContentArea>
       <DialogFooter>
@@ -786,7 +819,7 @@ export type EditableCustomConnector = {
   slug: string;
   name: string;
   description: string;
-  category: string;
+  category: string | null;
   links: CustomLinks | null;
   auth_type: CustomSignIn;
   custom: CustomConnectorFacts;
@@ -828,8 +861,7 @@ export function EditCustomConnectorForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useReportBusy(saving, onBusyChange);
-  const complete =
-    name.trim() !== '' && description.trim() !== '' && category !== '' && linksValid(links);
+  const complete = name.trim() !== '' && linksValid(links);
 
   const save = async () => {
     setSaving(true);
@@ -865,13 +897,6 @@ export function EditCustomConnectorForm({
             siteIcon={() => siteIcon(custom.url)}
             onIcon={setIcon}
           />
-          <DescriptionField value={description} onChange={setDescription} />
-          <CategoryField value={category} onChange={setCategory} />
-
-          <section aria-label="Links" className="flex flex-col gap-2">
-            <SectionTitle>More info</SectionTitle>
-            <LinkInputs links={links} onChange={setLinks} />
-          </section>
 
           <section aria-label="Connector URL and sign-in" className="flex flex-col gap-2">
             <div className="flex gap-3">
@@ -903,6 +928,14 @@ export function EditCustomConnectorForm({
               <p className="text-xs text-foreground-muted">{SHARE_NOTE}</p>
             </section>
           )}
+          <MoreInfo
+            description={description}
+            onDescription={setDescription}
+            category={category}
+            onCategory={setCategory}
+            links={links}
+            onLinks={setLinks}
+          />
           {error && (
             <Alert variant="destructive">
               <AlertDescription>{error}</AlertDescription>

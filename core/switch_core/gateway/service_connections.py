@@ -239,6 +239,8 @@ async def custom_items(
         )
         item.update(
             {
+                "category": entry.category,
+                "description": entry.description,
                 "publisher": workspace,
                 # Only the links that were given: clients read a missing one as unset.
                 "links": entry.links,

@@ -340,6 +340,67 @@ def suggested_name(url: str) -> str:
     return word.replace("-", " ").title()[:64]
 
 
+def described(result: Any) -> str | None:
+    """A description from an MCP `initialize` result: the first paragraph of
+    its instructions, else its server's description or title, on one line
+    and within the 200 characters a description takes; None where it has none."""
+    if not isinstance(result, dict):
+        return None
+    info = result.get("serverInfo")
+    info = info if isinstance(info, dict) else {}
+    for found in (
+        result.get("instructions"),
+        info.get("description"),
+        info.get("title"),
+    ):
+        if not isinstance(found, str):
+            continue
+        text = " ".join(
+            "".join(
+                c if c.isprintable() else " " for c in found.strip().split("\n\n")[0]
+            ).split()
+        )
+        if text:
+            return text if len(text) <= 200 else text[:199].rstrip() + "\u2026"
+    return None
+
+
+async def _initialize_result(response: httpx.Response, content_type: str) -> Any:
+    """The `result` of the JSON-RPC answer in a streamed `initialize`
+    response, plain JSON or server-sent events; None where it has none
+    within `MAX_PAGE_BYTES`."""
+    sse = content_type.startswith("text/event-stream")
+    body = b""
+    try:
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) > MAX_PAGE_BYTES:
+                return None
+            # An event stream may stay open after its answer.
+            if sse and (found := _rpc_result(body, sse)) is not None:
+                return found
+    except httpx.HTTPError:
+        return None
+    return _rpc_result(body, sse)
+
+
+def _rpc_result(body: bytes, sse: bool) -> Any:
+    text = body.decode("utf-8", "replace")
+    messages = (
+        [line[5:] for line in text.splitlines() if line.startswith("data:")]
+        if sse
+        else [text]
+    )
+    for message in messages:
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and "result" in parsed:
+            return parsed["result"]
+    return None
+
+
 # ── What the broker sees ─────────────────────────────────────────────────────
 
 
@@ -354,7 +415,7 @@ class CustomEntry:
     url: str
     name: str
     description: str
-    category: Category
+    category: Category | None
     auth_type: CustomAuth
     header_name: str | None
     header_prefix: str | None
@@ -402,18 +463,21 @@ def definition_of(
     slug: str,
     name: str,
     description: str,
-    category: str,
+    category: str | None,
     url: str,
     auth_type: CustomAuth,
     header_name: str | None,
     header_prefix: str | None,
 ) -> ConnectionDefinition:
-    """What a catalog entry would say for this connector."""
+    """What a catalog entry would say for this connector. The catalog asks
+    every entry for a category and a description, which a custom connector
+    may have neither of; the services list shows the connector's own."""
     common: dict[str, Any] = {
         "slug": slug,
         "name": name,
-        "category": category,
-        "description": description,
+        "category": category or "Productivity",
+        "description": description
+        or f"A remote MCP server at {urlsplit(url).hostname or url}"[:200],
         "enabled": True,
     }
     if auth_type == "oauth":
@@ -726,7 +790,7 @@ class CustomConnectors:
                 "SKILL.md": _skill(
                     row.slug,
                     row.name,
-                    row.description,
+                    definition.description,
                     urlsplit(row.url).hostname or row.url,
                 )
             },
@@ -883,10 +947,11 @@ class CustomConnectors:
         )
         return await OAuthAdapter(definition, _NoClient(), self._http).endpoints({})
 
-    async def detect_auth(self, url: str) -> CustomAuth | None:
+    async def detect(self, url: str) -> tuple[CustomAuth | None, str | None]:
         """How the server signs in, where it says: `oauth` where it points
         to its OAuth metadata, `none` where an MCP `initialize` succeeds
-        without credentials; None where it cannot be told."""
+        without credentials; None where it cannot be told. With it, how the
+        server describes itself in that `initialize`, or None."""
         response = await self._send(
             self._http.build_request(
                 "POST",
@@ -907,20 +972,26 @@ class CustomConnectors:
         status = response.status_code
         content_type = response.headers.get("content-type", "")
         authenticate = response.headers.get("www-authenticate", "")
-        await response.aclose()
+        answered = status == 200 and content_type.startswith(
+            ("application/json", "text/event-stream")
+        )
+        try:
+            result = (
+                await _initialize_result(response, content_type) if answered else None
+            )
+        finally:
+            await response.aclose()
         if status in (404, 405, 410):
             raise CustomConnectorError(
                 f"Nothing answers as an MCP server at this address (HTTP {status}). "
                 "Check the address."
             )
-        if status == 200 and content_type.startswith(
-            ("application/json", "text/event-stream")
-        ):
-            return "none"
+        if answered:
+            return "none", None if result is None else described(result)
         if status != 401:
-            return None
+            return None, None
         if "resource_metadata=" in authenticate:
-            return "oauth"
+            return "oauth", None
         parts = urlsplit(url)
         path = parts.path.rstrip("/")
         for candidate in dict.fromkeys(
@@ -937,8 +1008,8 @@ class CustomConnectors:
             except ValueError:
                 continue
             if isinstance(body, dict) and body.get("authorization_servers"):
-                return "oauth"
-        return None
+                return "oauth", None
+        return None, None
 
     async def _send(self, request: httpx.Request) -> httpx.Response:
         try:

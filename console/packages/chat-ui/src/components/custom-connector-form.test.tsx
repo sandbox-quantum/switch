@@ -30,6 +30,7 @@ function checksWith(overrides: Partial<CustomConnectorChecks> = {}): CustomConne
       url,
       suggested_name: '',
       auth_type: null,
+      suggested_description: null,
       icon_data_url: null,
     })),
     test: vi.fn(async () => ({ tools: [], sign_in_ready: null })),
@@ -68,13 +69,14 @@ async function pickCategory(user: ReturnType<typeof userEvent.setup>, name: stri
 describe('adding a custom connector', () => {
   afterEach(() => cleanup());
 
-  it('adds a server that takes a key only once its test passed, sending the key with it', async () => {
+  it('adds a server that takes a key only once its test passed, with what the server says of itself', async () => {
     const user = userEvent.setup();
     const checks = checksWith({
       inspect: vi.fn(async () => ({
         url: 'https://mcp.acme.example/mcp',
         suggested_name: 'Acme CRM',
         auth_type: null,
+        suggested_description: 'Accounts and deals.',
         icon_data_url: 'data:image/png;base64,AAAA',
       })),
       test: vi.fn(async () => ({
@@ -94,8 +96,11 @@ describe('adding a custom connector', () => {
     ).toBeTruthy();
 
     await user.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
-    await user.type(screen.getByLabelText('Description'), 'Accounts and deals.');
-    await pickCategory(user, 'CRM');
+    expect(screen.queryByLabelText('Description')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'More info (optional)' }));
+    expect((screen.getByLabelText('Description') as HTMLInputElement).value).toBe(
+      'Accounts and deals.'
+    );
 
     const add = screen.getByRole('button', { name: 'Add connector' }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
@@ -115,7 +120,7 @@ describe('adding a custom connector', () => {
         api_key: 'sk-test',
         name: 'Acme CRM',
         description: 'Accounts and deals.',
-        category: 'CRM',
+        category: null,
         links: null,
         icon_data_url: 'data:image/png;base64,AAAA',
         audience: 'personal',
@@ -138,8 +143,6 @@ describe('adding a custom connector', () => {
     const url = screen.getByLabelText('Connector URL');
     await user.type(url, 'https://mcp.acme.example/mcp');
     await user.click(screen.getByRole('button', { name: 'None' }));
-    await user.type(screen.getByLabelText('Description'), 'Public tools.');
-    await pickCategory(user, 'CRM');
 
     await user.click(screen.getByRole('button', { name: 'Test connector' }));
     await user.clear(url);
@@ -165,14 +168,21 @@ describe('adding a custom connector', () => {
     renderAdd({ checks: checksWith(), admin: true, onAdd });
     await user.type(screen.getByLabelText('Connector URL'), 'https://mcp.acme.example/mcp');
     await user.click(screen.getByRole('button', { name: 'None' }));
+    await user.click(screen.getByRole('radio', { name: 'Everyone in Acme' }));
+    await user.click(screen.getByRole('button', { name: 'More info (optional)' }));
     await user.type(screen.getByLabelText('Description'), 'Public tools.');
     await pickCategory(user, 'Data');
-    await user.click(screen.getByRole('radio', { name: 'Everyone in Acme' }));
     await user.click(screen.getByRole('button', { name: 'Test connector' }));
     await user.click(await screen.findByRole('button', { name: 'Add connector' }));
 
     expect(await screen.findByText('That address is already added.')).toBeTruthy();
-    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ audience: 'workspace' }));
+    expect(onAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        audience: 'workspace',
+        description: 'Public tools.',
+        category: 'Data',
+      })
+    );
   });
 
   it('refuses an icon that is too big, before anything is sent', async () => {

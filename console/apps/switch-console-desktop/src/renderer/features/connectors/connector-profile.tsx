@@ -161,7 +161,7 @@ export function ConnectorProfile({
         name={connection.name}
         iconUrl={card.iconUrl}
         badge={card.badge}
-        description={connection.description}
+        description={card.description}
         back={{ label: 'Connectors', onBack }}
         actions={
           <>

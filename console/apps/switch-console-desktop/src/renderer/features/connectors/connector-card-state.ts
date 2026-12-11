@@ -259,7 +259,7 @@ export function connectorCardView(
     slug: entry.slug,
     name: entry.name,
     description: entry.description,
-    meta: entry.category,
+    meta: entry.category ?? '',
     comingSoon: state.kind === 'coming_soon',
     blocked: BLOCKED.has(state.kind),
     badge:

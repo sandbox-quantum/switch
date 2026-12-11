@@ -6,7 +6,8 @@ import BrandTile from "./BrandTile";
 export interface CatalogueConnector {
   slug: string;
   name: string;
-  category: string;
+  /** Null for a custom connector filed under none. */
+  category: string | null;
   description: string;
   /** Who makes it, where the page's list says; search matches it too. */
   publisher?: string | null;

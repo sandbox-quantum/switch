@@ -1,7 +1,7 @@
 import { customCardView, customSignInLabel } from "@switch-console/chat-ui/contracts/connectors";
 import { describe, expect, it } from "vitest";
 import { serviceConnection } from "../../test/serviceConnection";
-import { cardViewer, connectWay, connectorCardView } from "./connectorProfile";
+import { cardViewer, catalogueMeta, connectWay, connectorCardView } from "./connectorProfile";
 
 const CUSTOM = {
   audience: "personal" as const,
@@ -54,6 +54,15 @@ describe("a custom connector", () => {
       false,
     );
     expect(shared.badge).toEqual({ label: "Your workspace", tone: "good" });
+  });
+
+  it("shows its host for a missing description, and no category beside whose it is", () => {
+    const bare = serviceConnection({ description: "", category: null, custom: CUSTOM });
+    expect(connectorCardView(bare, viewer, catalogueMeta(bare, null), false)).toMatchObject({
+      description: "mcp.acme.example",
+      meta: "",
+    });
+    expect(catalogueMeta(bare, 2)).toBe("2 people connected");
   });
 
   it("keeps a problem's badge over whose it is", () => {

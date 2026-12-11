@@ -223,9 +223,10 @@ export function catalogueMeta(
   connection: Pick<ServiceConnection, "category">,
   peopleConnected: number | null,
 ): string {
-  if (peopleConnected === null) return connection.category;
   const people = peopleConnected === 1 ? "1 person" : `${peopleConnected} people`;
-  return `${connection.category} · ${people} connected`;
+  return [connection.category, peopleConnected === null ? null : `${people} connected`]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /**

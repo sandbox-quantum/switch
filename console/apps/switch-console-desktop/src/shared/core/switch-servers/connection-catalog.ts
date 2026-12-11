@@ -134,7 +134,8 @@ export const customConnectorSchema = z.object({
 export const connectionCatalogEntrySchema = z.object({
   slug: z.string(),
   name: z.string(),
-  category: z.string(),
+  /** Null for a custom connector filed under none. */
+  category: z.string().nullable(),
   description: z.string(),
   /** Who makes the service (Atlassian for Jira); null when the catalog does not say. */
   publisher: z.string().nullable(),
@@ -327,7 +328,7 @@ export const connectionCatalogSchema = z.object({
 export const serviceConnectionWireSchema = z.object({
   slug: z.string(),
   name: z.string(),
-  category: z.string(),
+  category: z.string().nullable(),
   description: z.string(),
   enabled: z.boolean(),
   auth_type: z.enum(AUTH_TYPES),
@@ -396,6 +397,7 @@ export const customInspectionSchema = z.object({
   url: z.string(),
   suggested_name: z.string(),
   auth_type: z.enum(['oauth', 'none']).nullable(),
+  suggested_description: z.string().nullable(),
   icon_data_url: z.string().nullable(),
 });
 

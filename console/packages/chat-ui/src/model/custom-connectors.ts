@@ -27,11 +27,13 @@ export type CustomTool = {
 /**
  * What an address answers before anything is saved. `auth_type` null: it
  * could not tell, likely a key, which the person picks.
+ * `suggested_description` null: the server does not describe itself.
  */
 export type CustomInspection = {
   url: string;
   suggested_name: string;
   auth_type: 'oauth' | 'none' | null;
+  suggested_description: string | null;
   icon_data_url: string | null;
 };
 
@@ -53,8 +55,9 @@ export type CustomTestResult = {
 /** What a person may change about a custom connector; `audience` only as a workspace admin. */
 export type CustomConnectorEdit = {
   name: string;
+  /** "" for none. */
   description: string;
-  category: string;
+  category: string | null;
   links: CustomLinks | null;
   icon_data_url: string | null;
   audience?: CustomAudience;

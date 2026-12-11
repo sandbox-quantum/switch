@@ -68,8 +68,8 @@ export function ConnectorNotice({ children, action }: { children: ReactNode; act
 }
 
 /**
- * The connector's General section: its category and the facts the app
- * lists after it, three to a row, and a note under them.
+ * The connector's General section: its category, where it has one, and the
+ * facts the app lists after it, three to a row, and a note under them.
  */
 export function ConnectorGeneral({
   category,
@@ -77,7 +77,7 @@ export function ConnectorGeneral({
   note,
   more,
 }: {
-  category: string;
+  category: string | null;
   facts: { label: string; value: ReactNode }[];
   note: string | null;
   /** More about it, under the facts; null for nothing more. */
@@ -87,11 +87,13 @@ export function ConnectorGeneral({
     <section className="flex flex-col gap-4">
       <h2 className="text-sm font-semibold text-foreground">General</h2>
       <div className="grid grid-cols-3 gap-6">
-        <Fact label="Category">
-          <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
-            {category}
-          </span>
-        </Fact>
+        {category && (
+          <Fact label="Category">
+            <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
+              {category}
+            </span>
+          </Fact>
+        )}
         {facts.map((fact) => (
           <Fact key={fact.label} label={fact.label}>
             {fact.value}

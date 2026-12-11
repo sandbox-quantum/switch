@@ -4,6 +4,7 @@ server before it is added: its sign-in and its icon, over a faked network."""
 from __future__ import annotations
 
 import base64
+import json
 from collections.abc import Callable
 
 import httpx
@@ -16,6 +17,7 @@ from switch_core.connections.custom import (
     CustomConnectors,
     address_problem,
     definition_of,
+    described,
     fetch_icon,
     icon_from_data_url,
     keyless,
@@ -192,7 +194,41 @@ async def test_the_sign_in_is_told_from_the_servers_answer(
         return httpx.Response(404)
 
     async with _client(monkeypatch, handler) as http:
-        assert await _registry(http).detect_auth(URL) == expected
+        assert await _registry(http).detect(URL) == (expected, None)
+
+
+async def test_a_server_that_describes_itself_over_sse_suggests_a_description(
+    monkeypatch,
+) -> None:
+    answer = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "serverInfo": {"name": "example", "title": "Example"},
+            "instructions": "Example docs\nfor any repo.\n\nTools: search.",
+        },
+    }
+    handler = _routes(
+        {
+            URL: httpx.Response(
+                200,
+                text=f"event: message\ndata: {json.dumps(answer)}\n\n",
+                headers={"content-type": "text/event-stream"},
+            )
+        }
+    )
+    async with _client(monkeypatch, handler) as http:
+        assert await _registry(http).detect(URL) == (
+            "none",
+            "Example docs for any repo.",
+        )
+
+
+def test_a_suggested_description_is_one_line_within_the_limit() -> None:
+    assert described({"serverInfo": {"title": "Example"}}) == "Example"
+    assert described({"instructions": "  ", "serverInfo": {}}) is None
+    long = described({"instructions": "word " * 100})
+    assert long is not None and len(long) == 200 and long.endswith("\u2026")
 
 
 async def test_oauth_is_told_from_protected_resource_metadata(monkeypatch) -> None:
@@ -205,13 +241,13 @@ async def test_oauth_is_told_from_protected_resource_metadata(monkeypatch) -> No
         }
     )
     async with _client(monkeypatch, handler) as http:
-        assert await _registry(http).detect_auth(URL) == "oauth"
+        assert await _registry(http).detect(URL) == ("oauth", None)
 
 
 async def test_an_address_nothing_answers_at_is_refused(monkeypatch) -> None:
     async with _client(monkeypatch, _routes({})) as http:
         with pytest.raises(CustomConnectorError, match="HTTP 404"):
-            await _registry(http).detect_auth(URL)
+            await _registry(http).detect(URL)
 
 
 def _definition(auth_type, header_name=None, header_prefix=None):

@@ -79,9 +79,7 @@ Url = Annotated[str, Field(min_length=1, max_length=2048)]
 Name = Annotated[
     str, Field(min_length=1, max_length=64, pattern=r"^[^\x00-\x1f\x7f]+$")
 ]
-Description = Annotated[
-    str, Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")
-]
+Description = Annotated[str, Field(max_length=200, pattern=r"^[^\x00-\x1f\x7f]*$")]
 HeaderName = Annotated[str, Field(pattern=HEADER_NAME_PATTERN)]
 # Printable, spaces allowed ("Bearer "), and no braces: a session host reads
 # those as a template.
@@ -117,7 +115,7 @@ class CreateBody(BaseModel):
     url: Url
     name: Name
     description: Description
-    category: Category
+    category: Category | None
     auth_type: CustomAuth
     header_name: HeaderName | None = None
     header_prefix: HeaderPrefix | None = None
@@ -295,12 +293,12 @@ async def inspect(
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
 ) -> dict[str, Any]:
     """What Switch can tell about the server at `url` before it is added:
-    a name, how it signs in (null where it cannot tell, often a key) and
-    its icon."""
+    a name, how it signs in (null where it cannot tell, often a key), how it
+    describes itself (null where it does not) and its icon."""
     custom = _custom(broker)
     try:
         url = checked_address(body.url)
-        auth_type = await custom.detect_auth(url)
+        auth_type, description = await custom.detect(url)
     except CustomConnectorError as error:
         raise _unprocessable(error) from None
     icon = await fetch_icon(custom.http, url)
@@ -308,6 +306,7 @@ async def inspect(
         "url": url,
         "suggested_name": suggested_name(url),
         "auth_type": auth_type,
+        "suggested_description": description,
         "icon_data_url": None if icon is None else icon_data_url(*icon),
     }
 
@@ -477,12 +476,14 @@ async def change(
                 detail="Only a workspace admin can change who sees this connector.",
             )
     fields: dict[str, Any] = {}
-    for name in ("name", "description", "category", "audience"):
+    for name in ("name", "description", "audience"):
         if name in given:
             value = getattr(body, name)
             if value is None:
                 raise HTTPException(status_code=422, detail=f"{name} cannot be empty.")
             fields[name] = value.strip() if isinstance(value, str) else value
+    if "category" in given:
+        fields["category"] = body.category
     if "links" in given:
         fields["links"] = (
             None if body.links is None else body.links.model_dump(exclude_none=True)

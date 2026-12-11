@@ -1,5 +1,4 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import CustomConnectorDialog from "./CustomConnectorDialog";
 
@@ -40,6 +39,7 @@ describe("adding a custom connector", () => {
         url: "https://mcp.acme.example/mcp",
         suggested_name: "Acme CRM",
         auth_type: null,
+        suggested_description: "Accounts and deals.",
         icon_data_url: "data:image/png;base64,AAAA",
       },
       "POST /custom-connectors/test": {
@@ -58,9 +58,6 @@ describe("adding a custom connector", () => {
     expect(screen.getByText("Only workspace admins can share a connector with everyone.")).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("API key", { selector: "input" }), { target: { value: "sk-test" } });
-    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Accounts and deals." } });
-    await userEvent.click(screen.getByRole("combobox", { name: "Category" }));
-    await userEvent.click(await screen.findByRole("option", { name: "CRM" }));
 
     const add = screen.getByRole("button", { name: "Add connector" }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
@@ -78,7 +75,7 @@ describe("adding a custom connector", () => {
       api_key: "sk-test",
       name: "Acme CRM",
       description: "Accounts and deals.",
-      category: "CRM",
+      category: null,
       links: null,
       icon_data_url: "data:image/png;base64,AAAA",
       audience: "personal",

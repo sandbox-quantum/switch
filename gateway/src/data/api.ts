@@ -4300,7 +4300,8 @@ export interface WebAllowList {
 export interface ServiceConnection {
   slug: string;
   name: string;
-  category: string;
+  /** Null for a custom connector filed under none. */
+  category: string | null;
   description: string;
   enabled: boolean;
   connectable: boolean;

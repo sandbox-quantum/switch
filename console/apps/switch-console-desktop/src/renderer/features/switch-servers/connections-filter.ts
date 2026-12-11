@@ -9,7 +9,7 @@ export function filterConnections(
     ? connections.filter(
         (connection) =>
           connection.name.toLocaleLowerCase().includes(needle) ||
-          connection.category.toLocaleLowerCase().includes(needle)
+          (connection.category ?? '').toLocaleLowerCase().includes(needle)
       )
     : connections;
   // Custom connectors lead the built-in ones, as the web dashboard lists them.

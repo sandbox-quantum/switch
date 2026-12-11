@@ -497,7 +497,7 @@ export default function ConnectorPage() {
   const state = connectorCardView(
     connection,
     viewer,
-    connection.category,
+    connection.category ?? "",
     false,
   );
   // A connector this server's policy keeps off offers nothing to press here.
@@ -562,7 +562,7 @@ export default function ConnectorPage() {
         name={connection.name}
         iconUrl={state.iconUrl}
         badge={state.badge}
-        description={connection.description}
+        description={state.description}
         back={{ label: back.label, onBack: () => navigate(back.to) }}
         actions={
           <>

@@ -82,7 +82,7 @@ def upgrade() -> None:
         sa.Column("url", sa.Text(), nullable=False),
         sa.Column("name", sa.Text(), nullable=False),
         sa.Column("description", sa.Text(), nullable=False),
-        sa.Column("category", sa.Text(), nullable=False),
+        sa.Column("category", sa.Text(), nullable=True),
         sa.Column("auth_type", sa.Text(), nullable=False),
         sa.Column("header_name", sa.Text(), nullable=True),
         sa.Column("header_prefix", sa.Text(), nullable=True),
