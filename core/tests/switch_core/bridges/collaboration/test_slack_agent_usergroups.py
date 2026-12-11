@@ -424,6 +424,22 @@ def test_inbound_resolves_to_the_agent_name_not_the_handle() -> None:
     assert adapter.translate_inbound("<!subteam^S001> hi") == "@Flint.Tracker hi"
 
 
+def test_a_copy_that_only_learned_the_agents_resolves_a_group_mention() -> None:
+    """A quiet copy changes nothing in Slack, but a message can be handed to
+    it (events over HTTP reach whichever process the request lands on), so it
+    reads the groups and ties them to the agents."""
+    adapter, client = _adapter(
+        groups=[_tagged_group("S001", "flint-tracker")], bridge_id=BRIDGE_ID
+    )
+
+    assert adapter.translate_inbound("<!subteam^S001> hi") == "<!subteam^S001> hi"
+
+    _run(adapter.learn_agent_identities([_identity("Flint.Tracker")]))
+
+    assert adapter.translate_inbound("<!subteam^S001> hi") == "@Flint.Tracker hi"
+    assert client.created == []
+
+
 def test_unknown_group_mention_falls_back_to_its_label() -> None:
     adapter, _ = _adapter()
 
@@ -455,6 +471,19 @@ def test_outbound_prefers_a_real_person_over_an_agent_group() -> None:
     adapter.prime_mention_targets({"ambiguous": "U123"})
 
     assert adapter._translate_mentions_to_slack("@ambiguous") == "<@U123>"
+
+
+def test_outbound_leaves_inline_code_mentions_literal() -> None:
+    adapter, _ = _adapter(groups=[_agent_group("S001", "flint-tracker")])
+    _run(adapter._load_agent_usergroups())
+    adapter.prime_mention_targets({"alice": "U123"})
+
+    assert (
+        adapter._translate_mentions_to_slack(
+            "Hi @alice, try `@flint-tracker what's waiting on me?`"
+        )
+        == "Hi <@U123>, try `@flint-tracker what's waiting on me?`"
+    )
 
 
 # ── Two workspaces in one org ────────────────────────────────────────────────

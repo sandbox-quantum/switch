@@ -4,11 +4,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from switch_core.bridges.collaboration import collaboration_core
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
     DiscordConnectionConfig,
 )
+from switch_core.bridges.collaboration.inbound_limits import DEFAULT_INBOUND_LIMITS
 from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramAdapter,
     TelegramConnectionConfig,
@@ -31,11 +33,14 @@ def _fake_bridge(  # noqa: ANN202
     )
 
     class _Adapter:
-        def slash_invite_hint(self) -> str | None:
+        def slash_invite_hint(self, channel_id: str) -> str | None:
             return slash_hint
 
         async def sees_only_replies_and_commands(self, channel_id: str) -> bool:
             return mention_only
+
+        def replies_and_commands_hint(self) -> str:
+            return PlatformAdapter.replies_and_commands_hint(self)  # type: ignore[arg-type]
 
         async def admin_message(
             self,
@@ -87,6 +92,7 @@ def _fake_bridge(  # noqa: ANN202
         _room_tenants={},
         _bridge_display_name="Switch",
         _bridge_id="bridge-1",
+        _inbound_limits=DEFAULT_INBOUND_LIMITS,
         notices=notices,
         soon=[],
     )
@@ -186,7 +192,7 @@ def test_each_adapter_advertises_a_syntax_it_actually_accepts() -> None:
     discord_adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="t", guild_id="1")
     )
-    hint = discord_adapter.slash_invite_hint()
+    hint = discord_adapter.slash_invite_hint("C1")
     # Discord names each argument, and the name has to be the one actually
     # registered — `agent:`, not the command's own name.
     assert hint is not None
@@ -197,7 +203,7 @@ def test_each_adapter_advertises_a_syntax_it_actually_accepts() -> None:
     telegram_adapter = TelegramAdapter(
         config=TelegramConnectionConfig(bot_token="t", bot_username="b")
     )
-    telegram_hint = telegram_adapter.slash_invite_hint()
+    telegram_hint = telegram_adapter.slash_invite_hint("-100")
     # Telegram passes a command's whole tail through as text, so the argument is
     # spelled exactly as in the `!` form — no named fields.
     assert telegram_hint is not None

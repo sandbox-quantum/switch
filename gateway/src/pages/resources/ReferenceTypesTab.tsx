@@ -1,6 +1,4 @@
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import EditOutlined from "@mui/icons-material/EditOutlined";
-import SwapHoriz from "@mui/icons-material/SwapHoriz";
+import { ArrowRightLeft, Pencil, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -131,14 +129,14 @@ export default function ReferenceTypesTab({ refreshKey }: Props) {
     if (!detail) return [];
     return [
       ...(detail.can_edit
-        ? [{ label: "Edit", icon: <EditOutlined fontSize="small" />, onClick: () => setEditing(detail) }]
+        ? [{ label: "Edit", icon: <Pencil size={18} />, onClick: () => setEditing(detail) }]
         : []),
       ...(detail.can_manage
         ? [
-            { label: "Transfer ownership", icon: <SwapHoriz fontSize="small" />, onClick: () => setTransferring(detail) },
+            { label: "Transfer ownership", icon: <ArrowRightLeft size={18} />, onClick: () => setTransferring(detail) },
             {
               label: "Delete",
-              icon: <DeleteOutline fontSize="small" />,
+              icon: <Trash2 size={18} />,
               destructive: true,
               onClick: () => setDeleting(detail),
             },

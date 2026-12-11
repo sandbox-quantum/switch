@@ -20,7 +20,7 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
 }));
 
 // The dialog's frame needs an open dialog around it; its contents are the subject here.
-vi.mock('@renderer/lib/ui/dialog', () => {
+vi.mock('@switch-console/chat-ui/primitives/dialog', () => {
   const pass = ({ children }: { children?: unknown }) => children;
   return {
     DialogContentArea: pass,
@@ -102,6 +102,7 @@ describe('CreateRoomModal', () => {
             type: 'discord',
             status: 'active',
             canCreateChannels: true,
+            channelCreationBlocker: null,
           },
         ]
       );

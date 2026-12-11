@@ -36,6 +36,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from switch_core.body_limit import BodyLimit
 from switch_core.bridges.collaboration.adapter import AgentIdentity, PlatformAdapter
 from switch_core.bridges.collaboration.install import (
     MessagingInstallerRegistry,
@@ -211,6 +212,7 @@ class _Fixture:
         self.lifecycle = _FakeLifecycle(harness.restricted)
         self.a: _Workspace
         self.b: _Workspace
+        self.app: FastAPI
         self.client: httpx.AsyncClient
         self.service: MessagingInstallService
 
@@ -305,6 +307,7 @@ async def _fixture(harness: RLSHarness) -> _Fixture:
 
     app = FastAPI()
     app.include_router(create_messaging_install_router(fixture.service))
+    fixture.app = app
     fixture.client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=_ORIGIN
     )
@@ -538,6 +541,43 @@ class TestWhatTheEndpointRefuses:
         response = await _post(fixture, events_path("teams"), _event("T1", "x"))
 
         assert response.status_code == 404
+
+
+def _capped_client(fixture: _Fixture, cap: int) -> httpx.AsyncClient:
+    guarded = BodyLimit(fixture.app, request_max_bytes=cap, upload_max_bytes=cap)
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=guarded), base_url=_ORIGIN
+    )
+
+
+class TestTheBodyCap:
+    async def test_a_signed_event_within_the_cap_is_verified_as_before(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _fixture(rls_harness)
+        body = _event(fixture.a.workspace_id, "hello")
+
+        async with _capped_client(fixture, len(body)) as client:
+            response = await client.post(
+                events_path("slack"), content=body, headers=_signed(body)
+            )
+
+        assert response.status_code == 200
+        assert _texts(fixture.a.adapter) == ["hello"]
+
+    async def test_a_signed_event_over_the_cap_is_refused_unread(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _fixture(rls_harness)
+        body = _event(fixture.a.workspace_id, "hello")
+
+        async with _capped_client(fixture, len(body) - 1) as client:
+            response = await client.post(
+                events_path("slack"), content=body, headers=_signed(body)
+            )
+
+        assert response.status_code == 413
+        assert fixture.a.adapter.dispatched == []
 
 
 class TestWhenTheBridgeIsNotThere:

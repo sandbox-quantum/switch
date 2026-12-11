@@ -9,6 +9,25 @@ Your owner granted this agent some of their GitHub repositories, to read, or
 to read and write. `git` over HTTPS and `gh` already work for them; there is
 nothing to set up or renew.
 
+## Which repositories
+
+`get_my_context` names them: `you.grants`, the `github` entry's
+`repositories` (`owner/name`) and `account` (your owner's GitHub login).
+Answer "which repositories can you reach?" from there. Where its `state` is
+`partial`, work with the repositories you have and tell your owner which are
+missing and why (`missing_repositories`): they fix it on GitHub's page in
+Switch, and the repository comes back on its own. Where it is anything else
+but `ok`, tell your owner what it says to do (fix the grant's repositories,
+connect GitHub again, or grant it to you again) instead of retrying. A token
+request refused with `grant_no_access` means the same: the grant reaches none
+of its repositories now. Where `repositories`
+is null (a grant made before Switch kept names), list them with the grant's
+own token:
+
+```sh
+gh api installation/repositories --jq '.repositories[].full_name'
+```
+
 ## What the grant reaches
 
 - **Read:** clone and fetch; list, view and diff pull requests; read their
@@ -32,6 +51,12 @@ nothing to set up or renew.
   changed, your owner has to grant it again.
 - Through the grant, pushes, pull requests, comments and reviews appear as the
   Switch GitHub App's bot, not as your owner.
+- Your owner may have connected GitHub with a token of their own in place of
+  the Switch GitHub App. Then the grant is not limited to chosen repositories:
+  it reaches whatever your owner let that token reach, and everything you do
+  appears as your owner, not as the App's bot. Keep to the repositories the
+  user asked you to work on all the same, and ask before acting anywhere
+  else.
 - Never print, log or store a credential, and leave git's credential settings
   and `gh`'s sign-in alone.
 

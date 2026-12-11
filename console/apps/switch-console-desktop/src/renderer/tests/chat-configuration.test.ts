@@ -1,3 +1,5 @@
+import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import { withChatHost } from '@switch-console/chat-ui/testing';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { runInAction } from 'mobx';
 import { createElement } from 'react';
@@ -15,8 +17,10 @@ import {
 import { RoomConfigurationPanel } from '@renderer/features/switch-rooms/room-configuration-panel';
 import { RoomSidePanel } from '@renderer/features/switch-rooms/room-side-panel';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
-import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import type { ChatSummary } from '@shared/core/chats/chats';
+import {
+  workspaceCreationKey,
+  workspacesStore,
+} from '@renderer/features/workspaces/workspaces-store';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 const chat = vi.hoisted(() => ({ current: null as ChatSummary | null }));
@@ -70,23 +74,25 @@ function render(canManage: boolean, panel: 'side' | 'configuration' | 'add' = 's
     createElement(
       QueryClientProvider,
       { client },
-      panel === 'side'
-        ? createElement(RoomSidePanel, { roomId: 'r' })
-        : panel === 'configuration'
-          ? createElement(RoomConfigurationPanel, { roomId: 'r' })
-          : createElement(ChatAddParticipantPanel, {
-              serverId: 's',
-              workspaceId: null,
-              chat: chat.current,
-              memberIds: new Set(['u1', 'u2']),
-              onAddedPeople: () => {},
-            })
+      withChatHost(
+        panel === 'side'
+          ? createElement(RoomSidePanel, { roomId: 'r' })
+          : panel === 'configuration'
+            ? createElement(RoomConfigurationPanel, { roomId: 'r' })
+            : createElement(ChatAddParticipantPanel, {
+                serverId: 's',
+                workspaceId: null,
+                chat: chat.current,
+                memberIds: new Set(['u1', 'u2']),
+                onAddedPeople: () => {},
+              })
+      )
     )
   );
 }
 
-describe('a group chat’s participant column', () => {
-  it('lists the chat’s agents and people, with adding and a menu per member for a manager', () => {
+describe("a group chat's participant column", () => {
+  it("lists the chat's agents and people, with adding and a menu per member for a manager", () => {
     const html = render(true);
     expect(html).toContain('Helper');
     expect(html).toContain('Bob');
@@ -98,6 +104,10 @@ describe('a group chat’s participant column', () => {
     expect(html).toContain('aria-label="Bob in this room"');
     // The owner stays: there is no one to hand the chat to.
     expect(html).not.toContain('aria-label="Alice in this room"');
+  });
+
+  it('names each agent by its unique name beside a display name that differs', () => {
+    expect(render(true)).toContain('Helper<span class="text-foreground-passive"> @helper</span>');
   });
 
   it('offers no adding to a manager while the server does not offer group chats', () => {
@@ -129,7 +139,7 @@ describe('adding to a group chat', () => {
   });
 });
 
-describe('a group chat’s configuration', () => {
+describe("a group chat's configuration", () => {
   it('leaves who is in the chat to the participant column, and keeps Leave room', () => {
     const html = render(false, 'configuration');
     expect(html).not.toContain('Group chat in Switch Console');
@@ -169,6 +179,19 @@ describe('group chat people', () => {
     expect(html).not.toContain('>person<');
   });
 });
+
+/** The hint, with the server's answer to whether it keeps organizations in the shared account. */
+function renderInviteHint(inDirectory: boolean): string {
+  const client = new QueryClient();
+  client.setQueryData(workspaceCreationKey('s', null), { organizationsInDirectory: inDirectory });
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(InviteHint, { serverId: 's', workspaceId: 'w' })
+    )
+  );
+}
 
 describe('workspace invitations from a chat', () => {
   afterEach(() =>
@@ -229,9 +252,7 @@ describe('workspace invitations from a chat', () => {
           },
         });
       });
-      const html = renderToStaticMarkup(
-        createElement(InviteHint, { serverId: 's', workspaceId: 'w' })
-      );
+      const html = renderInviteHint(false);
       expect(html.includes('Invite them to the workspace')).toBe(allowed);
       expect(html.includes('<button')).toBe(allowed);
       if (local) {
@@ -239,6 +260,51 @@ describe('workspace invitations from a chat', () => {
         expect(html).not.toContain('Ask a workspace admin');
       } else if (!allowed) {
         expect(html).toContain('Ask a workspace admin to invite them.');
+      }
+    }
+  );
+
+  it.each([
+    ['admin', 'member', false],
+    ['member', 'org_admin', true],
+  ] as const)(
+    'where organizations live in the shared account, invites for an Org Admin only (workspace role %s, organization role %s)',
+    (role, organizationRole, allowed) => {
+      runInAction(() => {
+        workspacesStore.workspaces = [
+          {
+            id: 'w',
+            serverId: 's',
+            name: 'Workspace',
+            tenantId: 't',
+            slug: 'workspace',
+            role,
+            organizationId: 'o',
+            organizationName: 'Acme',
+            organizationRole,
+            createdAt: '',
+            updatedAt: '',
+          },
+        ];
+        switchServersStore.servers = [
+          {
+            id: 's',
+            name: 'Server',
+            url: 'https://switch.example.com',
+            dashboardUrl: null,
+            managed: false,
+            managementKind: null,
+            sshHost: null,
+            createdAt: '',
+            updatedAt: '',
+          },
+        ];
+      });
+      const html = renderInviteHint(true);
+      expect(html.includes('Invite them to the workspace')).toBe(allowed);
+      if (!allowed) {
+        expect(html).toContain('Ask an admin of your organization to invite them.');
+        expect(html).not.toContain('Ask a workspace admin');
       }
     }
   );

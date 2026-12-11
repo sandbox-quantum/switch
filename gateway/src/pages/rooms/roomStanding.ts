@@ -4,27 +4,13 @@
 import type { RoomSummary } from "../../data/api";
 import { platformLabel } from "../../theme/format";
 
-/** Owning the room, administering its workspace or organization or the
- * whole server, being one of its room admins, taking part in it, or only
- * seeing it. */
-export type RoomStanding =
-  | "owner"
-  | "workspace_admin"
-  | "org_admin"
-  | "operator"
-  | "room_admin"
-  | "in_room"
-  | "view_only";
+/** Owning the room, being the platform operator, one of its room admins,
+ * taking part in it, or only seeing it. */
+export type RoomStanding = "owner" | "operator" | "room_admin" | "in_room" | "view_only";
 
-/** Who is looking: their id, and what makes them an admin of the workspace
- * if anything does. The server counts an admin membership, `org_admin` of
- * its organization and the operator bit alike, so only these tell them apart. */
+/** Who is looking: their id. */
 export interface RoomViewer {
   id: string | null;
-  administersOrganization: boolean;
-  isOperator: boolean;
-  // An admin membership of the workspace, which the operator need not hold.
-  adminMember: boolean;
 }
 
 type StandingRoom = Pick<
@@ -43,13 +29,9 @@ type StandingRoom = Pick<
 
 export function roomStanding(room: StandingRoom, viewer: RoomViewer): RoomStanding {
   if (viewer.id !== null && room.owner_id === viewer.id) return "owner";
-  // Deleting a room is its owner's or an admin's, so anyone else the server
-  // lets delete it is a workspace or organization admin.
-  if (room.can_manage) {
-    if (viewer.administersOrganization) return "org_admin";
-    if (viewer.isOperator && !viewer.adminMember) return "operator";
-    return "workspace_admin";
-  }
+  // Deleting a room is its owner's or the operator's, so anyone else the
+  // server lets delete it is the operator.
+  if (room.can_manage) return "operator";
   if (room.viewer_is_room_admin) return "room_admin";
   if (room.viewer_is_member) return "in_room";
   return "view_only";
@@ -57,8 +39,6 @@ export function roomStanding(room: StandingRoom, viewer: RoomViewer): RoomStandi
 
 export const ROOM_STANDING_LABELS: Record<RoomStanding, string> = {
   owner: "Owner",
-  workspace_admin: "Workspace admin",
-  org_admin: "Org admin",
   operator: "Platform operator",
   room_admin: "Room admin",
   in_room: "In the room",
@@ -70,21 +50,16 @@ export function roomStandingText(room: StandingRoom, standing: RoomStanding): st
   switch (standing) {
     case "owner":
       return "You own this room: you can change it, choose its room admins or delete it.";
-    case "workspace_admin":
-      return "As a workspace admin, you can change this room, choose its room admins or delete it.";
-    case "org_admin":
-      return "As an org admin, you can change this room, choose its room admins or delete it.";
     case "operator":
       return "As the platform operator, you can change this room, choose its room admins or delete it.";
     case "room_admin":
       return (
         "You can change this room's settings, roles and members. Deleting it, changing who " +
-        "can see it and choosing room admins stay with its owner and workspace admins."
+        "can see it and choosing room admins stay with its owner."
       );
     case "in_room": {
       const adds = addable(room);
-      const changing =
-        "Changing the room is for its owner, its room admins and workspace admins.";
+      const changing = "Changing the room is for its owner and its room admins.";
       return adds === null ? `You take part in this room. ${changing}` : `You can add ${adds}. ${changing}`;
     }
     case "view_only":

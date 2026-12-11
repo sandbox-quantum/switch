@@ -84,10 +84,14 @@ import {
   connectServiceWithPaste,
   disconnectGitHub,
   disconnectService,
-  setRoomAutoRoute,
+  setRoomRouting,
+  setRoomTriageAgent,
   setServiceGrant,
   setWorkspaceService,
   removeServiceGrant,
+  checkServiceGrant,
+  dropServiceGrantRepositories,
+  getToolLevels,
   updateCanManageAgents,
   updateAgentDescription,
   updateMidTurnDelivery,
@@ -182,10 +186,11 @@ import type {
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
 import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
-import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
+import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
 import type {
   BridgeInstallState,
   AddressingPolicy,
+  AgentAddressing,
   AgentRenameOutcome,
   AddTeamsTeamResult,
   AgentIconBackfill,
@@ -215,8 +220,8 @@ import type {
   RemoteBridgeType,
   RemoteExternalUser,
   RemoteRoomDetail,
-  RoomAutoRoute,
-  SetRoomAutoRouteParams,
+  SetRoomRoutingParams,
+  SetRoomTriageAgentParams,
   RemoteRoomGroup,
   RemoteRoomRole,
   RemoteRoomSchedule,
@@ -242,10 +247,12 @@ import { createRPCController } from '@shared/lib/ipc/rpc';
 import {
   addWorkspaceJoinDomain,
   createWorkspaceInvitation,
+  inviteToWorkspaceOrganization,
   listWorkspaceInvitations,
   listWorkspaceJoinDomains,
   removeWorkspaceJoinDomain,
   revokeWorkspaceInvitation,
+  workspaceInviteWay,
 } from './invitations';
 import { listServersWithoutMembership } from './reconcile-workspaces';
 import {
@@ -353,6 +360,24 @@ function bridgePlatformOf(
     .catch((): TelemetryBridgePlatform => 'unknown');
 }
 
+/**
+ * The server a workspace-scoped report concerns: the id to look its person up
+ * by, and the kind (`serverKindOf`, the same helper every server-scoped event
+ * in this file uses). Read-only like {@link bridgePlatformOf}, and `unknown`
+ * with no id when the workspace or its server cannot be read, rather than
+ * failing the report.
+ */
+async function telemetryServerOf(
+  workspaceId: string
+): Promise<{ serverId: string | null; server_kind: TelemetryServerKind }> {
+  try {
+    const known = await workspaceServer(workspaceId);
+    return { serverId: known.id, server_kind: serverKindOf(known) };
+  } catch {
+    return { serverId: null, server_kind: 'unknown' };
+  }
+}
+
 /** {@link bridgePlatformOf} against a server already leased by the caller. */
 function bridgePlatformOnServer(
   server: SwitchServer,
@@ -382,6 +407,7 @@ function reportWithBridge(
 function reportRoomCreated(
   workspaceId: string,
   bridgeId: string | null | undefined,
+  serverId: string,
   rest: {
     server_kind: TelemetryServerKind;
     agent_count: number;
@@ -398,7 +424,8 @@ function reportRoomCreated(
         bridge_platform,
         outcome: rest.failure_reason === 'none' ? 'success' : 'failure',
       },
-      at
+      at,
+      { serverId }
     )
   );
 }
@@ -491,7 +518,8 @@ async function reportTemplateMade(
         failure_reason: 'none',
         source: 'template',
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 
@@ -510,8 +538,10 @@ async function reportTemplateMade(
         outcome: 'success',
         failure_reason: 'none',
         entry_point: entryPointOf(agents.entryPoint),
+        server_kind: serverKind,
       },
-      at
+      at,
+      { serverId: server.id }
     );
   }
 }
@@ -576,6 +606,12 @@ export const workspacesController = createRPCController({
   listRooms: (workspaceId: string): Promise<RemoteRoomSummary[]> =>
     withWorkspaceSession(workspaceId, fetchRooms),
 
+  /** Whether the workspace invites with its own links, or through its organization's directory. */
+  inviteWay: workspaceInviteWay,
+
+  /** Org Admins of a `directory` organization only. */
+  inviteToOrganization: inviteToWorkspaceOrganization,
+
   /** Admins only; the gateway refuses anyone else with a 403. */
   listInvitations: listWorkspaceInvitations,
 
@@ -628,12 +664,18 @@ export const workspacesController = createRPCController({
         beginMessagingAppInstall(server, params.platform)
       );
     } catch (error) {
-      trackEvent('bridge_connected', {
-        bridge_platform: bridgePlatformOfType(params.platform),
-        method: 'app_install',
-        outcome: 'failure',
-        failure_reason: bridgeErrorReason(error),
-      });
+      const { serverId, server_kind } = await telemetryServerOf(params.workspaceId);
+      trackEvent(
+        'bridge_connected',
+        {
+          bridge_platform: bridgePlatformOfType(params.platform),
+          method: 'app_install',
+          outcome: 'failure',
+          failure_reason: bridgeErrorReason(error),
+          server_kind,
+        },
+        { serverId }
+      );
       throw error;
     }
   },
@@ -660,12 +702,17 @@ export const workspacesController = createRPCController({
         reportedInstalls.delete(key);
         return;
       }
-      trackEvent('bridge_connected', {
-        bridge_platform: bridgePlatformOfType(bridge.type),
-        method: 'app_install',
-        outcome: 'success',
-        failure_reason: 'none',
-      });
+      trackEvent(
+        'bridge_connected',
+        {
+          bridge_platform: bridgePlatformOfType(bridge.type),
+          method: 'app_install',
+          outcome: 'success',
+          failure_reason: 'none',
+          server_kind: serverKindOf(server),
+        },
+        { serverId: server.id }
+      );
     }),
 
   /** A one-time link and code that connect a chat; the chat itself is where it lands. */
@@ -698,6 +745,9 @@ export const workspacesController = createRPCController({
    */
   createBridge: async (params: CreateBridgeParams): Promise<CreateBridgeResult> => {
     const platform = bridgePlatformOfType(params.bridgeType);
+    // Read up front, so a report made on a host known to be down can still say
+    // which server that was.
+    const { serverId, server_kind } = await telemetryServerOf(params.workspaceId);
     let result: CreateBridgeResult;
     try {
       // An unreachable host throws before the session's work starts, and is a
@@ -712,20 +762,30 @@ export const workspacesController = createRPCController({
         })
       );
     } catch (error) {
-      trackEvent('bridge_connected', {
-        bridge_platform: platform,
-        method: 'credentials',
-        outcome: 'failure',
-        failure_reason: bridgeErrorReason(error),
-      });
+      trackEvent(
+        'bridge_connected',
+        {
+          bridge_platform: platform,
+          method: 'credentials',
+          outcome: 'failure',
+          failure_reason: bridgeErrorReason(error),
+          server_kind,
+        },
+        { serverId }
+      );
       throw error;
     }
-    trackEvent('bridge_connected', {
-      bridge_platform: platform,
-      method: 'credentials',
-      outcome: result.kind === 'created' ? 'success' : 'failure',
-      failure_reason: bridgeFailureReason(result.kind),
-    });
+    trackEvent(
+      'bridge_connected',
+      {
+        bridge_platform: platform,
+        method: 'credentials',
+        outcome: result.kind === 'created' ? 'success' : 'failure',
+        failure_reason: bridgeFailureReason(result.kind),
+        server_kind,
+      },
+      { serverId }
+    );
     return result;
   },
 
@@ -783,10 +843,15 @@ export const workspacesController = createRPCController({
       // path, so it can afford the round trip.
       const platform = await bridgePlatformOnServer(server, params.bridgeId);
       const result = await disconnectBridgeOnServer(server, params.bridgeId);
-      trackEvent('bridge_disconnected', {
-        bridge_platform: platform,
-        outcome: result.kind === 'deleted' ? 'success' : 'failure',
-      });
+      trackEvent(
+        'bridge_disconnected',
+        {
+          bridge_platform: platform,
+          outcome: result.kind === 'deleted' ? 'success' : 'failure',
+          server_kind: serverKindOf(server),
+        },
+        { serverId: server.id }
+      );
       return result;
     }),
 
@@ -877,7 +942,7 @@ export const workspacesController = createRPCController({
     // within this call's would be left addressing whichever workspace the
     // session had moved on to by the time it ran.
     const report = (failure_reason: TelemetryRoomCreateFailure) =>
-      reportRoomCreated(params.workspaceId, params.bridgeId, {
+      reportRoomCreated(params.workspaceId, params.bridgeId, known.id, {
         server_kind: serverKindOf(known),
         agent_count: params.agentIds.length,
         has_instructions: (params.instructions?.trim().length ?? 0) > 0,
@@ -1451,17 +1516,18 @@ export const workspacesController = createRPCController({
     ),
 
   /**
-   * Turn auto-route on or off in a room, or name its triage agent, through the
-   * same store `!auto-route` writes. Answers with the setting as it now stands;
-   * a refusal propagates, so the toggle never shows a state the server didn't take.
+   * Set a room's routing mode, or return it to the workspace default, through
+   * the same store `!routing` writes. Answers with the routing as it now
+   * stands; a refusal propagates, so the control never shows a mode the
+   * server didn't take.
    */
-  setRoomAutoRoute: ({
-    workspaceId,
-    roomId,
-    ...changes
-  }: SetRoomAutoRouteParams): Promise<RoomAutoRoute> =>
+  setRoomRouting: ({ workspaceId, roomId, change }: SetRoomRoutingParams) =>
+    withReachableWorkspaceSession(workspaceId, (server) => setRoomRouting(server, roomId, change)),
+
+  /** Name a room's triage agent for Auto-route, or nobody. */
+  setRoomTriageAgent: ({ workspaceId, roomId, agentId }: SetRoomTriageAgentParams) =>
     withReachableWorkspaceSession(workspaceId, (server) =>
-      setRoomAutoRoute(server, roomId, changes)
+      setRoomTriageAgent(server, roomId, agentId)
     ),
 
   /**
@@ -1494,13 +1560,19 @@ export const workspacesController = createRPCController({
      */
     direction: TelemetryRoomAgentsDirection;
   }): Promise<void> => {
+    const { serverId, server_kind } = await telemetryServerOf(params.workspaceId);
     const report = (failure_reason: TelemetryRoomAgentsAddFailure) =>
-      trackEvent('room_agents_added', {
-        agent_count: params.agentIds.length,
-        direction: roomAgentsDirectionOf(params.direction),
-        outcome: failure_reason === 'none' ? 'success' : 'failure',
-        failure_reason,
-      });
+      trackEvent(
+        'room_agents_added',
+        {
+          agent_count: params.agentIds.length,
+          direction: roomAgentsDirectionOf(params.direction),
+          outcome: failure_reason === 'none' ? 'success' : 'failure',
+          failure_reason,
+          server_kind,
+        },
+        { serverId }
+      );
     try {
       await withReachableWorkspaceSession(params.workspaceId, (server) =>
         addRoomAgents(server, params.roomId, params.agentIds)
@@ -1532,7 +1604,11 @@ export const workspacesController = createRPCController({
   }): Promise<RetireOutcome | null> => {
     const known = await workspaceServer(params.workspaceId);
     const report = (outcome: TelemetryOutcome) =>
-      trackEvent('room_deleted', { server_kind: serverKindOf(known), outcome });
+      trackEvent(
+        'room_deleted',
+        { server_kind: serverKindOf(known), outcome },
+        { serverId: known.id }
+      );
 
     // A host that has gone down refuses the deletion as surely as the gateway
     // can, and the event has an outcome precisely so a refusal is counted.
@@ -1582,12 +1658,19 @@ export const workspacesController = createRPCController({
   claimBridgeIdentity: async (params: ClaimIdentityParams): Promise<ClaimIdentityResult> => {
     // Reported after the lease, not inside it: the platform lookup takes a lease
     // of its own, and the bridge is still there to read afterwards.
-    const report = (outcome: TelemetryIdentityClaimOutcome) =>
-      reportWithBridge(
+    const report = (outcome: TelemetryIdentityClaimOutcome) => {
+      const at = Date.now();
+      void Promise.all([
         bridgePlatformOf(params.workspaceId, params.bridgeId),
-        (bridge_platform, at) =>
-          trackEventAt('bridge_identity_claimed', { bridge_platform, outcome }, at)
-      );
+        telemetryServerOf(params.workspaceId),
+      ])
+        .then(([bridge_platform, { serverId, server_kind }]) =>
+          trackEventAt('bridge_identity_claimed', { bridge_platform, outcome, server_kind }, at, {
+            serverId,
+          })
+        )
+        .catch(() => {});
+    };
     let result: ClaimIdentityResult;
     try {
       result = await withReachableWorkspaceSession(params.workspaceId, (server) =>
@@ -1643,13 +1726,16 @@ export const workspacesController = createRPCController({
         (i) => i.id === params.identityId && i.bridgeId === params.bridgeId && i.verified
       );
       if (confirmed === undefined) return;
+      const { serverId, server_kind } = await telemetryServerOf(params.workspaceId);
       trackEventAt(
         'bridge_identity_confirmed',
         {
           bridge_platform: bridgePlatformOfType(confirmed.bridgeType),
           link_kind: identityLinkKindOf(params.kind),
+          server_kind,
         },
-        at
+        at,
+        { serverId }
       );
     } catch (error) {
       log.warn('A confirmed link could not be checked to report it', {
@@ -1841,6 +1927,10 @@ export const workspacesController = createRPCController({
       })
     ),
 
+  /** What each level of a service offers, by its vendor's own tool labels. */
+  getToolLevels: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) => getToolLevels(server, params.service)),
+
   /** Remove the agent's grant on a service; owner only. Resolves to a warning or null. */
   removeServiceGrant: (params: {
     workspaceId: string;
@@ -1851,10 +1941,31 @@ export const workspacesController = createRPCController({
       removeServiceGrant(server, params.agentId, params.service)
     ),
 
+  /** Check the agent's GitHub grant with GitHub again; owner only. Resolves to the grant as checked. */
+  checkServiceGrant: (params: {
+    workspaceId: string;
+    agentId: string;
+    service: string;
+  }): Promise<ServiceGrant> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      checkServiceGrant(server, params.agentId, params.service)
+    ),
+
+  /** Drop repositories the agent's GitHub grant no longer reaches; owner only. Resolves to the grant after. */
+  dropServiceGrantRepositories: (params: {
+    workspaceId: string;
+    agentId: string;
+    service: string;
+    repositoryIds: number[];
+  }): Promise<ServiceGrant> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      dropServiceGrantRepositories(server, params.agentId, params.service, params.repositoryIds)
+    ),
+
   getAddressingPolicy: (params: {
     workspaceId: string;
     agentId: string;
-  }): Promise<AddressingPolicy | null> =>
+  }): Promise<AgentAddressing> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       fetchAddressingPolicy(server, params.agentId)
     ),

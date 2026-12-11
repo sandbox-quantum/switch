@@ -18,6 +18,11 @@ class BuddyIntroStore {
     makeAutoObservable(this);
   }
 
+  /** Whether the pop-up has been answered since the app started: it opened in this launch. */
+  get answeredThisSession(): boolean {
+    return this.answeredNow.size > 0;
+  }
+
   skipped(): void {
     this.skippedThisSession = true;
   }

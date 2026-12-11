@@ -1,4 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
+import { Plus } from "lucide-react";
 import {
   Alert,
   Button,
@@ -152,7 +152,7 @@ export default function ResourceAttachmentsSection({
         <Button
           size="small"
           variant="outlined"
-          startIcon={<AddIcon />}
+          startIcon={<Plus size="1em" />}
           onClick={() => setPickerOpen(true)}
           sx={{ alignSelf: "flex-start" }}
         >

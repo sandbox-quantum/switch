@@ -54,8 +54,8 @@ async def test_a_control_refuses_non_members_and_senders_the_agent_refuses(
     room_id = await chats.new_chat(chats.alice, private, "c1")
 
     outsider = await _control(chats, chats.bob, room_id, private, "k1")
-    assert outsider.status_code == 403
-    assert _code(outsider) == "NOT_A_MEMBER"
+    assert outsider.status_code == 404
+    assert _code(outsider) == "ROOM_NOT_FOUND"
 
     assert (await chats.invite(chats.alice, room_id, chats.bob)).status_code == 200
     refused = await _control(chats, chats.bob, room_id, private, "k1")
@@ -346,7 +346,7 @@ async def test_a_member_is_offered_the_visible_commands_and_no_hidden_one(
     outsider = await chats.client.get(
         f"/chats/{room_id}/commands", headers=chats.as_user(chats.bob)
     )
-    assert outsider.status_code == 403
+    assert outsider.status_code == 404
 
     listed = await chats.client.get(
         f"/chats/{room_id}/commands", headers=chats.as_user(chats.alice)
@@ -354,8 +354,7 @@ async def test_a_member_is_offered_the_visible_commands_and_no_hidden_one(
     assert listed.status_code == 200, listed.text
     commands = {each["name"]: each for each in listed.json()["commands"]}
     assert "retry" not in commands
-    # Not on a server without auto-route, as this one is.
-    assert "auto-route" not in commands
+    assert "auto-route" in commands
     assert commands["reset"]["usage"] == "!reset <target>"
     assert commands["help"]["usage"] == "!help"
     assert all(each["description"] for each in commands.values())

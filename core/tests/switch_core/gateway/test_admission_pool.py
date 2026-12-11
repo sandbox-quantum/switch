@@ -37,6 +37,7 @@ def _session(user_id: str) -> str:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=f"session-{user_id}",
+        identity_session=None,
     )
 
 
@@ -104,6 +105,8 @@ async def test_a_flood_of_requests_leaves_the_reserve_to_the_process(
         _gateway(engine, release),
         limit=POOL - RESERVE,
         per_caller=2,
+        anonymous=1,
+        body_timeout_s=10.0,
         read_timeout="10s",
         keyring=_KEYRING,
     )

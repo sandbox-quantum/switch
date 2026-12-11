@@ -1,4 +1,15 @@
-import type { ManagedAgentView, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import {
+  agentRestState,
+  deviceRest,
+  type MachineRest,
+} from '@switch-console/chat-ui/model/cloud-machine-state';
+import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
+import {
+  isCloudMachine,
+  type ManagedAgentView,
+  type ManagedMachine,
+  type OwnedMachine,
+} from '@shared/core/managed-agents/managed-agents';
 import { providerDisplayName } from '@shared/core/providers/agent-provider-registry';
 
 export type ManagedAgentState = {
@@ -8,8 +19,60 @@ export type ManagedAgentState = {
   detail: string | null;
 };
 
-/** How a managed agent is doing, from what the server says of it and of its machine. */
-export function managedAgentState(agent: ManagedAgentView): ManagedAgentState {
+/**
+ * Why the agent's machine is not connected when that is no trouble, from the
+ * owner's cloud machines as the server lists them (null before they are read,
+ * or where the server has none): only a Switch Cloud machine can be resting,
+ * and only while its controller is not connected (`deviceRest`).
+ */
+export function agentMachineRest(
+  machine: ManagedMachine | null,
+  cloudMachines: readonly CloudMachine[] | null,
+  now: number
+): MachineRest | null {
+  if (!machine || !machineMayRest(machine)) return null;
+  return deviceRest(machine, cloudMachines, now);
+}
+
+/** Whether the machine is not connected for a reason Switch Cloud can explain. */
+export function machineMayRest(machine: Pick<ManagedMachine, 'kind' | 'state'>): boolean {
+  return isCloudMachine(machine) && machine.state !== 'online' && machine.state !== 'revoked';
+}
+
+/**
+ * The agents in the order the server listed them, with the ones that cannot
+ * run right now — no machine, or a machine that is offline or removed — at the
+ * bottom, where they stay out of the way of the agents that can. An agent on
+ * a resting Switch Cloud machine (`restOf`: asleep, waking) comes back on its
+ * own, so it sits between the two.
+ */
+export function disconnectedLast(
+  agents: ManagedAgentView[],
+  restOf: (machine: ManagedAgentView['machine']) => MachineRest | null
+): ManagedAgentView[] {
+  const rank = (agent: ManagedAgentView) => {
+    if (agent.machine === null) return 2;
+    if (agent.machine.state === 'online') return 0;
+    return machineMayRest(agent.machine) && restOf(agent.machine) ? 1 : 2;
+  };
+  return [0, 1, 2].flatMap((tier) => agents.filter((agent) => rank(agent) === tier));
+}
+
+/** An agent on a resting machine, in the words and colours the web dashboard uses too. */
+function restingState(rest: MachineRest): ManagedAgentState {
+  const state = agentRestState(rest, 'machine');
+  return { ...state, tone: state.tone === 'warning' ? 'busy' : 'idle' };
+}
+
+/**
+ * How a managed agent is doing, from what the server says of it and of its
+ * machine. `rest` is why its machine is not connected when that is no trouble
+ * (`agentMachineRest`).
+ */
+export function managedAgentState(
+  agent: ManagedAgentView,
+  rest: MachineRest | null
+): ManagedAgentState {
   const status = agent.status;
   const detail = status?.detail ?? status?.reason ?? null;
   if (!agent.machine) return { label: 'No machine', tone: 'problem', detail: null };
@@ -23,7 +86,7 @@ export function managedAgentState(agent: ManagedAgentView): ManagedAgentState {
       : { label: 'Stopped', tone: 'idle', detail: null };
   }
   if (agent.machine.state !== 'online')
-    return { label: 'Machine offline', tone: 'problem', detail: null };
+    return rest ? restingState(rest) : { label: 'Machine offline', tone: 'problem', detail: null };
   if (!status) return { label: 'Starting', tone: 'busy', detail: null };
   switch (status.process) {
     case 'running':
@@ -66,15 +129,16 @@ export function managedAgentLabel(agent: ManagedAgentView): string {
  */
 export function machineProblem(
   agent: ManagedAgentView,
-  machine: OwnedMachine | null
+  machine: OwnedMachine | null,
+  rest: MachineRest | null
 ): string | null {
   if (!agent.machine) return 'This agent is placed on no machine, so nothing runs it.';
   const name = agent.machine.name;
   if (agent.machine.state === 'revoked')
     return `${name} was removed from your machines, so nothing runs this agent.`;
   if (agent.machine.state !== 'online')
-    return `${name} stopped answering. The agent resumes when it reconnects.`;
-  const state = managedAgentState(agent);
+    return rest ? null : `${name} stopped answering. The agent resumes when it reconnects.`;
+  const state = managedAgentState(agent, rest);
   if (state.tone === 'problem')
     return state.detail ?? `The agent ${state.label.toLowerCase()} on ${name}.`;
   const provider = machine?.providers.find((entry) => entry.provider === agent.definition.provider);
@@ -85,11 +149,15 @@ export function machineProblem(
   return null;
 }
 
-/** The colour of the dot beside the agent's machine: green when all is well, red on a problem. */
+/**
+ * The colour of the dot beside the agent's machine: green when all is well,
+ * red on a problem, grey otherwise, a resting cloud machine included.
+ */
 export function machineTone(
   agent: ManagedAgentView,
-  machine: OwnedMachine | null
+  machine: OwnedMachine | null,
+  rest: MachineRest | null
 ): 'ok' | 'problem' | 'idle' {
-  if (machineProblem(agent, machine) !== null) return 'problem';
-  return managedAgentState(agent).tone === 'ok' ? 'ok' : 'idle';
+  if (machineProblem(agent, machine, rest) !== null) return 'problem';
+  return managedAgentState(agent, rest).tone === 'ok' ? 'ok' : 'idle';
 }

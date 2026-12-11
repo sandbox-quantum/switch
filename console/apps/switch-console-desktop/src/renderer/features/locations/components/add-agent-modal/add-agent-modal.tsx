@@ -15,16 +15,25 @@ export type AddLocationModalProps = BaseModalProps<void> & {
    * (which need not be the active one): null to start on this computer.
    */
   machine: { serverId: string; machineId: string } | null;
+  /** Start on Switch Cloud on this server instead, as setting it up does. Ignored with `machine`. */
+  cloudServerId?: string;
 };
 
-export function AddAgentModal({ onClose, entryPoint, machine }: AddLocationModalProps) {
+export function AddAgentModal({
+  onClose,
+  entryPoint,
+  machine,
+  cloudServerId,
+}: AddLocationModalProps) {
   return (
     <NewAgentForm
       onClose={onClose}
       onBack={null}
       entryPoint={entryPoint}
-      serverId={machine?.serverId ?? null}
-      initialRunLocation={machine ? machineRunLocation(machine.machineId) : 'local'}
+      serverId={machine?.serverId ?? cloudServerId ?? null}
+      initialRunLocation={
+        machine ? machineRunLocation(machine.machineId) : cloudServerId ? 'cloud' : 'local'
+      }
     />
   );
 }

@@ -44,6 +44,8 @@ from tests.switch_core.bridges.collaboration.matrix_fakes import (
     start,
 )
 
+from .agent_senders import every_sender_an_agent
+
 ONE = "1\ufe0f\u20e3"
 TWO = "2\ufe0f\u20e3"
 
@@ -53,6 +55,7 @@ async def _adapter(
 ) -> tuple[MatrixAdapter, FakeHomeserver]:
     homeserver = homeserver or FakeHomeserver()
     adapter = make_adapter(monkeypatch, homeserver, listening=False)
+    every_sender_an_agent(adapter)
     await start(adapter, Recorder())
     return adapter, homeserver
 
@@ -70,10 +73,10 @@ class TestMessages:
         content = _last(homeserver)
         assert ref == homeserver.messages_to(ROOM)[-1].event_id
         assert content["msgtype"] == "m.text"
-        assert content["body"] == "**coder**: Done: **all** tests pass"
+        assert content["body"] == "**coder (AI agent)**: Done: **all** tests pass"
         assert content["format"] == "org.matrix.custom.html"
         assert content["formatted_body"] == (
-            "<strong>coder</strong>: Done: <strong>all</strong> tests pass"
+            "<strong>coder (AI agent)</strong>: Done: <strong>all</strong> tests pass"
         )
         assert content["m.mentions"] == {"user_ids": []}
         assert "m.relates_to" not in content
@@ -83,7 +86,7 @@ class TestMessages:
     ) -> None:
         adapter, homeserver = await _adapter(monkeypatch)
         await adapter.send_message(ROOM, "coder", "first\nsecond")
-        assert _last(homeserver)["body"] == "**coder**\nfirst\nsecond"
+        assert _last(homeserver)["body"] == "**coder (AI agent)**\nfirst\nsecond"
 
     async def test_a_reply_in_a_thread_stays_in_it(
         self, monkeypatch: pytest.MonkeyPatch
@@ -107,11 +110,11 @@ class TestMessages:
         assert len(parts) > 1
         assert first == parts[0].event_id
         for part in parts:
-            assert part.content["body"].startswith("**coder**\n")
+            assert part.content["body"].startswith("**coder (AI agent)**\n")
             assert len(part.content["body"].encode()) <= MAX_BODY_BYTES
             assert part.content["m.relates_to"]["event_id"] == "$root"
         rejoined = "\n".join(
-            p.content["body"].removeprefix("**coder**\n") for p in parts
+            p.content["body"].removeprefix("**coder (AI agent)**\n") for p in parts
         )
         assert rejoined == text
 
@@ -127,7 +130,9 @@ class TestMessages:
         )
         content = _last(homeserver)
         assert content["m.mentions"] == {"user_ids": [ALICE]}
-        assert content["body"] == "**coder**: @alice see `@alice` and @nobody."
+        assert (
+            content["body"] == "**coder (AI agent)**: @alice see `@alice` and @nobody."
+        )
         assert (
             f'<a href="https://matrix.to/#/{ALICE}">@alice</a>'
             in content["formatted_body"]
@@ -153,7 +158,7 @@ class TestMessages:
         )
         content = _last(homeserver)
         assert content["m.mentions"]["user_ids"] == ["@bob:other.example"]
-        assert content["body"] == "**coder**: ping @bob.other.example."
+        assert content["body"] == "**coder (AI agent)**: ping @bob.other.example."
 
     async def test_a_mass_mention_in_text_pages_nobody(
         self, monkeypatch: pytest.MonkeyPatch
@@ -171,7 +176,7 @@ class TestMessages:
         body = adapter.render_room_wide_mention("@everyone deploy at five")
         await adapter.send_message(ROOM, "coder", body, room_wide_mention=True)
         content = _last(homeserver)
-        assert content["body"] == "**coder**: @room deploy at five"
+        assert content["body"] == "**coder (AI agent)**: @room deploy at five"
         assert content["m.mentions"]["room"] is True
         assert adapter.room_wide_mention_notifies is True
 
@@ -475,7 +480,7 @@ class TestAttachments:
         assert content["msgtype"] == "m.image"
         assert content["url"].startswith("mxc://example.org/")
         assert content["filename"] == "chart.png"
-        assert content["body"] == "**coder**: the chart"
+        assert content["body"] == "**coder (AI agent)**: the chart"
         assert content["info"] == {"mimetype": "image/png", "size": 3}
         assert content["m.relates_to"]["event_id"] == "$root"
 
@@ -599,7 +604,7 @@ class TestCards:
             "kind": "request",
         }
         body = card.content["body"]
-        assert body.startswith("**coder**\n")
+        assert body.startswith("**coder (AI agent)**\n")
         assert "1. Allow" in body and "2. Deny" in body
         assert "`A1 1`" in body
         assert f"Or react with {ONE} {TWO} to choose." in body
@@ -707,7 +712,7 @@ class TestCards:
         await adapter.post_rich(ROOM, "coder", content, "$root")
         status = _last(homeserver)
         assert status["msgtype"] == "m.notice"
-        assert status["body"] == "**coder**\n**Working…**"
+        assert status["body"] == "**coder (AI agent)**\n**Working…**"
         assert status["com.switch.publication"] == {"token": "pub-1", "kind": "turn"}
         assert not [s for s in homeserver.sent if s.event_type == "m.reaction"]
 

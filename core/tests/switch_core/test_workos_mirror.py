@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from switch_core import workos_mirror
 from switch_core.db.audit import OrganizationAuditAction
@@ -24,6 +24,8 @@ from switch_core.db.models import (
     OwnershipLease,
     ServerAuditEvent,
     SwitchCoreProcess,
+    Tenant,
+    TenantMember,
     User,
 )
 from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
@@ -52,11 +54,14 @@ def _id(prefix: str) -> str:
 
 
 class _WorkOS:
-    """Memberships by (WorkOS user, WorkOS organization) -> Switch role, and
-    the events that changed them, served a page of `page` at a time."""
+    """Memberships by (WorkOS user, WorkOS organization) -> Switch role,
+    organizations by id (each "Acme" with no `external_id` until changed),
+    and the events that changed them, served a page of `page` at a time."""
 
     def __init__(self, page: int = 100) -> None:
         self.memberships: dict[tuple[str, str], str] = {}
+        self.organizations: dict[str, dict[str, Any]] = {}
+        self.organizations_read: list[str] = []
         self.log: list[dict[str, Any]] = []
         self.page = page
         self.asked: list[dict[str, Any]] = []
@@ -98,6 +103,38 @@ class _WorkOS:
             start = next(i for i, e in enumerate(self.log) if e.get("id") == after) + 1
         return self.log[start : start + self.page]
 
+    def update_organization(self, organization: str, **fields: Any) -> None:
+        """Change the organization and log its `organization.updated` event,
+        with the new organization under `data`."""
+        self.organizations[organization] = {
+            **self.organizations.get(organization, {"name": "Acme"}),
+            **fields,
+        }
+        self.log.append(
+            {
+                "id": f"event_{len(self.log):04d}",
+                "event": "organization.updated",
+                "data": {
+                    "object": "organization",
+                    "domains": [],
+                    "metadata": {},
+                    "external_id": None,
+                    **self.organizations[organization],
+                    "id": organization,
+                },
+                "context": {},
+            }
+        )
+
+    async def organization(self, organization: str) -> dict[str, Any]:
+        self.organizations_read.append(organization)
+        return {
+            "id": organization,
+            "name": "Acme",
+            "external_id": None,
+            **self.organizations.get(organization, {}),
+        }
+
     async def membership_role(self, subject: str, organization: str) -> str | None:
         if subject == self.fail_role_for:
             raise DirectoryUnavailable("WorkOS answered 500.")
@@ -113,7 +150,7 @@ class _WorkOS:
         }
 
 
-async def _linked(owner) -> tuple[str, str]:
+async def _linked(owner, customer_id: str | None = None) -> tuple[str, str]:
     organization_id, workos_id = _id("org"), _id("org_workos")
     async with owner() as session:
         session.add(
@@ -122,6 +159,7 @@ async def _linked(owner) -> tuple[str, str]:
                 slug=organization_id,
                 name="Acme",
                 workos_organization_id=workos_id,
+                customer_id=customer_id,
             )
         )
         await session.commit()
@@ -161,6 +199,31 @@ async def _roles(owner, organization_id: str) -> dict[str, str]:
         rows = await session.execute(
             select(OrganizationMember.user_id, OrganizationMember.role).where(
                 OrganizationMember.organization_id == organization_id
+            )
+        )
+        return {user_id: role for user_id, role in rows}
+
+
+async def _workspace(owner, organization_id: str) -> str:
+    tenant_id = str(uuid.uuid4())
+    async with owner() as session:
+        session.add(
+            Tenant(
+                id=tenant_id,
+                name="Default",
+                slug=_id("default"),
+                organization_id=organization_id,
+            )
+        )
+        await session.commit()
+    return tenant_id
+
+
+async def _workspace_members(owner, tenant_id: str) -> dict[str, str]:
+    async with owner() as session:
+        rows = await session.execute(
+            select(TenantMember.user_id, TenantMember.role).where(
+                TenantMember.tenant_id == tenant_id
             )
         )
         return {user_id: role for user_id, role in rows}
@@ -233,7 +296,14 @@ async def _mirror(
         clock,
     )
     return _Running(
-        mirror, Fence(kind=MIRROR_KIND, key=MIRROR_KEY, process_id=process_id, token=1)
+        mirror,
+        Fence(
+            kind=MIRROR_KIND,
+            key=MIRROR_KEY,
+            process_id=process_id,
+            token=1,
+            unheld_since=None,
+        ),
     )
 
 
@@ -416,6 +486,90 @@ class TestDeletedOrganization:
         assert second._recheck == {}
 
 
+class TestTheWorkspace:
+    """Each member of a linked organization is a member of its workspace."""
+
+    async def test_a_member_an_event_adds_gets_the_workspace(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workspace = await _workspace(owner, organization_id)
+        ada = await _person(owner, "user_ADA")
+        workos = _WorkOS()
+        mirror = await _mirror(rls_harness, workos)
+        await mirror.poll_once()
+        workos.change("user_ADA", workos_id, "member")
+
+        await mirror.poll_once()
+
+        assert await _workspace_members(owner, workspace) == {ada: "member"}
+
+    async def test_the_daily_check_gives_each_member_what_they_lack(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workspace = await _workspace(owner, organization_id)
+        ada = await _person(owner, "user_ADA")
+        bea = await _person(owner, "user_BEA")
+        await _member(owner, organization_id, ada, "member")
+        await _member(owner, organization_id, bea, "org_admin")
+        async with owner() as session:
+            session.add(TenantMember(tenant_id=workspace, user_id=bea, role="admin"))
+            await session.commit()
+        workos = _WorkOS()
+        workos.memberships = {
+            ("user_ADA", workos_id): "member",
+            ("user_BEA", workos_id): "org_admin",
+        }
+
+        await (await _mirror(rls_harness, workos)).check_once()
+
+        assert await _workspace_members(owner, workspace) == {
+            ada: "member",
+            bea: "admin",
+        }
+
+    async def test_a_daily_check_that_cannot_add_members_is_counted(
+        self,
+        rls_harness: RLSHarness,
+        registry: MetricsRegistry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        await _workspace(owner, organization_id)
+
+        async def failing(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("the workspaces could not be read")
+
+        monkeypatch.setattr(workos_mirror, "ensure_workspace_memberships", failing)
+
+        await (await _mirror(rls_harness, _WorkOS())).check_once()
+
+        assert [
+            (dict(number.attributes), number.value)
+            for payload in registry.collect()
+            if payload.name == "switch.workos.workspace_setup_failed"
+            for number in payload.numbers
+        ] == [({"stage": "daily_check"}, 1)]
+
+    async def test_a_member_the_check_removes_gets_no_workspace_row(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, _ = await _linked(owner)
+        workspace = await _workspace(owner, organization_id)
+        ada = await _person(owner, "user_ADA")
+        await _member(owner, organization_id, ada, "member")
+
+        await (await _mirror(rls_harness, _WorkOS())).check_once()
+
+        assert await _roles(owner, organization_id) == {}
+        assert await _workspace_members(owner, workspace) == {}
+
+
 class TestDailyCheck:
     async def test_brings_every_linked_organization_in_line(
         self, rls_harness: RLSHarness, caplog: pytest.LogCaptureFixture
@@ -451,6 +605,241 @@ class TestDailyCheck:
             eve: "org_admin",
         }
         assert f"User {dee} is in organization" in caplog.text
+
+
+async def _organization(owner, organization_id: str) -> Organization:
+    async with owner() as session:
+        organization: Organization | None = await session.get(
+            Organization, organization_id
+        )
+        assert organization is not None
+        return organization
+
+
+async def _audited(owner, organization_id: str) -> list[tuple[str, dict[str, Any]]]:
+    async with owner() as session:
+        events = await session.scalars(
+            select(OrganizationAuditEvent)
+            .where(OrganizationAuditEvent.organization_id == organization_id)
+            .order_by(OrganizationAuditEvent.occurred_at)
+        )
+        return [(event.action, event.details or {}) for event in events]
+
+
+class TestName:
+    """Switch copies a linked organization's name from WorkOS on
+    `organization.updated` and in the daily check."""
+
+    async def test_a_rename_in_workos_is_taken_and_audited(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workos = _WorkOS()
+        mirror = await _mirror(rls_harness, workos)
+        await mirror.poll_once()
+        workos.update_organization(workos_id, name="Acme Labs")
+
+        await mirror.poll_once()
+
+        organization = await _organization(owner, organization_id)
+        assert (organization.name, organization.slug) == ("Acme Labs", organization_id)
+        assert await _audited(owner, organization_id) == [
+            (
+                OrganizationAuditAction.ORGANIZATION_RENAMED,
+                {
+                    "name": "Acme Labs",
+                    "previous_name": "Acme",
+                    "source": "directory_event",
+                },
+            )
+        ]
+
+    async def test_the_daily_check_takes_it(self, rls_harness: RLSHarness) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workos = _WorkOS()
+        workos.organizations[workos_id] = {"name": "Acme Labs"}
+
+        await (await _mirror(rls_harness, workos)).check_once()
+
+        assert (await _organization(owner, organization_id)).name == "Acme Labs"
+        [(action, details)] = await _audited(owner, organization_id)
+        assert (action, details["source"]) == (
+            OrganizationAuditAction.ORGANIZATION_RENAMED,
+            "daily_check",
+        )
+
+    async def test_the_same_name_records_nothing(self, rls_harness: RLSHarness) -> None:
+        owner = rls_harness.owner
+        organization_id, _ = await _linked(owner)
+
+        await (await _mirror(rls_harness, _WorkOS())).check_once()
+
+        assert await _audited(owner, organization_id) == []
+
+    async def test_an_update_that_leaves_the_name_alone_records_nothing(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workos = _WorkOS()
+        mirror = await _mirror(rls_harness, workos)
+        await mirror.poll_once()
+        workos.update_organization(workos_id, metadata={"active_workspace_id": "w1"})
+
+        await mirror.poll_once()
+
+        assert workos.organizations_read == [workos_id]
+        assert (await _organization(owner, organization_id)).name == "Acme"
+        assert await _audited(owner, organization_id) == []
+
+    async def test_an_event_for_an_organization_nobody_linked_does_nothing(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, _ = await _linked(owner)
+        workos = _WorkOS()
+        mirror = await _mirror(rls_harness, workos)
+        await mirror.poll_once()
+        workos.update_organization("org_workos-not-linked", name="Elsewhere")
+
+        await mirror.poll_once()
+
+        assert workos.organizations_read == []
+        assert (await _organization(owner, organization_id)).name == "Acme"
+
+    async def test_another_customer_is_reported_once_and_its_name_not_taken(
+        self, rls_harness: RLSHarness, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner, customer_id="TENANT-1")
+        workos = _WorkOS()
+        mirror = await _mirror(rls_harness, workos)
+        await mirror.poll_once()
+        workos.update_organization(
+            workos_id, name="Someone Else", external_id="tenant-2"
+        )
+
+        await mirror.poll_once()
+        await mirror.check_once()
+
+        organization = await _organization(owner, organization_id)
+        assert (organization.name, organization.workos_organization_id) == (
+            "Acme",
+            workos_id,
+        )
+        assert organization.customer_id == "TENANT-1"
+        assert await _audited(owner, organization_id) == [
+            (
+                OrganizationAuditAction.DIRECTORY_CONFLICT,
+                {
+                    "source": "directory_event",
+                    "kind": "directory_customer_changed",
+                    "workos_organization_id": workos_id,
+                    "external_id": "tenant-2",
+                },
+            )
+        ]
+        assert caplog.text.count("names another customer") == 2
+
+    async def test_the_same_customer_in_another_case_is_no_conflict(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner, customer_id="TENANT-1")
+        workos = _WorkOS()
+        workos.organizations[workos_id] = {
+            "name": "Acme Labs",
+            "external_id": "tenant-1",
+        }
+
+        await (await _mirror(rls_harness, workos)).check_once()
+
+        assert (await _organization(owner, organization_id)).name == "Acme Labs"
+
+    async def test_a_name_switch_would_refuse_is_not_taken(
+        self, rls_harness: RLSHarness, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workos = _WorkOS()
+        workos.organizations[workos_id] = {"name": "Acme\u202ename"}
+
+        await (await _mirror(rls_harness, workos)).check_once()
+
+        assert (await _organization(owner, organization_id)).name == "Acme"
+        assert await _audited(owner, organization_id) == []
+        assert any(
+            r.levelname == "ERROR" and "a name Switch refuses" in r.getMessage()
+            for r in caplog.records
+        )
+
+    @pytest.mark.timeout(10)
+    async def test_committed_renames_are_not_audited_twice(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workos = _WorkOS()
+        workos.organizations[workos_id] = {"name": "Acme Labs"}
+        mirror = await _mirror(rls_harness, workos)
+
+        # Holds the row as the rename route does between its lock and its commit.
+        async with owner() as renaming:
+            organization = await renaming.get(
+                Organization, organization_id, with_for_update={"key_share": True}
+            )
+            assert organization is not None
+            organization.name = "Acme Labs"
+            await renaming.flush()
+            checking = asyncio.create_task(mirror.check_once())
+            await _until_a_statement_waits_on_a_lock(owner, checking)
+            await renaming.commit()
+        await checking
+
+        assert (await _organization(owner, organization_id)).name == "Acme Labs"
+        assert await _audited(owner, organization_id) == []
+
+    async def test_each_event_takes_the_name_workos_has_now(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner = rls_harness.owner
+        organization_id, workos_id = await _linked(owner)
+        workos = _WorkOS()
+        mirror = await _mirror(rls_harness, workos)
+        await mirror.poll_once()
+        workos.update_organization(workos_id, name="Acme Labs")
+        workos.update_organization(workos_id, name="Acme Corp")
+
+        await mirror.poll_once()
+
+        assert (await _organization(owner, organization_id)).name == "Acme Corp"
+        assert await _audited(owner, organization_id) == [
+            (
+                OrganizationAuditAction.ORGANIZATION_RENAMED,
+                {
+                    "name": "Acme Corp",
+                    "previous_name": "Acme",
+                    "source": "directory_event",
+                },
+            )
+        ]
+
+
+async def _until_a_statement_waits_on_a_lock(owner, task: asyncio.Task[None]) -> None:
+    """Return once a statement in this database waits on a lock, or once
+    `task` ends. The test's timeout bounds the wait."""
+    while not task.done():
+        async with owner() as session:
+            waiting = await session.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            )
+        if waiting:
+            return
 
 
 class TestRecovering:

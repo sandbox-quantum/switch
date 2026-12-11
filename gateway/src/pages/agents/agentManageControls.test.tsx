@@ -6,9 +6,9 @@ import { ALL_OFF } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
 import AgentDetailPage from "./AgentDetailPage";
 
-// The server says whether the caller may manage the agent (its owner or an
-// admin): those who may see the rename and options controls, anyone else sees
-// neither.
+// The server says whether the caller may manage the agent (its owner or the
+// platform operator): those who may see the rename and options controls,
+// anyone else sees neither.
 
 vi.mock("react-router", () => ({
   useNavigate: () => vi.fn(),
@@ -25,7 +25,7 @@ vi.mock("../../data/hooks", () => ({
 }));
 
 // The page's other sections fetch on their own; they are not under test here.
-vi.mock("./AddressingPolicySection", () => ({ default: () => null }));
+vi.mock("./AgentAddressingSetting", () => ({ default: () => null }));
 vi.mock("./AgentManagementSection", () => ({ default: () => null }));
 vi.mock("./ServiceAccessSection", () => ({ default: () => null }));
 
@@ -124,7 +124,7 @@ describe("agent rename and options", () => {
   it("are not shown to anyone else, who is sent none, rather than shown the defaults as its options", () => {
     showPageWith(OUTSIDER);
 
-    expect(screen.getByText("Only the agent's owner and admins can see its options.")).toBeTruthy();
+    expect(screen.getByText("Only the agent's owner can see its options.")).toBeTruthy();
     expect(screen.queryByText(/can edit these options/)).toBeNull();
     expect(screen.queryByText(/OAuth client/)).toBeNull();
   });
@@ -178,14 +178,14 @@ describe("a read-only agent page", () => {
     showPageWith(OUTSIDER);
 
     expect(screen.getByRole("status").textContent).toContain(
-      "only its owner and this workspace's admins can change it",
+      "only its owner can change it",
     );
   });
 
   it("says nothing of the kind to whoever may manage it", () => {
     showPageWith(MANAGER);
 
-    expect(screen.queryByText(/only its owner and this workspace's admins/)).toBeNull();
+    expect(screen.queryByText(/only its owner can change it/)).toBeNull();
   });
 });
 

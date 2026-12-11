@@ -34,6 +34,9 @@ _WA_STRIKE_RE = re.compile(r"(?<![\w~])~(?![\s~])([^~\n]+?)(?<!\s)~(?![\w~])")
 _BOLD_MARK = "\x01"
 
 
+_RESTORE_RE = re.compile(r"\x00(\d+)\x00")
+
+
 def _stashing() -> tuple[list[str], Callable[[str], str]]:
     stash: list[str] = []
 
@@ -45,9 +48,12 @@ def _stashing() -> tuple[list[str], Callable[[str], str]]:
 
 
 def _restore(text: str, stash: list[str]) -> str:
-    for index, rendered in enumerate(stash):
-        text = text.replace(f"\x00{index}\x00", rendered)
-    return text
+    return _RESTORE_RE.sub(
+        lambda m: (
+            stash[int(m.group(1))] if int(m.group(1)) < len(stash) else m.group(0)
+        ),
+        text,
+    )
 
 
 def to_whatsapp(markdown: str) -> str:

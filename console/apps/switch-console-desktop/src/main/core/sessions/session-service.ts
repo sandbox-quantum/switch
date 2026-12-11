@@ -2,6 +2,7 @@ import { err, ok, type Result } from '@switch-console/shared';
 import { eq, sql } from 'drizzle-orm';
 import { getAgentById } from '@main/core/agents/getAgentById';
 import { locationManager } from '@main/core/locations/location-manager';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import type { TelemetryOutcome, TelemetrySessionStartFailure } from '@main/core/telemetry/events';
 import { entryPointOf, startSourceOf } from '@main/core/telemetry/narrow';
@@ -88,17 +89,23 @@ function reportFailedSessionStart(params: CreateSessionParams, error: CreateSess
   // having asked what kind it was.
   void (async () => {
     const agent = await getAgentById(params.agentId);
+    const serverId = agent?.serverId ?? null;
 
-    trackEvent('session_started', {
-      agent_type: agent ? agentTypeOf(agent.providerId) : 'unknown',
-      location: agent ? await locationKindOf(agent.locationId) : 'unknown',
-      outcome: 'failure',
-      failure_reason: SESSION_START_FAILURE_REASON[error.type],
-      entry_point: entryPointOf(params.entryPoint),
-      start_source: startSource,
-      has_initial_prompt: (params.initialPrompt?.trim().length ?? 0) > 0,
-      connected_to_room: params.connectedToRoom === true,
-    });
+    trackEvent(
+      'session_started',
+      {
+        agent_type: agent ? agentTypeOf(agent.providerId) : 'unknown',
+        location: agent ? await locationKindOf(agent.locationId) : 'unknown',
+        outcome: 'failure',
+        failure_reason: SESSION_START_FAILURE_REASON[error.type],
+        entry_point: entryPointOf(params.entryPoint),
+        start_source: startSource,
+        has_initial_prompt: (params.initialPrompt?.trim().length ?? 0) > 0,
+        connected_to_room: params.connectedToRoom === true,
+        server_kind: await serverKindById(serverId),
+      },
+      { serverId }
+    );
   })().catch(() => {});
 }
 

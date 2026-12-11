@@ -145,7 +145,7 @@ export default function RetentionSection({
               onChange={(event) => setMode(event.target.value as Mode)}
             >
               <FormControlLabel value="forever" control={<Radio />} label="Keep forever" />
-              <Stack direction="row" alignItems="center" spacing={1.5} flexWrap="wrap">
+              <Stack direction="row" alignItems="center" spacing={1.5} useFlexGap flexWrap="wrap">
                 <FormControlLabel
                   value="window"
                   control={<Radio />}

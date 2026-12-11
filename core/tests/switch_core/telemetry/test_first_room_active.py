@@ -18,7 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import TelemetryMilestone
 from switch_core.telemetry.deployment import claim_milestone
-from switch_core.telemetry.reporter import SnapshotReporter
+from switch_core.telemetry.pseudonyms import Pseudonyms
+from switch_core.telemetry.reporter import DailyReporter
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from switch_core.telemetry.snapshot import NewlyActiveRoom
@@ -45,6 +46,7 @@ def _room(
     platform: str = "slack",
 ) -> NewlyActiveRoom:
     return NewlyActiveRoom(
+        room_id="room-1",
         first_active_at=first_active_at,
         seconds_since_room_created=since_created,
         bridge_platform=platform,
@@ -60,7 +62,7 @@ def _reporter(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     enabled: bool = True,
-) -> SnapshotReporter:
+) -> DailyReporter:
     service = TelemetryService(
         sink=sink,  # type: ignore[arg-type]
         enabled=enabled,
@@ -69,15 +71,15 @@ def _reporter(
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
         session_factory=session_factory,
         installed_at=INSTALLED,
     )
-    return SnapshotReporter(
+    return DailyReporter(
         telemetry=service,
         session_factory=session_factory,
         interval_hours=24.0,
         installed_at=INSTALLED,
-        live_session_count=lambda: 0,
     )
 
 
@@ -87,7 +89,7 @@ async def _clear(session_factory: async_sessionmaker[AsyncSession]) -> None:
         await session.commit()
 
 
-async def _report(reporter: SnapshotReporter, rooms: list) -> None:
+async def _report(reporter: DailyReporter, rooms: list) -> None:
     """Report, then let the fire-and-forget send actually run.
 
     `emit` hands the send to a background task by design, so a test that

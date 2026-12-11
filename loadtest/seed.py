@@ -84,7 +84,9 @@ class Admin:
         return self._cookie
 
     async def call(self, method: str, path: str, **kw) -> httpx.Response:
-        headers = {"X-Request-Id": self.ids.next()}
+        # The gateway's Origin check passes a request with no Origin (a
+        # script's) only when it names its client.
+        headers = {"X-Request-Id": self.ids.next(), "X-Switch-Client": "loadtest"}
         if self._cookie:
             # Carried by hand: the session cookie is Secure, and httpx will not
             # send a Secure cookie over the plain http of a port-forward.

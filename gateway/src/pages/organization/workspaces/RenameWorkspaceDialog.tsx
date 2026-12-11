@@ -1,4 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { X } from "lucide-react";
 import {
   Alert,
   Button,
@@ -75,7 +75,7 @@ export default function RenameWorkspaceDialog({
         disabled={busy}
         sx={{ position: "absolute", top: 16, right: 16, width: 36, height: 36 }}
       >
-        <CloseOutlined sx={{ fontSize: 18 }} />
+        <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
         <TextField

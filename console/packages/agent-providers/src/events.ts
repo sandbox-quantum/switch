@@ -23,6 +23,19 @@ export interface UsageLimit {
 }
 
 /**
+ * Why a turn failed, as Switch's usage telemetry counts it. Only this word
+ * goes to Switch, never the provider's message, which can quote the person's
+ * files or prompt back.
+ */
+export type TurnErrorKind =
+  | 'rate_limited'
+  | 'auth'
+  | 'overloaded'
+  | 'too_large'
+  | 'network'
+  | 'other';
+
+/**
  * What an item in a turn represents, independent of how the vendor names it.
  * `tool_call` is the fallback for a tool the vocabulary does not single out.
  */
@@ -122,6 +135,11 @@ export type ProviderRuntimeEvent = EventBase &
         message?: string;
         /** Set when the turn failed because the provider's usage limit was reached. */
         usageLimit?: UsageLimit;
+        /**
+         * Why a failed turn failed, when the provider said so by an error type
+         * or status. Left out otherwise, and the host reads the message.
+         */
+        errorKind?: TurnErrorKind;
         usage: TokenUsage[];
       }
     | { type: 'item.started'; turnId: string; item: ProviderItem }

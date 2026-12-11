@@ -7,13 +7,16 @@ export { providerReadinessSchema, type ProviderReadiness } from '../readiness';
 /**
  * Whether a provider's CLI is signed in on this machine, asked of the CLI
  * itself through the provider's own check. A failure the check did not
- * recognise is reported as unknown, never as signed out.
+ * recognise is reported as unknown, never as signed out. With `verify`, a
+ * login the CLI says it has is also tried with one real request where the
+ * provider has such a test (`verifySignIn`), and that answer stands.
  */
 export async function checkProviderReadiness(input: {
   provider: string;
   binaryPath: string;
   cwd: string;
   env: Record<string, string>;
+  verify?: boolean;
 }): Promise<ProviderReadiness> {
   const runtime = providerRuntime(input.provider);
   const loginCommand = loginCommandOf(runtime, input.binaryPath);
@@ -33,7 +36,18 @@ export async function checkProviderReadiness(input: {
       );
     }
   })();
-  return loginCommand === runtime.loginCommand ? result : { ...result, loginCommand };
+  const tested =
+    input.verify && result.status === 'authenticated' && runtime.verifySignIn
+      ? await runtime
+          .verifySignIn(input)
+          .catch((error: unknown): ProviderReadiness =>
+            readiness(
+              'unknown',
+              `Could not try the login with a test prompt. (${failureDetail(error)})`
+            )
+          )
+      : result;
+  return loginCommand === runtime.loginCommand ? tested : { ...tested, loginCommand };
 }
 
 /** What went wrong, short enough for a status line: the error and each cause, the last 1000 characters. */

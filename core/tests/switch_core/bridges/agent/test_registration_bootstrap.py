@@ -116,8 +116,11 @@ class TestEnsureBootstrapOwner:
             await session.commit()
 
         async with session_factory() as session:
-            with pytest.raises(RuntimeError, match="must never be an admin"):
+            with pytest.raises(RuntimeError, match="must never be an admin") as raised:
                 await ensure_bootstrap_owner(session, user_store)
+        assert f"switch-accounts revoke-operator {BOOTSTRAP_OWNER_EMAIL}" in str(
+            raised.value
+        )
 
 
 class TestResolveRegistrationOwnerId:

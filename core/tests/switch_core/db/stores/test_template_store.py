@@ -14,6 +14,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.db.models import Template, TemplateRunRecord, User
 from switch_core.db.stores.template_store import (
     KEEP,
@@ -136,7 +137,9 @@ class TestTemplateStoreListing:
                 session, owner_id=owner.id, name="coffee", content="☕" * 10
             )
 
-            (row,) = await _STORE.list_all(session, viewer_id="", is_admin=True)
+            (row,) = await _STORE.list_all(
+                session, viewer=Principal("", is_admin=True, is_operator=True)
+            )
             assert row.size_bytes == 30
             assert not hasattr(row, "content")
 
@@ -152,7 +155,9 @@ class TestTemplateStoreListing:
 
             listed = {
                 t.name
-                for t in await _STORE.list_all(session, viewer_id="", is_admin=True)
+                for t in await _STORE.list_all(
+                    session, viewer=Principal("", is_admin=True, is_operator=True)
+                )
             }
             assert listed == {"alice-room", "bob-room"}
 
@@ -177,7 +182,9 @@ class TestTemplateStoreListing:
             hits = {
                 t.name
                 for t in await _STORE.list_all(
-                    session, viewer_id="", is_admin=True, query="deploy"
+                    session,
+                    viewer=Principal("", is_admin=True, is_operator=True),
+                    query="deploy",
                 )
             }
             assert hits == {"deploy-room", "unrelated"}
@@ -194,7 +201,9 @@ class TestTemplateStoreListing:
             hits = {
                 t.name
                 for t in await _STORE.list_all(
-                    session, viewer_id="", is_admin=True, query="%"
+                    session,
+                    viewer=Principal("", is_admin=True, is_operator=True),
+                    query="%",
                 )
             }
             assert hits == {"100%-coverage"}
@@ -214,7 +223,9 @@ class TestTemplateStoreListing:
             by_kind = {
                 t.name
                 for t in await _STORE.list_all(
-                    session, viewer_id="", is_admin=True, kind="room"
+                    session,
+                    viewer=Principal("", is_admin=True, is_operator=True),
+                    kind="room",
                 )
             }
             assert by_kind == {"a-room", "b-room"}
@@ -222,7 +233,9 @@ class TestTemplateStoreListing:
             by_owner = {
                 t.name
                 for t in await _STORE.list_all(
-                    session, viewer_id="", is_admin=True, owner_id=alice.id
+                    session,
+                    viewer=Principal("", is_admin=True, is_operator=True),
+                    owner_id=alice.id,
                 )
             }
             assert by_owner == {"a-room", "a-group"}
@@ -418,7 +431,14 @@ class TestTemplateStoreNaming:
                 await _make_template(session, owner_id=owner.id, name="deploy-room")
 
             await _make_template(session, owner_id=owner.id, name="something-else")
-            assert len(await _STORE.list_all(session, viewer_id="", is_admin=True)) == 2
+            assert (
+                len(
+                    await _STORE.list_all(
+                        session, viewer=Principal("", is_admin=True, is_operator=True)
+                    )
+                )
+                == 2
+            )
 
     async def test_two_owners_may_share_a_name(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -429,7 +449,14 @@ class TestTemplateStoreNaming:
             await _make_template(session, owner_id=alice.id, name="deploy-room")
             await _make_template(session, owner_id=bob.id, name="deploy-room")
 
-            assert len(await _STORE.list_all(session, viewer_id="", is_admin=True)) == 2
+            assert (
+                len(
+                    await _STORE.list_all(
+                        session, viewer=Principal("", is_admin=True, is_operator=True)
+                    )
+                )
+                == 2
+            )
 
 
 class TestTemplateStoreUpdate:
@@ -609,7 +636,12 @@ class TestTemplateStoreDelete:
 
             await _STORE.delete(session, created.id)
             assert await _STORE.get(session, created.id) is None
-            assert await _STORE.list_all(session, viewer_id="", is_admin=True) == []
+            assert (
+                await _STORE.list_all(
+                    session, viewer=Principal("", is_admin=True, is_operator=True)
+                )
+                == []
+            )
 
     async def test_delete_of_a_missing_template_raises(
         self, session_factory: async_sessionmaker[AsyncSession]

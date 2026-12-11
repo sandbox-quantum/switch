@@ -78,6 +78,7 @@ You need one Slack app for the whole bridge. There are two ways to create it —
             { "command": "/unlink-account", "description": "List or remove the Switch users this chat account is linked to", "usage_hint": "[name]", "should_escape": true },
             { "command": "/rename-agent", "description": "Rename an agent (owner or admin)", "usage_hint": "@agent-name new-name [Display Name]", "should_escape": true },
             { "command": "/delete-agent", "description": "Delete an agent (owner or admin)", "usage_hint": "@agent-name [confirm]", "should_escape": true },
+            { "command": "/agent-change", "description": "Confirm or drop a change an agent asked to make to one of your agents", "usage_hint": "@agent-name [confirm|drop]", "should_escape": true },
             { "command": "/agents-greet", "description": "Have agents in the room introduce themselves", "should_escape": false },
             { "command": "/room-url", "description": "Show the frontend URL for this room", "should_escape": false },
             { "command": "/follow-ups", "description": "Turn follow-ups without an @ on or off for this room", "usage_hint": "on | off", "should_escape": false },
@@ -125,7 +126,10 @@ You need one Slack app for the whole bridge. There are two ways to create it —
                 "channel_deleted",
                 "channel_archive",
                 "group_deleted",
-                "group_archive"
+                "group_archive",
+                "reaction_added",
+                "reaction_removed",
+                "app_home_opened"
             ]
         },
         "interactivity": {
@@ -414,6 +418,9 @@ Subscribe the **bot** to (no request URL is needed with Socket Mode):
   deletes the room's messages.
 - `channel_archive`, `group_archive` — a bridged channel archived in Slack
   unlinks the room and keeps its messages.
+- `reaction_added`, `reaction_removed` — counted in product telemetry (which
+  common emoji, and whether it was on an agent's message or a person's) when
+  telemetry is on; never relayed into the room. Optional.
 
 A message that tags the app itself is recognised from these `message.*` events
 (the bridge detects its own bot mention inline), so a separate `app_mention`

@@ -84,6 +84,9 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(unit).toContain(
       'LoadCredential=relay:/home/builder/.local/state/switch/agent-controller/units/%i/relay.json'
     );
+    expect(unit).toContain(
+      'LoadCredential=environment.json:/home/builder/.local/state/switch/agent-controller/units/%i/environment.json'
+    );
     expect(unit).toContain('TemporaryFileSystem=/var/lib/switch-agents/1001:ro');
     // Every agent sees its own directory at the same path, whichever user it runs as.
     expect(unit).toContain(
@@ -99,6 +102,9 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(unit).toContain(
       `ExecStartPre=+/bin/sh -c 'dir=/var/lib/switch-agents/1001/agent; [ -d "$$dir" ] || dir=/var/lib/switch-agents/1001/%i; exec /usr/bin/find "$$dir" -xdev -mindepth 1 -group switch-agents-1001 ! -user sa1001-%i ! -user 1001 -exec /usr/bin/chown --no-dereference sa1001-%i {} +'`
     );
+    // A unit with a root ExecStartPre=+ must never load an EnvironmentFile
+    // the controller's unprivileged user can write.
+    expect(unit.some((line) => line.startsWith('EnvironmentFile='))).toBe(false);
   });
 
   it('limits what one agent may take of the machine, and which system calls it may make', () => {
@@ -151,6 +157,63 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(exec).toContain('"--env-file" "/etc/switch/agents.env"');
   });
 
+  it('escapes systemd specifiers and variables in the controller unit and refuses a newline', () => {
+    const unit = lines(
+      controllerSystemUnit(config, {
+        cli: '/opt/100%i/$X/cli.mjs',
+        envFile: null,
+        path: '/opt/50%u/bin:/usr/bin',
+      })
+    );
+    expect(unit.find((line) => line.startsWith('ExecStart='))).toContain(
+      '"/opt/100%%i/$$X/cli.mjs"'
+    );
+    expect(unit).toContain('Environment="PATH=/opt/50%%u/bin:/usr/bin"');
+    expect(() =>
+      controllerSystemUnit(config, {
+        cli: '/usr/lib/cli.mjs',
+        envFile: '/etc/agents.env\nExecStartPre=/bin/sh',
+        path: '/usr/bin',
+      })
+    ).toThrow(/control characters/);
+  });
+
+  it('keeps the controller from the cloud instance metadata and new privileges, as its agents are', () => {
+    const unit = lines(
+      controllerSystemUnit(config, {
+        cli: '/usr/lib/node_modules/switch-agent-controller/cli.mjs',
+        envFile: null,
+        path: '/usr/local/bin:/usr/bin:/bin',
+      })
+    );
+    const service = unit.slice(unit.indexOf('[Service]'), unit.indexOf('[Install]'));
+    expect(service).toContain('IPAddressDeny=169.254.169.254/32 fd00:ec2::254/128');
+    expect(service).toContain('NoNewPrivileges=yes');
+    expect(service).toContain('CapabilityBoundingSet=');
+    expect(service).toContain('RestrictSUIDSGID=yes');
+    expect(service).toContain('ProtectKernelTunables=yes');
+    expect(service).toContain('ProtectKernelModules=yes');
+    expect(service).toContain('ProtectClock=yes');
+    // The same deny the agents' units carry, so neither side can reach the metadata.
+    const agentDeny = lines(
+      agentUnitTemplate(
+        config,
+        {
+          sh: '/bin/sh',
+          find: '/usr/bin/find',
+          chown: '/usr/bin/chown',
+          path: '/usr/local/bin:/usr/bin:/bin',
+        },
+        'standard'
+      )
+    ).find((line) => line.startsWith('IPAddressDeny='));
+    expect(service).toContain(agentDeny);
+    // A person's own account can run the controller: their home, their other
+    // processes' IPC and the agents' directories stay reachable to it.
+    for (const narrowing of ['ProtectHome=', 'ProtectSystem=', 'RemoveIPC=', 'PrivateTmp='])
+      expect(service.some((line) => line.startsWith(narrowing))).toBe(false);
+  });
+
   it('keeps out of the agents’ PATH what they cannot reach', () => {
     expect(
       agentPath('/home/builder/.local/bin:/usr/local/bin:relative:/root/bin:/usr/bin', [
@@ -172,7 +235,10 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     });
     expect(separateUsersConfigSchema.safeParse(config).success).toBe(true);
     expect(
-      separateUsersConfigSchema.safeParse({ ...config, agentsDir: '/var/lib/with space' }).success
+      separateUsersConfigSchema.safeParse({
+        ...config,
+        agentsDir: '/var/lib/with space',
+      }).success
     ).toBe(false);
     expect(separateUsersConfigSchema.safeParse({ ...config, agentUsers: 100 }).success).toBe(false);
   });
@@ -189,7 +255,10 @@ describe.skipIf(process.platform === 'win32')('releases directory', () => {
   };
 
   it('runs the controller and its agents through current', () => {
-    const plan = planReleases({ ...baked, releasesDir: '/data/controller-releases' });
+    const plan = planReleases({
+      ...baked,
+      releasesDir: '/data/controller-releases',
+    });
     expect(plan).toEqual({
       dir: '/data/controller-releases',
       prefix: '/opt/switch/controller',
@@ -225,7 +294,11 @@ describe.skipIf(process.platform === 'win32')('releases directory', () => {
       'ExecStart=/usr/bin/node /data/controller-releases/current/lib/node_modules/switch-agent-controller/shared-host.mjs /data/agents/agent/watcher /data/agents/agent/watcher/config.json --watch-worker'
     );
     const controllerUnit = lines(
-      controllerSystemUnit(unitConfig, { cli: plan!.cli, envFile: null, path: '/usr/bin:/bin' })
+      controllerSystemUnit(unitConfig, {
+        cli: plan!.cli,
+        envFile: null,
+        path: '/usr/bin:/bin',
+      })
     );
     const exec = controllerUnit.find((line) => line.startsWith('ExecStart='))!;
     expect(exec).toContain(
@@ -242,7 +315,11 @@ describe.skipIf(process.platform === 'win32')('releases directory', () => {
 
   it('keeps a bundle named outside the controller’s install where it is', () => {
     expect(
-      planReleases({ ...baked, bundle: '/opt/shared-host.mjs', releasesDir: null })?.bundle
+      planReleases({
+        ...baked,
+        bundle: '/opt/shared-host.mjs',
+        releasesDir: null,
+      })?.bundle
     ).toBe('/opt/shared-host.mjs');
   });
 

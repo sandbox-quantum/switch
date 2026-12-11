@@ -4,10 +4,11 @@ Cookie-authenticated through `get_current_user`, which binds the caller's
 tenant; every route then acts only on the caller's own controllers and
 agents, except that an admin of the workspace, or of its organization, sees
 every device and managed agent in it (`GET /workspace`), and removes any of
-them. Someone else's is otherwise answered exactly like one that does not
-exist, so these routes disclose nothing about another person's machines.
-The agent list (`gateway/agents.py`) names the device each agent is placed
-on to its owner and to workspace admins too.
+them (`authz.can_oversee`). Changing one, or what it runs, stays its owner's.
+Someone else's is otherwise answered exactly like one that does not exist, so
+these routes disclose nothing about another person's machines. The agent
+list (`gateway/agents.py`) names the device each agent is placed on to its
+owner and to workspace admins too.
 
 Failures use the same error envelope as the controller routes.
 """
@@ -17,17 +18,28 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.config import DeploymentKind, SwitchConfig
 from switch_core.connections.broker import ServiceBroker, get_service_broker
-from switch_core.db.models import ServiceTokenIssuance, User, require_tenant_id
+from switch_core.db.models import (
+    AgentController,
+    AgentDefinition,
+    ServiceTokenIssuance,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.stores.user_store import UserStore
 from switch_core.deeplinks import gateway_url_is_loopback, url_host_address
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.dependencies import (
+    current_telemetry,
     get_config,
     get_protocol,
     get_session,
@@ -42,14 +54,23 @@ from switch_core.management.schemas import (
     CreateOperationRequest,
     PatchManagedAgentRequest,
     PutManagedAgentRequest,
+    SignInCodeRequest,
     UpdateControllerRequest,
     wire_time,
 )
 from switch_core.management.sealed_logins import PutSealedLoginRequest
 from switch_core.management.service import ManagementService, placement_from
 from switch_core.management.workspace_devices import workspace_devices
+from switch_core.telemetry import emit_safely
+from switch_core.telemetry.agents import placement_of
+from switch_core.telemetry.ages import age_days
+from switch_core.telemetry.people import provider_of
 
 router = APIRouter(route_class=ManagementRoute, tags=["agent management"])
+# The routes only a box serves. `mount_gateway_routes` puts the box cluster
+# gate ahead of everything else on them, authentication included, so without a
+# box cluster they answer as routes that don't exist.
+box_router = APIRouter(route_class=ManagementRoute, tags=["agent management"])
 
 Management = Annotated[ManagementService, Depends(get_management)]
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -194,6 +215,11 @@ async def enroll_console(
             broker,
             ServiceTokenIssuance.controller_id == enrolled.controller.id,
         )
+    emit_safely(
+        current_telemetry(),
+        "device_enrolled",
+        {"kind": enrolled.controller.kind, "adopted": enrolled.adopted},
+    )
     return {
         "controller_id": enrolled.controller.id,
         "credential": enrolled.credential,
@@ -209,16 +235,18 @@ async def list_workspace_devices(
     management: Management,
     user_store: Annotated[UserStore, Depends(get_user_store)],
 ) -> dict[str, list[dict[str, Any]]]:
-    """The workspace's devices, managed agents and operations, as the caller
-    may see them: everyone's to an admin, their own to anyone else, each
-    naming its owner and what the caller may do with it. Console reads the
-    caller's own from the lists below."""
+    """The caller's own devices and the operations sent to them, and the
+    workspace's managed agents as the caller may see them: everyone's to an
+    admin, their own to anyone else, each naming its owner and what the
+    caller may do with it. Console reads the caller's own from the lists
+    below."""
     return await workspace_devices(
         session,
         management,
         user_store,
         require_tenant_id(),
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
+        everyones_devices=False,
     )
 
 
@@ -264,12 +292,22 @@ async def revoke_controller(
     broker: Broker,
 ) -> dict[str, bool]:
     """Remove the device: its owner's, or anyone's to an admin."""
+    removing = await session.get(AgentController, controller_id)
+    kind, age = (
+        (None, None)
+        if removing is None
+        else (removing.kind, age_days(removing.created_at))
+    )
     await management.remove_controller(
         session,
         require_tenant_id(),
         controller_id,
         owner_id=None if is_admin else user.id,
     )
+    if kind is not None:
+        emit_safely(
+            current_telemetry(), "device_removed", {"kind": kind, "age_days": age}
+        )
     await revoke_controller_tokens(
         session, broker, ServiceTokenIssuance.controller_id == controller_id
     )
@@ -299,9 +337,68 @@ async def give_sealed_login(
     """Give this machine a provider login, sealed to its `public_key` by the
     caller's client. Returns the login and the `provider.login` operation
     whose result says whether the provider signs in with it."""
-    return await management.give_sealed_login(
+    given = await management.give_sealed_login(
         session, require_tenant_id(), user.id, controller_id, provider, body.sealed
     )
+    device = await session.get(AgentController, controller_id)
+    emit_safely(
+        current_telemetry(),
+        "provider_login_given",
+        {
+            "provider": provider_of(provider),
+            "placement": "unknown" if device is None else device.kind,
+        },
+    )
+    return given
+
+
+@box_router.post("/controllers/{controller_id}/provider-logins/{provider}/check")
+async def check_sealed_login(
+    controller_id: str,
+    provider: str,
+    body: PutSealedLoginRequest,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, Any]:
+    """Have this machine check a provider login sealed to it, without giving it
+    the login. Returns the `provider.check_login` operation, whose result is
+    the machine's verdict: succeeded when the provider accepts the login,
+    failed with `login_rejected` when it refuses it."""
+    return await management.check_sealed_login(
+        session, require_tenant_id(), user.id, controller_id, provider, body.sealed
+    )
+
+
+@router.post("/controllers/{controller_id}/provider-logins/{provider}/browser")
+async def start_browser_login(
+    controller_id: str,
+    provider: str,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, Any]:
+    """Have this machine sign the provider in through a browser. Returns the
+    `provider.login` operation (`method: "browser"`), whose `progress` names
+    the page to open, and whose result says whether the provider signs in."""
+    return await management.start_browser_login(
+        session, require_tenant_id(), user.id, controller_id, provider
+    )
+
+
+@router.post("/operations/{operation_id}/sign-in-code")
+async def give_sign_in_code(
+    operation_id: str,
+    body: SignInCodeRequest,
+    session: Session,
+    user: CurrentUser,
+    management: Management,
+) -> dict[str, bool]:
+    """Send a browser sign-in on the caller's machine the code its page showed."""
+    await management.give_sign_in_code(
+        session, require_tenant_id(), user.id, operation_id, body.code
+    )
+    return {"ok": True}
 
 
 @router.delete("/controllers/{controller_id}/provider-logins/{provider}")
@@ -349,11 +446,17 @@ async def create_managed_agent(
     management: Management,
     protocol: Protocol,
 ) -> dict[str, Any]:
-    return _managed_agent(
-        await management.create_managed_agent(
+    from switch_core.management.agent_operations import emit_create_refused
+    from switch_core.management.errors import ManagementError
+
+    try:
+        created = await management.create_managed_agent(
             session, require_tenant_id(), user.id, body, protocol
         )
-    )
+    except ManagementError as exc:
+        emit_create_refused(exc.code, from_template=False, by_buddy=False)
+        raise
+    return _managed_agent(created)
 
 
 @router.put("/agents/{agent_id}")
@@ -390,6 +493,11 @@ async def patch_managed_agent(
     protocol: Protocol,
     broker: Broker,
 ) -> dict[str, Any]:
+    was = await session.scalar(
+        select(AgentDefinition.desired_state).where(
+            AgentDefinition.agent_id == agent_id
+        )
+    )
     view = await management.patch_managed_agent(
         session,
         require_tenant_id(),
@@ -402,6 +510,15 @@ async def patch_managed_agent(
         protocol=protocol,
         expected_revision=None,
     )
+    if body.desired_state is not None and body.desired_state != was:
+        emit_safely(
+            current_telemetry(),
+            "managed_agent_state_changed",
+            {
+                "desired_state": body.desired_state,
+                "placement": await placement_of(session, require_tenant_id(), agent_id),
+            },
+        )
     await revoke_controller_tokens(
         session, broker, ServiceTokenIssuance.agent_id == agent_id
     )
@@ -454,7 +571,10 @@ async def list_operations(
     user: CurrentUser,
     management: Management,
     controller_id: str | None = None,
+    full: bool = False,
 ) -> list[dict[str, Any]]:
+    """The caller's operations, newest first. Each result carries its outcome
+    and error; `full=true` adds what each operation output."""
     return await management.list_operations(
-        session, require_tenant_id(), user.id, controller_id
+        session, require_tenant_id(), user.id, controller_id, with_output=full
     )

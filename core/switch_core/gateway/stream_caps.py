@@ -129,7 +129,7 @@ def stream_caller(scope: Scope, keyring: Keyring) -> str:
     workspace, so someone signed in to several on a few machines would
     otherwise reach the limit and close their own live feeds in turn."""
     token = HTTPConnection(scope).cookies.get("switch_auth")
-    claims = session_claims(token, keyring) if token else None
+    claims = session_claims(token, keyring, check_expiry=True) if token else None
     subject = claims.get("sub") if claims is not None else None
     if not isinstance(subject, str):
         return caller_key(scope, keyring)

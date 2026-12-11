@@ -39,6 +39,7 @@ const agent: AgentDetail = {
   can_rename: true,
   can_edit_options: true,
   can_transfer: true,
+  can_delete: true,
   transfer_blocked_reason: null,
   suspension: null,
   can_change_manage_agents: true,
@@ -115,7 +116,7 @@ describe("MidTurnDeliverySection", () => {
     expect((toggle as HTMLInputElement).checked).toBe(false);
     expect((toggle as HTMLInputElement).disabled).toBe(true);
     expect(
-      screen.getByText(/Only the agent's owner or a workspace admin/),
+      screen.getByText(/Only the agent's owner can change this/),
     ).toBeTruthy();
   });
 

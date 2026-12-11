@@ -157,5 +157,10 @@ export class AgentServiceTokens {
 }
 
 function tokenAnswer(token: IssuedServiceToken): ServiceTokenAnswer {
-  return { kind: 'token', token: token.token, expiresAt: new Date(token.expiresAt).toISOString() };
+  return {
+    kind: 'token',
+    token: token.token,
+    expiresAt: new Date(token.expiresAt).toISOString(),
+    missing: token.missingRepositories,
+  };
 }

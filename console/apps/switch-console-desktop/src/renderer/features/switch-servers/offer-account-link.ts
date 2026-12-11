@@ -20,5 +20,5 @@ export function offerAccountLinkAfterConnect(
   app: { bridgeId: string; displayName: string; directorySearchSupported: boolean }
 ): void {
   if (shouldOfferIdentityLinkOnConnect(app))
-    showModal('claimIdentityModal', { workspaceId, bridgeId: app.bridgeId });
+    showModal('claimIdentityModal', { workspaceId, bridgeId: app.bridgeId, offerBuddy: true });
 }

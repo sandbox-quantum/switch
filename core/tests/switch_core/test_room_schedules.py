@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
@@ -26,13 +27,17 @@ from switch_core.db.models import (
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.room_schedules import (
+    RoomPostAllowance,
     RoomScheduler,
     ScheduleError,
+    ScheduleLimits,
     first_run,
     next_cron_run,
+    require_spacing,
     scheduled_text,
     skip_missed_runs,
 )
+from switch_core.tenant_context import tenant_scope
 
 LONDON = "Europe/London"
 
@@ -150,19 +155,30 @@ class _Admin(SystemActor):
 
 
 class _Lifecycle:
-    def __init__(self, admin: _Admin | None) -> None:
-        self._admin = admin
+    def __init__(self, admins: dict[str, _Admin]) -> None:
+        self._admins = admins
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
-        if client_type == "admin" and tenant_id == TENANT_ZERO_ID and self._admin:
-            return [self._admin]
+        admin = self._admins.get(tenant_id)
+        if client_type == "admin" and admin is not None:
+            return [admin]
         return []
 
 
 def _scheduler(
-    session_factory: async_sessionmaker[AsyncSession], admin: _Admin | None
+    session_factory: async_sessionmaker[AsyncSession],
+    admin: _Admin | None,
+    *,
+    others: dict[str, _Admin] | None = None,
+    **limits: object,
 ) -> RoomScheduler:
-    return RoomScheduler(session_factory, _Lifecycle(admin))  # type: ignore[arg-type]
+    admins = {TENANT_ZERO_ID: admin} if admin is not None else {}
+    return RoomScheduler(
+        session_factory,
+        _Lifecycle({**admins, **(others or {})}),  # type: ignore[arg-type]
+        ScheduleLimits.from_config(SwitchConfig.model_construct(**limits)),
+        clock=lambda: 0.0,
+    )
 
 
 async def _agent_in(session: AsyncSession, room: Room, name: str) -> Agent:
@@ -205,13 +221,14 @@ async def _schedule(
     due_at: datetime,
     author_owns_room: bool = True,
     setter: str | None = None,
+    author_email: str = "priya@test",
 ) -> tuple[str, str, str]:
     """A room holding `in_room`, and a schedule in it for `agents`, set by
     the room's owner unless `author_owns_room` is false.
 
     The room's transport id, the schedule's id and its author's id."""
     async with session_factory() as session:
-        author = User(name="Priya", email="priya@test", role="user", password_hash="x")
+        author = User(name="Priya", email=author_email, role="user", password_hash="x")
         session.add(author)
         await session.flush()
         room = Room(
@@ -522,3 +539,132 @@ async def test_the_loop_reads_the_time_off_the_database_every_pod_shares(
 
     assert read.tzinfo is not None
     assert read >= before
+
+
+# ── Limits ───────────────────────────────────────────────────────────────────
+
+
+def test_a_rule_that_runs_closer_than_the_minimum_is_refused() -> None:
+    with pytest.raises(ScheduleError, match="1 minute apart.*once every 5 minutes"):
+        require_spacing(
+            "* * * * *", LONDON, _utc(2026, 11, 4, 9, 0), timedelta(minutes=5)
+        )
+
+
+def test_a_rule_whose_runs_bunch_once_a_day_is_refused() -> None:
+    with pytest.raises(ScheduleError, match="2 minutes apart"):
+        require_spacing(
+            "0,2 9 * * *", LONDON, _utc(2026, 11, 4, 12, 0), timedelta(minutes=5)
+        )
+
+
+def test_a_rule_spaced_at_the_minimum_is_kept() -> None:
+    require_spacing(
+        "*/5 * * * *", LONDON, _utc(2026, 11, 4, 9, 0), timedelta(minutes=5)
+    )
+
+
+def test_a_rooms_allowance_refills_at_its_rate() -> None:
+    now = [0.0]
+    allowance = RoomPostAllowance(burst=2, per_minute=1, clock=lambda: now[0])
+
+    taken = [allowance.take("!room:test") for _ in range(3)]
+    other_room = allowance.take("!other:test")
+    now[0] = 60.0
+    after_a_minute = [allowance.take("!room:test") for _ in range(2)]
+
+    assert taken == [True, True, False]
+    assert other_room is True
+    assert after_a_minute == [True, False]
+
+
+async def test_a_run_past_the_rooms_allowance_is_skipped_recorded_and_not_retried(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    due = _utc(2026, 11, 4, 9, 0)
+    _, first_id, author_id = await _schedule(session_factory, due_at=due)
+    first = await _stored(session_factory, first_id)
+    async with session_factory() as session:
+        second = await RoomScheduleStore().create(
+            session,
+            RoomSchedule(
+                room_id=first.room_id,
+                author_id=author_id,
+                agent_ids=list(first.agent_ids),
+                text="Post the release notes.",
+                cron="0 9 * * *",
+                run_at=None,
+                timezone=LONDON,
+                paused=False,
+                next_run_at=due + timedelta(seconds=1),
+            ),
+        )
+        await session.commit()
+        second_id = second.id
+    admin = _Admin()
+    scheduler = _scheduler(session_factory, admin, room_schedule_posts_burst=1)
+
+    await scheduler.fire_due(due + timedelta(seconds=5))
+    await scheduler.fire_due(due + timedelta(seconds=15))
+
+    [(_, body, _)] = admin.posts
+    assert body == "@triage Summarise the new issues."
+    skipped = await _stored(session_factory, second_id)
+    assert skipped.last_skipped_at == due + timedelta(seconds=5)
+    assert skipped.last_skip_reason is not None
+    assert "came faster than Switch sends them (1 at once" in skipped.last_skip_reason
+    assert skipped.next_run_at == _utc(2026, 11, 5, 9, 0)
+    assert skipped.paused is False
+    assert (await _stored(session_factory, first_id)).last_skipped_at is None
+
+
+async def test_a_workspace_with_a_backlog_does_not_hold_up_another_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Tenant zero, listed first, has more runs due than one pass fires for
+    one workspace; the other workspace's run still goes out in that pass."""
+    due = _utc(2026, 11, 4, 9, 0)
+    _, first_id, author_id = await _schedule(session_factory, due_at=due)
+    first = await _stored(session_factory, first_id)
+    async with session_factory() as session:
+        for minute in range(1, 5):
+            await RoomScheduleStore().create(
+                session,
+                RoomSchedule(
+                    room_id=first.room_id,
+                    author_id=author_id,
+                    agent_ids=list(first.agent_ids),
+                    text=f"Backlog {minute}.",
+                    cron="0 9 * * *",
+                    run_at=None,
+                    timezone=LONDON,
+                    paused=False,
+                    next_run_at=due + timedelta(seconds=minute),
+                ),
+            )
+        session.add(Tenant(id="tenant-b", slug="tenant-b", name="Tenant B"))
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        other_room, _, _ = await _schedule(
+            session_factory, due_at=due, author_email="priya-b@test"
+        )
+    zero, other = _Admin(), _Admin()
+    scheduler = _scheduler(
+        session_factory,
+        zero,
+        others={"tenant-b": other},
+        room_schedule_runs_per_workspace_per_pass=2,
+    )
+
+    await scheduler.fire_due(due + timedelta(seconds=10))
+
+    assert len(zero.posts) == 2
+    assert [(room, body) for room, body, _ in other.posts] == [
+        (other_room, "@triage Summarise the new issues.")
+    ]
+
+    await scheduler.fire_due(due + timedelta(seconds=20))
+    await scheduler.fire_due(due + timedelta(seconds=30))
+
+    assert len(zero.posts) == 5
+    assert len(other.posts) == 1

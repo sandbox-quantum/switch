@@ -3,6 +3,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal, get_args
 
+from switch_decision.prompt import HistoryLimits
+
 Backend = Literal[
     "systemone",
     "ollama",
@@ -42,6 +44,20 @@ DEFAULT_MODELS: dict[str, str] = {
 FallbackBackend = Literal["bedrock", "bedrock_openai"]
 FALLBACK_BACKENDS: tuple[str, ...] = get_args(FallbackBackend)
 DEFAULT_FALLBACK_AFTER_S = 2.0
+# The most a whole decision (one call, or the race) may take. It sits below
+# switch-core's DECISION_TIMEOUT_SECONDS (7 s), so the service never answers
+# after core has given up.
+DEFAULT_DECISION_DEADLINE_S = 6.0
+# switch-core sends up to 30 thread messages; a prompt keeps them all, and the
+# room's latest DECISION_HISTORY_LIMIT (8).
+DEFAULT_THREAD_HISTORY_LIMIT = 30
+# Connections each Bedrock client may keep open, and threads Bedrock calls run
+# on. botocore's default pool of 10 filled at 1,000 decisions a minute.
+DEFAULT_AWS_MAX_POOL = 50
+# Keep-warm is on by default for this backend only, at this interval.
+KEEPWARM_DEFAULT_BACKEND = "bedrock_openai"
+DEFAULT_KEEPWARM_S = 90.0
+MIN_KEEPWARM_S = 10.0
 
 THRESHOLD_PREFIX = "DECISION_THRESHOLD_"
 
@@ -117,6 +133,23 @@ class Settings:
     # threshold rule. None: the fallback backend's own threshold, else the
     # primary's rule.
     fallback_confidence_threshold: float | None = None
+    # The deadline over a whole decision, the race included.
+    deadline_s: float = DEFAULT_DECISION_DEADLINE_S
+    # How long the default backend may sit idle before a keep-warm call is
+    # sent to it. None: no keep-warm calls.
+    keepwarm_s: float | None = None
+    # How many of the thread's latest messages a prompt keeps; history_limit
+    # is the room's (`recent`).
+    thread_history_limit: int = DEFAULT_THREAD_HISTORY_LIMIT
+    # Each Bedrock client's connection pool, and the worker threads Bedrock
+    # calls run on.
+    aws_max_pool: int = DEFAULT_AWS_MAX_POOL
+
+    @property
+    def history_limits(self) -> HistoryLimits:
+        return HistoryLimits(
+            recent=self.history_limit, thread=self.thread_history_limit
+        )
 
 
 def backend_settings(s: Settings, backend: str, model: str) -> Settings:
@@ -235,13 +268,72 @@ def _fallbacks(backend: str) -> dict[str, FallbackBackend]:
     return out
 
 
-def _fallback_timing(timeout_s: float) -> tuple[float, float | None]:
+def _number(name: str, raw: str) -> float:
+    try:
+        return float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number of seconds, got {raw!r}") from None
+
+
+def _deadline() -> float:
+    raw = os.environ.get("DECISION_DEADLINE_S", "").strip()
+    deadline_s = (
+        _number("DECISION_DEADLINE_S", raw) if raw else DEFAULT_DECISION_DEADLINE_S
+    )
+    if not deadline_s > 0:
+        raise ValueError(f"DECISION_DEADLINE_S must be more than 0, got {deadline_s}")
+    return deadline_s
+
+
+def _count_setting(name: str, default: int) -> int:
+    """A whole number of at least 1, or `default` when unset."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number, got {raw!r}") from None
+    if value < 1:
+        raise ValueError(f"{name} must be at least 1, got {value}")
+    return value
+
+
+def _keepwarm(backend: str) -> float | None:
+    """DECISION_KEEPWARM_S: unset is DEFAULT_KEEPWARM_S for the backend kept
+    warm by default and off for any other, 0 is off, anything else at least
+    MIN_KEEPWARM_S."""
+    raw = os.environ.get("DECISION_KEEPWARM_S", "").strip()
+    if not raw:
+        return DEFAULT_KEEPWARM_S if backend == KEEPWARM_DEFAULT_BACKEND else None
+    value = _number("DECISION_KEEPWARM_S", raw)
+    if value == 0:
+        return None
+    if value < MIN_KEEPWARM_S:
+        raise ValueError(
+            f"DECISION_KEEPWARM_S must be 0 (off) or at least {MIN_KEEPWARM_S:g} "
+            f"seconds, got {raw}"
+        )
+    return value
+
+
+def _fallback_timing(timeout_s: float, deadline_s: float) -> tuple[float, float | None]:
     after_raw = os.environ.get("DECISION_FALLBACK_AFTER_S", "").strip()
-    after_s = float(after_raw) if after_raw else DEFAULT_FALLBACK_AFTER_S
+    after_s = (
+        _number("DECISION_FALLBACK_AFTER_S", after_raw)
+        if after_raw
+        else DEFAULT_FALLBACK_AFTER_S
+    )
     if not 0.0 < after_s < timeout_s:
         raise ValueError(
             f"DECISION_FALLBACK_AFTER_S must be more than 0 and less than "
             f"DECISION_TIMEOUT_S ({timeout_s}), got {after_s}"
+        )
+    if not after_s < deadline_s:
+        raise ValueError(
+            f"DECISION_FALLBACK_AFTER_S ({after_s:g}) must be less than "
+            f"DECISION_DEADLINE_S ({deadline_s:g}): the fallback would start "
+            "after the decision has already timed out"
         )
     threshold_raw = os.environ.get("DECISION_FALLBACK_CONFIDENCE_THRESHOLD", "").strip()
     threshold = (
@@ -304,9 +396,12 @@ def load_settings() -> Settings:
                 "the model name the SystemOne server serves"
             )
     timeout_s = float(os.environ.get("DECISION_TIMEOUT_S", "30"))
+    deadline_s = _deadline()
     fallbacks = _fallbacks(backend)
     fallback_after_s, fallback_threshold = (
-        _fallback_timing(timeout_s) if fallbacks else (DEFAULT_FALLBACK_AFTER_S, None)
+        _fallback_timing(timeout_s, deadline_s)
+        if fallbacks
+        else (DEFAULT_FALLBACK_AFTER_S, None)
     )
     default_model = {
         "bedrock": bedrock_model,
@@ -348,6 +443,12 @@ def load_settings() -> Settings:
         fallbacks=fallbacks,
         fallback_after_s=fallback_after_s,
         fallback_confidence_threshold=fallback_threshold,
+        deadline_s=deadline_s,
+        keepwarm_s=_keepwarm(backend),
+        thread_history_limit=_count_setting(
+            "DECISION_THREAD_HISTORY_LIMIT", DEFAULT_THREAD_HISTORY_LIMIT
+        ),
+        aws_max_pool=_count_setting("DECISION_AWS_MAX_POOL", DEFAULT_AWS_MAX_POOL),
     )
     _check_fallback_primaries(settings)
     return settings

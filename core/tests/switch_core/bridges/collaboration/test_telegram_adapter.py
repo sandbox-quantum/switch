@@ -23,6 +23,8 @@ from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramConnectionConfig,
 )
 
+from .agent_senders import every_sender_an_agent
+
 CHAT_ID = -1001234567890
 BOT_USER_ID = 42
 BOT_USERNAME = "acme_switch_bot"
@@ -282,6 +284,7 @@ def _adapter() -> TelegramAdapter:
     adapter.set_feature_flags({})
     adapter._bot_user_id = BOT_USER_ID
     adapter._bot = _FakeBot()
+    every_sender_an_agent(adapter)
     return adapter
 
 
@@ -916,7 +919,9 @@ def test_an_oversize_attachment_is_disclosed_not_dropped() -> None:
 
     assert seen[0].attachments == []
     assert seen[0].attachment_failures[0].filename == "huge.bin"
-    assert "exceeds" in seen[0].attachment_failures[0].reason
+    assert seen[0].attachment_failures[0].reason == (
+        "it is larger than 100 bytes, the size limit for files"
+    )
 
 
 def test_the_bot_api_download_ceiling_applies_even_when_the_bridge_allows_more() -> (
@@ -953,7 +958,9 @@ def test_a_failed_download_is_disclosed_not_dropped() -> None:
     )
 
     assert seen[0].attachments == []
-    assert "download failed" in seen[0].attachment_failures[0].reason
+    assert seen[0].attachment_failures[0].reason == (
+        "Switch couldn't download it from Telegram"
+    )
 
 
 # ── Outbound messaging ───────────────────────────────────────────────────────
@@ -965,7 +972,7 @@ def test_an_agents_name_leads_a_single_line_message() -> None:
     ref = _run(adapter.send_message(str(CHAT_ID), "scout", "on it"))
 
     sent = _bot(adapter).messages[0]
-    assert sent["text"] == f"{SCOUT_MARK} <b>scout</b>: on it"
+    assert sent["text"] == f"{SCOUT_MARK} <b>scout (AI agent)</b>: on it"
     assert sent["chat_id"] == CHAT_ID
     assert ref == f"{CHAT_ID}:501"
 
@@ -977,7 +984,7 @@ def test_an_agents_name_sits_above_a_multi_line_message() -> None:
 
     assert (
         _bot(adapter).messages[0]["text"]
-        == f"{SCOUT_MARK} <b>scout</b>\nline one\nline two"
+        == f"{SCOUT_MARK} <b>scout (AI agent)</b>\nline one\nline two"
     )
 
 
@@ -1392,7 +1399,10 @@ def test_an_image_is_sent_as_a_photo_so_it_previews() -> None:
     )
 
     assert _bot(adapter).documents == []
-    assert _bot(adapter).photos[0]["caption"] == f"{SCOUT_MARK} <b>scout</b>: the chart"
+    assert (
+        _bot(adapter).photos[0]["caption"]
+        == f"{SCOUT_MARK} <b>scout (AI agent)</b>: the chart"
+    )
 
 
 def test_a_non_image_is_sent_as_a_document_so_its_bytes_survive() -> None:
@@ -1406,7 +1416,7 @@ def test_a_non_image_is_sent_as_a_document_so_its_bytes_survive() -> None:
 
     doc = _bot(adapter).documents[0]
     assert doc["filename"] == "report.csv"
-    assert doc["caption"] == f"{SCOUT_MARK} <b>scout</b>"
+    assert doc["caption"] == f"{SCOUT_MARK} <b>scout (AI agent)</b>"
 
 
 def test_an_image_too_big_to_preview_is_sent_as_a_document() -> None:
@@ -1476,7 +1486,9 @@ def test_several_images_arrive_as_one_album() -> None:
     album = _bot(adapter).albums[0]
     assert len(album["media"]) == 2
     # Only the first item's caption shows for the album as a whole.
-    assert album["media"][0].caption == f"{SCOUT_MARK} <b>scout</b>: two charts"
+    assert (
+        album["media"][0].caption == f"{SCOUT_MARK} <b>scout (AI agent)</b>: two charts"
+    )
     assert album["media"][1].caption is None
     assert _bot(adapter).photos == []
 
@@ -1516,7 +1528,10 @@ def test_a_single_file_batch_is_just_an_attachment() -> None:
     _run(adapter.send_attachments(str(CHAT_ID), "scout", files, "one"))
 
     assert _bot(adapter).albums == []
-    assert _bot(adapter).photos[0]["caption"] == f"{SCOUT_MARK} <b>scout</b>: one"
+    assert (
+        _bot(adapter).photos[0]["caption"]
+        == f"{SCOUT_MARK} <b>scout (AI agent)</b>: one"
+    )
 
 
 def test_a_rejected_album_still_delivers_the_files() -> None:
@@ -1808,6 +1823,7 @@ def test_starting_begins_polling_and_learns_the_bot_id() -> None:
         "edited_channel_post",
         "my_chat_member",
         "callback_query",
+        "message_reaction",
     ]
 
 

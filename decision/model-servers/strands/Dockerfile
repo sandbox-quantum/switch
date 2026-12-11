@@ -5,7 +5,8 @@
 # DECISION_BACKEND=systemone and SYSTEMONE_URL=http://<host>:8400/v1/systemone.
 #
 # Needs an NVIDIA GPU (24 GB for the E4B checkpoint, an L4 say), x86_64 and a
-# driver new enough for CUDA 13.0 (580 or later): PyTorch brings its own CUDA
+# driver new enough for CUDA 13.3, or, on a data-centre GPU such as the L4, the
+# 580 branch or later (CUDA forward compatibility): PyTorch brings its own CUDA
 # libraries as wheels, so the base image is CUDA's smallest, there only for the
 # NVIDIA container runtime's settings and its driver-version check.
 #
@@ -22,10 +23,10 @@
 #
 # Arguments given to the container are appended to the serve command (for
 # example `--max-batch 8`).
-FROM nvidia/cuda:13.0.3-base-ubuntu24.04
+FROM nvidia/cuda:13.3.1-base-ubuntu26.04@sha256:30f7a2345973fbb584f4c8bc9a7c16c7bae6d0ec08883df4e030387d74756292
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates python3.12 \
+    && apt-get install -y --no-install-recommends ca-certificates python3.14 \
     && rm -rf /var/lib/apt/lists/*
 
 ENV UV_COMPILE_BYTECODE=1 \
@@ -37,7 +38,7 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY requirements.txt /tmp/requirements.txt
 RUN --mount=from=ghcr.io/astral-sh/uv:0.13.1,source=/uv,target=/usr/local/bin/uv \
     --mount=type=cache,target=/root/.cache/uv \
-    uv venv --python /usr/bin/python3.12 /opt/strands \
+    uv venv --python /usr/bin/python3.14 /opt/strands \
     && uv pip install --python /opt/strands/bin/python --no-deps --require-hashes \
         -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt \

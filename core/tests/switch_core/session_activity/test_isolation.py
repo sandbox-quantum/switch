@@ -61,7 +61,7 @@ async def _seed(harness, tenant: str) -> AgentSessionActivityService:
                     owner_id=tenant,
                 )
             )
-    return AgentSessionActivityService(harness.restricted)
+    return AgentSessionActivityService(harness.restricted, None)
 
 
 async def test_each_tenant_sees_only_its_own_activity_and_requests(rls_harness):

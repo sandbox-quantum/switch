@@ -16,6 +16,8 @@ async def session_error_response(request: Request, error: Exception) -> JSONResp
         "UNSUPPORTED_CAPABILITY": 422,
         "INVALID_EVENT": 422,
         "PAYLOAD_TOO_LARGE": 413,
+        "RATE_LIMITED": 429,
+        "LIMIT_REACHED": 429,
     }.get(error.code, 409)
     return JSONResponse(
         status_code=status, content={"code": error.code, "message": str(error)}

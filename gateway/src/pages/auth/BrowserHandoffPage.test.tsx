@@ -332,5 +332,10 @@ describe("reading the link", () => {
     expect(pageToOpen("/rooms/r1?workspace=acme#docs")).toBe("/rooms/r1?workspace=acme#docs");
     expect(pageToOpen("//evil.example/rooms")).toBe("/");
     expect(pageToOpen("https://evil.example/")).toBe("/");
+    expect(pageToOpen("/..//evil.example")).toBe("/");
+    expect(pageToOpen(`${window.location.origin}//evil.example`)).toBe("/");
+    expect(pageToOpen("/\\/evil.example")).toBe("/");
+    expect(pageToOpen("///evil.example")).toBe("/");
+    expect(pageToOpen("//")).toBe("/");
   });
 });

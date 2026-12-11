@@ -64,8 +64,9 @@ export function stripFrontMatter(instructions: string): string {
 
 /** A folder named after the repository, inside `dir`. */
 export function cloneDirectory(dir: string, repoUrl: string): string {
-  const name = basename(repoUrl.replace(/\/+$/, '')).replace(/\.git$/, '');
-  return join(dir, name || 'repo');
+  const raw = basename(repoUrl.replace(/\/+$/, '')).replace(/\.git$/, '');
+  const name = !raw || raw === '.' || raw === '..' ? 'repo' : raw;
+  return join(dir, name);
 }
 
 /**

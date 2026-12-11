@@ -1,6 +1,34 @@
+import {
+  type DecisionSettingsJson,
+  type DecisionTestJson,
+  type DefaultRoutingJson,
+  decisionRefusalFromBody,
+  decisionSettingsBody,
+  decisionSettingsFromJson,
+  decisionTestOutcomeFromJson,
+  defaultRoutingFromJson,
+} from "@switch-console/chat-ui/client/decision-routing-wire";
+import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type {
+  DecisionSaveResult,
+  DecisionSettings,
+  DecisionSettingsInput,
+  DecisionTestInput,
+  DecisionTestOutcome,
+  DefaultRouting,
+} from "@switch-console/chat-ui/contracts/decision-routing";
+import type {
+  LicenseAcceptance,
+  LicenseText,
+  TeamSurvey,
+  TeamSurveyAnswers,
+} from "@switch-console/chat-ui/contracts/onboarding";
+import type { DefaultRoutingMode } from "@switch-console/chat-ui/contracts/room-settings";
 import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
 import { BULK_ROOMS_MAX, ROOM_USERS_MAX, inChunks } from "./inBatches";
+import { learnTelemetryEnabled } from "../telemetry/report";
+import { signUpReferral } from "../telemetry/referral";
 
 const BASE = "/gateway";
 
@@ -33,6 +61,9 @@ export interface RoomSummary {
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   created_at: string;
+  // When its newest message was sent; null when it has none. Absent from
+  // servers that predate it.
+  last_message_at?: string | null;
   archived: boolean;
   // The viewer takes part in it: owns it, is in it (in Switch Console or
   // through a platform account they claimed), or owns an agent in it.
@@ -45,22 +76,23 @@ export interface RoomSummary {
   // servers that predate it.
   is_console_chat?: boolean;
   // What the viewer may do, as the server's room policy decides it.
-  // `can_write` (owner, room admin or workspace admin) covers the room's
-  // settings, roles, group and linked rooms; `can_manage` (owner or workspace
-  // admin) covers its access and deleting it; `can_archive` (owner, room
-  // admin or workspace admin) covers archiving it, and is absent from servers
-  // that predate room admins, which read it from `can_manage`;
-  // `can_manage_admins` (owner or workspace admin) covers choosing its room
-  // admins. `can_attach`, `can_invite_agents` and
+  // `can_write` (owner, room admin or the platform operator) covers the
+  // room's settings, roles, group and linked rooms; `can_manage` (owner or
+  // the platform operator) covers its access and deleting it; `can_archive`
+  // (owner, room admin or the platform operator) covers archiving it, and is
+  // absent from servers that predate room admins, which read it from
+  // `can_manage`; `can_manage_admins` (owner or the platform operator) covers
+  // choosing its room admins. `can_attach`, `can_invite_agents` and
   // `can_add_people` (anyone in the room) cover attaching resources and
   // adding agents and people, though each agent's own "who can address me"
   // setting can still refuse a particular one;
-  // `can_remove_members` (owner, room admin or workspace admin) covers taking
-  // them out, and neither membership flag is set on a direct or group chat. A
-  // person may also take out their own agent. `can_unlink` (owner, room admin
-  // or workspace admin) covers unlinking a reference, document or package; a resource's
-  // own owner may also unlink theirs while in the room. `can_transfer`
-  // (managing it, and never for a chat) covers handing it to someone else.
+  // `can_remove_members` (owner, room admin or the platform operator) covers
+  // taking them out, and neither membership flag is set on a direct or group
+  // chat. A person may also take out their own agent. `can_unlink` (owner,
+  // room admin or the platform operator) covers unlinking a reference,
+  // document or package; a resource's own owner may also unlink theirs while
+  // in the room. `can_transfer` (managing it, and never for a chat) covers
+  // handing it to someone else.
   can_write: boolean;
   can_manage: boolean;
   can_archive?: boolean;
@@ -95,6 +127,8 @@ export interface AgentSummary {
   // The label people read ("Notes Helper"); null when none was chosen and the
   // name is shown instead.
   display_name: string | null;
+  // The agent's picture; null for none. Absent from servers that predate it.
+  icon_url?: string | null;
   description: string;
   connector_type: string;
   connection_model: string | null;
@@ -110,8 +144,10 @@ export interface AgentSummary {
   known_agent_type: string | null;
   known_agent_options: Record<string, unknown> | null;
   // What the caller may do to the agent, as the server decides it.
-  // `can_manage` (its owner or a workspace admin) covers its options, icon,
-  // display name, description, who may address it, and deleting it.
+  // `can_manage` (its owner or the platform operator) covers its options,
+  // icon, display name, description, who may address it, and transferring
+  // it. `can_delete` (its owner, a workspace or org admin, or the platform
+  // operator) covers deleting it.
   can_manage: boolean;
   // Renaming it: managing it, and neither a sub-agent nor a parent of one.
   can_rename: boolean;
@@ -119,6 +155,9 @@ export interface AgentSummary {
   // agent type it knows, which is where its options come from.
   can_edit_options: boolean;
   can_transfer: boolean;
+  // Deleting it: its owner, a workspace or org admin, or the platform
+  // operator.
+  can_delete: boolean;
   // Why it cannot be handed to someone else, for whoever manages it; null
   // when it can, or when they could not anyway.
   transfer_blocked_reason: string | null;
@@ -340,6 +379,10 @@ export interface RoomPerson {
 }
 
 export interface RoomDetail extends RoomSummary {
+  /** The room's channel on its messaging app, where Switch knows how to link to it; absent from older servers. */
+  external_channel_url?: string | null;
+  /** The channel's name on its messaging app; absent from older servers. */
+  linked_channel_name?: string | null;
   transport_room_id: string;
   /** @deprecated Alias of `transport_room_id`, carried for the compatibility window. */
   matrix_room_id: string;
@@ -356,8 +399,11 @@ export interface RoomDetail extends RoomSummary {
   // bridge declares it; null when the room has no channel.
   channel_on_delete: ChannelRetirement | null;
   /** Absent on servers that predate decision routing, and null on a server
-   * with it switched off. */
-  auto_route?: RoomAutoRoute | null;
+   * with it switched off. Read beside `routing` for whether Auto-route can act. */
+  auto_route?: RoomAutoRouteJson | null;
+  /** What happens to a message that tags no agent, and where that comes
+   * from. Absent on servers that predate one routing mode per room. */
+  routing?: RoomRoutingJson | null;
   /** The room's room admins, longest-standing first. Absent on servers that
    * predate room admins. */
   room_admins?: RoomAdminEntry[];
@@ -378,34 +424,6 @@ export type ChannelRetirement = "archived" | "deleted" | "left" | "kept";
 export interface RetireOutcome {
   outcome: ChannelRetirement | "failed";
   reason: string | null;
-}
-
-/**
- * Whether untagged messages in the room are routed by the workspace's decision
- * service (`!auto-route`), and whether they can be: `available` is false when
- * the server has the feature off or the workspace has no decision backend, and
- * `reason` then says what is missing and who can fix it.
- */
-export interface RoomAutoRoute {
-  on: boolean;
-  available: boolean;
-  reason: string | null;
-  /** The id of the agent that gets undecided messages while the decision service is failing. */
-  fallback_agent: string | null;
-  /** That agent's name, for display. Absent on servers that predate it. */
-  fallback_agent_name?: string | null;
-  /**
-   * The room's assigned agent (`!assign-agent`), which gets every message
-   * first: auto-route can't be turned on while it is set. Absent on servers
-   * that predate it.
-   */
-  assigned_agent?: string | null;
-  assigned_agent_name?: string | null;
-}
-
-export interface SetRoomAutoRouteInput {
-  on?: boolean;
-  fallback_agent?: string | null;
 }
 
 export interface CreateRoomInput {
@@ -537,45 +555,12 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomDetail> {
   return jsonRequest<RoomDetail>("/rooms", "POST", input);
 }
 
-export interface FailedAttachment {
-  kind: string;
-  id: string | null;
-  error: string;
-}
-
-export interface ProvisionResult {
-  room_id: string;
-  room_name: string;
-  attached_reference_ids: string[];
-  attached_package_ids: string[];
-  created_reference_ids: string[];
-  created_document_ids: string[];
-  role_names: string[];
-  failed_attachments: FailedAttachment[];
-}
-
 export interface ExportYamlToggles {
   agents?: boolean;
   users?: boolean;
   references?: boolean;
   docs?: boolean;
   roles?: boolean;
-}
-
-export async function createRoomFromYaml(
-  yamlText: string,
-): Promise<ProvisionResult> {
-  const res = await gatewayFetch(
-    `${BASE}/rooms/from-yaml`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-yaml" },
-      body: yamlText,
-    },
-    LONG_REQUEST_TIMEOUT_MS,
-  );
-  if (!res.ok) throw await failure(res);
-  return (await res.json()) as ProvisionResult;
 }
 
 export async function exportRoomYaml(
@@ -704,13 +689,6 @@ export async function setRoomAgentJoinEvents(
   return jsonRequest<RoomDetail>(`/rooms/${roomId}/agents/${agentId}`, "PATCH", {
     receives_join_events: receivesJoinEvents,
   });
-}
-
-export async function setRoomAutoRoute(
-  roomId: string,
-  input: SetRoomAutoRouteInput,
-): Promise<RoomAutoRoute> {
-  return jsonRequest<RoomAutoRoute>(`/rooms/${roomId}/auto-route`, "PUT", input);
 }
 
 // One request per `ROOM_USERS_MAX` people, one after another; the room as
@@ -869,6 +847,18 @@ export async function fetchAgents(): Promise<AgentSummary[] | null> {
 
 /** The agents the Agents list shows, throwing rather than answering null so
  * a failure can say why. */
+/** Whether the server lets clients draw agents with icons from outside avatar services. */
+export async function fetchAvatarSettings(): Promise<{ third_party_avatars_enabled: boolean }> {
+  return jsonRequest<{ third_party_avatars_enabled: boolean }>("/agents/avatar-settings", "GET");
+}
+
+/** One page of the icons the server generates for an agent called `name`; page 0 leads with the one it gets unpicked. */
+export async function fetchAgentIconChoices(name: string, page: number): Promise<string[]> {
+  const query = new URLSearchParams({ name, page: String(page) });
+  const { choices } = await jsonRequest<{ choices: string[] }>(`/agents/icon-choices?${query.toString()}`, "GET");
+  return choices;
+}
+
 export async function loadAgents(): Promise<AgentListEntry[]> {
   return jsonRequest<AgentListEntry[]>("/agents", "GET");
 }
@@ -1004,6 +994,39 @@ export async function updateAgentOptions(
   });
   if (!res.ok) throw await failure(res);
   return (await res.json()) as AgentSummary;
+}
+
+export async function updateAgentDisplayName(
+  agentId: string,
+  displayName: string | null,
+): Promise<AgentSummary> {
+  return jsonRequest<AgentSummary>(
+    `/agents/${agentId}/display-name`,
+    "PUT",
+    { display_name: displayName },
+  );
+}
+
+export async function updateAgentDescription(
+  agentId: string,
+  description: string,
+): Promise<AgentSummary> {
+  return jsonRequest<AgentSummary>(
+    `/agents/${agentId}/description`,
+    "PUT",
+    { description },
+  );
+}
+
+export async function updateAgentIcon(
+  agentId: string,
+  iconUrl: string | null,
+): Promise<AgentSummary> {
+  return jsonRequest<AgentSummary>(
+    `/agents/${agentId}/icon`,
+    "PUT",
+    { icon_url: iconUrl },
+  );
 }
 
 export async function registerOtherAgent(
@@ -1142,6 +1165,10 @@ export interface BridgeTypeInfo {
   config_schema: BridgeConfigSchema;
   // Whether this platform can create channels at all. Fixed per platform.
   channel_creation_supported: boolean;
+  // The platform's page under the messaging-apps docs, or null where there is none.
+  docs_slug: string | null;
+  // Whether its people can be searched, which linking an account needs.
+  directory_search_supported: boolean;
 }
 
 export async function fetchBridges(): Promise<BridgeDetail[] | null> {
@@ -1156,9 +1183,10 @@ export async function createBridge(
   bridgeType: string,
   displayName: string,
   connectionConfig: Record<string, unknown>,
-  // Defaults to true on the backend when omitted. Posting true for a platform
-  // that doesn't support channel creation returns 400.
-  channelCreationEnabled?: boolean,
+  // Posting true for a platform that doesn't support channel creation returns 400.
+  channelCreationEnabled: boolean,
+  // Makes it the app new rooms use when none is named.
+  setAsDefault: boolean,
 ): Promise<BridgeDetail> {
   const res = await gatewayFetch(`${BASE}/collaborations`, {
     method: "POST",
@@ -1169,10 +1197,30 @@ export async function createBridge(
       display_name: displayName,
       connection_config: connectionConfig,
       channel_creation_enabled: channelCreationEnabled,
+      set_as_default: setAsDefault,
     }),
   });
   if (!res.ok) throw await failure(res);
   return (await res.json()) as BridgeDetail;
+}
+
+/** Slack's create-app page, filled in with the app Switch needs, and its manifest for pasting by hand. */
+export async function fetchSlackOwnAppSetup(): Promise<{
+  create_url: string;
+  manifest?: Record<string, unknown>;
+}> {
+  return jsonRequest("/collaborations/setup/slack", "GET");
+}
+
+/** Whether a Slack app's two tokens work, and its workspace. A refusal says which token is wrong. */
+export async function checkSlackTokens(
+  botToken: string,
+  appToken: string,
+): Promise<{ workspace_id: string; workspace_name: string; bot_name: string }> {
+  return jsonRequest("/collaborations/setup/slack/check", "POST", {
+    bot_token: botToken,
+    app_token: appToken,
+  });
 }
 
 export async function fetchBridgeUsers(
@@ -1528,8 +1576,8 @@ export interface InstalledApp {
   platform: string;
   external_workspace_id: string;
   // What a person calls it — a chat's room, or the workspace an OAuth install
-  // came from — while it still has one. Null once it has ended, and absent
-  // from a server that predates it.
+  // came from — while it still has one. Null once it has ended, and for a chat
+  // whose room the viewer may not see; absent from a server that predates it.
   name?: string | null;
   // "active", "disconnected" (ended here) or "revoked" (ended at the
   // platform). The last two are kept apart because an operator whose
@@ -1624,16 +1672,48 @@ export async function login(email: string, password: string): Promise<UserInfo> 
   return jsonRequest<UserInfo>("/auth/login", "POST", { email, password });
 }
 
-// Throws when the cookie wasn't cleared, so a failed sign-out never looks
-// like a signed-out browser that a reload would sign straight back in.
-export async function logout(): Promise<void> {
-  await jsonRequest("/auth/logout", "POST");
+/** What signing out answers. `endSessionUrl` is set when the session stood on
+ * a WorkOS AuthKit session: the browser goes there for WorkOS to end that too,
+ * and comes back to sign-in. `notice` says what could not be ended. */
+export interface SignedOut {
+  endSessionUrl: string | null;
+  notice: string | null;
 }
 
-// Ends every session the account holds, this one included: a copied cookie or
-// a browser left signed in elsewhere stops working at once.
-export async function signOutEverywhere(): Promise<void> {
-  await jsonRequest("/auth/sessions/revoke", "POST");
+interface SignOutAnswer {
+  end_session_url?: string | null;
+  detail?: unknown;
+}
+
+function signedOut(answer: SignOutAnswer, notice: string | null): SignedOut {
+  return { endSessionUrl: answer.end_session_url ?? null, notice };
+}
+
+/** Creates an account and signs it in, where the server offers sign-up. */
+export async function signUp(input: {
+  email: string;
+  password: string;
+  display_name: string | null;
+}): Promise<UserInfo> {
+  const referral = signUpReferral();
+  const res = await gatewayFetch(`${BASE}/auth/signup`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      // A header, not a body field: the body is strict, and an older server
+      // ignores a header it does not know.
+      ...(referral === null ? {} : { "X-Switch-Referral": referral }),
+    },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as UserInfo;
+}
+
+// Throws when the cookie wasn't cleared, so a failed sign-out never looks
+// like a signed-out browser that a reload would sign straight back in.
+export async function logout(): Promise<SignedOut> {
+  return signedOut(await jsonRequest<SignOutAnswer>("/auth/logout", "POST"), null);
 }
 
 /** The signed-in account, as Your account shows it. */
@@ -1647,20 +1727,186 @@ export async function fetchMe(): Promise<Me> {
   return jsonRequest<Me>("/auth/me", "GET");
 }
 
+export async function fetchTeamSurvey(): Promise<TeamSurvey> {
+  return jsonRequest<TeamSurvey>("/auth/me/team-survey", "GET");
+}
+
+export async function answerTeamSurvey(answers: TeamSurveyAnswers): Promise<TeamSurvey> {
+  return jsonRequest<TeamSurvey>("/auth/me/team-survey", "PUT", answers);
+}
+
+/** A message for Switch support, from the Contact support dialog (Switch
+ * Cloud only). `page` is where it was sent from, for context. */
+export interface SupportRequestInput {
+  subject: string;
+  message: string;
+  page?: string;
+}
+
+export interface SupportRequestSent {
+  /** The address it went to. */
+  sent_to: string;
+}
+
+/** E-mails Switch support, replying to the signed-in person. The server
+ * limits how many each person and workspace may send (429, with when to try
+ * again), and answers 503 when it cannot send e-mail at all. */
+export async function sendSupportRequest(
+  input: SupportRequestInput,
+): Promise<SupportRequestSent> {
+  return jsonRequest<SupportRequestSent>("/support/requests", "POST", input);
+}
+
+export async function fetchLicense(): Promise<LicenseText> {
+  return fetchJson<LicenseText>("/license");
+}
+
+export async function fetchLicenseAcceptance(): Promise<LicenseAcceptance> {
+  return jsonRequest<LicenseAcceptance>("/auth/me/license", "GET");
+}
+
+export async function acceptLicense(version: string): Promise<LicenseAcceptance> {
+  return jsonRequest<LicenseAcceptance>("/auth/me/license", "PUT", { version });
+}
+
+/** Records on the server that the Free Beta notice has been shown to the
+ * caller, so neither the dashboard nor Switch Console shows it again by
+ * itself. Asking again changes nothing. */
+export async function markFreeBetaSeen(): Promise<{ free_beta_seen: boolean }> {
+  return jsonRequest<{ free_beta_seen: boolean }>("/auth/me/free-beta-seen", "PUT");
+}
+
 export async function changeMyName(name: string): Promise<Me> {
   return jsonRequest<Me>("/auth/me", "PATCH", { name });
 }
 
-/** What deleting the account would be refused with now, saying what to do
- * first, or null when it would go ahead. */
-export async function accountDeletionRefusal(): Promise<string | null> {
-  const check = await jsonRequest<{ refusal: string | null }>("/auth/me/deletion", "GET");
-  return check.refusal;
+/** What deleting the account (or, with `reset`, resetting the test
+ * account) would be refused with now, saying what to do first, or null when
+ * it would go ahead. A reset tears down the cloud machine itself, so that
+ * blocks only a deletion. */
+/** What deleting (or resetting) the account would do now: the refusal it
+ * would answer, or null; the Switch Cloud it removes with it (`box`, a v1
+ * `cloud_machine`, or null for none); and whether a copy kept from before a
+ * move to a box still exists, which goes too. */
+export type CloudKind = "box" | "cloud_machine" | null;
+
+export interface AccountDeletionCheck {
+  refusal: string | null;
+  /** The Switch Cloud the deletion removes with the account. */
+  cloud: CloudKind;
+  /** How many go: a box in each workspace the person uses. */
+  cloudCount: number;
+  movedRecently: boolean;
+  /** The organizations only this person is in, which can go with the account. */
+  organizations: OwnOrganization[];
+  /** What deleting with those organizations would be refused with; `refusal` keeps them. */
+  refusalWithOrganizations: string | null;
 }
 
-/** Deletes the account everywhere, confirmed by its email typed out. */
-export async function deleteMyAccount(email: string): Promise<void> {
-  await jsonRequest("/auth/me", "DELETE", { email });
+export interface OwnOrganization {
+  id: string;
+  name: string;
+  workspaces: string[];
+}
+
+export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<AccountDeletionCheck> {
+  const path = mode === "reset" ? "/auth/me/deletion?mode=reset" : "/auth/me/deletion";
+  const check = await jsonRequest<{
+    refusal: string | null;
+    machine?: string | null;
+    machines?: number;
+    moved_recently?: boolean;
+    organizations?: OwnOrganization[];
+    refusal_with_organizations?: string | null;
+  }>(path, "GET");
+  return {
+    refusal: check.refusal,
+    cloud: check.machine === "box" || check.machine === "cloud_machine" ? check.machine : null,
+    cloudCount: typeof check.machines === "number" ? check.machines : 0,
+    movedRecently: check.moved_recently === true,
+    organizations: Array.isArray(check.organizations) ? check.organizations : [],
+    refusalWithOrganizations: check.refusal_with_organizations ?? null,
+  };
+}
+
+/** Deletes the account everywhere, confirmed by its email typed out. While
+ * the account's Switch Cloud is still being removed it answers `finished:
+ * false` with what it waits on, having deleted nothing yet: asking again
+ * carries on, and the account goes only once its cloud machine has. */
+export async function deleteMyAccount(
+  email: string,
+  deleteOrganizations: boolean,
+): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me?progress=1`,
+    {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, delete_organizations: deleteOrganizations }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json().catch(() => ({}))) as StartOverAnswer);
+}
+
+/** Where wiping a test account (or what it owns, keeping its login) has got
+ * to: `finished` once it is done and the browser signed out; otherwise
+ * `waiting` says what it waits on, and asking again carries on.
+ * `endSessionUrl`, once finished, is where the browser goes for WorkOS to end
+ * the AuthKit session it stood on, as signing out does. */
+export interface StartOverProgress {
+  finished: boolean;
+  waiting: string | null;
+  endSessionUrl: string | null;
+}
+
+interface StartOverAnswer {
+  finished?: boolean;
+  waiting?: unknown;
+  end_session_url?: string | null;
+}
+
+function startOverProgress(body: StartOverAnswer): StartOverProgress {
+  if (body.finished === false) {
+    return {
+      finished: false,
+      waiting: typeof body.waiting === "string" ? body.waiting : null,
+      endSessionUrl: null,
+    };
+  }
+  return { finished: true, waiting: null, endSessionUrl: body.end_session_url ?? null };
+}
+
+/** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email.
+ * While a cloud machine is still being torn down it says what it waits on; a server older than that
+ * answer finished whenever it answered. */
+export async function resetTestAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me/reset-test-account`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json().catch(() => ({}))) as StartOverAnswer);
+}
+
+export async function startOverTestAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me/start-over`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json()) as StartOverAnswer);
 }
 
 /** A sign-in link Switch Console handed this browser, as its page asks about
@@ -1688,11 +1934,33 @@ export async function redeemBrowserHandoff(code: string): Promise<{ next: string
 
 export type SignupMode = "default_tenant" | "invite_only" | "open";
 
+/** One of the sign-in buttons configured for the identity provider: `id`
+ * goes back to `/auth/oidc/login` to start that way of signing in. */
+export interface OidcLoginOption {
+  id: string;
+  label: string;
+}
+
 export interface AuthConfig {
   password_login_enabled: boolean;
+  /** Whether this page offers sign-up; absent from older servers. */
+  web_signup_enabled?: boolean;
+  /** Whether this is a test server, which offers test tools; absent from older servers. */
+  test_account_reset_enabled?: boolean;
   oidc_enabled: boolean;
   oidc_provider_label: string | null;
+  /** One sign-in button each (Google, GitHub…); empty for one labelled
+   * `oidc_provider_label`. Absent from older servers. */
+  oidc_login_options?: OidcLoginOption[];
+  /** Whether `/auth/oidc/login?screen_hint=sign-up` opens the identity
+   * provider on its sign-up screen (WorkOS AuthKit); absent from older servers. */
+  oidc_sign_up_screen?: boolean;
   signup_mode: SignupMode;
+  /** Whether this server reports usage, so the dashboard sends it none when
+   * it does not; absent from older servers, which take none. */
+  telemetry_enabled?: boolean;
+  /** Which kind of server this is; absent from older servers. */
+  deployment_kind?: "switch_cloud" | "managed_by_console" | "self_hosted";
 }
 
 // ── Session and workspaces ──────────────────────────────────────────────────
@@ -1742,6 +2010,28 @@ export interface Session {
   // operator sets them up with the switch-connector-apps command. Absent
   // from a server from before it said.
   connector_apps_in_dashboard?: boolean;
+  // Whether a new organization is created in the account every Switch
+  // product shares, with one workspace, under its naming rules. Absent from a
+  // server from before it said.
+  organizations_in_directory?: boolean;
+  // Switch Trust's web app, which the product switcher opens. Absent from a
+  // server from before it said.
+  trust_url?: string;
+  // Where the Contact support dialog sends messages (Switch Cloud only); its
+  // fallback names it. Absent elsewhere, and from a server from before it said.
+  support_email?: string | null;
+  // Whether the caller's organizations in that account couldn't be read just
+  // now, so creating one isn't offered until they can. Absent from a server
+  // from before it said.
+  organizations_unreadable?: boolean;
+  // Whether the caller, in no workspace yet, is already in an organization in
+  // that account that Switch doesn't follow yet. Absent from a server from
+  // before it said.
+  in_unfollowed_organization?: boolean;
+  // Whether the Free Beta notice was already shown to the caller, by the
+  // dashboard or Switch Console, so neither opens it by itself again. Absent
+  // from a server from before it said.
+  free_beta_seen?: boolean;
 }
 
 /** The signed-in session, or null when nobody is signed in. Any other
@@ -1758,11 +2048,21 @@ export async function fetchSession(): Promise<Session | null> {
 /** Create an organization with a first workspace of the same name, and switch
  * the session into the workspace. */
 export async function createTenant(name: string): Promise<TenantMembership> {
-  const created = await jsonRequest<{ workspace: TenantMembership }>(
-    "/organizations",
-    "POST",
-    { name },
+  // Creating it in the account every Switch product shares can take the
+  // server up to 90 seconds, past the usual request timeout: giving up sooner
+  // shows a failure for an organization that is still being made, and trying
+  // again finds it made.
+  const res = await gatewayFetch(
+    `${BASE}/organizations`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
   );
+  if (!res.ok) throw await failure(res);
+  const created = (await res.json()) as { workspace: TenantMembership };
   return created.workspace;
 }
 
@@ -1857,7 +2157,7 @@ export interface OwnershipTransferResult {
   agent_key_reissued: boolean;
 }
 
-// The current owner or a workspace admin, to a current member of the workspace.
+// The current owner or the platform operator, to a current member of the workspace.
 export async function transferOwnership(
   kind: OwnershipKind,
   id: string,
@@ -2094,6 +2394,9 @@ export interface OrganizationMemberWorkspace {
   name: string;
   role: TenantRole;
   archived: boolean;
+  // Why they can't be removed from it, whoever asks: set only for the
+  // agent-registration service account in the default workspace.
+  remove_blocked_reason: string | null;
 }
 
 /** Add someone already in the organization to one of its workspaces. */
@@ -2130,14 +2433,56 @@ export async function previewOrganizationWorkspaceRemoval(
   );
 }
 
+/** With `deleteOwned`, the agents, devices and cloud box the person owns
+ * there are deleted first; without, a person who owns agents there is
+ * refused with what they own (`ownedRefusal`). */
 export async function removeFromOrganizationWorkspace(
   workspaceId: string,
   userId: string,
-): Promise<MemberRemovalResult> {
+  deleteOwned: boolean,
+): Promise<MemberRemovalResult & { deleted: DeletedBelongings | null }> {
   return jsonRequest(
-    organizationWorkspacePath(workspaceId, `/members/${encodeURIComponent(userId)}`),
+    organizationWorkspacePath(
+      workspaceId,
+      `/members/${encodeURIComponent(userId)}${deleteOwned ? "?delete_owned=true" : ""}`,
+    ),
     "DELETE",
   );
+}
+
+/** What someone owns in an organization's workspaces, as a removal refused
+ * for their agents lists it. Deleted by a removal asked to: `agents` (by
+ * name), `machines` (devices they connected) and `cloud_boxes`. Removed by any
+ * removal: `service_connections`. Handed to another admin by any removal:
+ * `handed_over`, by kind. */
+export interface OwnedBelongings {
+  agents: string[];
+  machines: number;
+  cloud_boxes: number;
+  service_connections: number;
+  handed_over: MemberRemovalResult["handed_over"];
+  /** Rooms they started as chats, which stay with the people in them. */
+  rooms_kept: number;
+}
+
+/** How many of each a removal asked to delete what the person owns deleted. */
+export interface DeletedBelongings {
+  agents: number;
+  machines: number;
+  cloud_boxes: number;
+}
+
+/** What the person owns, when `err` is a removal refused because they own
+ * agents; null for any other failure. */
+export function ownedRefusal(err: unknown): OwnedBelongings | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  const detail = err.detail;
+  if (detail === null || typeof detail !== "object") return null;
+  const record = detail as Record<string, unknown>;
+  if (record.error !== "owns_agents" || record.owned === null || typeof record.owned !== "object") {
+    return null;
+  }
+  return record.owned as OwnedBelongings;
 }
 
 /** An invite link to one of the organization's workspaces. */
@@ -2227,12 +2572,104 @@ export async function updateOrganizationRole(
   );
 }
 
-/** The warning names sign-ins that could not be revoked at a vendor, if any. */
+/** The warning names sign-ins that could not be revoked at a vendor, if any.
+ * With `deleteOwned`, the agents, devices and cloud boxes the person owns in
+ * the organization's workspaces are deleted first; without, a person who owns
+ * agents there is refused with what they own (`ownedRefusal`). */
 export async function removeOrganizationMember(
   userId: string,
-): Promise<{ warning: string | null }> {
-  return jsonRequest<{ warning: string | null }>(
-    `/organizations/current/members/${encodeURIComponent(userId)}`,
+  deleteOwned: boolean,
+): Promise<{ warning: string | null; deleted: DeletedBelongings | null }> {
+  return jsonRequest<{ warning: string | null; deleted: DeletedBelongings | null }>(
+    `/organizations/current/members/${encodeURIComponent(userId)}${deleteOwned ? "?delete_owned=true" : ""}`,
+    "DELETE",
+  );
+}
+
+/** An invitation to an organization whose members come from its account
+ * settings (WorkOS), as they have it: the email is sent there, and accepting
+ * it signs the person in to the organization. `state` is theirs: pending,
+ * accepted, revoked or expired. */
+export interface OrganizationInvitation {
+  id: string;
+  email: string;
+  role: OrganizationRole;
+  state: string;
+  created_at: string;
+  expires_at: string;
+  /** The link the email carries, while the invitation is pending, for the
+   * admin to send themselves when the email is slow or lands in spam. Absent
+   * where the account settings give none. */
+  accept_url?: string | null;
+}
+
+export async function fetchOrganizationInvitations(): Promise<OrganizationInvitation[]> {
+  return jsonRequest<OrganizationInvitation[]>("/organizations/current/invitations", "GET");
+}
+
+export async function inviteToOrganization(
+  email: string,
+  role: OrganizationRole,
+): Promise<OrganizationInvitation> {
+  return jsonRequest<OrganizationInvitation>("/organizations/current/invitations", "POST", {
+    email,
+    role,
+  });
+}
+
+export async function resendOrganizationInvitation(id: string): Promise<void> {
+  await noContentRequest(
+    `/organizations/current/invitations/${encodeURIComponent(id)}/resend`,
+    "POST",
+  );
+}
+
+export async function revokeOrganizationInvitation(id: string): Promise<void> {
+  await noContentRequest(`/organizations/current/invitations/${encodeURIComponent(id)}`, "DELETE");
+}
+
+/** A link that adds whoever opens it to an organization whose members come
+ * from its account settings (WorkOS), as a Member: several people, until it
+ * expires, runs out of uses or is revoked. `allowed_domains`, when set, are
+ * the email domains it is good for. Never its token, which is shown once. */
+export interface OrganizationInviteLink {
+  id: string;
+  uses_remaining: number;
+  allowed_domains: string[] | null;
+  created_by: string;
+  created_by_name: string | null;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export interface CreatedOrganizationInviteLink extends OrganizationInviteLink {
+  token: string;
+}
+
+export interface OrganizationInviteLinkInput {
+  expires_in_hours: number;
+  uses_remaining: number;
+  allowed_domains: string[] | null;
+}
+
+export async function fetchOrganizationInviteLinks(): Promise<OrganizationInviteLink[]> {
+  return jsonRequest<OrganizationInviteLink[]>("/organizations/current/invitation-links", "GET");
+}
+
+export async function createOrganizationInviteLink(
+  input: OrganizationInviteLinkInput,
+): Promise<CreatedOrganizationInviteLink> {
+  return jsonRequest<CreatedOrganizationInviteLink>(
+    "/organizations/current/invitation-links",
+    "POST",
+    input,
+  );
+}
+
+export async function revokeOrganizationInviteLink(id: string): Promise<void> {
+  await noContentRequest(
+    `/organizations/current/invitation-links/${encodeURIComponent(id)}`,
     "DELETE",
   );
 }
@@ -2287,8 +2724,63 @@ export async function fetchOrganizationsWithoutWorkspace(): Promise<
   return jsonRequest<OrganizationWithoutWorkspace[]>("/organizations/without-workspace", "GET");
 }
 
-export async function leaveOrganization(organizationId: string): Promise<void> {
-  await jsonRequest(`/organizations/${encodeURIComponent(organizationId)}/leave`, "POST");
+/** Who receives what the person owns in a workspace they leave with the
+ * organization. */
+export interface LeaveHeir {
+  id: string;
+  name: string;
+  email: string;
+}
+
+/** One of the organization's workspaces the person leaves with it, and who
+ * receives what they own there; null when nobody would. */
+export interface LeaveWorkspace {
+  id: string;
+  name: string;
+  handed_over_to: LeaveHeir | null;
+}
+
+/** What leaving the organization would do now, as the server works it out,
+ * so every client shows the same facts. `linked`: its members come from
+ * WorkOS, so leaving also leaves it in Switch Trust. `refusal`: what leaving
+ * would be refused with now, or null. */
+export interface LeavePreview {
+  organization: { id: string; name: string };
+  linked: boolean;
+  workspaces: LeaveWorkspace[];
+  belongings: OwnedBelongings;
+  refusal: string | null;
+}
+
+/** 404 when the caller is not a member. */
+export async function fetchLeavePreview(organizationId: string): Promise<LeavePreview> {
+  return jsonRequest<LeavePreview>(
+    `/organizations/${encodeURIComponent(organizationId)}/leave`,
+    "GET",
+  );
+}
+
+/** What leaving did: `warning` names sign-ins Switch couldn't revoke at a
+ * vendor, `deleted` counts what `deleteOwned` deleted. */
+export interface LeaveResult {
+  ok: true;
+  warning: string | null;
+  deleted: DeletedBelongings | null;
+}
+
+/** Leave the organization; the answer moves the session to another
+ * organization's workspace, or to none. With `deleteOwned`, the agents,
+ * devices and cloud boxes the caller owns in its workspaces are deleted
+ * first; without, a caller who owns agents there is refused with what they
+ * own (`ownedRefusal`). */
+export async function leaveOrganization(
+  organizationId: string,
+  deleteOwned: boolean,
+): Promise<LeaveResult> {
+  return jsonRequest<LeaveResult>(
+    `/organizations/${encodeURIComponent(organizationId)}/leave?delete_owned=${deleteOwned}`,
+    "POST",
+  );
 }
 
 export interface Invitation {
@@ -2551,11 +3043,42 @@ export async function acceptInvitation(token: string): Promise<InvitationAcceptR
   return jsonRequest<InvitationAcceptResult>("/invitations/accept", "POST", { token });
 }
 
+/** A live invitation addressed to the signed-in person's own email, to a
+ * workspace they are not in yet (or at a higher role). Never the token. */
+export interface AddressedInvitation {
+  id: string;
+  tenant_id: string;
+  tenant_slug: string;
+  tenant_name: string;
+  role: TenantRole;
+  expires_at: string;
+  invited_by: string;
+  created_at: string;
+}
+
+export async function fetchMyInvitations(): Promise<AddressedInvitation[]> {
+  return fetchJson<AddressedInvitation[]>("/invitations/mine");
+}
+
+/** Accepts it by id, their email standing in for the token, and switches the
+ * session into its workspace. */
+export async function acceptMyInvitation(
+  invitation: AddressedInvitation,
+): Promise<InvitationAcceptResult> {
+  return jsonRequest<InvitationAcceptResult>("/invitations/mine/accept", "POST", {
+    tenant_id: invitation.tenant_id,
+    invitation_id: invitation.id,
+  });
+}
+
 /** What an invitation is to, and nothing else. */
 export interface InvitationPreview {
   workspace_name: string;
   organization_name: string | null;
   role: TenantRole;
+  /** An organization invite link: they join the organization, and the
+   * workspace is only where they land in it. */
+  joins_organization: boolean;
 }
 
 /** Refused exactly as accepting it now would be; changes nothing. */
@@ -2563,33 +3086,99 @@ export async function previewInvitation(token: string): Promise<InvitationPrevie
   return jsonRequest<InvitationPreview>("/invitations/preview", "POST", { token });
 }
 
+/** Whether the server refused because the account hasn't confirmed its email
+ * address, which accepting an invitation sent to it and joining a workspace
+ * by its domain need. */
+export function emailUnverified(err: unknown): boolean {
+  if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== "object") return false;
+  return (err.detail as Record<string, unknown>).error === "email_unverified";
+}
+
+/** `sent`: a link was mailed now. `already_sent`: one went out moments ago,
+ * so none was. Either way another may be asked for in `retry_after_seconds`. */
+export interface EmailConfirmationRequested {
+  status: "sent" | "already_sent";
+  email: string;
+  retry_after_seconds: number;
+}
+
+/** Mails the signed-in account a link confirming its address. A limit on
+ * links refuses with 429 whose `error` is `daily_limit`,
+ * `too_many_unanswered` or `server_limit`, and whose message says what to do. */
+export async function requestEmailConfirmation(): Promise<EmailConfirmationRequested> {
+  return jsonRequest<EmailConfirmationRequested>("/auth/email/confirmation", "POST");
+}
+
+/** "We sent a link to X; you can send another in N minutes", for a link that
+ * went out moments ago. */
+export function alreadySentText(requested: EmailConfirmationRequested): string {
+  const minutes = Math.max(1, Math.ceil(requested.retry_after_seconds / 60));
+  return `We sent a link to ${requested.email}; you can send another in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
+}
+
+/** `already_confirmed`: the address was confirmed before this link. */
+export interface EmailConfirmed {
+  email: string;
+  already_confirmed: boolean;
+}
+
+/** Confirms the signed-in account's address with the link mailed to it. */
+export async function confirmEmail(token: string): Promise<EmailConfirmed> {
+  return jsonRequest<EmailConfirmed>("/auth/email/confirm", "POST", { token });
+}
+
 // Unauthenticated: tells the login page which methods to offer.
-export async function fetchAuthConfig(): Promise<AuthConfig | null> {
-  return fetchJson<AuthConfig>("/auth/config");
+export async function fetchAuthConfig(): Promise<AuthConfig> {
+  const config = await jsonRequest<AuthConfig>("/auth/config", "GET");
+  // Usage reporting needs the same answer, and need not ask for it again.
+  learnTelemetryEnabled(config.telemetry_enabled ?? false);
+  return config;
 }
 
 // Full-page navigation (not fetch): the IdP redirect round-trip must happen
-// at the top level so cookies and the callback redirect work.
-export function oidcLoginUrl(): string {
-  return `${BASE}/auth/oidc/login`;
+// at the top level so cookies and the callback redirect work. `provider` is
+// one of the configured login options, or null for the provider's own choice;
+// `next` is where on the dashboard to land. `screenHint` opens WorkOS AuthKit
+// on its sign-in or sign-up screen; generic OIDC ignores it.
+export function oidcLoginUrl(
+  provider: string | null,
+  next: string | null,
+  options?: { screenHint?: "sign-in" | "sign-up" },
+): string {
+  const query = new URLSearchParams();
+  if (provider !== null) query.set("provider", provider);
+  if (next !== null) query.set("next", next);
+  if (options?.screenHint !== undefined) query.set("screen_hint", options.screenHint);
+  // Where the link that brought this tab came from, for a sign-in that makes an account.
+  const referral = signUpReferral();
+  if (referral !== null) query.set("referral", referral);
+  const search = query.toString();
+  return `${BASE}/auth/oidc/login${search === "" ? "" : `?${search}`}`;
 }
 
-/** Where an admin signs in to their organization's WorkOS account, for the
- * token a change to its members needs, and comes back to `returnTo`. */
-// A dashboard path, and nothing that could leave it: no `//`, which a browser
-// reads as another host. The server checks the same.
-const DASHBOARD_PATH = /^\/(?!\/)[A-Za-z0-9/_.-]*$/;
-
-export function organizationSignInUrl(returnTo: string): string {
-  const path = DASHBOARD_PATH.test(returnTo) ? returnTo : "/organization";
-  return `${BASE}/auth/workos/organization?return_to=${encodeURIComponent(path)}`;
+/** Where an admin signs in again when a change to their organization's
+ * members needs it, and comes back to `next` (the server lands anywhere off
+ * the dashboard on its home instead). With the WorkOS organization the server
+ * named, the sign-in is to it, so its own way of signing in applies. */
+export function organizationSignInUrl(next: string, organizationId: string | null): string {
+  const query = new URLSearchParams({ next });
+  if (organizationId !== null) query.set("organization_id", organizationId);
+  return `${BASE}/auth/oidc/login?${query.toString()}`;
 }
 
 /** The server's answer when a change to a linked organization's members
- * waits on the admin signing in to its WorkOS account. */
+ * waits on the admin signing in again. */
 export function needsOrganizationSignIn(err: unknown): boolean {
   if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== "object") return false;
   return (err.detail as Record<string, unknown>).error === "directory_sign_in_required";
+}
+
+/** The WorkOS organization a sign-in asked for by `needsOrganizationSignIn`
+ * is to, when the server named one. */
+export function organizationToSignInTo(err: unknown): string | null {
+  if (!needsOrganizationSignIn(err)) return null;
+  const named = (err as ApiError & { detail: Record<string, unknown> }).detail.organization_id;
+  return typeof named === "string" ? named : null;
 }
 
 /** Whether the change that asked for a sign-in had already taken away the
@@ -2671,6 +3260,9 @@ export interface ReferenceDetail {
   id: string;
   owner_id: string;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   type: string;
@@ -2729,6 +3321,9 @@ export interface DocumentSummary {
   id: string;
   owner_id: string | null;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   name: string;
@@ -2765,8 +3360,9 @@ export type PackageDocument = Omit<DocumentSummary, "instructions"> & {
 };
 
 // Whether the viewer may remove a document from a room it is in: delete it if
-// it is room-scoped (its creator, the room's owner, a workspace admin), unlink
-// it if it is attached (those taking part in the room, a workspace admin).
+// it is room-scoped (its creator, the room's owner, a room admin or the
+// platform operator), unlink it if it is attached (those taking part in the
+// room, a room admin or the platform operator).
 
 /** A document as listed in a room it is in. */
 export interface RoomDocumentSummary extends DocumentSummary {
@@ -2800,7 +3396,7 @@ export interface ResourceRoom {
   room_id: string;
   room_name: string;
   // Whether the viewer may unlink the resource from this room: they take part
-  // in it, or are a workspace admin.
+  // in it, or are a room admin or the platform operator.
   can_unlink: boolean;
 }
 
@@ -2961,36 +3557,6 @@ export async function fetchInboundLinkedRooms(
   );
 }
 
-export interface RoomGraphNode {
-  id: string;
-  name: string;
-  description: string;
-  group_id: string | null;
-}
-
-export interface RoomGraphLink {
-  source_room_id: string;
-  target_room_id: string;
-  label: string;
-}
-
-export interface RoomGraphGroup {
-  id: string;
-  name: string;
-  color: string | null;
-  parent_group_id: string | null;
-}
-
-export interface RoomGraphData {
-  rooms: RoomGraphNode[];
-  links: RoomGraphLink[];
-  groups: RoomGraphGroup[];
-}
-
-export async function fetchRoomGraph(): Promise<RoomGraphData | null> {
-  return fetchJson<RoomGraphData>("/linked-rooms/graph");
-}
-
 // ── Ecosystem graph ──────────────────────────────────────────────────────────
 
 export type EcosystemNodeKind = "switch" | "agent_type" | "agent" | "bridge";
@@ -3125,6 +3691,9 @@ export interface PackageDetail {
   id: string;
   owner_id: string;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   name: string;
@@ -3321,6 +3890,9 @@ export interface TemplateSummary {
   /** Null for a template that comes with Switch. */
   owner_id: string | null;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   /** Comes with Switch: on every workspace, and changed by nobody. */
   official: boolean;
   name: string;
@@ -3481,6 +4053,9 @@ export interface CurrentTenant {
   // Whether they may set a retention window and erase people's data: their
   // own admin membership, as for deleting it.
   can_manage_data_protection: boolean;
+  // Whether its organization's members come from a directory. Then its
+  // workspace and its members are not changed here.
+  members_from_directory: boolean;
 }
 
 export type UsageMetric =
@@ -3608,6 +4183,9 @@ export async function deleteBudget(tenantId: string, budgetId: string): Promise<
 
 /** A grant giving an agent access to its owner's connection to a service. */
 export interface ServiceGrant {
+  /** Made for another account than the one connected now, so it gives no
+   * access until it is made again. */
+  account_changed: boolean;
   service: string;
   name: string;
   access: "read" | "write";
@@ -3615,8 +4193,39 @@ export interface ServiceGrant {
   tools: string[];
   effective_tools: string[];
   resources: Record<string, unknown>;
+  /** For a grant that names repositories (GitHub's), each one its owner
+   * chose and whether it is reached now; null for one that names none, or
+   * was made before Switch kept them. */
+  reach: GrantReach | null;
   /** What the grant lets the agent do, in a sentence. */
   summary: string;
+}
+
+/** Why a repository a grant chose is not reached now, each with its own fix. */
+export type MissingReason =
+  | "not_in_installation"
+  | "app_not_installed"
+  | "sso_hidden"
+  | "suspended"
+  | "other_account"
+  | "not_writable"
+  | "unreachable";
+
+export interface GrantRepository {
+  id: number;
+  /** "owner/name"; null for one Switch has not seen the name of. */
+  name: string | null;
+  state: "ok" | "missing";
+  reason: MissingReason | null;
+  /** Where on GitHub a missing one is fixed, where there is such a place. */
+  fix_url: string | null;
+}
+
+export interface GrantReach {
+  /** ok: every repository is reached; partial: some; no_access: none. */
+  state: "ok" | "partial" | "no_access";
+  repositories: GrantRepository[];
+  checked_at: string | null;
 }
 
 export interface ServiceGrants {
@@ -3644,7 +4253,43 @@ export async function setServiceGrant(
   return jsonRequest(`/agents/${agentId}/service-grants/${service}`, "PUT", body);
 }
 
+/** Check the grant with its service now: a repository added back on GitHub
+ * is reached again. Switch asks the service at most every 30 seconds. */
+export async function checkServiceGrant(agentId: string, service: string): Promise<{ grant: ServiceGrant }> {
+  return jsonRequest(`/agents/${agentId}/service-grants/${service}/check`, "POST");
+}
+
+/** Forget repositories the grant chose and no longer reaches; at least one stays. */
+export async function dropServiceGrantRepositories(
+  agentId: string,
+  service: string,
+  repositoryIds: number[],
+): Promise<{ grant: ServiceGrant }> {
+  return jsonRequest(`/agents/${agentId}/service-grants/${service}/drop`, "POST", {
+    repository_ids: repositoryIds,
+  });
+}
+
 /** A catalog service, with the signed-in person's connection to it. */
+/**
+ * Whether the service is GitHub reached through the Switch GitHub App, whose
+ * grants name repositories and a level. GitHub connected with a pasted token
+ * is on or off for an agent, like any service that hands out the owner's own
+ * token.
+ */
+export function githubThroughApp(service: Pick<ServiceConnection, "slug" | "pass_through">): boolean {
+  return service.slug === "github" && !service.pass_through;
+}
+
+/** Who allows Switch's address at the vendor, where, the vendor's page on it,
+ * and the address itself. */
+export interface WebAllowList {
+  admin: string;
+  steps: string;
+  docs: string;
+  callback_url: string;
+}
+
 export interface ServiceConnection {
   slug: string;
   name: string;
@@ -3655,9 +4300,22 @@ export interface ServiceConnection {
   /** Why the service cannot be granted to agents on this server; null when it can. */
   unavailable_reason: string | null;
   /** Whether it waits on the server's operator setting up its app under Connectors. */
+  /** Why a person cannot sign in to it here though pasting a credential
+   * connects it (GitHub with no App set up); null where signing in works. */
+  sign_in_unavailable_reason: string | null;
   server_setup_needed: boolean;
   /** Whose app it signs in through here: the workspace's organization's own, or the server's. */
   app_source: "organization" | "server";
+  /** GitHub only: the App it signs in through, as its URL names it; absent from older servers. */
+  github_app_slug?: string | null;
+  /**
+   * Whose registered app a sign-in goes through, for a connector whose app
+   * the server's operator or an organization registers at the vendor; null
+   * for any other, and absent from older servers.
+   */
+  sign_in_app?: "organization" | "server" | null;
+  /** Whether that app is the server's and the vendor is still reviewing it, so its sign-in page warns it is unverified. */
+  app_in_review?: boolean;
   /**
    * Why it can be granted for reading only here (its GitHub App lacks the
    * write permissions), said beside the write choice it disables; null where
@@ -3665,8 +4323,19 @@ export interface ServiceConnection {
    */
   read_only_reason: string | null;
   status: "not_connected" | "active" | "needs_reauthorization";
-  /** Whether a grant hands the agent the owner's own token: on or off, at the connection's level. */
+  /**
+   * Whether a grant hands the agent the owner's own token: on or off, at the
+   * connection's level. False for GitHub through its App, whose grant names
+   * repositories; true for GitHub connected with a pasted token.
+   */
   pass_through: boolean;
+  /**
+   * Whether a pass-through grant still names Read or Write: the service lists
+   * its tools by level, and a Read grant is offered only the reading ones.
+   */
+  grant_levels: boolean;
+  /** Whether those levels follow the vendor's own labels on its tools, not lists in Switch. */
+  levels_from_vendor: boolean;
   /** The longest a token handed out lives, in seconds; null when the catalog does not say. */
   token_lifetime: number | null;
   /** What a person pastes to connect a service connected with a key, and
@@ -3690,6 +4359,12 @@ export interface ServiceConnection {
   /** Whether a sign-in can start and finish here in the browser; false where
    * it returns only to Switch Console, and for a key. */
   web_sign_in: boolean;
+  /** What the vendor's admin must allow before a web sign-in comes back
+   * here, with this server's address to allow; null where nothing is. */
+  web_allow_list: WebAllowList | null;
+  /** Whether the dashboard can also sign in with a manual step (paste the
+   * address back), which needs no admin approval at the vendor. */
+  manual_sign_in: boolean;
   /** What a person picks before signing in or pasting (a vendor's site),
    * each from its fixed list; null where nothing is asked. */
   sign_in_choices: ServiceKeyField[] | null;
@@ -3697,7 +4372,9 @@ export interface ServiceConnection {
    * empty where the service takes none here. */
   paste: ServicePasteMethod[];
   /** Why the connection must be reconnected, where it must: `token_refused`
-   * asks for a new pasted credential. */
+   * and `token_never_expires` ask for a new pasted credential, and
+   * `sign_in_unavailable` for one in place of a sign-in this server can no
+   * longer make. */
   reconnect_code: string | null;
   reconnect_reason: string | null;
   /** The level the person allowed when connecting; null while not connected. */
@@ -3722,6 +4399,12 @@ export interface ServicePasteMethod {
   label: string;
   fields: ServiceKeyField[];
   help_url: string | null;
+  /** The vendor's form for a new one, already filled in for Switch, where it offers one. */
+  create_url: string | null;
+  /** The vendor's page listing the ones a person has made, where one is deleted. */
+  manage_url: string | null;
+  /** One short line for what the vendor's form gets wrong most often. */
+  tip: string | null;
   expires: "vendor" | "never";
   access_note: string;
 }
@@ -3733,6 +4416,8 @@ export interface ServiceKeyField {
   secret: boolean;
   help: string | null;
   choices: string[] | null;
+  /** On a sign-in choice: the app pins it, so `choices` holds its one value. */
+  pinned?: boolean;
 }
 
 export interface ServiceKeyForm {
@@ -3823,6 +4508,13 @@ export async function clearWorkspaceService(service: string): Promise<{ warning:
   return jsonRequest(`/workspace/services/${service}`, "DELETE");
 }
 
+/** What each level of a service offers, by its vendor's own tool labels. */
+export type ToolLevels = { read: string[]; write: string[]; never: string[] };
+
+export async function fetchToolLevels(service: string): Promise<ToolLevels> {
+  return jsonRequest<ToolLevels>(`/service-connections/${encodeURIComponent(service)}/tool-levels`, "GET");
+}
+
 export async function removeServiceGrant(
   agentId: string,
   service: string,
@@ -3842,13 +4534,28 @@ export interface GitHubInstallation {
 }
 
 /** The signed-in person's GitHub connection, and the repositories the App lets them reach. */
+/** The GitHub App a workspace signs in through: its organization's own, or
+ * Switch's (the server's). */
+export interface GitHubAppUsed {
+  slug: string;
+  url: string;
+  source: "organization" | "server";
+}
+
 export type GitHubConnection =
-  | { status: "not_connected"; install_url: string }
+  | { status: "not_connected"; install_url: string | null; app?: GitHubAppUsed | null }
   | {
       status: "connected";
+      /** The App in use; null where none is (a pasted token only). */
+      app?: GitHubAppUsed | null;
+      /** `oauth` through the App; a pasted token reaches no installations. */
+      method: "oauth" | "token" | "keys";
       login: string;
-      install_url: string;
+      /** Where the App is installed; null where this server has no App. */
+      install_url: string | null;
       installations: GitHubInstallation[];
+      /** Organizations whose single sign-on hides their installation from this sign-in. */
+      sso_hidden_organizations: string[];
     };
 
 export async function fetchGitHubConnection(): Promise<GitHubConnection> {
@@ -3874,10 +4581,67 @@ export const OWNER_ONLY_POLICY: AddressingPolicy = {
   ],
 };
 
+// ── Decision routing ──────────────────────────────────────────────────────
+
+/** A read whose route a server may not have: null for its 404. */
+async function jsonOrAbsent<T>(path: string): Promise<T | null> {
+  try {
+    return await fetchJson<T>(path);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/** Where the workspace's Auto-route decisions come from, its admins only. Null
+ * on a server without Auto-route, which has no such route. */
+export async function fetchDecisionSettings(): Promise<DecisionSettings | null> {
+  const json = await jsonOrAbsent<DecisionSettingsJson>("/decision-settings");
+  return json === null ? null : decisionSettingsFromJson(json);
+}
+
+/** Save the workspace's decision settings. A refusal of the values (an own
+ * endpoint where the server takes none, a model named, a bad URL) answers
+ * `refused` with the server's reason and code; anything else throws. */
+export async function updateDecisionSettings(input: DecisionSettingsInput): Promise<DecisionSaveResult> {
+  const res = await gatewayFetch(`${BASE}/decision-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(decisionSettingsBody(input)),
+  });
+  const payload = await res.json().catch(() => null);
+  if (res.ok) return { kind: "saved", settings: decisionSettingsFromJson(payload as DecisionSettingsJson) };
+  const refusal = res.status === 400 || res.status === 422 ? decisionRefusalFromBody(payload) : null;
+  if (refusal !== null) return { kind: "refused", refusal };
+  const detail = payload?.detail ?? null;
+  throw new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`));
+}
+
+/** Run one sample decision against the endpoint as entered, or the server's model. */
+export async function testDecisionSettings(input: DecisionTestInput): Promise<DecisionTestOutcome> {
+  return decisionTestOutcomeFromJson(
+    await jsonRequest<DecisionTestJson>("/decision-settings/test", "POST", decisionSettingsBody(input)),
+  );
+}
+
+/** The routing every room of the workspace follows until it chooses its own,
+ * its admins only. Null on a server that predates a workspace default. */
+export async function fetchDefaultRouting(): Promise<DefaultRouting | null> {
+  const json = await jsonOrAbsent<DefaultRoutingJson>("/decision-settings/default-routing");
+  return json === null ? null : defaultRoutingFromJson(json);
+}
+
+/** Set the workspace's default routing, or null to follow the server's. */
+export async function updateDefaultRouting(mode: DefaultRoutingMode | null): Promise<DefaultRouting> {
+  return defaultRoutingFromJson(
+    await jsonRequest<DefaultRoutingJson>("/decision-settings/default-routing", "PUT", { mode }),
+  );
+}
+
 // ── Connector app credentials (the server's operator only) ───────────────
 
 export type ConnectorAppKind = "github_app" | "oauth_client";
-export type ConnectorAppField = "client_id" | "client_secret" | "private_key";
+export type ConnectorAppField = "client_id" | "client_secret" | "private_key" | "choices";
 
 /** Whether a secret is set, and how the operator recognises it; never the secret. */
 export interface ConnectorAppSecret {
@@ -3902,6 +4666,13 @@ export interface ConnectorApp {
   /** The client saved here, when there is one. */
   saved_client_id: string | null;
   fields: { slug?: string | null };
+  /**
+   * What the app pins, for a vendor whose app is made in one account (its
+   * host): each value asked for when the app is saved. Empty for most.
+   */
+  choice_fields?: ConnectorAppChoiceField[];
+  /** The values saved for `choice_fields`. */
+  choices?: Record<string, string>;
   secrets: Record<string, ConnectorAppSecret>;
   /** Saved here, but configuration is set, so Switch uses that. */
   saved_ignored: boolean;
@@ -3935,11 +4706,24 @@ export interface ConnectorApp {
   workspaces: number;
   /** Agents' grants on the connections made through the app in use. */
   agent_grants: number;
+  /** A GitHub App's: the GitHub accounts those grants name repositories on. Absent from older servers. */
+  grant_accounts?: GrantAccount[];
   /** Connections made through an app this server no longer uses. */
   stale_connections: number;
+  /** The server's page only: organizations that use an app of their own,
+   * so this one doesn't apply in their workspaces. Absent from older servers. */
+  organizations_with_own_app?: number;
   /** An organization's page only: whether the server has an app its
    * workspaces use while the organization saves none of its own. */
   server_app?: boolean;
+}
+
+/** One value an app pins, typed when it is saved and held to `pattern` (in full). */
+export interface ConnectorAppChoiceField {
+  name: string;
+  label: string;
+  help: string | null;
+  pattern: string;
 }
 
 /** The server's connector apps; a service that needs no app of the operator's is not listed. */
@@ -3963,12 +4747,23 @@ export interface SaveConnectorAppInput {
   private_key?: string;
   /** Switching to another app on purpose: everyone connected must reconnect. */
   replace: boolean;
+  /** The values the app pins (`ConnectorApp.choice_fields`); left out, the saved ones stay. */
+  choices?: Record<string, string>;
+}
+
+/** A GitHub account agents' grants name repositories on: how many, and in how many grants. */
+export interface GrantAccount {
+  account: string;
+  repositories: number;
+  grants: number;
 }
 
 export interface ConnectorAppImpact {
   connected_members: number;
   workspaces: number;
   agent_grants: number;
+  /** A GitHub App's: where the new App must be installed for grants to move to it. Absent from older servers. */
+  grant_accounts?: GrantAccount[];
 }
 
 /** A save the vendor refused: what it said, and the value to look at again. */
@@ -3981,11 +4776,6 @@ export class ConnectorAppRefusal extends ApiError {
     this.field = field;
   }
 }
-
-/** What the operator reads when the server has no connector-apps routes:
- * they are mounted only with the `service_connections` flag. */
-export const CONNECTORS_NOT_ENABLED =
-  "Connectors aren't turned on here. An operator turns them on by adding service_connections to FEATURE_FLAGS_ENABLED.";
 
 /** Whose apps a page manages: the server's, its operator's alone, or the
  * current workspace's organization's, its org admins'. */
@@ -4041,12 +4831,52 @@ export async function checkConnectorApp(
   return jsonRequest(`${CONNECTOR_APPS_PATH[scope]}/${service}/check`, "POST");
 }
 
+/** GitHub's new-App form and the manifest to post to it (`POST …/manifest`). */
+export interface GitHubAppManifestForm {
+  action: string;
+  manifest: Record<string, unknown>;
+}
+
+export async function startGitHubAppManifest(
+  scope: ConnectorAppScope,
+  service: string,
+  input: { redirect_url: string; organization: string | null; only_owner: boolean; name_tag: string },
+): Promise<GitHubAppManifestForm> {
+  return jsonRequest<GitHubAppManifestForm>(
+    `${CONNECTOR_APPS_PATH[scope]}/${service}/manifest`,
+    "POST",
+    input,
+  );
+}
+
+/** The App GitHub made from Switch's manifest, as GitHub names it. */
+export interface CreatedGitHubApp {
+  name: string;
+  owner: string;
+  html_url: string;
+}
+
+export async function convertGitHubAppManifest(
+  scope: ConnectorAppScope,
+  service: string,
+  code: string,
+): Promise<{ app: ConnectorApp; checks: ConnectorAppCheck[]; created: CreatedGitHubApp }> {
+  const { checks, created, ...app } = await jsonRequest<
+    ConnectorApp & { checks: ConnectorAppCheck[]; created: CreatedGitHubApp }
+  >(`${CONNECTOR_APPS_PATH[scope]}/${service}/manifest/conversion`, "POST", {
+    code,
+    replace: false,
+  });
+  return { app, checks, created };
+}
+
 export async function fetchConnectorAppImpact(
   scope: ConnectorAppScope,
   service: string,
   clientId: string,
+  newPins: boolean,
 ): Promise<ConnectorAppImpact> {
-  const params = new URLSearchParams({ client_id: clientId });
+  const params = new URLSearchParams({ client_id: clientId, new_pins: String(newPins) });
   return jsonRequest<ConnectorAppImpact>(
     `${CONNECTOR_APPS_PATH[scope]}/${service}/impact?${params}`,
     "GET",
@@ -4131,8 +4961,27 @@ function signInFlows(service: string): string {
   return service === "github" ? "/provider-connections/github/flows" : `/service-connections/${service}/flows`;
 }
 
-export async function startWebSignIn(service: string): Promise<{ id: string; url: string }> {
-  return jsonRequest(`${signInFlows(service)}/web`, "POST");
+/** Start a sign-in here with what the person picked for the service's
+ * choices (a site), or none where it asks nothing. */
+export async function startWebSignIn(
+  service: string,
+  choices: Record<string, string>,
+): Promise<{ id: string; url: string }> {
+  return jsonRequest(`${signInFlows(service)}/web`, "POST", { choices });
+}
+
+/** Begin a manual-step sign-in: the vendor's page to open, which comes back
+ * to an address on this computer that the person pastes back. */
+export async function startManualSignIn(
+  service: string,
+  choices: Record<string, string>,
+): Promise<{ id: string; url: string }> {
+  return jsonRequest(`${signInFlows(service)}/paste`, "POST", { choices });
+}
+
+/** Finish a manual-step sign-in with the address the browser landed on. */
+export async function finishManualSignIn(service: string, id: string, address: string): Promise<unknown> {
+  return jsonRequest(`${signInFlows(service)}/${encodeURIComponent(id)}/paste`, "POST", { address });
 }
 
 /** How a sign-in ended, as the connector's page reads it on the way back:

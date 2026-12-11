@@ -1,5 +1,4 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import MoreHorizOutlined from "@mui/icons-material/MoreHorizOutlined";
+import { Check, Ellipsis } from "lucide-react";
 import {
   Alert,
   Button,
@@ -68,7 +67,7 @@ function PolicyMenu({
         onClick={(event) => setAnchor(event.currentTarget)}
         sx={{ width: 32, height: 32 }}
       >
-        <MoreHorizOutlined fontSize="small" />
+        <Ellipsis size={18} />
       </IconButton>
       <Menu
         anchorEl={anchor}
@@ -89,7 +88,7 @@ function PolicyMenu({
             sx={{ alignItems: "flex-start", maxWidth: 340, whiteSpace: "normal" }}
           >
             <ListItemIcon sx={{ mt: 0.25 }}>
-              {option.value === policy && <CheckOutlined fontSize="small" />}
+              {option.value === policy && <Check size={18} />}
             </ListItemIcon>
             <ListItemText primary={option.label} secondary={option.detail} />
           </MenuItem>

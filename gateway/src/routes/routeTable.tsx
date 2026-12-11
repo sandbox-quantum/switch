@@ -1,11 +1,6 @@
-import HomeOutlined from "@mui/icons-material/HomeOutlined";
-import LocalLibraryOutlined from "@mui/icons-material/LocalLibraryOutlined";
-import MeetingRoomOutlined from "@mui/icons-material/MeetingRoomOutlined";
-import PowerOutlined from "@mui/icons-material/PowerOutlined";
-import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
-import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
-import ViewQuiltOutlined from "@mui/icons-material/ViewQuiltOutlined";
-import type { ComponentType, ReactNode } from "react";
+import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessageCircle, Plug, Settings } from "lucide-react";
+import { type ReactNode, Suspense, lazy } from "react";
+import { matchPath } from "react-router";
 import {
   type Access,
   type Capabilities,
@@ -13,19 +8,18 @@ import {
   agentManagement,
   allOf,
   anyOf,
+  buddySetup,
   connectorAppManagers,
   everyone,
   organizationAdmins,
   organizationAdminsOnly,
-  organizationConnectorApps,
-  serviceConnections,
   workspaceAdmins,
 } from "../data/capabilities";
 import type { SettingsArea } from "../data/settingsLanding";
 import AccountPage from "../pages/account/AccountPage";
 import AgentDetailPage from "../pages/agents/AgentDetailPage";
-import ApiKeysPage from "../pages/api-keys/ApiKeysPage";
 import AgentListPage from "../pages/agents/AgentListPage";
+import AIProvidersPage from "../pages/ai-providers/AIProvidersPage";
 import ConnectorAppsPage from "../pages/connector-apps/ConnectorAppsPage";
 import EcosystemGraphPage from "../pages/ecosystem/EcosystemGraphPage";
 import MessagingAppsPage from "../pages/messaging-apps/MessagingAppsPage";
@@ -33,6 +27,7 @@ import ConnectorPage from "../pages/connectors/ConnectorPage";
 import ConnectorsPage from "../pages/connectors/ConnectorsPage";
 import {
   OrganizationAuditLogPage,
+  OrganizationBillingPage,
   OrganizationConnectorsPage,
   OrganizationGeneralPage,
   OrganizationDevicesPage,
@@ -46,19 +41,36 @@ import PackageDetailPage from "../pages/resources/PackageDetailPage";
 import ReferenceDetailPage from "../pages/resources/ReferenceDetailPage";
 import ResourcesPage from "../pages/resources/ResourcesPage";
 import TemplateDetailPage from "../pages/resources/TemplateDetailPage";
+import DevicePage from "../pages/devices/DevicePage";
 import DevicesPage from "../pages/devices/DevicesPage";
-import CreateRoomPage from "../pages/rooms/CreateRoomPage";
 import WorkspaceGuardrailsPage from "../pages/guardrails/WorkspaceGuardrailsPage";
 import GroupsPage from "../pages/rooms/GroupsPage";
 import RoomDetailPage from "../pages/rooms/RoomDetailPage";
-import RoomScopedDocumentView from "../pages/rooms/RoomScopedDocumentView";
-import RoomsGraphPage from "../pages/rooms/RoomsGraphPage";
 import RoomsPage from "../pages/rooms/RoomsPage";
+import RoomScopedDocumentView from "../pages/rooms/RoomScopedDocumentView";
 import TemplatesPage from "../pages/templates/TemplatesPage";
 import PrivateChannelRoomsPage from "../pages/workspace/PrivateChannelRoomsPage";
 import WorkspaceConnectorsPage from "../pages/workspace/WorkspaceConnectorsPage";
 import WorkspaceGeneralPage from "../pages/workspace/WorkspaceGeneralPage";
 import WorkspaceUsersPage from "../pages/workspace/WorkspaceUsersPage";
+import MessageRoutingPage from "../pages/workspace/MessageRoutingPage";
+import { BuddyFrameBackdrop } from "../pages/onboarding/BuddyFrame";
+
+const GetStartedPage = lazy(() => import("../pages/get-started/GetStartedPage"));
+// While it loads, the first-run frame it opens in, so the step before runs straight on into it.
+const getStarted = (
+  <Suspense fallback={<BuddyFrameBackdrop />}>
+    <GetStartedPage />
+  </Suspense>
+);
+
+// The chat UI is loaded only when the page is opened.
+const ChatsPage = lazy(() => import("../pages/chats/ChatsPage"));
+const chats = (
+  <Suspense fallback={null}>
+    <ChatsPage />
+  </Suspense>
+);
 
 /** Every page the signed-in dashboard has, in one table: its URL and who
  * may open it. The routes, their guards, the rail and the settings menus are
@@ -166,18 +178,22 @@ function redirect(path: string, to: string): RedirectRoute {
   return { kind: "redirect", path, to };
 }
 
-const orgConnectors = allOf(organizationAdminsOnly, serviceConnections, organizationConnectorApps);
-
 export const ROUTES: readonly AppRoute[] = [
   redirect("/", "/overview"),
   page("/overview", everyone, <OverviewPage />),
 
   page("/ecosystem", everyone, <EcosystemGraphPage />),
+  page("/get-started", buddySetup, getStarted),
+  page("/chats", everyone, chats),
+  page("/chats/agents/:agentId", everyone, chats),
+  page("/chats/rooms/:roomId", everyone, chats),
+  page("/chats/:roomId", everyone, chats),
   page("/rooms", everyone, <RoomsPage />),
-  page("/rooms/new", everyone, <CreateRoomPage />),
-  page("/rooms/groups", everyone, <GroupsPage />),
-  page("/rooms/graph", everyone, <RoomsGraphPage />),
-  page("/rooms/:roomId", everyone, <RoomDetailPage />),
+  redirect("/rooms/new", "/rooms?new=room"),
+  redirect("/rooms/groups", "/settings/room-groups"),
+  redirect("/rooms/graph", "/settings"),
+  page("/rooms/:roomId/manage", everyone, <RoomDetailPage />),
+  redirect("/rooms/:roomId", "/chats/rooms/:roomId"),
   page("/rooms/:roomId/documents/:documentId", everyone, <RoomScopedDocumentView />),
 
   page("/resources", everyone, <ResourcesPage />),
@@ -189,17 +205,20 @@ export const ROUTES: readonly AppRoute[] = [
   page("/templates/:id", everyone, <TemplateDetailPage />),
 
   page("/agents", everyone, <AgentListPage />),
-  page("/agents/:agentId", everyone, <AgentDetailPage />),
+  page("/agents/:agentId/manage", everyone, <AgentDetailPage />),
+  redirect("/agents/:agentId", "/chats/agents/:agentId"),
 
   // Everyone's connector catalogue. The deployment's connector apps, which
   // this URL once was, are in Organization settings, as Connector apps.
-  page("/connectors", serviceConnections, <ConnectorsPage />),
-  page("/connectors/:connectorId", serviceConnections, <ConnectorPage />),
+  page("/connectors", everyone, <ConnectorsPage />),
+  page("/connectors/:connectorId", everyone, <ConnectorPage />),
 
   // Where the pages were before the settings areas.
   redirect("/machines", "/settings/devices"),
   redirect("/collaborations", "/settings/messaging-apps"),
-  redirect("/registration-keys", "/settings/api-keys"),
+  redirect("/registration-keys", "/settings"),
+  redirect("/settings/api-keys", "/settings"),
+  redirect("/settings/room-graph", "/settings"),
   redirect("/workspace", "/settings/users"),
   redirect("/workspace/private-channel-rooms", "/settings/general/private-channel-rooms"),
   redirect("/organization", "/settings/org"),
@@ -222,7 +241,6 @@ export const ROUTES: readonly AppRoute[] = [
     page("/settings/general/private-channel-rooms", workspaceAdmins, <PrivateChannelRoomsPage />),
     "workspace",
   ),
-  settingsPage("/settings/users", "workspace", "Users", everyone, <WorkspaceUsersPage />),
   settingsPage(
     "/settings/messaging-apps",
     "workspace",
@@ -230,18 +248,23 @@ export const ROUTES: readonly AppRoute[] = [
     everyone,
     <MessagingAppsPage />,
   ),
+  settingsPage("/settings/ai-providers", "workspace", "AI providers", agentManagement, <AIProvidersPage />),
   settingsPage(
     "/settings/connectors",
     "workspace",
     "Connectors",
-    serviceConnections,
+    everyone,
     <WorkspaceConnectorsPage />,
   ),
-  settingsPage("/settings/api-keys", "workspace", "API keys", everyone, <ApiKeysPage />),
+  settingsPage("/settings/devices", "workspace", "Devices", agentManagement, <DevicesPage />),
+  // Opened from a device's card in Devices.
+  withinArea(page("/settings/devices/:deviceId", agentManagement, <DevicePage />), "workspace"),
+  settingsPage("/settings/users", "workspace", "Users", everyone, <WorkspaceUsersPage />),
+  settingsPage("/settings/room-groups", "workspace", "Room groups", everyone, <GroupsPage />),
   settingsPage("/settings/guardrails", "workspace", "Guardrails", everyone, <WorkspaceGuardrailsPage />),
+  settingsPage("/settings/message-routing", "workspace", "Message routing", workspaceAdmins, <MessageRoutingPage />),
   // Usage & budget (pages/usage) is off until it is offered.
   redirect("/usage", "/settings"),
-  settingsPage("/settings/devices", "workspace", "Devices", agentManagement, <DevicesPage />),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),
 
   // Organization settings: the area admits the organization's admins, the
@@ -276,7 +299,7 @@ export const ROUTES: readonly AppRoute[] = [
     "/settings/org/connectors",
     "organization",
     "Connectors",
-    orgConnectors,
+    organizationAdminsOnly,
     <OrganizationConnectorsPage />,
   ),
   settingsPage(
@@ -307,6 +330,13 @@ export const ROUTES: readonly AppRoute[] = [
     organizationAdminsOnly,
     <OrganizationAuditLogPage />,
   ),
+  settingsPage(
+    "/settings/org/billing",
+    "organization",
+    "Plans & billing",
+    organizationAdminsOnly,
+    <OrganizationBillingPage />,
+  ),
 ];
 
 /** Whether `path` (a page's own URL, not a pattern) may be opened: its
@@ -325,7 +355,7 @@ export function accessTo(path: string, caps: Capabilities): Access | null {
  * in none. */
 export function areaOf(pathname: string): SettingsArea | null {
   for (const route of ROUTES) {
-    if (route.kind === "redirect" || route.path !== pathname) continue;
+    if (route.kind === "redirect" || matchPath(route.path, pathname) === null) continue;
     return route.area ?? null;
   }
   return null;
@@ -373,7 +403,7 @@ export function menuOf(
 export interface RailItem {
   label: string;
   to: string;
-  icon: ComponentType<{ sx?: object }>;
+  icon: LucideIcon;
   /** The paths under which the item shows as the current one. */
   activeFor: readonly string[];
   /** Kept at the foot of the rail, beside the account button: an area for
@@ -387,7 +417,7 @@ export interface RailItem {
 function railItem(
   label: string,
   to: string,
-  icon: ComponentType<{ sx?: object }>,
+  icon: LucideIcon,
   {
     activeFor = [to],
     bottom = false,
@@ -399,24 +429,27 @@ function railItem(
 
 /** The rail, in order. An item shows only to someone who may open the page
  * it leads to (`accessTo`). The ecosystem graph is opened from Home, which
- * shows as current there. Each glyph is the outline of the thing the page
- * holds. The Settings cog needs no label, like the account button below it. */
+ * shows as current there; Get started opens on a first visit, and from Home. Each
+ * glyph is the outline of the thing the page holds. The Settings cog needs no
+ * label, like the account button below it. */
 export const RAIL: readonly RailItem[] = [
-  railItem("Home", "/overview", HomeOutlined, {
+  railItem("Home", "/overview", House, {
     activeFor: ["/overview", "/ecosystem"],
   }),
-  railItem("Agents", "/agents", SmartToyOutlined),
-  railItem("Rooms", "/rooms", MeetingRoomOutlined),
-  railItem("Templates", "/templates", ViewQuiltOutlined),
-  railItem("Connectors", "/connectors", PowerOutlined),
-  railItem("Resources", "/resources", LocalLibraryOutlined),
-  railItem("Settings", "/settings", SettingsOutlined, {
+  railItem("Chats", "/chats", MessageCircle),
+  railItem("Agents", "/agents", Bot),
+  railItem("Rooms", "/rooms", DoorOpen),
+  railItem("Templates", "/templates", FileText),
+  railItem("Connectors", "/connectors", Plug),
+  railItem("Resources", "/resources", Library),
+  railItem("Settings", "/settings", Settings, {
     activeFor: ["/settings", "/usage"],
     bottom: true,
     labelled: false,
   }),
 ];
 
+/** The rail `caps` may use. */
 export function railFor(caps: Capabilities): RailItem[] {
   return RAIL.filter((item) => accessTo(item.to, caps)?.allowed === true);
 }

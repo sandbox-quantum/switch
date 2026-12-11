@@ -1,3 +1,4 @@
+import { addressingModeOf } from '@switch-console/chat-ui/model/owner-policy';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -12,7 +13,6 @@ import { afterEach, describe, expect, it } from 'vitest';
  * rather than watching.
  */
 import { useConfigureAgentForm } from '@renderer/features/locations/components/add-agent-modal/modes';
-import { addressingModeOf } from '@shared/core/switch-servers/owner-policy';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;

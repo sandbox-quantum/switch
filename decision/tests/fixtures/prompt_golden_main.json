@@ -1,0 +1,808 @@
+{
+ "bodies": {
+  "anthropic_1": {
+   "max_tokens": 256,
+   "messages": [
+    {
+     "content": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?",
+     "role": "user"
+    }
+   ],
+   "model": "claude-haiku-5-5",
+   "output_config": {
+    "effort": "low"
+   },
+   "system": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nGive a short reason first, then your choice, then your confidence from 0 to 1 that the\nchoice is right (for \"none\", your confidence that no agent should answer).",
+   "thinking": {
+    "type": "disabled"
+   },
+   "tool_choice": {
+    "name": "pick_speaker",
+    "type": "tool"
+   },
+   "tools": [
+    {
+     "description": "Record which agent, if any, should answer the latest message.",
+     "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+       "agent": {
+        "enum": [
+         "agent-00",
+         "none"
+        ],
+        "type": "string"
+       },
+       "confidence": {
+        "description": "0 to 1",
+        "type": "number"
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "reason",
+       "agent",
+       "confidence"
+      ],
+      "type": "object"
+     },
+     "name": "pick_speaker",
+     "strict": true
+    }
+   ]
+  },
+  "anthropic_13": {
+   "max_tokens": 256,
+   "messages": [
+    {
+     "content": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n- agent-05: handles topic 5\n- agent-06: handles topic 6\n- agent-07: handles topic 7\n- agent-08: handles topic 8\n- agent-09: handles topic 9\n- agent-10: handles topic 10\n- agent-11: handles topic 11\n- agent-12: handles topic 12\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?",
+     "role": "user"
+    }
+   ],
+   "model": "claude-haiku-5-5",
+   "output_config": {
+    "effort": "low"
+   },
+   "system": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nGive a short reason first, then your choice, then your confidence from 0 to 1 that the\nchoice is right (for \"none\", your confidence that no agent should answer).",
+   "thinking": {
+    "type": "disabled"
+   },
+   "tool_choice": {
+    "name": "pick_speaker",
+    "type": "tool"
+   },
+   "tools": [
+    {
+     "description": "Record which agent, if any, should answer the latest message.",
+     "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+       "agent": {
+        "enum": [
+         "agent-00",
+         "agent-01",
+         "agent-02",
+         "agent-03",
+         "agent-04",
+         "agent-05",
+         "agent-06",
+         "agent-07",
+         "agent-08",
+         "agent-09",
+         "agent-10",
+         "agent-11",
+         "agent-12",
+         "none"
+        ],
+        "type": "string"
+       },
+       "confidence": {
+        "description": "0 to 1",
+        "type": "number"
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "reason",
+       "agent",
+       "confidence"
+      ],
+      "type": "object"
+     },
+     "name": "pick_speaker",
+     "strict": true
+    }
+   ]
+  },
+  "anthropic_5": {
+   "max_tokens": 256,
+   "messages": [
+    {
+     "content": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?",
+     "role": "user"
+    }
+   ],
+   "model": "claude-haiku-5-5",
+   "output_config": {
+    "effort": "low"
+   },
+   "system": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nGive a short reason first, then your choice, then your confidence from 0 to 1 that the\nchoice is right (for \"none\", your confidence that no agent should answer).",
+   "thinking": {
+    "type": "disabled"
+   },
+   "tool_choice": {
+    "name": "pick_speaker",
+    "type": "tool"
+   },
+   "tools": [
+    {
+     "description": "Record which agent, if any, should answer the latest message.",
+     "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+       "agent": {
+        "enum": [
+         "agent-00",
+         "agent-01",
+         "agent-02",
+         "agent-03",
+         "agent-04",
+         "none"
+        ],
+        "type": "string"
+       },
+       "confidence": {
+        "description": "0 to 1",
+        "type": "number"
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "reason",
+       "agent",
+       "confidence"
+      ],
+      "type": "object"
+     },
+     "name": "pick_speaker",
+     "strict": true
+    }
+   ]
+  },
+  "bedrock_1": {
+   "additionalModelRequestFields": {
+    "thinking": {
+     "type": "disabled"
+    }
+   },
+   "inferenceConfig": {
+    "maxTokens": 256
+   },
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "modelId": "eu.anthropic.claude-haiku-5-5",
+   "system": [
+    {
+     "text": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nGive a short reason first, then your choice, then your confidence from 0 to 1 that the\nchoice is right (for \"none\", your confidence that no agent should answer)."
+    }
+   ],
+   "toolConfig": {
+    "toolChoice": {
+     "tool": {
+      "name": "pick_speaker"
+     }
+    },
+    "tools": [
+     {
+      "toolSpec": {
+       "description": "Record which agent, if any, should answer the latest message.",
+       "inputSchema": {
+        "json": {
+         "properties": {
+          "agent": {
+           "enum": [
+            "agent-00",
+            "none"
+           ],
+           "type": "string"
+          },
+          "confidence": {
+           "maximum": 1,
+           "minimum": 0,
+           "type": "number"
+          },
+          "reason": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "reason",
+          "agent",
+          "confidence"
+         ],
+         "type": "object"
+        }
+       },
+       "name": "pick_speaker"
+      }
+     }
+    ]
+   }
+  },
+  "bedrock_13": {
+   "additionalModelRequestFields": {
+    "thinking": {
+     "type": "disabled"
+    }
+   },
+   "inferenceConfig": {
+    "maxTokens": 256
+   },
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n- agent-05: handles topic 5\n- agent-06: handles topic 6\n- agent-07: handles topic 7\n- agent-08: handles topic 8\n- agent-09: handles topic 9\n- agent-10: handles topic 10\n- agent-11: handles topic 11\n- agent-12: handles topic 12\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "modelId": "eu.anthropic.claude-haiku-5-5",
+   "system": [
+    {
+     "text": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nGive a short reason first, then your choice, then your confidence from 0 to 1 that the\nchoice is right (for \"none\", your confidence that no agent should answer)."
+    }
+   ],
+   "toolConfig": {
+    "toolChoice": {
+     "tool": {
+      "name": "pick_speaker"
+     }
+    },
+    "tools": [
+     {
+      "toolSpec": {
+       "description": "Record which agent, if any, should answer the latest message.",
+       "inputSchema": {
+        "json": {
+         "properties": {
+          "agent": {
+           "enum": [
+            "agent-00",
+            "agent-01",
+            "agent-02",
+            "agent-03",
+            "agent-04",
+            "agent-05",
+            "agent-06",
+            "agent-07",
+            "agent-08",
+            "agent-09",
+            "agent-10",
+            "agent-11",
+            "agent-12",
+            "none"
+           ],
+           "type": "string"
+          },
+          "confidence": {
+           "maximum": 1,
+           "minimum": 0,
+           "type": "number"
+          },
+          "reason": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "reason",
+          "agent",
+          "confidence"
+         ],
+         "type": "object"
+        }
+       },
+       "name": "pick_speaker"
+      }
+     }
+    ]
+   }
+  },
+  "bedrock_5": {
+   "additionalModelRequestFields": {
+    "thinking": {
+     "type": "disabled"
+    }
+   },
+   "inferenceConfig": {
+    "maxTokens": 256
+   },
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "modelId": "eu.anthropic.claude-haiku-5-5",
+   "system": [
+    {
+     "text": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nGive a short reason first, then your choice, then your confidence from 0 to 1 that the\nchoice is right (for \"none\", your confidence that no agent should answer)."
+    }
+   ],
+   "toolConfig": {
+    "toolChoice": {
+     "tool": {
+      "name": "pick_speaker"
+     }
+    },
+    "tools": [
+     {
+      "toolSpec": {
+       "description": "Record which agent, if any, should answer the latest message.",
+       "inputSchema": {
+        "json": {
+         "properties": {
+          "agent": {
+           "enum": [
+            "agent-00",
+            "agent-01",
+            "agent-02",
+            "agent-03",
+            "agent-04",
+            "none"
+           ],
+           "type": "string"
+          },
+          "confidence": {
+           "maximum": 1,
+           "minimum": 0,
+           "type": "number"
+          },
+          "reason": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "reason",
+          "agent",
+          "confidence"
+         ],
+         "type": "object"
+        }
+       },
+       "name": "pick_speaker"
+      }
+     }
+    ]
+   }
+  },
+  "gemini_1": {
+   "input": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nRoom: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?",
+   "model": "gemini-decision-1",
+   "questions": {
+    "speaker": {
+     "criteria": {
+      "agent-00": "agent-00: handles topic 0",
+      "nobody": "Nobody. No agent should answer: people talking to each other, a message meant for a named person who is not an agent, an agent only mentioned or talked about, small talk, thanks or acknowledgement, or nothing any agent covers."
+     },
+     "instructions": "Which single agent in this room should answer the latest message? If the latest message speaks to an agent by its name or close to it, with or without @ (\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent should answer. An agent that is only mentioned, talked about, quoted, or named inside code or a link is not being spoken to. Otherwise pick the agent whose job clearly covers the message; prefer an agent already helping in this conversation when the message continues that topic. Pick none when people are talking to each other, the message is for a named person who is not an agent, it is small talk or thanks, or no agent's job covers it. A message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"), unless it answers or names another person.",
+     "type": "choice"
+    }
+   }
+  },
+  "gemini_13": {
+   "input": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nRoom: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n- agent-05: handles topic 5\n- agent-06: handles topic 6\n- agent-07: handles topic 7\n- agent-08: handles topic 8\n- agent-09: handles topic 9\n- agent-10: handles topic 10\n- agent-11: handles topic 11\n- agent-12: handles topic 12\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?",
+   "model": "gemini-decision-1",
+   "questions": {
+    "speaker": {
+     "criteria": {
+      "agent-00": "agent-00: handles topic 0",
+      "agent-01": "agent-01: handles topic 1",
+      "agent-02": "agent-02: handles topic 2 (role: lead)",
+      "agent-03": "agent-03: handles topic 3",
+      "agent-04": "agent-04: handles topic 4",
+      "agent-05": "agent-05: handles topic 5",
+      "agent-06": "agent-06: handles topic 6",
+      "agent-07": "agent-07: handles topic 7",
+      "agent-08": "agent-08: handles topic 8",
+      "agent-09": "agent-09: handles topic 9",
+      "agent-10": "agent-10: handles topic 10",
+      "agent-11": "agent-11: handles topic 11",
+      "agent-12": "agent-12: handles topic 12",
+      "nobody": "Nobody. No agent should answer: people talking to each other, a message meant for a named person who is not an agent, an agent only mentioned or talked about, small talk, thanks or acknowledgement, or nothing any agent covers."
+     },
+     "instructions": "Which single agent in this room should answer the latest message? If the latest message speaks to an agent by its name or close to it, with or without @ (\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent should answer. An agent that is only mentioned, talked about, quoted, or named inside code or a link is not being spoken to. Otherwise pick the agent whose job clearly covers the message; prefer an agent already helping in this conversation when the message continues that topic. Pick none when people are talking to each other, the message is for a named person who is not an agent, it is small talk or thanks, or no agent's job covers it. A message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"), unless it answers or names another person.",
+     "type": "choice"
+    }
+   }
+  },
+  "gemini_5": {
+   "input": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nRoom: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?",
+   "model": "gemini-decision-1",
+   "questions": {
+    "speaker": {
+     "criteria": {
+      "agent-00": "agent-00: handles topic 0",
+      "agent-01": "agent-01: handles topic 1",
+      "agent-02": "agent-02: handles topic 2 (role: lead)",
+      "agent-03": "agent-03: handles topic 3",
+      "agent-04": "agent-04: handles topic 4",
+      "nobody": "Nobody. No agent should answer: people talking to each other, a message meant for a named person who is not an agent, an agent only mentioned or talked about, small talk, thanks or acknowledgement, or nothing any agent covers."
+     },
+     "instructions": "Which single agent in this room should answer the latest message? If the latest message speaks to an agent by its name or close to it, with or without @ (\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent should answer. An agent that is only mentioned, talked about, quoted, or named inside code or a link is not being spoken to. Otherwise pick the agent whose job clearly covers the message; prefer an agent already helping in this conversation when the message continues that topic. Pick none when people are talking to each other, the message is for a named person who is not an agent, it is small talk or thanks, or no agent's job covers it. A message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"), unless it answers or names another person.",
+     "type": "choice"
+    }
+   }
+  },
+  "letter_1": {
+   "logprobs": true,
+   "max_tokens": 1,
+   "messages": [
+    {
+     "content": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"), unless it answers or names another person.\n\nAnswer with the letter of your choice only.",
+     "role": "system"
+    },
+    {
+     "content": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?\n\nWho should answer the latest message?\nA) agent-00: handles topic 0\nN) none: No agent should answer: people talking to each other, a message meant for a named person who is not an agent, an agent only mentioned or talked about, small talk, thanks or acknowledgement, or nothing any agent covers.\n\nAnswer:",
+     "role": "user"
+    }
+   ],
+   "temperature": 0,
+   "top_logprobs": 20
+  },
+  "letter_13": {
+   "logprobs": true,
+   "max_tokens": 1,
+   "messages": [
+    {
+     "content": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"), unless it answers or names another person.\n\nAnswer with the letter of your choice only.",
+     "role": "system"
+    },
+    {
+     "content": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n- agent-05: handles topic 5\n- agent-06: handles topic 6\n- agent-07: handles topic 7\n- agent-08: handles topic 8\n- agent-09: handles topic 9\n- agent-10: handles topic 10\n- agent-11: handles topic 11\n- agent-12: handles topic 12\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?\n\nWho should answer the latest message?\nA) agent-00: handles topic 0\nB) agent-01: handles topic 1\nC) agent-02: handles topic 2 (role: lead)\nD) agent-03: handles topic 3\nE) agent-04: handles topic 4\nF) agent-05: handles topic 5\nG) agent-06: handles topic 6\nH) agent-07: handles topic 7\nI) agent-08: handles topic 8\nJ) agent-09: handles topic 9\nK) agent-10: handles topic 10\nL) agent-11: handles topic 11\nM) agent-12: handles topic 12\nN) none: No agent should answer: people talking to each other, a message meant for a named person who is not an agent, an agent only mentioned or talked about, small talk, thanks or acknowledgement, or nothing any agent covers.\n\nAnswer:",
+     "role": "user"
+    }
+   ],
+   "temperature": 0,
+   "top_logprobs": 20
+  },
+  "letter_5": {
+   "logprobs": true,
+   "max_tokens": 1,
+   "messages": [
+    {
+     "content": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"), unless it answers or names another person.\n\nAnswer with the letter of your choice only.",
+     "role": "system"
+    },
+    {
+     "content": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?\n\nWho should answer the latest message?\nA) agent-00: handles topic 0\nB) agent-01: handles topic 1\nC) agent-02: handles topic 2 (role: lead)\nD) agent-03: handles topic 3\nE) agent-04: handles topic 4\nN) none: No agent should answer: people talking to each other, a message meant for a named person who is not an agent, an agent only mentioned or talked about, small talk, thanks or acknowledgement, or nothing any agent covers.\n\nAnswer:",
+     "role": "user"
+    }
+   ],
+   "temperature": 0,
+   "top_logprobs": 20
+  },
+  "ollama_1": [
+   {
+    "content": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nGive a short reason first, then your choice, then your confidence from 0 to 1 that the\nchoice is right (for \"none\", your confidence that no agent should answer).",
+    "role": "system"
+   },
+   {
+    "content": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?",
+    "role": "user"
+   }
+  ],
+  "ollama_13": [
+   {
+    "content": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nGive a short reason first, then your choice, then your confidence from 0 to 1 that the\nchoice is right (for \"none\", your confidence that no agent should answer).",
+    "role": "system"
+   },
+   {
+    "content": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n- agent-05: handles topic 5\n- agent-06: handles topic 6\n- agent-07: handles topic 7\n- agent-08: handles topic 8\n- agent-09: handles topic 9\n- agent-10: handles topic 10\n- agent-11: handles topic 11\n- agent-12: handles topic 12\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?",
+    "role": "user"
+   }
+  ],
+  "ollama_5": [
+   {
+    "content": "You decide which single agent in a team chat room, if any, should answer the latest message.\n\nPeople and AI agents share the room. Nobody tagged an agent in the latest message, so you decide.\n\nIf the latest message speaks to an agent by its name or close to it, with or without @\n(\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent\nshould answer. An agent that is only mentioned, talked about, quoted, or named inside code or\na link is not being spoken to.\nOtherwise choose exactly one agent whose job clearly covers the message, or \"none\".\nChoose \"none\" when:\n- people are talking to each other, or the message is meant for a named person who is not an agent\n- an agent is only mentioned or talked about\n- it is small talk, thanks, an acknowledgement or social chatter\n- no agent's description covers it\nPrefer an agent already helping in this conversation when the message continues that topic.\nA message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"). That holds only when the agent's message was to the sender. A message that replies to another person is for nobody, even right after an agent spoke or in an agent's thread: an answer to a question another person asked, a response to what another person just said, or a message that names another person.\n\nGive a short reason first, then your choice, then your confidence from 0 to 1 that the\nchoice is right (for \"none\", your confidence that no agent should answer).",
+    "role": "system"
+   },
+   {
+    "content": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?",
+    "role": "user"
+   }
+  ],
+  "systemone_1": {
+   "model": "m",
+   "questions": {
+    "speaker": {
+     "criteria": {
+      "agent-00": "agent-00: handles topic 0",
+      "none": "No agent should answer: people talking to each other, a message meant for a named person who is not an agent, an agent only mentioned or talked about, small talk, thanks or acknowledgement, or nothing any agent covers."
+     },
+     "instructions": "Which single agent in this room should answer the latest message? If the latest message speaks to an agent by its name or close to it, with or without @ (\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent should answer. An agent that is only mentioned, talked about, quoted, or named inside code or a link is not being spoken to. Otherwise pick the agent whose job clearly covers the message; prefer an agent already helping in this conversation when the message continues that topic. Pick none when people are talking to each other, the message is for a named person who is not an agent, it is small talk or thanks, or no agent's job covers it. A message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"), unless it answers or names another person.",
+     "type": "choice"
+    }
+   },
+   "state": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?"
+  },
+  "systemone_13": {
+   "model": "m",
+   "questions": {
+    "speaker": {
+     "criteria": {
+      "agent-00": "agent-00: handles topic 0",
+      "agent-01": "agent-01: handles topic 1",
+      "agent-02": "agent-02: handles topic 2 (role: lead)",
+      "agent-03": "agent-03: handles topic 3",
+      "agent-04": "agent-04: handles topic 4",
+      "agent-05": "agent-05: handles topic 5",
+      "agent-06": "agent-06: handles topic 6",
+      "agent-07": "agent-07: handles topic 7",
+      "agent-08": "agent-08: handles topic 8",
+      "agent-09": "agent-09: handles topic 9",
+      "agent-10": "agent-10: handles topic 10",
+      "agent-11": "agent-11: handles topic 11",
+      "agent-12": "agent-12: handles topic 12",
+      "none": "No agent should answer: people talking to each other, a message meant for a named person who is not an agent, an agent only mentioned or talked about, small talk, thanks or acknowledgement, or nothing any agent covers."
+     },
+     "instructions": "Which single agent in this room should answer the latest message? If the latest message speaks to an agent by its name or close to it, with or without @ (\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent should answer. An agent that is only mentioned, talked about, quoted, or named inside code or a link is not being spoken to. Otherwise pick the agent whose job clearly covers the message; prefer an agent already helping in this conversation when the message continues that topic. Pick none when people are talking to each other, the message is for a named person who is not an agent, it is small talk or thanks, or no agent's job covers it. A message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"), unless it answers or names another person.",
+     "type": "choice"
+    }
+   },
+   "state": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n- agent-05: handles topic 5\n- agent-06: handles topic 6\n- agent-07: handles topic 7\n- agent-08: handles topic 8\n- agent-09: handles topic 9\n- agent-10: handles topic 10\n- agent-11: handles topic 11\n- agent-12: handles topic 12\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?"
+  },
+  "systemone_5": {
+   "model": "m",
+   "questions": {
+    "speaker": {
+     "criteria": {
+      "agent-00": "agent-00: handles topic 0",
+      "agent-01": "agent-01: handles topic 1",
+      "agent-02": "agent-02: handles topic 2 (role: lead)",
+      "agent-03": "agent-03: handles topic 3",
+      "agent-04": "agent-04: handles topic 4",
+      "none": "No agent should answer: people talking to each other, a message meant for a named person who is not an agent, an agent only mentioned or talked about, small talk, thanks or acknowledgement, or nothing any agent covers."
+     },
+     "instructions": "Which single agent in this room should answer the latest message? If the latest message speaks to an agent by its name or close to it, with or without @ (\"hey deploy-bot\", \"are you here billing bot?\", \"deploy-bot can you rerun it\"), that agent should answer. An agent that is only mentioned, talked about, quoted, or named inside code or a link is not being spoken to. Otherwise pick the agent whose job clearly covers the message; prefer an agent already helping in this conversation when the message continues that topic. Pick none when people are talking to each other, the message is for a named person who is not an agent, it is small talk or thanks, or no agent's job covers it. A message right after an agent answered or addressed the sender, in a thread or in the room, continues that conversation and is for that agent, even when it is short (\"continue\", \"yes\", \"go ahead\", \"merged\", \"you here?\"), unless it answers or names another person.",
+     "type": "choice"
+    }
+   },
+   "state": "Room: eng\n\nRoom instructions:\nBe brief.\n\nAgents in the room:\n- agent-00: handles topic 0\n- agent-01: handles topic 1\n- agent-02: handles topic 2 (role: lead)\n- agent-03: handles topic 3\n- agent-04: handles topic 4\n\nRecent messages in the room (oldest first):\n- tom [person]: morning\n- agent-01 [agent]: hi tom\n\nThe thread this message is in (oldest first):\n- sara [person] (to agent-00): deploy failed\n- agent-00 [agent] (to sara): looking\n- tom [person]: report.pdf\n\nWho talked to whom recently:\n- sara -> agent-00: 1\n- agent-00 -> sara: 1\n- agent-01 -> tom: 1\n- tom -> agent-00: 1\n\nConversation state:\n- In this thread, the last agent to speak or be addressed is agent-00; since then tom spoke.\n\nLatest message, in the thread above:\n- sara [person]: can someone rerun the deploy?"
+  }
+ },
+ "requests": {
+  "1": {
+   "agents": [
+    {
+     "description": "handles topic 0",
+     "name": "agent-00"
+    }
+   ],
+   "message": {
+    "sender": "sara",
+    "text": "can someone rerun the deploy?",
+    "thread_id": "t1"
+   },
+   "recent": [
+    {
+     "sender": "tom",
+     "text": "morning"
+    },
+    {
+     "sender": "agent-01",
+     "sender_kind": "agent",
+     "text": "hi tom"
+    }
+   ],
+   "room": {
+    "instructions": "Be brief.",
+    "name": "eng"
+   },
+   "thread": [
+    {
+     "addressed": [
+      "agent-00"
+     ],
+     "sender": "sara",
+     "text": "deploy failed"
+    },
+    {
+     "addressed": [
+      "sara"
+     ],
+     "sender": "agent-00",
+     "sender_kind": "agent",
+     "text": "looking"
+    },
+    {
+     "sender": "tom",
+     "text": "report.pdf"
+    }
+   ]
+  },
+  "13": {
+   "agents": [
+    {
+     "description": "handles topic 0",
+     "name": "agent-00"
+    },
+    {
+     "description": "handles topic 1",
+     "name": "agent-01"
+    },
+    {
+     "description": "handles topic 2",
+     "name": "agent-02",
+     "role": "lead"
+    },
+    {
+     "description": "handles topic 3",
+     "name": "agent-03"
+    },
+    {
+     "description": "handles topic 4",
+     "name": "agent-04"
+    },
+    {
+     "description": "handles topic 5",
+     "name": "agent-05"
+    },
+    {
+     "description": "handles topic 6",
+     "name": "agent-06"
+    },
+    {
+     "description": "handles topic 7",
+     "name": "agent-07"
+    },
+    {
+     "description": "handles topic 8",
+     "name": "agent-08"
+    },
+    {
+     "description": "handles topic 9",
+     "name": "agent-09"
+    },
+    {
+     "description": "handles topic 10",
+     "name": "agent-10"
+    },
+    {
+     "description": "handles topic 11",
+     "name": "agent-11"
+    },
+    {
+     "description": "handles topic 12",
+     "name": "agent-12"
+    }
+   ],
+   "message": {
+    "sender": "sara",
+    "text": "can someone rerun the deploy?",
+    "thread_id": "t1"
+   },
+   "recent": [
+    {
+     "sender": "tom",
+     "text": "morning"
+    },
+    {
+     "sender": "agent-01",
+     "sender_kind": "agent",
+     "text": "hi tom"
+    }
+   ],
+   "room": {
+    "instructions": "Be brief.",
+    "name": "eng"
+   },
+   "thread": [
+    {
+     "addressed": [
+      "agent-00"
+     ],
+     "sender": "sara",
+     "text": "deploy failed"
+    },
+    {
+     "addressed": [
+      "sara"
+     ],
+     "sender": "agent-00",
+     "sender_kind": "agent",
+     "text": "looking"
+    },
+    {
+     "sender": "tom",
+     "text": "report.pdf"
+    }
+   ]
+  },
+  "5": {
+   "agents": [
+    {
+     "description": "handles topic 0",
+     "name": "agent-00"
+    },
+    {
+     "description": "handles topic 1",
+     "name": "agent-01"
+    },
+    {
+     "description": "handles topic 2",
+     "name": "agent-02",
+     "role": "lead"
+    },
+    {
+     "description": "handles topic 3",
+     "name": "agent-03"
+    },
+    {
+     "description": "handles topic 4",
+     "name": "agent-04"
+    }
+   ],
+   "message": {
+    "sender": "sara",
+    "text": "can someone rerun the deploy?",
+    "thread_id": "t1"
+   },
+   "recent": [
+    {
+     "sender": "tom",
+     "text": "morning"
+    },
+    {
+     "sender": "agent-01",
+     "sender_kind": "agent",
+     "text": "hi tom"
+    }
+   ],
+   "room": {
+    "instructions": "Be brief.",
+    "name": "eng"
+   },
+   "thread": [
+    {
+     "addressed": [
+      "agent-00"
+     ],
+     "sender": "sara",
+     "text": "deploy failed"
+    },
+    {
+     "addressed": [
+      "sara"
+     ],
+     "sender": "agent-00",
+     "sender_kind": "agent",
+     "text": "looking"
+    },
+    {
+     "sender": "tom",
+     "text": "report.pdf"
+    }
+   ]
+  }
+ }
+}

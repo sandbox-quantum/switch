@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+from fastapi import Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.protocol.agent_connections import (
@@ -50,6 +51,7 @@ async def _listed(
         _protocol(connections or AgentConnectionRegistry()),  # type: ignore[arg-type]
         user,
         admin,
+        Response(),
     )
     return {entry.name: entry for entry in entries}
 

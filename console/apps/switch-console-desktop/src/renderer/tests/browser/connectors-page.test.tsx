@@ -23,8 +23,11 @@ const workspaces = vi.hoisted(() => ({
   disconnectService: vi.fn(),
   getGitHubConnection: vi.fn(),
   setServiceGrant: vi.fn(),
+  removeServiceGrant: vi.fn(),
   setWorkspaceService: vi.fn(),
   connectServiceWithPaste: vi.fn(),
+  checkServiceGrant: vi.fn(),
+  dropServiceGrantRepositories: vi.fn(),
 }));
 const switchServers = vi.hoisted(() => ({
   openGitHubInstallation: vi.fn(),
@@ -36,7 +39,6 @@ const modalHost = vi.hoisted(() => ({
     throw new Error('No modal host is mounted.');
   },
 }));
-const gatewayLayout = vi.hoisted(() => ({ v2: false }));
 const opened = vi.hoisted(() => vi.fn(async (_url: string, _failure: string) => true));
 
 vi.mock('@renderer/lib/open-external', async (importOriginal) => ({
@@ -48,7 +50,7 @@ const featureFlags = vi.hoisted(() => ({
     success: true,
     data: {
       serverId: 'server',
-      flags: { service_connections: true, gateway_v2: gatewayLayout.v2 },
+      flags: { service_connections: true },
       fetchedAt: 1,
       error: null,
     },
@@ -147,13 +149,15 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useModalContext: () => ({ setCloseGuard: () => {} }),
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import {
   type ConnectStart,
   ConnectServiceModal,
 } from '@renderer/features/connectors/connect-service-modal';
 import { connectorsView } from '@renderer/features/connectors/connectors-view';
 import { DisconnectServiceDialog } from '@renderer/features/connectors/disconnect-dialog';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
+import { FixGitHubAccessDialog } from '@renderer/features/connectors/fix-github-access-dialog';
+import type { GrantReach } from '@shared/core/switch-servers/service-grants';
 
 type DisconnectArgs = {
   workspaceId: string;
@@ -200,6 +204,26 @@ function ModalHost() {
       </Dialog>
     );
   }
+  if (shown?.id === 'fixGitHubAccessModal') {
+    const fix = shown.args as {
+      workspaceId: string;
+      agentId: string;
+      agentName: string;
+      reach: GrantReach;
+      onReconnect: () => void;
+    };
+    return (
+      <Dialog open>
+        <DialogContent>
+          <FixGitHubAccessDialog
+            {...fix}
+            onSuccess={() => setShown(null)}
+            onClose={() => setShown(null)}
+          />
+        </DialogContent>
+      </Dialog>
+    );
+  }
   if (shown?.id !== 'disconnectServiceModal') return null;
   const args = shown.args as DisconnectArgs;
   return (
@@ -225,14 +249,20 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     name: 'Example',
     category: 'Development',
     description: 'Example access',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
     status: 'not_connected',
     unavailable_reason: null,
     unavailable_code: null,
+    sign_in_unavailable_reason: null,
+    server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -274,7 +304,6 @@ beforeEach(() => {
   server.managed = false;
   server.servesGateway = false;
   server.listed = true;
-  gatewayLayout.v2 = false;
   for (const mock of Object.values(workspaces)) mock.mockReset();
   for (const mock of Object.values(switchServers)) mock.mockReset();
   workspaces.getConnectionAgents.mockResolvedValue([]);
@@ -549,7 +578,7 @@ it("offers the server's operator to set up an app that is not set up, on the car
 
   navigation.navigate('connectors', { connector: 'example' });
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Example'));
-  expect(button(/^Connect to Switch$/, page)).toBeUndefined();
+  expect(button(/^Connect Example$/, page)).toBeUndefined();
   await act(async () => button(/^Set up$/, page)!.click());
   expect(navigation.view()).toBe('settings');
   expect(navigation.params()).toEqual({
@@ -580,7 +609,6 @@ it('sends Set up to Connector apps in Settings for a server Console does not lis
 it("opens the gateway's connector apps under Platform on a server that does not say who may set them up", async () => {
   admin.operator = true;
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   const page = await discover([NOT_SET_UP]);
   expect(switchServers.connectorAppManagement).toHaveBeenCalledWith('workspace');
   const connectorApps = {
@@ -602,29 +630,9 @@ it("opens the gateway's connector apps under Platform on a server that does not 
   expect(navigation.view()).toBe('connectors');
 });
 
-it('opens connector apps at the path a gateway in the current layout serves', async () => {
-  admin.operator = true;
-  server.servesGateway = true;
-  const page = await discover([NOT_SET_UP]);
-  const connectorApps = { serverId: 'server', url: 'https://switch.example.com/connectors' };
-  expect(switchServers.connectorAppManagement).toHaveBeenCalledWith('workspace');
-
-  await act(async () =>
-    page.querySelector<HTMLButtonElement>('button[aria-label="Set up Example"]')!.click()
-  );
-  expect(switchServers.openGatewayPage).toHaveBeenCalledWith(connectorApps);
-
-  navigation.navigate('connectors', { connector: 'example' });
-  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Example'));
-  await act(async () => button(/^Set up$/, page)!.click());
-  expect(switchServers.openGatewayPage).toHaveBeenCalledTimes(2);
-  expect(switchServers.openGatewayPage).toHaveBeenLastCalledWith(connectorApps);
-});
-
 it('offers Set up to an org admin the server says may, in Organization settings', async () => {
   admin.administers = true;
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   switchServers.connectorAppManagement.mockResolvedValue({ canManage: true, inDashboard: true });
   const page = await discover([NOT_SET_UP]);
   const connectorApps = {
@@ -645,24 +653,8 @@ it('offers Set up to an org admin the server says may, in Organization settings'
   expect(switchServers.openGatewayPage).toHaveBeenLastCalledWith(connectorApps);
 });
 
-it("offers Set up to an org admin the server says may, at the old layout's page", async () => {
-  admin.administers = true;
-  server.servesGateway = true;
-  switchServers.connectorAppManagement.mockResolvedValue({ canManage: true, inDashboard: true });
-  const page = await discover([NOT_SET_UP]);
-  const connectorApps = { serverId: 'server', url: 'https://switch.example.com/connectors' };
-
-  expect(switchServers.connectorAppManagement).toHaveBeenCalledWith('workspace');
-  expect(button(/^Example/, grid(page)!)!.textContent).toMatch(/Needs setup/);
-  await act(async () =>
-    page.querySelector<HTMLButtonElement>('button[aria-label="Set up Example"]')!.click()
-  );
-  expect(switchServers.openGatewayPage).toHaveBeenCalledWith(connectorApps);
-});
-
 it("sends anyone else on a one-organization server to their organization's admin", async () => {
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   switchServers.connectorAppManagement.mockResolvedValue({ canManage: false, inDashboard: true });
   const page = await discover([NOT_SET_UP]);
   const organizationAdmin =
@@ -679,7 +671,6 @@ it("sends anyone else on a one-organization server to their organization's admin
 it('names the command, with no Set up, to anyone the server says may not set apps up', async () => {
   admin.administers = true;
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   switchServers.connectorAppManagement.mockResolvedValue({ canManage: false, inDashboard: false });
   const page = await discover([NOT_SET_UP]);
   const command =
@@ -700,7 +691,6 @@ it('names the command, with no Set up, to anyone the server says may not set app
 it('says when it cannot check who may set apps up, and leaves Set up to the operator', async () => {
   admin.operator = true;
   server.servesGateway = true;
-  gatewayLayout.v2 = true;
   switchServers.connectorAppManagement.mockRejectedValue(new Error('session read failed'));
   const page = await discover([NOT_SET_UP]);
 
@@ -735,7 +725,7 @@ it('tells anyone else who sets the app up, with no button to press', async () =>
   await act(async () => card.click());
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Example'));
   expect(button(/^Set up$/, page)).toBeUndefined();
-  expect(button(/^Connect to Switch$/, page)).toBeUndefined();
+  expect(button(/^Connect Example$/, page)).toBeUndefined();
 });
 
 it("says GitHub can't work on a server without https, and offers this computer's sign-in instead", async () => {
@@ -850,7 +840,7 @@ function serveDisconnect(): void {
     )
   );
   workspaces.getConnectionAgents.mockImplementation(async () => [
-    { agent_id: 'm1', name: 'M1', granted: connected, addressing_open: false },
+    { agent_id: 'm1', name: 'M1', granted: connected, grant: null, addressing_open: false },
   ]);
   workspaces.disconnectService.mockImplementation(async () => {
     connected = false;
@@ -875,6 +865,24 @@ async function disconnect(page: HTMLElement): Promise<void> {
   await vi.waitFor(() => expect(dialog()).toBeNull());
 }
 
+it('shows the warning a disconnect gives, with the page it names as a link', async () => {
+  serveDisconnect();
+  const page_url = 'https://vendor.example.test/settings/tokens';
+  workspaces.disconnectService.mockResolvedValue({
+    warning: `Switch cannot revoke it. Delete it there: ${page_url}`,
+  });
+  const page = await render();
+  await openAtlassian(page);
+
+  await act(async () => button(/^Disconnect$/, page)!.click());
+  const dialog = () => document.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain('M1 loses Atlassian.'));
+  await act(async () => button(/^Disconnect$/, dialog()!)!.click());
+  await vi.waitFor(() => expect(dialog()?.querySelector('a')?.getAttribute('href')).toBe(page_url));
+  // Shown without its scheme, and with hyphens a line cannot end at.
+  expect(dialog()!.querySelector('a')!.textContent).toBe('vendor.example.test/settings/tokens');
+});
+
 it('offers Connect on the profile after a disconnect, made in the workspace shown', async () => {
   serveDisconnect();
   const page = await render();
@@ -885,7 +893,7 @@ it('offers Connect on the profile after a disconnect, made in the workspace show
     workspaceId: 'workspace',
     service: 'atlassian',
   });
-  expect(button(/^Connect to Switch$/, page)).toBeDefined();
+  expect(button(/^Connect Atlassian$/, page)).toBeDefined();
   expect(button(/^Disconnect$/, page)).toBeUndefined();
   expect(page.textContent).not.toContain('Connected as ada');
   expect(page.textContent).toContain('None of your agents use Atlassian yet.');
@@ -908,7 +916,7 @@ it('says on the profile when re-reading the catalog fails, with Retry', async ()
 
   workspaces.getServiceConnections.mockImplementation(serve);
   await act(async () => button(/^retry$/i, page)!.click());
-  await vi.waitFor(() => expect(button(/^Connect to Switch$/, page)).toBeDefined());
+  await vi.waitFor(() => expect(button(/^Connect Atlassian$/, page)).toBeDefined());
   expect(page.querySelector('[role="alert"]')).toBeNull();
 });
 
@@ -963,7 +971,7 @@ it("shows GitHub's repositories on its profile, and adds an agent with them", as
     ],
   });
   workspaces.getConnectionAgents.mockResolvedValue([
-    { agent_id: 'm1', name: 'M1', granted: false, addressing_open: false },
+    { agent_id: 'm1', name: 'M1', granted: false, grant: null, addressing_open: false },
   ]);
   workspaces.setServiceGrant.mockResolvedValue(null);
   const page = await render();
@@ -971,45 +979,29 @@ it("shows GitHub's repositories on its profile, and adds an agent with them", as
   await vi.waitFor(() => expect(button(/^GitHub/, grid(page)!)).toBeDefined());
   await act(async () => button(/^GitHub/, grid(page)!)!.click());
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('GitHub'));
-  const repositories = () => page.querySelector('section[aria-label="Repositories"]')!;
-  await vi.waitFor(() => expect(repositories().textContent).toContain('2 repositories'));
-  // The account card opens to its list; the names are not on the page before that.
-  expect(repositories().textContent).not.toContain('ada/one');
-  await act(async () =>
-    repositories()
-      .querySelector<HTMLButtonElement>('button[aria-label="Show the repositories under ada"]')!
-      .click()
-  );
-  await vi.waitFor(() => expect(repositories().textContent).toContain('ada/one'));
+  // General says what Switch reaches, with the way to change it on GitHub.
+  await vi.waitFor(() => expect(page.textContent).toContain('2 repositories on ada'));
+  expect(page.textContent).toContain('Switch can reach');
   expect(button(/^Choose repositories/, page)).toBeUndefined();
-  await act(async () => button(/^Change repositories/, repositories())!.click());
+  await act(async () => button(/^Manage on GitHub/, page)!.click());
   expect(switchServers.openGitHubInstallation).toHaveBeenCalledWith('server');
 
-  // Adding an agent: nothing is chosen yet, so no agent can be added.
+  // Adding an agent: choose it, then the repositories it can use.
   await act(async () => button(/^Add agent$/, page)!.click());
-  await vi.waitFor(() => expect(page.textContent).toContain('No repositories chosen yet'));
   await vi.waitFor(() => expect(button(/M1/, page)).toBeDefined());
-  expect(button(/M1/, page)!.disabled).toBe(true);
-
-  // Add all, then drop one: the chips are the choice.
-  await act(async () => button(/^Choose repositories$/, page)!.click());
-  await vi.waitFor(() => expect(button(/^Add all$/, page)).toBeDefined());
-  await act(async () => button(/^Add all$/, page)!.click());
-  const chips = () => page.querySelector('[aria-label="Chosen repositories"]');
-  await vi.waitFor(() => expect(chips()?.textContent).toContain('ada/two'));
-  expect(page.textContent).toContain('2 of 2 chosen');
-  await act(async () =>
-    page.querySelector<HTMLButtonElement>('button[aria-label="Remove ada/one"]')!.click()
-  );
-  await vi.waitFor(() => expect(chips()?.textContent).not.toContain('ada/one'));
-  await act(async () => button(/^Done$/, page)!.click());
-  await vi.waitFor(() =>
-    expect(page.textContent).toContain('Agents you add get read access to 1 repository.')
-  );
-  expect(button(/^Change$/, page)).toBeDefined();
-
-  await vi.waitFor(() => expect(button(/M1/, page)!.disabled).toBe(false));
   await act(async () => button(/M1/, page)!.click());
+  await vi.waitFor(() => expect(page.textContent).toContain('Repositories M1 can use'));
+  expect(page.textContent).toContain('0 of 2 selected');
+  const add = () => button(/^Add M1$/, page)!;
+  expect(add().disabled).toBe(true);
+  const box = (name: string) =>
+    [...page.querySelectorAll('label')]
+      .find((label) => label.textContent === name)!
+      .querySelector<HTMLElement>('[role="checkbox"]')!;
+  await act(async () => box('ada/two').click());
+  await vi.waitFor(() => expect(page.textContent).toContain('1 of 2 selected'));
+  await vi.waitFor(() => expect(add().disabled).toBe(false));
+  await act(async () => add().click());
   expect(workspaces.setServiceGrant).toHaveBeenCalledWith({
     workspaceId: 'workspace',
     agentId: 'm1',
@@ -1017,6 +1009,146 @@ it("shows GitHub's repositories on its profile, and adds an agent with them", as
     access: 'read',
     resources: { installation_id: 7, repository_ids: [2] },
   });
+});
+
+it('marks GitHub grants that fall short, and fixes one from its card', async () => {
+  const repository = (id: number, missing: string | null) => ({
+    id,
+    name: `ada/repo-${id}`,
+    state: missing ? ('missing' as const) : ('ok' as const),
+    reason: missing,
+    fix_url:
+      missing === 'not_in_installation' ? 'https://github.com/settings/installations/7' : null,
+  });
+  const reach = (missing: boolean): GrantReach => ({
+    state: missing ? 'partial' : 'ok',
+    checked_at: '2026-12-01T09:00:00Z',
+    repositories: [repository(1, null), repository(2, missing ? 'not_in_installation' : null)],
+  });
+  const grant = (missing: boolean) => ({
+    access: 'write' as const,
+    resources: { installation_id: 7, repository_ids: [1, 2] },
+    reach: reach(missing),
+  });
+  workspaces.getServiceConnections.mockResolvedValue([
+    entry({
+      slug: 'github',
+      name: 'GitHub',
+      status: 'connected',
+      external_identity: 'ada',
+      pass_through: false,
+    }),
+  ]);
+  workspaces.getGitHubConnection.mockResolvedValue({
+    status: 'connected',
+    login: 'ada',
+    install_url: null,
+    installations: [{ id: 7, account: 'ada', repositories: [{ id: 1, name: 'ada/repo-1' }] }],
+  });
+  workspaces.getConnectionAgents.mockResolvedValue([
+    { agent_id: 'm1', name: 'M1', granted: true, grant: grant(true), addressing_open: false },
+    { agent_id: 'm2', name: 'M2', granted: true, grant: grant(false), addressing_open: false },
+    {
+      agent_id: 'm3',
+      name: 'M3',
+      granted: true,
+      grant: grant(false),
+      account_changed: true,
+      addressing_open: false,
+    },
+  ]);
+  workspaces.checkServiceGrant.mockResolvedValue({
+    service: 'github',
+    name: 'GitHub',
+    access: 'write',
+    resources: {},
+    summary: '',
+    reach: reach(true),
+  });
+  workspaces.dropServiceGrantRepositories.mockResolvedValue({
+    service: 'github',
+    name: 'GitHub',
+    access: 'write',
+    resources: {},
+    summary: '',
+    reach: { ...reach(false), repositories: [repository(1, null)] },
+  });
+  const page = await render();
+
+  await vi.waitFor(() => expect(button(/^GitHub/, grid(page)!)).toBeDefined());
+  await act(async () => button(/^GitHub/, grid(page)!)!.click());
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('GitHub'));
+  const status = (id: string) =>
+    page.querySelector(`[data-testid="connector-agent-warning-${id}"]`)?.textContent;
+  await vi.waitFor(() =>
+    expect(status('m1')).toBe('Partial access · 1 of 2 repositoriesFix access')
+  );
+  expect(status('m3')).toBe('No access · granted as another GitHub accountFix access');
+  // A card with nothing to fix says nothing more.
+  expect(status('m2')).toBeUndefined();
+  expect(page.querySelector('[data-testid="grants-fix-banner"]')?.textContent).toBe(
+    "2 of your agents can't reach everything they were granted on GitHub.Use Fix access on each one."
+  );
+  // The grants are checked with GitHub as the page opens.
+  await vi.waitFor(() =>
+    expect(workspaces.checkServiceGrant).toHaveBeenCalledWith({
+      workspaceId: 'workspace',
+      agentId: 'm1',
+      service: 'github',
+    })
+  );
+
+  const card = page.querySelector('[data-testid="connector-agent-warning-m1"]')!;
+  await act(async () => button(/^Fix access$/, card)!.click());
+  const row = () => document.querySelector('[data-testid="missing-repository-2"]');
+  await vi.waitFor(() => expect(row()?.textContent).toContain('ada/repo-2'));
+  expect(row()!.textContent).toContain(
+    'The App is installed on ada, but not given this repository.'
+  );
+  await act(async () => button(/^Add on GitHub/, row()!)!.click());
+  expect(opened).toHaveBeenCalledWith(
+    'https://github.com/settings/installations/7',
+    'Could not open GitHub'
+  );
+  await act(async () => button(/^Drop$/, row()!)!.click());
+  expect(row()!.textContent).toContain("Drop it from M1's grant? You can grant it again later.");
+  expect(workspaces.dropServiceGrantRepositories).not.toHaveBeenCalled();
+  await act(async () => button(/^Drop$/, row()!)!.click());
+  expect(workspaces.dropServiceGrantRepositories).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    agentId: 'm1',
+    service: 'github',
+    repositoryIds: [2],
+  });
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('M1 reaches every repository it was granted.')
+  );
+});
+
+it('drops what turning an agent off said once agents are being added again', async () => {
+  workspaces.getServiceConnections.mockResolvedValue(CATALOG);
+  workspaces.getConnectionAgents.mockResolvedValue([
+    { agent_id: 'm1', name: 'M1', granted: true, addressing_open: false },
+  ]);
+  workspaces.removeServiceGrant.mockResolvedValue('Agents no longer have access.');
+  const page = await render();
+
+  await vi.waitFor(() => expect(button(/^Atlassian/, grid(page)!)).toBeDefined());
+  await act(async () => button(/^Atlassian/, grid(page)!)!.click());
+  const off = () =>
+    page.querySelector<HTMLButtonElement>('button[aria-label="Turn Atlassian off for M1"]');
+  await vi.waitFor(() => expect(off()).not.toBeNull());
+  workspaces.getConnectionAgents.mockResolvedValue([
+    { agent_id: 'm1', name: 'M1', granted: false, addressing_open: false },
+  ]);
+  await act(async () => off()!.click());
+  await vi.waitFor(() => expect(page.textContent).toContain('Agents no longer have access.'));
+
+  await act(async () => button(/^Add agent$/, page)!.click());
+  await vi.waitFor(() =>
+    expect(page.querySelector('input[aria-label="Search agents to add"]')).not.toBeNull()
+  );
+  expect(page.textContent).not.toContain('Agents no longer have access.');
 });
 
 it('says only that the person has no agents when there are none to add', async () => {
@@ -1074,6 +1206,8 @@ const PASTED_TOKEN = {
     { name: 'pat', label: 'Personal access token', secret: true, help: null, choices: null },
   ],
   help_url: null,
+  create_url: null,
+  tip: null,
   expires: 'vendor' as const,
   access_note: 'Reaches what your token allows.',
 };

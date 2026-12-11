@@ -156,6 +156,14 @@ describe('cloneDirectory', () => {
     expect(cloneDirectory('/w', 'git@github.com:jqlang/jq.git')).toBe('/w/jq');
     expect(cloneDirectory('/w', 'https://example.com/repo/')).toBe('/w/repo');
   });
+
+  it('falls back to repo when the URL ends in a dot segment', () => {
+    expect(cloneDirectory('/w/agent', 'https://example.com/exploit/..')).toBe('/w/agent/repo');
+    expect(cloneDirectory('/w/agent', 'https://example.com/exploit/.')).toBe('/w/agent/repo');
+    expect(cloneDirectory('/w/agent', 'https://example.com/exploit/..git')).toBe('/w/agent/repo');
+    expect(cloneDirectory('/w/agent', 'https://example.com/exploit/...git')).toBe('/w/agent/repo');
+    expect(cloneDirectory('/w/agent', 'git@host:foo/..')).toBe('/w/agent/repo');
+  });
 });
 
 describe('firstFreeDirectory', () => {

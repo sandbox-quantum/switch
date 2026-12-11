@@ -2,19 +2,11 @@
 
 They are not rows: the server lists them beside the stored templates and
 serves them by an ``official:`` id, so every workspace sees the version this
-release ships and nobody can change one. A template a deployment
-can only use where agents are managed comes in two documents: the server
-serves the managed one, and Switch Console uses the other with older servers
-that do not manage agents. switch-buddy is served only with ``switch_buddy`` on. The Switch expert is served only
-where switch-buddy is not: buddy covers what it does, and offering both would
-give a new user two built-in assistants to choose between.
+release ships and nobody can change one.
 
-Each lives in a directory here: ``template.yaml`` (for agent management),
-optionally ``template.console.yaml`` (for a server without it, whose agents
-Switch Console runs itself), and ``AGENT.md``, the agent's instructions,
-written into the document's agent where it has none of its own. The Switch
-expert's files are copies of ``switch-expert/`` at the repository root, kept
-equal by a test.
+Each agent template lives in a directory here: ``template.yaml``, and
+``AGENT.md``, the agent's instructions, written into the document's agent
+where it has none of its own.
 
 Each also has ``revisions.json``: every revision of it released, numbered
 from 1, with a fingerprint of what each one served and set on its agents.
@@ -39,7 +31,7 @@ import json
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import yaml
 
@@ -86,27 +78,10 @@ class _Shipped:
     description: str
     kind: str
     use_case: UseCase
-    # Where the server serves it, relative to switch-buddy: "buddy" only with
-    # the switch_buddy flag on (it has no Console-run
-    # document, and Console asks for it only where offered); "without_buddy"
-    # only where switch-buddy is not served.
-    served: Literal["buddy", "without_buddy"]
     run_blocked_reason: str | None
 
 
 _SHIPPED = (
-    _Shipped(
-        slug="switch-expert",
-        name="Switch expert",
-        description=(
-            "An agent that knows Switch inside out. Ask it how to set things "
-            "up or why something is off."
-        ),
-        kind="agent",
-        use_case="support",
-        served="without_buddy",
-        run_blocked_reason=None,
-    ),
     _Shipped(
         slug="switch-buddy",
         name="switch-buddy",
@@ -116,7 +91,6 @@ _SHIPPED = (
         ),
         kind="agent",
         use_case="personal",
-        served="buddy",
         # Switch Console makes each person's switch-buddy itself, the first
         # time they use a workspace; running it again makes a second one.
         run_blocked_reason="Switch Console sets up your switch-buddy for you.",
@@ -132,9 +106,13 @@ def _strip_front_matter(text: str) -> str:
     return text
 
 
-def _with_instructions(document: str, instructions: str) -> str:
-    """The document with ``instructions`` written into each agent that has
-    none of its own."""
+def _with_instructions(
+    document: str,
+    instructions: str,
+    skills: list[dict[str, str]] | None = None,
+) -> str:
+    """The document with ``instructions`` (and optional template ``skills``)
+    written into each agent that has none of its own."""
     data: dict[str, Any] = yaml.safe_load(document)
     agents: list[dict[str, Any]] = []
     resources = data.get("resources")
@@ -151,6 +129,8 @@ def _with_instructions(document: str, instructions: str) -> str:
     for agent in agents:
         if not str(agent.get("instructions") or "").strip():
             agent["instructions"] = instructions
+        if skills and not agent.get("skills"):
+            agent["skills"] = skills
     return str(yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000))
 
 
@@ -162,7 +142,9 @@ def _document(slug: str) -> str:
 def document_in(folder: Path, agent_management: bool) -> str:
     """The document a template's folder serves: its ``template.yaml`` (or,
     without agent management, its ``template.console.yaml`` where it has
-    one), with ``AGENT.md`` written in as its agents' instructions."""
+    one), with ``AGENT.md`` written in as its agents' instructions and any
+    skills under ``skills/<name>/SKILL.md`` (or legacy ``PLAYBOOK.md``)
+    attached as template skills."""
     console = folder / "template.console.yaml"
     path = (
         folder / "template.yaml"
@@ -173,8 +155,29 @@ def document_in(folder: Path, agent_management: bool) -> str:
     text = path.read_text(encoding="utf-8")
     if not instructions.exists():
         return text
+    skills: list[dict[str, str]] = []
+    skills_dir = folder / "skills"
+    if skills_dir.is_dir():
+        for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
+            skills.append(
+                {
+                    "name": skill_md.parent.name,
+                    "content": skill_md.read_text(encoding="utf-8"),
+                }
+            )
+    else:
+        playbook = folder / "PLAYBOOK.md"
+        if playbook.exists():
+            skills.append(
+                {
+                    "name": f"{folder.name}-playbook",
+                    "content": playbook.read_text(encoding="utf-8"),
+                }
+            )
     return _with_instructions(
-        text, _strip_front_matter(instructions.read_text(encoding="utf-8"))
+        text,
+        _strip_front_matter(instructions.read_text(encoding="utf-8")),
+        skills=skills or None,
     )
 
 
@@ -218,7 +221,7 @@ def _room_templates() -> tuple[OfficialTemplate, ...]:
     return tuple(templates)
 
 
-def official_templates(switch_buddy: bool) -> list[OfficialTemplate]:
+def official_templates() -> list[OfficialTemplate]:
     """Every template that comes with Switch, as this server serves them."""
     return [
         OfficialTemplate(
@@ -232,7 +235,6 @@ def official_templates(switch_buddy: bool) -> list[OfficialTemplate]:
             version=current_revision(shipped.slug),
         )
         for shipped in _SHIPPED
-        if (shipped.served == "buddy") == switch_buddy
     ] + list(_room_templates())
 
 
@@ -275,10 +277,8 @@ def is_official(template_id: str) -> bool:
     return template_id.startswith(OFFICIAL_PREFIX)
 
 
-def official_template(template_id: str, switch_buddy: bool) -> OfficialTemplate | None:
-    return next(
-        (t for t in official_templates(switch_buddy) if t.id == template_id), None
-    )
+def official_template(template_id: str) -> OfficialTemplate | None:
+    return next((t for t in official_templates() if t.id == template_id), None)
 
 
 def matches(template: OfficialTemplate, query: str | None, kind: str | None) -> bool:

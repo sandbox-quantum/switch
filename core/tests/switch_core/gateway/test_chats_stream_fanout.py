@@ -136,7 +136,7 @@ async def _most_sessions_at_once(chats: _Harness, slots: int | None) -> int:
     room_id = await _room(chats)
     streams = await _streams(chats, _people(chats, 10))
     live = _LiveSessions(chats.service.session_factory)
-    chats.service.stream_reads = StreamReads(slots)
+    chats.service.stream_reads = StreamReads(slots, None)
     chats.service.session_factory = live  # type: ignore[assignment]
     try:
         sent = await chats.send(chats.bob, room_id, f"slots-{slots}", "hi")
@@ -165,7 +165,7 @@ async def test_without_slots_every_pass_woken_together_holds_one(
 async def test_a_read_that_fails_leaves_the_waiting_streams_to_read_for_themselves() -> (
     None
 ):
-    reads = StreamReads(None)
+    reads = StreamReads(None, None)
     started = asyncio.Event()
     release = asyncio.Event()
     woken_at = time.monotonic() - 1.0
@@ -190,11 +190,45 @@ async def test_a_read_that_fails_leaves_the_waiting_streams_to_read_for_themselv
     assert await follower == Page(frames=(b"x",), last_seq=7, full=False)
 
 
+async def _most_sessions_for_first_passes(
+    chats: _Harness, first_slots: int | None
+) -> int:
+    await _room(chats)
+    live = _LiveSessions(chats.service.session_factory)
+    chats.service.stream_reads = StreamReads(None, first_slots)
+    chats.service.session_factory = live  # type: ignore[assignment]
+    streams = [
+        _ChatStream(chats.service, TENANT, user, {}) for user in _people(chats, 10)
+    ]
+    try:
+        results = await asyncio.gather(*(stream.first_pass() for stream in streams))
+    finally:
+        chats.service.session_factory = live._factory
+        for stream in streams:
+            stream.close()
+    assert all(alive for _, alive in results)
+    return live.most
+
+
+async def test_first_catch_ups_together_hold_at_most_the_first_pass_slots(
+    chats: _Harness,
+) -> None:
+    """Every Console a lost pod held reconnects here at once: their first
+    catch-ups queue for the first-pass slots instead of all asking the pool."""
+    assert await _most_sessions_for_first_passes(chats, first_slots=2) == 2
+
+
+async def test_without_first_pass_slots_first_catch_ups_together_pass_that(
+    chats: _Harness,
+) -> None:
+    assert await _most_sessions_for_first_passes(chats, first_slots=None) > 2
+
+
 async def test_a_first_catch_up_does_not_wait_for_a_slot(chats: _Harness) -> None:
     """After a deploy every Console reconnects at once: their catch-ups must
     not take the slots the open streams' wakes wait for, nor wait on them."""
     await _room(chats)
-    chats.service.stream_reads = StreamReads(1)
+    chats.service.stream_reads = StreamReads(1, 1)
     async with chats.service.stream_reads.slot():
         stream = _ChatStream(chats.service, TENANT, chats.alice, {})
         _, alive = await asyncio.wait_for(stream.refresh(None, initial=True), 5)

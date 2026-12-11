@@ -2,7 +2,8 @@
 
 Each is made the first time a case asks for it, so a case pays only for what
 its route reads. Everything is private where it has a visibility, so reading,
-changing and deleting it is its owner's and an admin's, and nobody else's.
+changing and deleting it is its owner's and the operator's, and nobody
+else's: administering the workspace does not reach it.
 
 Each persona asks about a world of its own, `tag` keeping its names apart, so
 what one is let do never changes what the next is asked about.

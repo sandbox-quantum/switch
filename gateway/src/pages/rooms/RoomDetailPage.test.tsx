@@ -14,7 +14,6 @@ vi.mock("react-router", () => ({
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
     canAdminTenant: false,
-    capabilities: { administersOrganization: false, isOperator: false },
     session: { user: { id: "u-me" }, tenant: null, tenants: [] },
   }),
 }));
@@ -185,7 +184,7 @@ describe("RoomDetailPage permissions", () => {
     expect(accessSelect().getAttribute("aria-disabled")).toBe("true");
     const describedBy = accessSelect().getAttribute("aria-describedby");
     expect(document.getElementById(describedBy!)?.textContent).toContain(
-      "Only its owner and admins can change it;",
+      "Only its owner can change it;",
     );
     expect(screen.queryByRole("button", { name: "Delete room" })).toBeNull();
     screen.getByRole("button", { name: "Add agent" });
@@ -311,7 +310,7 @@ describe("RoomDetailPage permissions", () => {
   it("offers a reader nothing to change", () => {
     viewAs({ can_write: false, can_manage: false, can_unlink: false });
 
-    screen.getByText("Only ada, a room admin or a workspace admin can change these settings.");
+    screen.getByText("Only ada or a room admin can change these settings.");
     screen.getByText(/^View only\. You can see this room but not change it or add to it\. To take part, join its Slack channel/);
     expect(accessSelect().getAttribute("aria-disabled")).toBe("true");
     expect(nameField().disabled).toBe(true);
@@ -340,7 +339,7 @@ describe("RoomDetailPage permissions", () => {
 
     screen.getByText("No owner");
     screen.getByText(
-      "This room has no owner, so only its room admins and workspace admins can change these settings.",
+      "This room has no owner, so only its room admins can change these settings.",
     );
   });
 
@@ -358,24 +357,21 @@ describe("RoomDetailPage permissions", () => {
     screen.getByText(/^In the room\. You can add agents, people and resources\./);
   });
 
-  it("shows no auto-route on a server without it, and the section where it has it", () => {
-    viewAs({ can_write: true, can_manage: false, can_unlink: false, auto_route: null });
-    expect(screen.queryByText("Auto-route")).toBeNull();
+  it("shows no routing on a server without it, and the shared control where it has it", () => {
+    viewAs({ can_write: true, can_manage: false, can_unlink: false, routing: undefined });
+    expect(screen.queryByRole("region", { name: "Routing" })).toBeNull();
     cleanup();
 
     viewAs({
       can_write: true,
       can_manage: false,
       can_unlink: false,
-      auto_route: {
-        on: false,
-        available: true,
-        reason: null,
-        fallback_agent: null,
-        fallback_agent_name: null,
-      },
+      auto_route: { available: true, reason: null, fallback_agent: null, fallback_agent_name: null },
+      routing: { mode: "follow_ups", agent: null, source: "workspace_default", fallback_agent: null },
     });
-    expect(screen.getByText("Auto-route")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Routing" })).toBeTruthy();
+    expect(screen.getByText("Follow-ups. This room follows the workspace default.")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Workspace default (currently Follow-ups)" })).toBeTruthy();
   });
 
   it("lists a Switch Console chat's members as its people, to change in Console", () => {
@@ -440,7 +436,7 @@ describe("RoomDetailPage permissions", () => {
 
     expect(nameField().disabled).toBe(false);
     expect(accessSelect().getAttribute("aria-disabled")).toBe("true");
-    screen.getByText("Only the room's owner or a workspace admin can change who can see it.");
+    screen.getByText("Only the room's owner can change who can see it.");
     screen.getByRole("button", { name: "Archive room" });
     expect(screen.queryByRole("button", { name: "Delete room" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Transfer ownership" })).toBeNull();

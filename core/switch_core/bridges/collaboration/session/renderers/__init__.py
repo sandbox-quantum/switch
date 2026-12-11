@@ -362,6 +362,36 @@ def offered_controls(request: SnapshotRequest) -> list[Control]:
     ]
 
 
+# The control that sends several options at once, on a platform that can draw
+# a list to tick. Its id is fixed: which options were ticked travels beside the
+# press as positions on the card, and which card comes from the token.
+PICKS_ACTION = "switch:request-picks"
+
+
+def offered_picks(request: SnapshotRequest) -> list[Control]:
+    """The options a card for `request` may offer to tick several of.
+
+    The counterpart of `offered_controls` for the one form it leaves out: a
+    single question that takes as many options as apply. One press cannot
+    answer that, but a list to tick and send can, and the rule is the one
+    `resolve_picked_positions` applies when it comes back.
+
+    Only a platform with such a list asks. The rest keep answering in words.
+    """
+    if request.state != "open":
+        return []
+    content = request.content
+    if isinstance(content, ApprovalContent) or len(content.questions) != 1:
+        return []
+    question = content.questions[0]
+    if not question.multi_select:
+        return []
+    return [
+        Control(position=position, label=option.label)
+        for position, option in enumerate(question.options, start=1)
+    ]
+
+
 @dataclass(frozen=True)
 class Drawn:
     """A rendering of a request, and whether it can be answered where it shows.

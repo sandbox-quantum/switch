@@ -19,7 +19,14 @@ in WorkOS to a linked organization's members, applied in Switch
   from before the mirror ran. One member or organization failing doesn't
   stop the rest; an organization with a failure is re-checked on every pass.
   A Switch member with no WorkOS identity can't be compared, and is logged
-  and left.
+  and left. Then every member is added to any of the organization's
+  workspaces they are missing from
+  (`organization_mirror.ensure_workspace_memberships`).
+- **The name.** On `organization.updated` and in the daily check, Switch
+  reads the WorkOS organization. If the name changed, Switch stores it and
+  writes an audit entry. Switch logs and skips a name that breaks its own
+  rules. If `external_id` no longer matches the customer recorded at the
+  link, Switch skips the name and records one directory conflict.
 - **A deleted WorkOS organization.** Removes nobody: that is too much to take
   away on one event. It is recorded as a directory conflict, which shows the
   organization's admins a notice and counts
@@ -61,6 +68,7 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import exists, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -76,21 +84,28 @@ from switch_core.db.models import (
     DirectoryEventCursor,
     OidcIdentity,
     Organization,
+    OrganizationAuditEvent,
     OrganizationMember,
     OwnershipLease,
 )
 from switch_core.db.session_scope import organization_session
 from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
 from switch_core.db.tenant_lookup import directory_organizations
+from switch_core.names import OneLineName
 from switch_core.observability.catalogue import (
     WORKOS_CURSOR_AGE,
     WORKOS_FULL_CHECK_AGE,
     WORKOS_ORGANIZATION_DELETED,
     WORKOS_RECHECK_OLDEST_AGE,
+    WORKOS_WORKSPACE_SETUP_FAILED,
 )
 from switch_core.observability.metrics import GaugeReading, metrics
 from switch_core.organization_issues import workos_organization_deleted
-from switch_core.organization_mirror import MirrorDependencies, apply_from_directory
+from switch_core.organization_mirror import (
+    MirrorDependencies,
+    apply_from_directory,
+    ensure_workspace_memberships,
+)
 from switch_core.ownership import Fence, OwnedKind, Ownership
 from switch_core.tenant_context import no_tenant
 from switch_core.workos_directory import EventCursorRejected, WorkOSDirectory
@@ -109,10 +124,17 @@ EVENT_TYPES = (
     "organization_membership.created",
     "organization_membership.updated",
     "organization_membership.deleted",
+    "organization.updated",
     "organization.deleted",
 )
+# Events about the organization itself carry its id in `data.id`.
+_ORGANIZATION_EVENTS = frozenset({"organization.updated", "organization.deleted"})
 FROM_EVENT = "directory_event"
 FROM_CHECK = "daily_check"
+# `details.kind` of the conflict when `external_id` stops matching the customer.
+CUSTOMER_CHANGED = "directory_customer_changed"
+
+_ORGANIZATION_NAME: TypeAdapter[str] = TypeAdapter(OneLineName)
 
 MIRROR_KIND = "workos_mirror"
 MIRROR_KEY = "all"
@@ -338,6 +360,11 @@ class WorkOSMirror:
             )
             following.pop(workos_organization_id, None)
             return
+        if kind == "organization.updated":
+            await self._copy_name(
+                fence, organization_id, workos_organization_id, FROM_EVENT
+            )
+            return
         subject = data.get("user_id")
         if not isinstance(subject, str):
             logger.error("WorkOS sent a membership event with no user; passed over")
@@ -387,9 +414,9 @@ class WorkOSMirror:
     async def _check(
         self, fence: Fence, organization_id: str, workos_organization_id: str
     ) -> bool:
-        """Apply where Switch's members differ from WorkOS's. Returns whether
-        every difference was applied; one that fails is logged and the rest
-        go ahead."""
+        """Apply WorkOS's members and name to the organization. Return True if
+        every member difference was applied. A failed difference is logged,
+        and the rest still run."""
         in_workos = await self._directory.organization_members(workos_organization_id)
         async with organization_session(
             self._session_factory, organization_id
@@ -438,7 +465,102 @@ class WorkOSMirror:
                     organization_id,
                 )
                 complete = False
+        await self._ensure_held(fence)
+        try:
+            await ensure_workspace_memberships(
+                self._session_factory,
+                self._dependencies.user_store,
+                organization_id,
+                user_ids=None,
+                source=FROM_CHECK,
+            )
+        except Exception:
+            logger.exception(
+                "Adding organization %s's members to its workspaces failed",
+                organization_id,
+            )
+            metrics().increment(WORKOS_WORKSPACE_SETUP_FAILED, {"stage": "daily_check"})
+            complete = False
+        await self._copy_name(
+            fence, organization_id, workos_organization_id, FROM_CHECK
+        )
         return complete
+
+    async def _copy_name(
+        self,
+        fence: Fence,
+        organization_id: str,
+        workos_organization_id: str,
+        source: str,
+    ) -> None:
+        """Copy the WorkOS name to the organization and write an audit entry.
+
+        If `external_id` no longer matches the organization's customer, record
+        one conflict and skip the name. Log and skip a name that breaks
+        Switch's name rules.
+        """
+        in_workos = await self._directory.organization(workos_organization_id)
+        external_id = in_workos.get("external_id")
+        if not isinstance(external_id, str):
+            external_id = None
+        await self._ensure_held(fence)
+        async with organization_session(
+            self._session_factory, organization_id
+        ) as session:
+            # Lock as the rename route does, so its rename is not audited twice.
+            organization = await session.get(
+                Organization, organization_id, with_for_update={"key_share": True}
+            )
+            if organization is None:
+                raise RuntimeError(f"Organization {organization_id} is not visible")
+            if organization.customer_id is not None and (
+                external_id is None
+                or external_id.lower() != organization.customer_id.lower()
+            ):
+                logger.error(
+                    "WorkOS organization %s, which organization %s follows, names "
+                    "another customer (%s, not %s); its name is not taken",
+                    workos_organization_id,
+                    organization_id,
+                    external_id,
+                    organization.customer_id,
+                )
+                await _report_customer_changed(
+                    session,
+                    organization_id,
+                    workos_organization_id,
+                    external_id,
+                    source,
+                )
+                await session.commit()
+                return
+            try:
+                name = _ORGANIZATION_NAME.validate_python(in_workos.get("name"))
+            except ValidationError:
+                logger.error(
+                    "WorkOS organization %s, which organization %s follows, has a "
+                    "name Switch refuses; it is not taken",
+                    workos_organization_id,
+                    organization_id,
+                )
+                return
+            if name == organization.name:
+                return
+            await record_organization_audit_event(
+                session,
+                organization_id=organization_id,
+                actor_user_id=None,
+                action=OrganizationAuditAction.ORGANIZATION_RENAMED,
+                target_type="organization",
+                target_id=organization_id,
+                details={
+                    "name": name,
+                    "previous_name": organization.name,
+                    "source": source,
+                },
+            )
+            organization.name = name
+            await session.commit()
 
     async def _organization_deleted(
         self, fence: Fence, organization_id: str, workos_organization_id: str
@@ -644,9 +766,50 @@ def _organization_named(event: dict[str, Any]) -> str | None:
     data = event.get("data")
     if not isinstance(data, dict):
         return None
-    key = "id" if event.get("event") == "organization.deleted" else "organization_id"
+    key = "id" if event.get("event") in _ORGANIZATION_EVENTS else "organization_id"
     value = data.get(key)
     return value if isinstance(value, str) else None
+
+
+async def _report_customer_changed(
+    session: AsyncSession,
+    organization_id: str,
+    workos_organization_id: str,
+    external_id: str | None,
+    source: str,
+) -> None:
+    """Record the customer conflict in the caller's transaction.
+
+    Record it once for each `external_id`. Every event and daily check finds
+    the conflict again until WorkOS is corrected.
+    """
+    reported = OrganizationAuditEvent.details["external_id"].astext
+    already = await session.scalar(
+        select(OrganizationAuditEvent.id)
+        .where(
+            OrganizationAuditEvent.organization_id == organization_id,
+            OrganizationAuditEvent.action == OrganizationAuditAction.DIRECTORY_CONFLICT,
+            OrganizationAuditEvent.details["kind"].astext == CUSTOMER_CHANGED,
+            reported.is_(None) if external_id is None else reported == external_id,
+        )
+        .limit(1)
+    )
+    if already is not None:
+        return
+    await record_organization_audit_event(
+        session,
+        organization_id=organization_id,
+        actor_user_id=None,
+        action=OrganizationAuditAction.DIRECTORY_CONFLICT,
+        target_type="organization",
+        target_id=organization_id,
+        details={
+            "source": source,
+            "kind": CUSTOMER_CHANGED,
+            "workos_organization_id": workos_organization_id,
+            "external_id": external_id,
+        },
+    )
 
 
 def own_workos_mirror(ownership: Ownership, mirror: WorkOSMirror) -> OwnedKind:

@@ -26,7 +26,6 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.agents import update_can_manage_agents
 from switch_core.gateway.schemas import AgentDetail, UpdateAgentCanManageAgentsRequest
 from tests.switch_core.gateway.agent_route_harness import (
-    SERVICES_ON,
     add_agent,
     add_user,
     is_admin,
@@ -50,7 +49,6 @@ async def _set(
         ),
         user,
         await is_admin(session, user),
-        SERVICES_ON,  # type: ignore[arg-type]
     )
 
 
@@ -112,6 +110,9 @@ async def test_each_change_is_recorded_in_the_audit_log(
         (AuditAction.AGENT_MANAGEMENT_GRANTED, owner.id),
         (AuditAction.AGENT_MANAGEMENT_REVOKED, owner.id),
     ]
+    assert events[0].details is not None
+    assert events[0].details["by_owner"] is True
+    assert events[0].details["acting_agent_id"] is None
 
 
 @pytest.mark.parametrize("role", ["user", "admin"])

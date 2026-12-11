@@ -1,5 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
+import { ArrowLeft, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -40,7 +39,7 @@ export default function RoomScopedDocumentView() {
     return (
       <Box>
         <Button
-          startIcon={<ArrowBack />}
+          startIcon={<ArrowLeft size="1em" />}
           onClick={() => navigate(`/rooms/${roomId ?? ""}`)}
         >
           Back to room
@@ -71,7 +70,7 @@ export default function RoomScopedDocumentView() {
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
         <IconButton onClick={() => navigate(`/rooms/${roomId}`)} size="small" aria-label="Back to room">
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           {doc.name || "Document"}
@@ -133,7 +132,7 @@ export default function RoomScopedDocumentView() {
           {doc.can_remove && (
             <Stack direction="row" justifyContent="flex-end">
               {isRoomScoped ? (
-                <Button color="error" startIcon={<DeleteOutline />} onClick={() => setConfirming(true)}>
+                <Button color="error" startIcon={<Trash2 size="1em" />} onClick={() => setConfirming(true)}>
                   Delete
                 </Button>
               ) : (

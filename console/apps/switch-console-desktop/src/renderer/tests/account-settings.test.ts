@@ -49,5 +49,6 @@ describe('test-account reset visibility', () => {
     );
     expect(html.includes('Reset test account')).toBe(visible);
     expect(html).toContain('Delete my account');
+    expect(html).toContain('Your organizations');
   });
 });

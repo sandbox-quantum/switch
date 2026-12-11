@@ -41,7 +41,8 @@ __all__ = ["graph"]
 
 
 class _RunningBridge:
-    def __init__(self, adapter: WhatsAppAdapter) -> None:
+    def __init__(self, tenant_id: str, adapter: WhatsAppAdapter) -> None:
+        self.tenant_id = tenant_id
         self.adapter = adapter
 
 
@@ -110,7 +111,7 @@ async def route(
     session_factory: async_sessionmaker[AsyncSession], graph: FakeGraph
 ) -> Any:
     lifecycle = _lifecycle(session_factory)
-    _, bridge_id = await _whatsapp_bridge(session_factory)
+    tenant, bridge_id = await _whatsapp_bridge(session_factory)
 
     adapter = WhatsAppAdapter(config=WhatsAppConnectionConfig.model_validate(CONFIG))
     adapter.set_webhook_url(f"https://switch.example{webhook_path(bridge_id)}")
@@ -120,7 +121,7 @@ async def route(
         return None
 
     await adapter.start(heard.message, heard.command, ignore, ignore, ignore)
-    lifecycle._bridges[bridge_id] = _RunningBridge(adapter)  # type: ignore[assignment]
+    lifecycle._bridges[bridge_id] = _RunningBridge(tenant, adapter)  # type: ignore[assignment]
 
     client = _client(lifecycle, session_factory)
     yield client, bridge_id, heard
@@ -128,7 +129,10 @@ async def route(
     await adapter.stop()
 
 
+@pytest.mark.no_ambient_tenant
 class TestAWhatsAppWebhookEndToEnd:
+    """Meta's webhook arrives unauthenticated, so nothing is bound."""
+
     async def test_metas_address_check_is_answered_with_the_challenge(
         self, route: Any
     ) -> None:

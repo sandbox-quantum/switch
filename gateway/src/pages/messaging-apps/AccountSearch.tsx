@@ -55,7 +55,7 @@ export default function AccountSearch({
    *  the dialog's one live region: the list itself appears silently. */
   onAnnounce: (text: string) => void;
   /** The claim came back linked and confirmed: nothing to wait for. */
-  onLinked: (username: string) => void;
+  onLinked: (username: string, externalUserId: string) => void;
   /** A link that waits on a code: one just made, one already waiting, or an
    *  older one to confirm. `code` is the one a claim came back with, else
    *  null. */
@@ -108,7 +108,7 @@ export default function AccountSearch({
     setError(null);
     try {
       const next = afterClaim(await claimBridgeIdentity(app.bridge_id, person));
-      if (next.kind === "linked") onLinked(person.username);
+      if (next.kind === "linked") onLinked(person.username, person.external_user_id);
       else onConfirm({ ...next.target, ...namedWithoutHandle(person) }, next.code);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not link this account.");

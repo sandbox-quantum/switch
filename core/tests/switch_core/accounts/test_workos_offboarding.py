@@ -225,3 +225,55 @@ async def test_an_unlinked_organization_touches_only_users() -> None:
     assert steps.users_deleted == ["user_a"]
     assert not steps.organization_deleted and steps.organization_kept is None
     assert workos.deleted == ["/user_management/users/user_a"]
+
+
+async def test_leaving_removes_only_those_memberships_and_never_an_organization() -> (
+    None
+):
+    workos = FakeWorkOS()
+    workos.member("om_a", "user_me", "org_theirs")
+    workos.member("om_b", "user_colleague", "org_theirs")
+    workos.member("om_c", "user_me", "org_mine")
+
+    steps = await workos.client().leave(["org_theirs"], "user_me", deletable=True)
+
+    assert [m.id for m in steps.memberships] == ["om_a"]
+    assert set(workos.memberships) == {"om_b", "om_c"}
+    assert workos.organizations == {"org_theirs", "org_mine"}
+    # Still in an organization it kept: the user stays.
+    assert steps.users_deleted == []
+    assert "user_me" in workos.users
+
+
+async def test_leaving_the_last_organization_deletes_a_user_nothing_uses() -> None:
+    workos = FakeWorkOS()
+    workos.member("om_a", "user_me", "org_theirs")
+    workos.member("om_b", "user_colleague", "org_theirs")
+
+    steps = await workos.client().leave(["org_theirs"], "user_me", deletable=True)
+
+    assert steps.users_deleted == ["user_me"]
+    assert workos.users == {"user_colleague"}
+    assert workos.organizations == {"org_theirs"}
+
+
+async def test_leaving_keeps_a_user_switch_still_uses() -> None:
+    workos = FakeWorkOS()
+    workos.member("om_a", "user_me", "org_theirs")
+
+    steps = await workos.client().leave(["org_theirs"], "user_me", deletable=False)
+
+    assert workos.memberships == {}
+    assert "user_me" in workos.users
+    assert steps.users_kept == {"user_me": "Switch still uses this user"}
+
+
+async def test_a_failed_removal_holds_back_the_users_deletion() -> None:
+    workos = FakeWorkOS()
+    workos.member("om_a", "user_me", "org_theirs")
+    workos.fail_once.add("/user_management/organization_memberships/om_a")
+
+    steps = await workos.client().leave(["org_theirs"], "user_me", deletable=True)
+
+    assert steps.failures and "om_a" in steps.failures[0]
+    assert "user_me" in workos.users

@@ -56,6 +56,7 @@ from tests.switch_core.management.harness import (
     report_status,
     take,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -97,10 +98,22 @@ async def two_processes(
 ) -> AsyncIterator[tuple[ControllerSignals, ControllerSignals]]:
     first, _, first_bus = _process(postgres_url, session_factory)
     second, _, second_bus = _process(postgres_url, session_factory)
+    # Each bus resyncs as it connects, after `connected` is set. A resync
+    # revokes a held controller the database has no row for, as the tests'
+    # "c1" is, so the tests start only once both first resyncs are done.
+    resynced = []
+    for bus in (first_bus, second_bus):
+        done = asyncio.Event()
+
+        async def mark(done: asyncio.Event = done) -> None:
+            done.set()
+
+        bus.on_resync(mark)
+        resynced.append(done)
     for bus in (first_bus, second_bus):
         await bus.start()
-    for bus in (first_bus, second_bus):
-        await asyncio.wait_for(bus.connected.wait(), DELIVERY_TIMEOUT)
+    for done in resynced:
+        await asyncio.wait_for(done.wait(), DELIVERY_TIMEOUT)
     yield first, second
     await first_bus.stop()
     await second_bus.stop()
@@ -564,6 +577,32 @@ class TestRecheck:
         assert first == [(ASSIGNMENT_CHANGED, {"revision": opening})]
         assert second == []
         assert missed == [(ASSIGNMENT_CHANGED, {"revision": revision})]
+
+    async def test_the_held_controllers_of_a_tenant_are_read_in_two_queries(
+        self, harness: Harness, statement_counts: StatementCounts
+    ) -> None:
+        """However many controllers this process holds in a tenant, the
+        re-check reads their revisions and offered operations in two queries,
+        and nudges each of them."""
+        owner = await add_member(harness.session_factory, "ada")
+        signals = harness.management.service.signals
+        subscriptions = []
+        async with harness.client() as client:
+            for _ in range(3):
+                controller = await enroll_console(harness, client, owner)
+                await open_connection(client, controller)
+                subscriptions.append(
+                    signals.notifier.subscribe(controller.controller_id)
+                )
+
+        with statement_counts.scope("renudge") as renudge:
+            await signals._renudge_held(only_new=True)
+
+        reads = [s for s in renudge.statements if "set_config" not in s]
+        assert len(reads) == 2
+        assert [
+            [kind for kind, _ in subscription.drain()] for subscription in subscriptions
+        ] == [[ASSIGNMENT_CHANGED]] * 3
 
 
 class TestReconcileKeepsNewerLocalChanges:

@@ -9,6 +9,7 @@ import pytest
 
 from switch_core.bridges.agent import commands
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, _cmd_invite
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.delivery.addressing import (
     ADDRESSING_DENIED_MESSAGE,
     ADDRESSING_UNCLAIMED_MESSAGE,
@@ -50,15 +51,18 @@ def _poster_may_address(monkeypatch: pytest.MonkeyPatch) -> _Resolver:
 
 
 def _build_client(
-    *, registry: dict[str, Any], room_agent_ids: list[str]
+    *, registry: dict[str, Any], room_agent_ids: list[str], inserts: bool = True
 ) -> tuple[SimpleNamespace, list[str], list[tuple[str, list[str]]]]:
     """A fake admin client capturing replies and add_agents_to_room calls.
 
     `registry` maps a lowercased agent name to its agent record (mirrors the
-    case-insensitive `get_by_name_insensitive` lookup).
+    case-insensitive `get_by_name_insensitive` lookup). `inserts=False` is a
+    concurrent add that put the agent in first, so this one adds nobody.
+    `client.steps` is the order replies and the add's own steps happened in.
     """
     posted: list[str] = []
     added: list[tuple[str, list[str]]] = []
+    steps: list[str] = []
 
     @asynccontextmanager
     async def _session_factory():  # type: ignore[no-untyped-def]
@@ -69,6 +73,7 @@ def _build_client(
 
     async def _reply_command(_room_id, body, **_kw):  # type: ignore[no-untyped-def]
         posted.append(body)
+        steps.append(f"reply: {body}")
 
     async def _get_by_name_insensitive(_session, name):  # type: ignore[no-untyped-def]
         return registry.get(name.lower())
@@ -76,8 +81,15 @@ def _build_client(
     async def _get_agent_ids(_session, _room_id):  # type: ignore[no-untyped-def]
         return list(room_agent_ids)
 
-    async def _add_agents_to_room(room_id, agent_names=None, **_kw):  # type: ignore[no-untyped-def]
-        added.append((room_id, list(agent_names or [])))
+    async def _add_agents_to_room(  # type: ignore[no-untyped-def]
+        room_id, agent_names, once_recorded
+    ):
+        added.append((room_id, list(agent_names)))
+        if inserts:
+            steps.append("recorded")
+            await once_recorded()
+        steps.append("membership")
+        return len(agent_names) if inserts else 0
 
     client = SimpleNamespace(
         session_factory=_session_factory,
@@ -86,6 +98,7 @@ def _build_client(
         _agent_store=SimpleNamespace(get_by_name_insensitive=_get_by_name_insensitive),
         _room_store=SimpleNamespace(get_agent_ids=_get_agent_ids),
         _room_service=SimpleNamespace(add_agents_to_room=_add_agents_to_room),
+        steps=steps,
     )
     return client, posted, added
 
@@ -119,6 +132,31 @@ class TestInviteCommand:
         assert "claude-code.alice" in posted[0]
         assert "Added" in posted[0]
 
+    async def test_added_is_said_before_the_agent_joins(self) -> None:
+        """The agent's greeting follows its membership row, so "Added" comes
+        first wherever the two land in one stream."""
+        client, _posted, _added = _build_client(
+            registry={"claude-code.alice": _ALICE}, room_agent_ids=[]
+        )
+        await _cmd_invite(
+            client, _Room(room_id="!m:x"), _event("@claude-code.alice"), False
+        )
+        assert client.steps == [
+            "recorded",
+            "reply: Added **claude-code.alice (AI agent)** to this room.",
+            "membership",
+        ]
+
+    async def test_an_add_that_put_nobody_in_says_already_in_the_room(self) -> None:
+        client, posted, added = _build_client(
+            registry={"claude-code.alice": _ALICE}, room_agent_ids=[], inserts=False
+        )
+        await _cmd_invite(
+            client, _Room(room_id="!m:x"), _event("@claude-code.alice"), False
+        )
+        assert added == [("room-1", ["claude-code.alice"])]
+        assert posted == ["**claude-code.alice (AI agent)** is already in this room."]
+
     async def test_unknown_agent_is_reported(self) -> None:
         client, posted, added = _build_client(registry={}, room_agent_ids=[])
         await _cmd_invite(client, _Room(room_id="!m:x"), _event("@nobody"), False)
@@ -140,6 +178,29 @@ class TestInviteCommand:
         await _cmd_invite(client, _Room(room_id="!m:x"), _event(""), False)
         assert added == []
         assert "Usage" in posted[0]
+
+
+class TestInviteCommandMarksTheRoomChange:
+    """A platform that answered the command privately (Teams' `/` menu) tells
+    the room who made a change, so the result says whether it made one."""
+
+    async def _types(self, registry: dict[str, Any], args: str) -> list[object]:
+        client, _posted, _added = _build_client(registry=registry, room_agent_ids=[])
+        types: list[object] = []
+
+        async def _reply_command(_room_id, _body, **kw):  # type: ignore[no-untyped-def]
+            types.append(kw.get("message_type"))
+
+        client.reply_command = _reply_command
+        await _cmd_invite(client, _Room(room_id="!m:x"), _event(args), False)
+        return types
+
+    async def test_an_agent_added_is_a_room_change(self) -> None:
+        types = await self._types({"claude-code.alice": _ALICE}, "@claude-code.alice")
+        assert types == [AdminMessageType.ROOM_CHANGE]
+
+    async def test_a_refusal_is_an_ordinary_command_result(self) -> None:
+        assert await self._types({}, "@nobody") == [None]
 
 
 class TestInviteCommandAddressing:
@@ -173,7 +234,7 @@ class TestInviteCommandAddressing:
         )
         assert added == []
         assert posted == [
-            "You can't invite claude-code.alice: it doesn't take requests from "
+            "You can't invite claude-code.alice (AI agent): it doesn't take requests from "
             "you, so you can't bring it into a room either. Ask its owner to "
             "invite it, or to let you address it."
         ]
@@ -222,7 +283,9 @@ class TestInviteCommandDisplayNames:
         await _cmd_invite(client, _Room(room_id="!m:x"), _event("@switchdev"), False)
         # Routing still goes by the identifier, whatever it is displayed as.
         assert added == [("room-1", ["switchdev"])]
-        assert "Added **Switch Dev (`switchdev`)** to this room." == posted[0]
+        assert (
+            "Added **Switch Dev (AI agent) (`switchdev`)** to this room." == posted[0]
+        )
 
     async def test_already_present_notice_names_the_agent(self) -> None:
         agent = _agent("a1", "switchdev", "Switch Dev")
@@ -230,7 +293,10 @@ class TestInviteCommandDisplayNames:
             registry={"switchdev": agent}, room_agent_ids=["a1"]
         )
         await _cmd_invite(client, _Room(room_id="!m:x"), _event("@switchdev"), False)
-        assert "**Switch Dev (`switchdev`)** is already in this room." == posted[0]
+        assert (
+            "**Switch Dev (AI agent) (`switchdev`)** is already in this room."
+            == posted[0]
+        )
 
     async def test_no_display_name_names_the_identifier_once(self) -> None:
         client, posted, _added = _build_client(
@@ -239,7 +305,7 @@ class TestInviteCommandDisplayNames:
         await _cmd_invite(
             client, _Room(room_id="!m:x"), _event("@claude-code.alice"), False
         )
-        assert "Added **claude-code.alice** to this room." == posted[0]
+        assert "Added **claude-code.alice (AI agent)** to this room." == posted[0]
         assert "(`claude-code.alice`)" not in posted[0]
 
     async def test_display_name_cannot_ping_the_channel(self) -> None:

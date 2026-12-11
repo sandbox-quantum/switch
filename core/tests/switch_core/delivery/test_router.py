@@ -52,8 +52,9 @@ from switch_core.db.models import (
 from switch_core.db.raw import RawStatement
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.delivery import router as router_module
-from switch_core.delivery.addressing import ADDRESSING_DENIED_MESSAGE
+from switch_core.delivery.conversation import ConversationSettings
 from switch_core.delivery.router import MessageRouter
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.transport.postgres import new_event_id
@@ -149,7 +150,11 @@ class TestTwoProcesses:
         refusals = await said_by(session_factory, room, strict_client)
         assert len(notices) == 1, [n.body for n in notices]
         assert len(refusals) == 1, [r.body for r in refusals]
-        assert ADDRESSING_DENIED_MESSAGE in (refusals[0].body or "")
+        # In a room no messaging app carries, the owner is asked by name.
+        assert "You can't talk to me in this room: my owner, @owner-" in (
+            refusals[0].body or ""
+        )
+        assert "do you want to let @" in (refusals[0].body or "")
         # The other process was asked nothing.
         assert asked_there == []
 
@@ -197,6 +202,53 @@ class TestTwoProcesses:
         assert len(greetings) == 1
         assert "@newcomer" in (greetings[0].body or "")
         assert asked_there == []
+
+    @pytest.mark.parametrize(
+        ("routing", "says"),
+        [
+            (
+                RoutingMode.FOLLOW_UPS,
+                "Hi! I'm newcomer. While it's just you and me here, write here "
+                "and I'll answer, no need to tag me. Once others join, tag "
+                "@newcomer.",
+            ),
+            (RoutingMode.MENTIONS_ONLY, None),
+        ],
+    )
+    async def test_an_arrival_s_greeting_says_whether_it_needs_a_tag(
+        self,
+        session_factory: SessionFactory,
+        routing: RoutingMode,
+        says: str | None,
+    ) -> None:
+        """Read as the arrival is written: the room's only agent, with nobody
+        else here, needs no tag unless the room is Mentions only."""
+        here = process_on(
+            session_factory,
+            conversation=ConversationSettings(
+                window_seconds=300, default_routing=routing
+            ),
+        )
+        room = await make_room(session_factory)
+        newcomer, newcomer_client = await make_agent(session_factory, "newcomer")
+        async with tenant_session(session_factory, room.tenant_id) as session:
+            await RoomStore().add_agents(session, room.id, [newcomer.id])
+            await session.commit()
+
+        await here.provisioning.invite_to_room(
+            room.transport_room_id, newcomer_client.transport_user_id
+        )
+        await here.idle()
+
+        greetings = [
+            g.body or "" for g in await said_by(session_factory, room, newcomer_client)
+        ]
+        assert len(greetings) == 1
+        if says is None:
+            assert "@newcomer" in greetings[0]
+            assert "no need to tag" not in greetings[0]
+        else:
+            assert greetings == [says]
 
     async def test_a_removal_written_by_one_process_is_let_go_of_in_the_other(
         self, session_factory: SessionFactory
@@ -322,6 +374,69 @@ class TestTwoProcesses:
         await there.router.recheck_agent_rooms(TENANT_ZERO_ID)
 
         assert [conn.rooms for conn in held] == [set(), {kept.id}]
+
+    async def test_the_recheck_asks_nothing_of_a_tenant_whose_agents_are_not_held(
+        self, session_factory: SessionFactory, statement_counts: StatementCounts
+    ) -> None:
+        """An agent held here belongs to one tenant, so the re-check of every
+        other tenant has no agent to look up and runs nothing."""
+        there = process_on(session_factory)
+        room = await make_room(session_factory)
+        agent, client = await make_agent(session_factory, "elsewhere")
+        await add_member(session_factory, room, client, agent=agent)
+        there.connections.controllers.bind(
+            Binding(
+                agent_id=agent.id,
+                controller_id="controller-1",
+                tenant_id="another-tenant",
+                controller_name="machine",
+                running=True,
+            )
+        )
+        there.connections.controllers.set_rooms(agent.id, {room.id})
+
+        with statement_counts.scope("recheck") as recheck:
+            await there.router.recheck_agent_rooms(TENANT_ZERO_ID)
+
+        assert recheck.count == 0
+
+    async def test_the_recheck_names_its_agents_in_batches(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        session_factory: SessionFactory,
+        statement_counts: StatementCounts,
+    ) -> None:
+        """However many agents this process holds, no one query names more
+        than `RECHECK_AGENTS_PER_QUERY` of them, and every batch is repaired."""
+        monkeypatch.setattr(router_module, "RECHECK_AGENTS_PER_QUERY", 1)
+        there = process_on(session_factory)
+        left = await make_room(session_factory, "left")
+        held = []
+        for name in ("first", "second", "third"):
+            agent, client = await make_agent(session_factory, name)
+            await add_member(session_factory, left, client, agent=agent)
+            conn = there.connections.open(
+                agent_id=agent.id,
+                connection_id=f"held-{name}",
+                scope="single",
+                delivery_filter="all",
+                spawn_capable=False,
+                position={OWN_EVENTS: 0},
+                declaration=ClientDeclaration(speaks=PROTOCOL_VERSION),
+                expected_generation=None,
+            )
+            there.connections.claim_room(conn, left.id)
+            held.append(conn)
+            async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+                await RoomStore().remove_client(session, client.id, left.id)
+                await session.commit()
+
+        with statement_counts.scope("recheck") as recheck:
+            await there.router.recheck_agent_rooms(TENANT_ZERO_ID)
+
+        assert [conn.rooms for conn in held] == [set(), set(), set()]
+        lookups = [s for s in recheck.statements if "client_rooms" in s]
+        assert len(lookups) == 3
 
     async def test_a_post_given_up_on_is_decided_once_by_two_sweeps(
         self, monkeypatch: pytest.MonkeyPatch, session_factory: SessionFactory

@@ -1,5 +1,4 @@
-import InfoOutlined from "@mui/icons-material/InfoOutlined";
-import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
+import { Info, TriangleAlert } from "lucide-react";
 import { Alert } from "@mui/material";
 import type { ReactNode } from "react";
 import { statusEdge, statusTone } from "../theme/theme";
@@ -8,14 +7,14 @@ const TONES = {
   // The warning banner's own treatment, as on every warning in the dashboard.
   warning: {
     severity: "warning",
-    icon: <WarningAmberOutlined fontSize="small" />,
+    icon: <TriangleAlert size={18} />,
     iconColor: "var(--mui-palette-warning-main)",
     borderColor: statusEdge("warning"),
     ...statusTone("warning"),
   },
   neutral: {
     severity: "info",
-    icon: <InfoOutlined fontSize="small" />,
+    icon: <Info size={18} />,
     iconColor: "var(--sw-muted-foreground)",
     borderColor: "var(--sw-border)",
     backgroundColor: "var(--sw-muted)",

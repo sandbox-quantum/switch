@@ -5,7 +5,14 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentBridgeEvent } from '@sandboxaq/switch-agent-runtime';
 import { callOperation, SESSION_SELECTOR_HEADERS } from '@sandboxaq/switch-agent-runtime/hosted';
-import { openHubStream, sealProviderLogin } from '@switch-console/agent-providers';
+import {
+  allowInPolicy,
+  type DeviceConsentNeed,
+  emptyDevicePolicy,
+  openHubStream,
+  sealProviderLogin,
+  writeDevicePolicy,
+} from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   type ControllerDeps,
@@ -13,6 +20,7 @@ import {
   ensureRelayCredentials,
   runController,
 } from './controller';
+import { DevicePolicySource } from './device-policy';
 import { ConfigurationError } from './errors';
 import { adoptIdentity } from './handover';
 import { silentLogger } from './log';
@@ -87,11 +95,13 @@ function deps(server = core.url): ControllerDeps {
     log: silentLogger,
     dataDir: dir,
     workspacesFor: () => join(dir, 'workspaces'),
+    devicePolicy: new DevicePolicySource(dir, silentLogger),
     version: '0.1.0',
     deviceId: 'd'.repeat(64),
     updatedBy: 'self',
     selfUpdate: null,
     supervised: false,
+    box: false,
     now: Date.now,
     random: () => 0,
     timing: {
@@ -465,6 +475,41 @@ describe('runController', () => {
     await expect(new ProviderRechecks().run()).rejects.toThrow(/not connected/);
   });
 
+  it('applies what the device allows its agents as it changes, and tells Console what waits on it', async () => {
+    const told: DeviceConsentNeed[][] = [];
+    const bypassing = agent(1, { definition: { ...agent(1).definition, auto_approve: true } });
+    core.setAssignment({ revision: 1, agents: [bypassing] });
+    running = runController(
+      { ...deps(), tellConsentNeeds: (needs) => void told.push(needs) },
+      stop.signal
+    );
+    const modes = () =>
+      runtime.launches('agent-1').map((launch) => launch.template.start.input.runtimeMode);
+
+    await waitFor(() => modes().length === 1, 'the agent started');
+    expect(modes()).toEqual(['approval-required']);
+    await waitFor(() => told.at(-1)?.length === 1, 'Console told what waits');
+    expect(told.at(-1)).toEqual([
+      { agentId: 'agent-1', name: 'scout', displayName: null, bypass: true, directory: null },
+    ]);
+    await waitFor(
+      () => reportsFor('agent-1').some((entry) => entry.detail?.includes('has not allowed')),
+      'Switch told the agent asks'
+    );
+
+    await writeDevicePolicy(
+      dir,
+      allowInPolicy(emptyDevicePolicy(), 'agent-1', { bypass: true, directory: null })
+    );
+    await waitFor(() => modes().length === 2, 'the agent given bypass');
+    expect(modes()[1]).toBe('full-access');
+    await waitFor(() => told.at(-1)?.length === 0, 'Console told nothing waits');
+
+    await writeDevicePolicy(dir, emptyDevicePolicy());
+    await waitFor(() => modes().length === 3, 'bypass taken back');
+    expect(modes()[2]).toBe('approval-required');
+  });
+
   it('runs pending operations when nudged', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
@@ -821,6 +866,41 @@ describe('the release Switch names', () => {
     expect(installed).toEqual(['0.2.0']);
   });
 
+  it('reports at the attached floor once a report taken after the socket attached went out', async () => {
+    let clock = Date.now();
+    const step = async (ms: number) => {
+      clock += ms;
+      await delay(200);
+    };
+    core.reportWithinS = 1;
+    core.attachedReportWithinS = 5;
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController({ ...deps(), now: () => clock }, stop.signal);
+    await waitFor(() => core.streamCount === 1 && core.statusReports.length >= 1, 'attached');
+    await delay(200);
+
+    let sent = core.statusReports.length;
+    await step(1_100);
+    expect(core.statusReports.length).toBe(sent + 1);
+    sent = core.statusReports.length;
+    // Past `report_within_s`, short of `attached_report_within_s`.
+    await step(1_100);
+    await step(1_100);
+    expect(core.statusReports.length).toBe(sent);
+    await step(3_000);
+    expect(core.statusReports.length).toBe(sent + 1);
+
+    // A new socket starts over at `report_within_s`.
+    core.closeStreams();
+    await waitFor(() => core.streamCount === 1, 'attached again');
+    await delay(200);
+    sent = core.statusReports.length;
+    await step(1_100);
+    expect(core.statusReports.length).toBe(sent + 1);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('is left alone by a controller that does not update itself', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     core.controllerRelease = release;
@@ -864,6 +944,40 @@ describe('an agent host that outlived the controller on another bundle', () => {
     runtime.observation('agent-1').outdated = true;
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(restarts()).toHaveLength(1);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('is taken with its relay token as a bearer, with a warning, until it is restarted onto this bundle', async () => {
+    const warnings: string[] = [];
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(
+      { ...deps(), log: { ...silentLogger, warn: (message) => void warnings.push(message) } },
+      stop.signal
+    );
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { endpoint, token } = runtime.credentials.get('agent-1')!;
+    // Mid-turn on the bundle from before the controller's upgrade: not restarted yet.
+    const observation = runtime.observation('agent-1');
+    observation.outdated = true;
+    observation.health!.placements = { 'session-1': 'room-a' };
+    observation.health!.busy = ['session-1'];
+    const asBearer = () =>
+      fetch(`${endpoint}/agents/agent-1/ops/post_message`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: 'the turn’s reply' }),
+      });
+    expect((await asBearer()).status).toBe(200);
+    expect(
+      warnings.filter((w) => w.startsWith('Took a relay token sent as a bearer'))
+    ).toHaveLength(1);
+
+    observation.health!.busy = [];
+    await waitFor(() => restarts().length === 1, 'the outdated agent host restarted');
+    const refused = await asBearer();
+    expect(refused.status).toBe(401);
+    expect(JSON.stringify(await refused.json())).toMatch(/relay_signature_required/);
     stop.abort();
     expect(await running).toBe('stopped');
   });

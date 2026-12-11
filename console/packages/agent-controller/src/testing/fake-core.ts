@@ -89,6 +89,8 @@ export class FakeCore {
   enrollmentCode = 'enrollment-code-placeholder';
   tokenLifetimeMs = 60 * 60 * 1000;
   reportWithinS = 60;
+  /** What `connection_state` names as `attached_report_within_s`; left out while undefined. */
+  attachedReportWithinS: number | undefined = undefined;
   heartbeatIntervalS = 0.05;
   revoked = false;
   /**
@@ -106,6 +108,10 @@ export class FakeCore {
   readonly statusReports: StatusReport[] = [];
   readonly operations = new Map<string, Operation & { state: string }>();
   readonly results = new Map<string, OperationResult>();
+  /** Each operation's progress reports, in order. */
+  readonly progress = new Map<string, unknown[]>();
+  /** A code its owner sent an operation, handed over once on its next progress. */
+  readonly signInCodes = new Map<string, string>();
   readonly opens: Record<string, AgentCursor>[] = [];
   readonly beats: Record<string, number>[] = [];
   /** The machine's name and description, as `PATCH .../controllers/{id}` changes them. */
@@ -230,6 +236,9 @@ export class FakeCore {
       controller_id: this.controllerId,
       assignment_revision: this.assignment.revision,
       report_within_s: this.reportWithinS,
+      ...(this.attachedReportWithinS === undefined
+        ? {}
+        : { attached_report_within_s: this.attachedReportWithinS }),
       connection_id: connection.id,
       generation: connection.generation,
       heartbeat_interval_s: this.heartbeatIntervalS,
@@ -511,9 +520,27 @@ export class FakeCore {
         this.results.set(entry.id, result);
         entry.state = result.outcome;
       }
+      if (operation[2] === 'progress') {
+        if (entry.state === 'cancelled') return this.refuse(res, 410, 'cancelled');
+        this.progress.set(entry.id, [...(this.progress.get(entry.id) ?? []), body]);
+        const code = this.signInCodes.get(entry.id);
+        if (code !== undefined) {
+          this.signInCodes.delete(entry.id);
+          return this.json(res, 200, { input: { code } });
+        }
+      }
       res.writeHead(204);
       res.end();
       return;
+    }
+    const kept = url.pathname.match(/^\/v1\/management\/operations\/([^/]+)\/provider-login$/);
+    if (method === 'PUT' && kept) {
+      const entry = this.operations.get(decodeURIComponent(kept[1]!));
+      if (!entry || entry.state !== 'claimed') return this.refuse(res, 409, 'validation_error');
+      const provider = String(entry.params.provider);
+      const revision = (this.sealedLogins.get(provider)?.revision ?? 0) + 1;
+      this.sealedLogins.set(provider, { revision, sealed: (body as { sealed: unknown }).sealed });
+      return this.json(res, 200, { provider, revision });
     }
 
     // Acting as an agent: the agent comes from the header, and must be bound here.

@@ -32,8 +32,8 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useModalContext: () => ({ setCloseGuard: () => {} }),
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { ConnectServiceModal } from '@renderer/features/connectors/connect-service-modal';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 
 function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEntry {
   return {
@@ -41,14 +41,20 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     name: 'Example',
     category: 'Development',
     description: 'Example access',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
     status: 'not_connected',
     unavailable_reason: null,
     unavailable_code: null,
+    sign_in_unavailable_reason: null,
+    server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -191,6 +197,8 @@ const PASTABLE = entry({
         { name: 'pat', label: 'Personal access token', secret: true, help: null, choices: null },
       ],
       help_url: null,
+      create_url: null,
+      tip: null,
       expires: 'vendor',
       access_note: 'Reaches what your token allows.',
     },
@@ -215,7 +223,12 @@ it('closes as soon as the server has kept a pasted token, handing the warning on
   const onConnected = vi.fn();
   const onClose = vi.fn();
   const modal = await render(PASTABLE, onConnected, onClose);
-  await act(async () => button(/^use a token instead$/i, modal)!.click());
+  await act(async () =>
+    [...modal.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+      .find((row) => row.textContent?.includes('Personal access token'))!
+      .click()
+  );
+  await act(async () => button(/^continue$/i, modal)!.click());
   await type(modal.querySelector<HTMLInputElement>('input[type="password"]')!, 'SYNTHETIC');
   await act(async () => button(/^connect example/i, modal)!.click());
 

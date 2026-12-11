@@ -14,8 +14,8 @@ export async function duplicateDraft(template: TemplateSummary, viewerId: string
     description: template.description,
     kind: template.kind,
     use_case: template.use_case,
-    // Private until its new owner says otherwise: an admin may be copying a
-    // template only its owner and the admins could see.
+    // Private until its new owner says otherwise: the platform operator may
+    // be copying a template only its owner could see.
     access: "private",
     content,
   };

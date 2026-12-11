@@ -24,6 +24,14 @@ depends_on: Union[str, Sequence[str], None] = ${repr(depends_on)}
 # (`db/schema_version.py`). A contracting change ships as its own revision, a
 # release after the code stopped using what it removes.
 expand_only: bool = False
+# An index on a table that grows with use rather than with configuration
+# (`messages`, `agent_events`, `session_activity_items`, the audit events) is
+# built with `create_index_concurrently` and dropped with
+# `drop_index_concurrently` (`switch_core.db.concurrent_index`), never with
+# `op.create_index`: the upgrade runs in one transaction, and a plain build
+# there blocks every write to the table until it commits, for as long as the
+# build takes, while the older release is still serving. A concurrent build
+# commits what the upgrade did before it, so give it a revision of its own.
 
 
 def upgrade() -> None:

@@ -1,4 +1,4 @@
-import SwapHoriz from "@mui/icons-material/SwapHoriz";
+import { ArrowRightLeft } from "lucide-react";
 import {
   Alert,
   Button,
@@ -64,7 +64,7 @@ export default function TransferOwnershipSection({
       </Typography>
       <Button
         variant="outlined"
-        startIcon={<SwapHoriz />}
+        startIcon={<ArrowRightLeft size="1em" />}
         onClick={() => setOpen(true)}
         disabled={blockedReason !== null}
         sx={{ alignSelf: "flex-start" }}

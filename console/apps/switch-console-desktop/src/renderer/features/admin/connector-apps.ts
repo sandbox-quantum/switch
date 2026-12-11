@@ -45,6 +45,19 @@ export interface Instruction {
   link: { label: string; href: string } | null;
   /** Values to pick at the vendor, one per line. */
   items: string[];
+  /** Fields to fill in at the vendor, as one table: a value to copy, or the values to pick. */
+  fields: SetupField[];
+  /** The step as an action, shown above its text; absent where the text says it all. */
+  title?: string;
+  /** Said after the step's link and values: what to do once they are in, or a limit to know. */
+  after?: string;
+}
+
+export interface SetupField {
+  label: string;
+  /** One value to paste, offered with a copy button; or the choices to make there, one per line. */
+  values: string[];
+  copy: boolean;
 }
 
 export interface SecretField {
@@ -56,11 +69,15 @@ export interface SecretField {
 
 const GOOGLE = 'google-workspace';
 const AIRTABLE = 'airtable';
+const BIGQUERY = 'bigquery';
 const GITLAB = 'gitlab';
+const SALESFORCE = 'salesforce';
+const ASANA = 'asana';
+const SNOWFLAKE = 'snowflake';
 
 export function vendorName(app: Pick<ConnectorApp, 'slug' | 'kind' | 'name'>): string {
   if (app.kind === 'github_app') return 'GitHub';
-  if (app.slug === GOOGLE) return 'Google';
+  if (app.slug === GOOGLE || app.slug === BIGQUERY) return 'Google';
   return app.name;
 }
 
@@ -181,7 +198,7 @@ export function actionLabel(app: ConnectorApp, action: CardAction): string {
     case 'set_up':
       return `Set up ${app.kind === 'github_app' ? 'GitHub' : app.name}`;
     case 'manage_here':
-      return 'Manage it here instead';
+      return 'Move into Switch';
     case 'check':
       return 'Check it works';
     case 'update_secret':
@@ -220,6 +237,16 @@ export function configuredSentence(app: ConnectorApp): string {
   return from;
 }
 
+/** Whether `value` is one `field` takes, as Core checks it: its pattern, in full. */
+export function fitsChoice(field: ConnectorApp['choice_fields'][number], value: string): boolean {
+  try {
+    return new RegExp(`^(?:${field.pattern})$`).test(value);
+  } catch {
+    // A pattern this renderer can't read: Core still checks the value.
+    return value !== '';
+  }
+}
+
 export function secretFields(app: Pick<ConnectorApp, 'kind'>): SecretField[] {
   const secret: SecretField = { name: 'client_secret', label: 'Client secret', file: false };
   return app.kind === 'github_app'
@@ -241,6 +268,17 @@ export function usedBy(app: ConnectorApp): string {
   return `Used by ${peopleIn(app)}`;
 }
 
+/** Organizations that saved their own app in place of this one; null for none. */
+export function ownAppsSentence(
+  app: Pick<ConnectorApp, 'organizations_with_own_app'>
+): string | null {
+  const count = app.organizations_with_own_app ?? 0;
+  if (count === 0) return null;
+  return count === 1
+    ? '1 organization uses its own App, so this one doesn’t apply there.'
+    : `${count} organizations use their own App, so this one doesn’t apply there.`;
+}
+
 /** "Contents", "Contents and Pull requests", "A, B and C". */
 function joined(names: string[]): string {
   if (names.length <= 1) return names.join('');
@@ -257,20 +295,61 @@ export function readOnlySentence(
 
 /** Google's choice of who may connect; it changes only the instructions. */
 export function asksWhoConnects(app: Pick<ConnectorApp, 'slug'>): boolean {
-  return app.slug === GOOGLE;
+  return app.slug === GOOGLE || app.slug === BIGQUERY;
 }
 
-export function audienceText(audience: Audience): string {
-  return audience === 'internal'
-    ? "Under Audience, choose Internal. Only people in your Google organization can connect, and Google doesn't need to review the app."
-    : "Under Audience, choose External, and add the people who will try it as test users. Until Google verifies the app, only test users can connect, and they must reconnect every 7 days. Because Switch reads Drive, Google's review includes a security assessment renewed every year.";
+/** Whether step 1 offers to turn its Setup steps into links to the person's own org. */
+export function asksForOrgAddress(app: Pick<ConnectorApp, 'slug'>): boolean {
+  return app.slug === SALESFORCE;
+}
+
+/** Whether a sign-in asks for all of Drive (`drive` or `drive.readonly`), which Google reviews more closely. */
+export function readsAllOfDrive(app: Pick<ConnectorApp, 'scopes'>): boolean {
+  return app.scopes.some(
+    (scope) => scope.endsWith('/auth/drive') || scope.endsWith('/auth/drive.readonly')
+  );
+}
+
+/** Google's Audience step: Internal, or External with test users until Google verifies the app. */
+export function audienceStep(audience: Audience, allOfDrive: boolean): Instruction {
+  const link = { label: 'Open Audience', href: `${GOOGLE_CLOUD}/auth/audience` };
+  if (audience === 'internal')
+    return {
+      title: 'Set the audience',
+      text: 'Select Internal. Google verification is not required for internal apps.',
+      after:
+        'Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.',
+      copy: [],
+      link,
+      items: [],
+      fields: [],
+    };
+  const review = allOfDrive
+    ? " Because Switch reads all of Drive, Google's review includes a security assessment renewed every year."
+    : " To let anyone connect, publish the app and submit it for Google's verification.";
+  return {
+    title: 'Set the audience',
+    text: 'Select External, and add the people who will try it as test users.',
+    after: `Until Google verifies the app, only test users can connect, they see a warning that it is unverified, and they reconnect every 7 days.${review}`,
+    copy: [],
+    link,
+    items: [],
+    fields: [],
+  };
+}
+
+/** Step 1's heading: what is made at the vendor. */
+export function createStepTitle(app: Pick<ConnectorApp, 'slug' | 'name' | 'kind'>): string {
+  return app.slug === GOOGLE || app.slug === BIGQUERY
+    ? 'Create an OAuth app'
+    : `Create the app at ${vendorName(app)}`;
 }
 
 const GOOGLE_CLOUD = 'https://console.cloud.google.com';
 
 /** The addresses to register, in one step: a vendor that matches the port needs every one. */
 function redirectStep(intro: string, redirects: string[]): Instruction {
-  return { text: intro, copy: redirects, link: null, items: [] };
+  return { text: intro, copy: redirects, link: null, items: [], fields: [] };
 }
 
 /** Scopes one row per resource, its read and write side by side. */
@@ -287,57 +366,207 @@ function present(value: string | null): string[] {
   return value === null ? [] : [value];
 }
 
+// A Salesforce org's own name, as its URLs carry it: "acme", or
+// "acme--uat.sandbox" and "acme-dev-ed.develop" for the other kinds of org.
+const SALESFORCE_ORG = /^[a-z0-9-]+(?:\.(?:develop|sandbox|scratch|demo|patch|trailblaze))?$/;
+const SALESFORCE_HOST =
+  /^(.+?)\.(?:my\.salesforce\.com|lightning\.force\.com|my\.salesforce-setup\.com)$/;
+
+/**
+ * The base of an org's Setup pages, read from any address of that org a
+ * person pastes (or its My Domain name alone), or null when it isn't one.
+ * Only `https://<org>.lightning.force.com` is ever built, so a pasted address
+ * never decides where a link goes beyond naming the org.
+ */
+export function salesforceSetupBase(address: string): string | null {
+  let host = address.trim().toLowerCase();
+  if (host === '') return null;
+  if (host.includes('/')) {
+    try {
+      host = new URL(host.includes('://') ? host : `https://${host}`).hostname;
+    } catch {
+      return null;
+    }
+  }
+  const org = SALESFORCE_HOST.exec(host)?.[1] ?? host;
+  return SALESFORCE_ORG.test(org) ? `https://${org}.lightning.force.com` : null;
+}
+
+function salesforceLink(base: string | null, label: string, page: string): Instruction['link'] {
+  return base === null ? null : { label, href: `${base}/lightning/setup/${page}` };
+}
+
+const SNOWFLAKE_MCP_DOCS =
+  'https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-mcp';
+
+/** The security integration Snowflake's administrator creates for Switch. */
+export function snowflakeIntegration(redirect: string | null): string {
+  return [
+    'CREATE SECURITY INTEGRATION SWITCH',
+    '  TYPE = OAUTH ENABLED = TRUE',
+    `  OAUTH_CLIENT = CUSTOM OAUTH_CLIENT_TYPE = 'CONFIDENTIAL'`,
+    `  OAUTH_REDIRECT_URI = '${redirect ?? `<Switch's callback URL>`}'`,
+    // Snowflake refuses an http redirect unless the integration allows it,
+    // as a local server's is.
+    ...(redirect?.startsWith('http://') ? ['  OAUTH_ALLOW_NON_TLS_REDIRECT_URI = TRUE'] : []),
+    '  OAUTH_ISSUE_REFRESH_TOKENS = TRUE',
+    '  OAUTH_USE_SECONDARY_ROLES = NONE',
+    `  ALLOWED_ROLES_LIST = ('<role>');`,
+  ].join('\n');
+}
+
 /** Step 1 of setting up: creating the app at the vendor, one page at a time. */
 export function setupInstructions(
   app: ConnectorApp,
   audience: Audience,
-  publicUrl: string | null
+  publicUrl: string | null,
+  salesforceAddress = ''
 ): Instruction[] {
   const redirect = app.redirect_uri;
   if (app.kind === 'github_app')
     return [
       {
-        text: "In GitHub, create a new GitHub App: Settings, Developer settings, GitHub Apps. For an App owned by an organization, start from the organization's settings instead.",
+        text: "Create a new GitHub App on GitHub. For an App your organization owns, start from the organization's settings instead.",
         copy: [],
         link: { label: 'Open GitHub', href: 'https://github.com/settings/apps/new' },
         items: [],
+        fields: [],
       },
       {
-        text: "Set the Homepage URL to Switch's public URL:",
-        copy: present(publicUrl),
-        link: null,
-        items: [],
-      },
-      { text: 'Set the Callback URL to:', copy: present(redirect), link: null, items: [] },
-      {
-        text: 'Keep Expire user authorization tokens turned on.',
+        text: 'Fill in these fields:',
         copy: [],
         link: null,
         items: [],
+        fields: [
+          { label: 'Homepage URL', values: present(publicUrl), copy: true },
+          { label: 'Callback URL', values: present(redirect), copy: true },
+          { label: 'Expire user authorization tokens', values: ['Leave on'], copy: false },
+          { label: 'Webhook', values: ['Untick Active'], copy: false },
+          {
+            label: 'Repository permissions',
+            values: ['Contents: Read and write', 'Pull requests: Read and write'],
+            copy: false,
+          },
+          { label: 'Where can it be installed', values: ['Any account'], copy: false },
+        ],
       },
       {
-        text: "Under Webhook, untick Active. Switch doesn't use GitHub's webhooks, and GitHub asks for a webhook URL while it is ticked.",
+        text: 'Create the GitHub App. On its page, generate a client secret and a private key, and keep the downloaded .pem file.',
         copy: [],
         link: null,
         items: [],
+        fields: [],
+      },
+    ];
+  if (app.slug === SALESFORCE) {
+    const setup = salesforceSetupBase(salesforceAddress);
+    return [
+      {
+        text: 'This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.',
+        copy: [],
+        link: salesforceLink(setup, 'Open the MCP page', 'McpServer/home'),
+        items: [],
+        fields: [],
       },
       {
-        text: 'Under Repository permissions, set Contents and Pull requests to Read and write.',
+        text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App. Connected Apps don't work with Salesforce's hosted MCP.",
+        copy: [],
+        link: salesforceLink(
+          setup,
+          'Open New External Client App',
+          'ManageExternalClientApplication/create'
+        ),
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Under API (Enable OAuth Settings), tick Enable OAuth.',
         copy: [],
         link: null,
         items: [],
+        fields: [],
+      },
+      redirectStep('In Callback URL, enter this:', redirectUris(app)),
+      {
+        text: 'Under OAuth Scopes, add exactly these:',
+        copy: [],
+        link: null,
+        items: scopeRows(app.scopes),
+        fields: [],
       },
       {
-        text: "Under Where can this GitHub App be installed, choose Any account, so people can install it on their own accounts and organizations. Choose Only on this account only if every member's repositories are in your own organization.",
+        text: 'Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.',
         copy: [],
         link: null,
         items: [],
+        fields: [],
       },
       {
-        text: 'Create the GitHub App. On its page, generate a client secret, then a private key, and keep the downloaded .pem file.',
+        text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 2 Hours. Switch never hands an agent a Salesforce token that lasts longer, so a longer org default would stop agents from reaching Salesforce.",
         copy: [],
         link: null,
         items: [],
+        fields: [],
+      },
+      {
+        text: "Copy the Consumer Key and Consumer Secret from the app's Settings. A new app can take a few minutes to start working: if the check fails right after you create it, wait and check again.",
+        copy: [],
+        link: salesforceLink(
+          setup,
+          'Open External Client App Manager',
+          'ManageExternalClientApplication/home'
+        ),
+        items: [],
+        fields: [],
+      },
+    ];
+  }
+  if (app.slug === BIGQUERY)
+    return [
+      {
+        title: 'Select a Google Cloud project',
+        text:
+          audience === 'internal'
+            ? 'Create or select a project under your organization. The BigQuery API is on in a new project.'
+            : 'Create or select a project. The BigQuery API is on in a new project.',
+        copy: [],
+        link: { label: 'Open Google Cloud', href: `${GOOGLE_CLOUD}/home/dashboard` },
+        items: [],
+        fields: [],
+      },
+      {
+        title: 'Configure branding',
+        text: 'Enter an app name and support email.',
+        copy: [],
+        link: { label: 'Open Branding', href: `${GOOGLE_CLOUD}/auth/branding` },
+        items: [],
+        fields: [],
+      },
+      audienceStep(audience, false),
+      {
+        title: 'Create an OAuth client',
+        text: 'Select Web application as the application type.',
+        copy: [],
+        link: { label: 'Open Clients', href: `${GOOGLE_CLOUD}/auth/clients` },
+        items: [],
+        fields: [],
+      },
+      {
+        title: 'Add the redirect URIs',
+        text: 'Paste each of these under Authorized redirect URIs.',
+        after: 'Create the client and save its Client ID and Client secret.',
+        copy: redirectUris(app),
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        title: 'Give people BigQuery roles',
+        text: 'Give each person who connects the roles BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer on the project, or more where agents should change data.',
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
       },
     ];
   if (app.slug === AIRTABLE)
@@ -347,12 +576,14 @@ export function setupInstructions(
         copy: [],
         link: { label: 'Open Builder Hub', href: 'https://airtable.com/create/oauth' },
         items: [],
+        fields: [],
       },
       {
         text: "Name it as people should see it on Airtable's consent page, for example Switch.",
         copy: [],
         link: null,
         items: [],
+        fields: [],
       },
       redirectStep('Under OAuth redirect URLs, add this one:', redirectUris(app)),
       {
@@ -360,57 +591,125 @@ export function setupInstructions(
         copy: [],
         link: null,
         items: scopeRows(app.scopes),
+        fields: [],
       },
       {
         text: 'Register the integration. On its page, generate a client secret, and copy the Client ID and the secret.',
         copy: [],
         link: null,
         items: [],
+        fields: [],
       },
       {
         text: 'Fill in its support email, privacy policy URL and terms of service URL. Until all three are set, Airtable lets only the owner connect.',
         copy: [],
         link: null,
         items: [],
+        fields: [],
+      },
+    ];
+  if (app.slug === SNOWFLAKE)
+    return [
+      {
+        text: 'In Snowflake, as an account administrator, create the MCP server (CREATE MCP SERVER) and a role with USAGE on it, on a warehouse and on only the objects its tools need. Make it the default role of the people who will connect.',
+        copy: [],
+        link: { label: `Open Snowflake's guide`, href: SNOWFLAKE_MCP_DOCS },
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Create a security integration for Switch, putting that role in ALLOWED_ROLES_LIST:',
+        copy: [snowflakeIntegration(app.redirect_uri)],
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Copy its client ID and client secret (OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET) from:',
+        copy: ["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"],
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        text: 'Next, enter them with the account identifier from your account URL, and the database, schema and name of the MCP server.',
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+      },
+    ];
+  if (app.slug === ASANA)
+    return [
+      {
+        text: "In Asana's developer console, create a new app and choose MCP app as its type. Asana refuses sign-ins through an API app. Use an Asana account your organization owns: deleting the app disconnects everyone.",
+        copy: [],
+        link: { label: 'Open the developer console', href: 'https://app.asana.com/0/my-apps' },
+        items: [],
+        fields: [],
+      },
+      redirectStep('Under Redirect URLs, add each of these, exactly:', redirectUris(app)),
+      {
+        text: 'Under Manage distribution, choose the workspaces whose members will connect, or Any workspace. A person outside them is refused at sign-in.',
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+      },
+      {
+        text: "MCP apps have no scopes to choose. Copy the app's Client ID and Client secret.",
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
       },
     ];
   if (app.slug === GOOGLE)
     return [
       {
-        text: 'In Google Cloud, create a project for Switch, or pick an existing one.',
+        title: 'Select a Google Cloud project',
+        text:
+          audience === 'internal'
+            ? 'Create or select a project under your organization.'
+            : 'Create or select a project.',
         copy: [],
-        link: { label: 'Create a project', href: `${GOOGLE_CLOUD}/projectcreate` },
+        link: { label: 'Open Google Cloud', href: `${GOOGLE_CLOUD}/home/dashboard` },
         items: [],
+        fields: [],
       },
       {
-        text: 'In Google Auth Platform, under Branding, enter an app name people will recognise and a support email.',
+        title: 'Configure branding',
+        text: 'Enter an app name and support email.',
         copy: [],
         link: { label: 'Open Branding', href: `${GOOGLE_CLOUD}/auth/branding` },
         items: [],
+        fields: [],
       },
+      audienceStep(audience, readsAllOfDrive(app)),
       {
-        text: audienceText(audience),
-        copy: [],
-        link: { label: 'Open Audience', href: `${GOOGLE_CLOUD}/auth/audience` },
-        items: [],
-      },
-      {
-        text: 'Under Clients, create a client of type Web application.',
+        title: 'Create an OAuth client',
+        text: 'Select Web application as the application type.',
         copy: [],
         link: { label: 'Open Clients', href: `${GOOGLE_CLOUD}/auth/clients` },
         items: [],
+        fields: [],
       },
       {
-        text: 'Add this under Authorized redirect URIs, create the client, and copy its Client ID and Client secret:',
+        title: 'Add the redirect URI',
+        text: 'Paste this under Authorized redirect URIs.',
+        after: 'Create the client and save its Client ID and Client secret.',
         copy: present(redirect),
         link: null,
         items: [],
+        fields: [],
       },
       {
+        title: 'Enable the APIs',
         text: 'Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.',
         copy: [],
         link: { label: 'Open the API Library', href: `${GOOGLE_CLOUD}/apis/library` },
         items: [],
+        fields: [],
       },
     ];
   const redirects = redirectUris(app);
@@ -422,7 +721,13 @@ export function setupInstructions(
   ];
   // A vendor refuses a sign-in that asks for a scope its app lacks.
   if (app.scopes.length > 0)
-    steps.push({ text: 'Give it exactly these scopes:', copy: [], link: null, items: app.scopes });
+    steps.push({
+      text: 'Give it exactly these scopes:',
+      copy: [],
+      link: null,
+      items: app.scopes,
+      fields: [],
+    });
   return steps;
 }
 
@@ -450,7 +755,10 @@ export function removeWarning(app: ConnectorApp): string {
 }
 
 export interface ChecklistItem {
+  title: string;
   text: string;
+  /** Done where Switch is deployed, not on this page. */
+  onServer: boolean;
   done: boolean;
 }
 
@@ -458,19 +766,34 @@ const HELM_VALUES: Record<string, string> = {
   github: 'switchCore.githubConnectionsSecret and switchCore.githubAppPrivateKeyPath',
   [GOOGLE]: 'switchCore.googleWorkspaceClientSecret',
   [AIRTABLE]: 'switchCore.airtableClientSecret',
+  [BIGQUERY]: 'switchCore.bigqueryClientSecret',
   [GITLAB]: 'switchCore.gitlabClientSecret',
+  [SALESFORCE]: 'switchCore.salesforceClientSecret',
+  [ASANA]: 'switchCore.asanaClientSecret',
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */
 export function moveChecklist(app: ConnectorApp): ChecklistItem[] {
   const helm = HELM_VALUES[app.slug];
   return [
-    { text: 'Copy into Switch. Nothing is retyped.', done: waitingForRestart(app) },
     {
+      title: 'Copy the app into Switch',
+      text: 'Switch saves the client and secret it uses now. Nothing is retyped.',
+      onServer: false,
+      done: waitingForRestart(app),
+    },
+    {
+      title: 'Remove it from the configuration',
       text: `Remove ${variables(app)} from the server's configuration.${helm ? ` For Helm, that is ${helm}.` : ''}`,
+      onServer: true,
       done: false,
     },
-    { text: 'Restart Switch.', done: false },
+    {
+      title: 'Restart Switch',
+      text: 'After the restart, Switch uses the copy and this page manages the app.',
+      onServer: true,
+      done: false,
+    },
   ];
 }
 
@@ -485,6 +808,11 @@ export interface Confirmation {
 
 /** What the operator confirms before the check, because asking the vendor cannot show it. */
 export function confirmBeforeCheck(app: Pick<ConnectorApp, 'slug'>): Confirmation | null {
+  if (app.slug === ASANA)
+    return {
+      label: 'I chose MCP app as its type, and its distribution includes our workspaces.',
+      why: "Asana refuses a sign-in through an API app, or from a workspace the app isn't distributed to, and no check can see either.",
+    };
   if (app.slug !== AIRTABLE) return null;
   return {
     label: "I've filled in its support details in Builder Hub.",
@@ -600,6 +928,10 @@ export function appDetails(
         : row(detailLabel(name), value)
     );
   }
+  for (const field of app.choice_fields) {
+    const value = app.choices[field.name];
+    if (value) credentials.push(row(field.label, value, true));
+  }
   for (const [name, secret] of Object.entries(app.secrets)) {
     const label = detailLabel(name);
     if (!secret.set) credentials.push(row(label, 'Not set'));
@@ -658,4 +990,64 @@ export function appDetails(
     { title: 'Setup', rows: setup },
     { title: 'For people who connect', rows: people },
   ].filter((section) => section.rows.length > 0);
+}
+
+// GitHub's limit on an App's name; the person can change it on GitHub's form.
+const GITHUB_APP_NAME_LIMIT = 34;
+
+/** The name Switch asks GitHub for, as the server builds it: the server it
+ * belongs to, so two Switch servers' Apps on one account can be told apart. */
+export function githubAppName(publicUrl: string): string {
+  const host = publicUrl.replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, '');
+  const name = `Switch (${host})`;
+  return name.length <= GITHUB_APP_NAME_LIMIT
+    ? name
+    : `${name.slice(0, GITHUB_APP_NAME_LIMIT - 1)}…`;
+}
+
+/** Who may install the App: "Only acme", "Only my account", or anyone. */
+export function onlyOwnerName(owner: 'account' | 'organization', organization: string): string {
+  if (owner === 'account') return 'Only my account';
+  return isGitHubLogin(organization) ? `Only ${organization}` : 'Only this organization';
+}
+
+/** What one-click setup asks GitHub for, listed before the person leaves for GitHub. */
+export function manifestSummary(
+  publicUrl: string,
+  installableBy: string
+): { label: string; value: string }[] {
+  return [
+    { label: 'Name', value: githubAppName(publicUrl) },
+    { label: 'Permissions', value: 'Contents, Pull requests: read and write' },
+    { label: 'Who can install it', value: installableBy },
+    { label: 'Webhook', value: 'Off' },
+  ];
+}
+
+/** Whether `name` could be a GitHub organization's login. */
+export function isGitHubLogin(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(name);
+}
+
+/** Under the organization field: what to type, or why what's typed won't do. */
+export function organizationHint(name: string): string {
+  return name !== '' && !isGitHubLogin(name)
+    ? 'Use the name from its GitHub address: letters, numbers and hyphens only.'
+    : 'You must be an owner. If GitHub can’t find it, the App goes on your own account.';
+}
+
+/** Shown when GitHub put the App somewhere other than the organization asked for. */
+export function ownerMismatch(asked: string | null, owner: string): string | null {
+  if (asked === null || asked.toLowerCase() === owner.toLowerCase()) return null;
+  return `You asked for ${asked}, but GitHub created the App on ${owner}. To move it, transfer it in the App’s settings on GitHub.`;
+}
+
+/** Whether a set-up can go through GitHub's manifest: a GitHub App set up
+ * for the first time. Switching apps first shows who reconnects, which needs
+ * the client ID. */
+export function offersOneClick(
+  app: ConnectorApp,
+  mode: 'set_up' | 'switch' | 'enter_again'
+): boolean {
+  return app.kind === 'github_app' && mode === 'set_up';
 }

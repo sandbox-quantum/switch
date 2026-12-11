@@ -3,7 +3,7 @@ import type { AcpProviderHooks } from '../acp/hooks';
 import type { ProviderAdapter } from '../adapter';
 import { antigravityAcp } from '../antigravity/antigravity-adapter';
 import { createClaudeAdapter } from '../claude/claude-adapter';
-import { checkClaudeSignIn, CLAUDE_LOGIN } from '../claude/sign-in';
+import { checkClaudeSignIn, CLAUDE_LOGIN, verifyClaudeSignIn } from '../claude/sign-in';
 import { clineAcp } from '../cline/cline-adapter';
 import { createCodexAdapter } from '../codex/codex-adapter';
 import { checkCodexSignIn, CODEX_LOGIN } from '../codex/sign-in';
@@ -15,8 +15,8 @@ import { gooseAcp } from '../goose/goose-adapter';
 import { junieAcp } from '../junie/junie-adapter';
 import { kiroAcp } from '../kiro/kiro-acp';
 import { mistralVibeAcp } from '../mistral-vibe/mistral-vibe-acp';
-import { createOpencodeAdapter } from '../opencode/opencode-adapter';
-import { checkOpencodeSignIn, OPENCODE_LOGIN } from '../opencode/sign-in';
+import { checkOpencodeSignInAnyLine, createOpencodeRuntimeAdapter } from '../opencode/runtime';
+import { OPENCODE_LOGIN } from '../opencode/sign-in';
 import { createPiAdapter } from '../pi/pi-adapter';
 import { checkPiSignIn, PI_INHERIT_ENV, PI_LOGIN } from '../pi/sign-in';
 import { qwenAcp } from '../qwen/qwen-acp';
@@ -72,6 +72,14 @@ export interface ProviderRuntime {
   createAdapter(options: ProviderRuntimeOptions): ProviderAdapter;
   /** Whether the CLI is signed in, answered without signing it in. */
   checkSignIn(input: SignInCheckInput): Promise<ProviderReadiness>;
+  /**
+   * Whether a login the CLI says it has actually gets answers: one small real
+   * request, as an agent's first would make. Only for providers whose
+   * `checkSignIn` can't tell (Claude Code's says a login is there, not that
+   * it works). It costs a request, so it runs when a login is given or
+   * rechecked, never on a periodic check.
+   */
+  verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness>;
 }
 
 /** An ACP-speaking CLI's runtime, made entirely from its hooks. */
@@ -104,6 +112,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     createAdapter: ({ binaryPath, logger }) =>
       createClaudeAdapter({ claudeExecutablePath: binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkClaudeSignIn,
+    verifySignIn: verifyClaudeSignIn,
   },
   {
     id: 'codex',
@@ -124,12 +133,12 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     // `--auto` does: no person and no classifier sees a command first.
     newAgentAutoMode: false,
     createAdapter: ({ binaryPath, logger, skill, serviceSkills }) =>
-      createOpencodeAdapter({
+      createOpencodeRuntimeAdapter({
         binaryPath,
-        ...(logger ? { logger } : {}),
+        logger,
         skills: [...(skill ? [{ name: 'switch', content: skill }] : []), ...serviceSkills],
       }),
-    checkSignIn: checkOpencodeSignIn,
+    checkSignIn: checkOpencodeSignInAnyLine,
   },
   acpProviderRuntime(antigravityAcp),
   acpProviderRuntime(copilotAcp),

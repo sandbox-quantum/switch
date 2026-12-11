@@ -34,11 +34,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.organization_purge import OrganizationPurge
+from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.config import SwitchConfig
 from switch_core.connections.app_credentials import ConnectorApps
@@ -79,6 +82,7 @@ from switch_core.decision.settings import DecisionAvailability
 from switch_core.feature_flags import KNOWN_FEATURE_FLAGS
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import create_jwt
+from switch_core.gateway.identity_sessions import IdentitySessions
 from switch_core.management.dependencies import init_management_dependencies
 from switch_core.management.wiring import (
     Management,
@@ -323,12 +327,19 @@ def _management(
             session_factory=session_factory,
             processes=SwitchCoreProcessStore(),
             key_ids=[key.id for key in settings.keyring.keys],
+            booting=False,
         ),
         user_changes=SignalUserChanges(local=LocalUserChanges(), bus=signal_bus),
+        telemetry=None,
     )
 
 
+ORIGIN = "https://switch.example.com"
+
+
 def config() -> SwitchConfig:
+    # Its gateway_public_url, https://switch.example.com, is the origin every
+    # request names, as the dashboard's would.
     return SURFACE._config(frozenset(KNOWN_FEATURE_FLAGS))  # type: ignore[no-any-return]
 
 
@@ -417,7 +428,28 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         management=management.service,
     )
     gateway.state.controller_revoker = management.service
+    # What account deletion tears a person's machines down through, as
+    # `main.py` wires it.
+    gateway.state.organization_purge = OrganizationPurge(
+        session_factory=session_factory,
+        broker=gateway.state.service_broker,
+        installers=MessagingInstallerRegistry(),
+        keyring=settings.keyring,
+        signals=Fake("signals"),  # type: ignore[arg-type]
+        controller_removed=lambda _controller_id: None,
+        admin_email=settings.gateway_admin_email,
+        sign_in_issuer=None,
+    )
+    gateway.state.outside_switch = OutsideSwitch(
+        session_factory=session_factory,
+        trust=Fake("trust"),  # type: ignore[arg-type]
+        workos=None,
+        sign_in_issuer=None,
+    )
     gateway.state.workspace_archive = Fake("workspace_archive")
+    gateway.state.identity_sessions = IdentitySessions(
+        session_factory, None, settings.keyring
+    )
     # Auto-route's decision client, asking nothing: the decision settings
     # routes read and save the workspace's row, and Test meets a service that
     # is down.
@@ -504,8 +536,12 @@ class People:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
-        return {"cookie": f"switch_auth={token}"}
+        return {
+            "cookie": f"switch_auth={token}",
+            "origin": ORIGIN,
+        }
 
 
 async def seed_people(session_factory: async_sessionmaker[AsyncSession]) -> People:
@@ -532,6 +568,9 @@ async def seed_people(session_factory: async_sessionmaker[AsyncSession]) -> Peop
                     name=persona.value,
                     email=email_of(persona),
                     role="admin" if persona is Persona.OPERATOR else "user",
+                    # Confirmed, so routes that need a confirmed address are
+                    # asked about the role alone.
+                    email_verified_at=datetime.now(UTC),
                 )
                 session.add(user)
                 ids[persona] = user.id
@@ -571,6 +610,7 @@ def client(gateway: FastAPI) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=root, raise_app_exceptions=False),
         base_url="http://switch.test",
+        headers={"origin": ORIGIN},
     )
 
 

@@ -48,7 +48,10 @@ from switch_core.bridges.collaboration.whatsapp.client import (
     WhatsAppGraphError,
     graph_error,
 )
+from switch_core.outbound import OutboundPolicy
 from switch_core.sessions.contract import TurnUpsert
+
+from .agent_senders import every_sender_an_agent
 
 APP_ID = "1234567890123456"
 PHONE_NUMBER_ID = "106540352242922"
@@ -153,6 +156,7 @@ def graph(monkeypatch: pytest.MonkeyPatch) -> FakeGraph:
 @pytest.fixture
 async def adapter(graph: FakeGraph) -> Any:
     adapter = WhatsAppAdapter(config=WhatsAppConnectionConfig.model_validate(CONFIG))
+    every_sender_an_agent(adapter)
     adapter.set_webhook_url("https://switch.example/messaging/bridges/b-1/events")
     yield adapter
     await adapter.stop()
@@ -377,7 +381,9 @@ class TestCredentialsAreCheckedBeforeSaving:
         graph.on("GET", f"{API}/debug_token", token_described())
         graph.on("GET", f"{API}/{PHONE_NUMBER_ID}", phone_number_read)
 
-        await WhatsAppAdapter.verify_credentials(dict(CONFIG))
+        await WhatsAppAdapter.verify_credentials(
+            dict(CONFIG), outbound_policy=OutboundPolicy.parse("")
+        )
 
         described, read = graph.requests
         assert described.url.params["input_token"] == CONFIG["access_token"]
@@ -392,7 +398,9 @@ class TestCredentialsAreCheckedBeforeSaving:
         graph.on("GET", f"{API}/{PHONE_NUMBER_ID}", phone_number_read)
 
         with pytest.raises(BridgeCredentialError) as caught:
-            await WhatsAppAdapter.verify_credentials(dict(CONFIG))
+            await WhatsAppAdapter.verify_credentials(
+                dict(CONFIG), outbound_policy=OutboundPolicy.parse("")
+            )
 
         assert f"issued for Meta app 999, not app {APP_ID}" in str(caught.value)
 
@@ -407,7 +415,9 @@ class TestCredentialsAreCheckedBeforeSaving:
         graph.on("GET", f"{API}/{PHONE_NUMBER_ID}", phone_number_read)
 
         with pytest.raises(BridgeCredentialError) as caught:
-            await WhatsAppAdapter.verify_credentials(dict(CONFIG))
+            await WhatsAppAdapter.verify_credentials(
+                dict(CONFIG), outbound_policy=OutboundPolicy.parse("")
+            )
 
         assert "whatsapp_business_messaging" in str(caught.value)
 
@@ -417,7 +427,9 @@ class TestCredentialsAreCheckedBeforeSaving:
         graph.on("GET", f"{API}/debug_token", token_described(is_valid=False))
 
         with pytest.raises(BridgeCredentialError) as caught:
-            await WhatsAppAdapter.verify_credentials(dict(CONFIG))
+            await WhatsAppAdapter.verify_credentials(
+                dict(CONFIG), outbound_policy=OutboundPolicy.parse("")
+            )
 
         assert "Session has expired" in str(caught.value)
 
@@ -431,7 +443,9 @@ class TestCredentialsAreCheckedBeforeSaving:
         )
 
         with pytest.raises(BridgeCredentialError) as caught:
-            await WhatsAppAdapter.verify_credentials(dict(CONFIG))
+            await WhatsAppAdapter.verify_credentials(
+                dict(CONFIG), outbound_policy=OutboundPolicy.parse("")
+            )
 
         assert "Error validating client secret" in str(caught.value)
         assert "code 101" in str(caught.value)
@@ -449,7 +463,9 @@ class TestCredentialsAreCheckedBeforeSaving:
         )
 
         with pytest.raises(BridgeCredentialError) as caught:
-            await WhatsAppAdapter.verify_credentials(dict(CONFIG))
+            await WhatsAppAdapter.verify_credentials(
+                dict(CONFIG), outbound_policy=OutboundPolicy.parse("")
+            )
 
         assert "Object does not exist" in str(caught.value)
         assert "code 100" in str(caught.value)
@@ -461,7 +477,9 @@ class TestCredentialsAreCheckedBeforeSaving:
         graph.on("GET", f"{API}/debug_token", down)
 
         with pytest.raises(BridgeCredentialError, match="Could not reach"):
-            await WhatsAppAdapter.verify_credentials(dict(CONFIG))
+            await WhatsAppAdapter.verify_credentials(
+                dict(CONFIG), outbound_policy=OutboundPolicy.parse("")
+            )
 
 
 class TestFailuresAreClassified:
@@ -499,6 +517,7 @@ class TestStarting:
         adapter = WhatsAppAdapter(
             config=WhatsAppConnectionConfig.model_validate(CONFIG)
         )
+        every_sender_an_agent(adapter)
 
         async def ignore(_: Any) -> None:
             return None
@@ -812,7 +831,9 @@ class TestInboundMessages:
         assert message.attachments == []
         (failure,) = message.attachment_failures
         assert failure.filename == "report.pdf"
-        assert "5000 bytes exceeds the 1000 byte limit" in failure.reason
+        assert (
+            failure.reason == "it is larger than 1000 bytes, the size limit for files"
+        )
         assert all(r.url.host != "lookaside.fbsbx.com" for r in graph.requests)
 
     async def test_a_file_that_cannot_be_downloaded_is_disclosed(
@@ -836,7 +857,7 @@ class TestInboundMessages:
         )
 
         (failure,) = heard.messages[0].attachment_failures
-        assert "Media download error" in failure.reason
+        assert failure.reason == "Switch couldn't download it from WhatsApp"
 
     async def test_a_location_is_described_rather_than_dropped(
         self, adapter: WhatsAppAdapter, heard: Heard
@@ -1056,7 +1077,10 @@ class TestOutboundMessages:
             "recipient_type": "individual",
             "to": PERSON,
             "type": "text",
-            "text": {"body": "*helper*: Done: *3* files", "preview_url": False},
+            "text": {
+                "body": "*helper (AI agent)*: Done: *3* files",
+                "preview_url": False,
+            },
         }
 
     async def test_a_threaded_reply_quotes_the_message_it_answers(
@@ -1170,7 +1194,7 @@ class TestOutboundFiles:
         assert b"\x89PNG" in upload.content
         assert json.loads(send.content)["image"] == {
             "id": "uploaded-1",
-            "caption": "*helper*: the *chart*",
+            "caption": "*helper (AI agent)*: the *chart*",
         }
         assert ref == "wamid.out1"
 
@@ -1183,7 +1207,7 @@ class TestOutboundFiles:
         )
         assert graph.sends()[0]["document"] == {
             "id": "uploaded-1",
-            "caption": "*helper*",
+            "caption": "*helper (AI agent)*",
             "filename": "notes.txt",
         }
 
@@ -1195,7 +1219,7 @@ class TestOutboundFiles:
             PERSON, "helper", "memo.mp3", "audio/mpeg", b"ID3", "listen"
         )
         caption, audio = graph.sends()
-        assert caption["text"]["body"] == "*helper*: listen"
+        assert caption["text"]["body"] == "*helper (AI agent)*: listen"
         assert audio["audio"] == {"id": "uploaded-1"}
         assert ref == "wamid.out1"
 
@@ -1330,7 +1354,7 @@ class TestWorkingState:
         )
         assert ref == "wamid.out1"
         body = graph.sends()[0]["text"]["body"]
-        assert body.startswith("*helper*")
+        assert body.startswith("*helper (AI agent)*")
         assert "Agent went offline" in body
 
     async def test_an_offline_host_is_not_announced_as_working(

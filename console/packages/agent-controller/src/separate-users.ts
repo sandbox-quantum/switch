@@ -11,6 +11,11 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  ENVIRONMENT_CREDENTIAL,
+  systemdEnvironment,
+  systemdExecCommand,
+} from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { ConfigurationError } from './errors';
 import { defaultDataDir } from './paths';
@@ -246,8 +251,8 @@ export function agentUnitTemplate(
     'Environment=SWITCH_HOST_SHARED_GROUP=1',
     `Environment=HOME=${root}/home`,
     `Environment=PATH=${tools.path}`,
-    `EnvironmentFile=-${config.dataDir}/units/%i/environment`,
     `LoadCredential=relay:${config.dataDir}/units/%i/relay.json`,
+    `LoadCredential=${ENVIRONMENT_CREDENTIAL}:${config.dataDir}/units/%i/${ENVIRONMENT_CREDENTIAL}`,
     `WorkingDirectory=${root}`,
     // Some systemd versions run a `+` command inside the unit's mount
     // namespace, where the directory is at `root`; others outside it.
@@ -310,12 +315,19 @@ polkit.addRule(function (action, subject) {
  * The controller as a system service of its user, with the agents' group as a
  * supplementary group, so it can read what its agents write. Restarted on exit
  * codes 1 and 7 (restarting into an update), as the user service is.
+ *
+ * Denied the cloud instance metadata, as its agents are: on a cloud machine it
+ * holds every seat's boot bundle, other workspaces' enrollment codes included,
+ * and the controller never needs it (the machine's boot, as root, hands each
+ * controller its own code). Also kept from the kernel's settings, the clock and
+ * new privileges. Its filesystem is not narrowed as an agent's is: the user may
+ * be a person's own account, with its data directory under their home and IPC
+ * of their own, and the controller writes into every agent's directory.
  */
 export function controllerSystemUnit(
   config: SeparateUsersConfig,
   run: { cli: string; envFile: string | null; path: string }
 ): string {
-  const quote = (value: string) => `"${value.replace(/(["\\])/g, '\\$1').replace(/%/g, '%%')}"`;
   const args = [
     config.node,
     run.cli,
@@ -339,11 +351,25 @@ export function controllerSystemUnit(
     '[Service]',
     `User=${config.user}`,
     `SupplementaryGroups=${separateUserNames(config.uid).group}`,
-    `ExecStart=${args.map(quote).join(' ')}`,
-    `Environment=${quote(`PATH=${run.path}`)}`,
+    `ExecStart=${systemdExecCommand(args)}`,
+    `Environment=${systemdEnvironment(`PATH=${run.path}`)}`,
     'Restart=on-failure',
     'RestartSec=5',
     'RestartPreventExitStatus=2 3 4 5 6',
+    'NoNewPrivileges=yes',
+    'CapabilityBoundingSet=',
+    'AmbientCapabilities=',
+    'ProtectKernelTunables=yes',
+    'ProtectKernelModules=yes',
+    'ProtectKernelLogs=yes',
+    'ProtectControlGroups=yes',
+    'ProtectClock=yes',
+    'ProtectHostname=yes',
+    'RestrictRealtime=yes',
+    'RestrictSUIDSGID=yes',
+    'LockPersonality=yes',
+    'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
+    'IPAddressDeny=169.254.169.254/32 fd00:ec2::254/128',
     '',
     '[Install]',
     'WantedBy=multi-user.target',

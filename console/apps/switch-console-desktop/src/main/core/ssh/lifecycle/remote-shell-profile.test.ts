@@ -177,6 +177,24 @@ describe('remote shell profile command building', () => {
     expect(command).toContain('echo ready');
   });
 
+  it('escapes embedded single quotes and newlines safely for csh setenv', () => {
+    const command = buildRemoteShellCommandWithPathLookup(
+      {
+        shell: '/bin/tcsh',
+        env: {
+          PATH: '/usr/bin',
+        },
+      },
+      'tcsh',
+      'echo ready',
+      { FOO: "foo'; id; 'bar!\nbaz" }
+    );
+
+    expect(command).toContain(
+      "setenv FOO '\\''foo'\\''\"'\\''\"'\\''; id; '\\''\"'\\''\"'\\''bar\\!\\\nbaz'\\''"
+    );
+  });
+
   it('filters volatile and invalid environment variables from command exports', () => {
     const command = buildRemoteShellCommand(
       {

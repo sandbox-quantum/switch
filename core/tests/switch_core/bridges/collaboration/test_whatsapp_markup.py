@@ -66,6 +66,14 @@ class TestOutbound:
         assert "switchdash://" not in rendered
         assert "https://gw.example" in rendered
 
+    def test_nested_placeholders_do_not_expand_exponentially(self) -> None:
+        blocks = ["```\n" + f"\x00{i}\x00" * 10 + "\n```" for i in range(1, 16)]
+        blocks.append("```\nATTACK\n```")
+        payload = "\n".join(blocks)
+        result = to_whatsapp(payload)
+        assert len(result) < 10000
+        assert "ATTACK" in result
+
 
 class TestInbound:
     @pytest.mark.parametrize(
@@ -88,6 +96,17 @@ class TestInbound:
 
     def test_markup_inside_code_is_left_alone(self) -> None:
         assert to_markdown("```*not bold*```") == "`*not bold*`"
+
+    def test_nested_placeholders_do_not_expand_exponentially(self) -> None:
+        blocks = [
+            f"```{chr(10)}" + f"\x00{i}\x00" * 10 + f"{chr(10)}```"
+            for i in range(1, 16)
+        ]
+        blocks.append("```\nATTACK\n```")
+        payload = "\n".join(blocks)
+        result = to_markdown(payload)
+        assert len(result) < 10000
+        assert "ATTACK" in result
 
 
 class TestRoundTrip:

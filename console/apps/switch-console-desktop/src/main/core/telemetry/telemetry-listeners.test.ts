@@ -32,6 +32,9 @@ vi.mock('@main/core/agents/getAgentById', () => ({ getAgentById: vi.fn() }));
 vi.mock('@main/core/locations/store', () => ({ getLocationById: vi.fn() }));
 vi.mock('@main/core/sessions/operations/getSession', () => ({ getSession: vi.fn() }));
 vi.mock('./telemetry-service', () => ({ trackEvent: vi.fn(), trackBackgroundEvent: vi.fn() }));
+vi.mock('@main/core/switch-servers/server-kind', () => ({
+  serverKindById: vi.fn(async (id: string | null) => (id === null ? 'unknown' : 'external')),
+}));
 
 import { getAgentById } from '@main/core/agents/getAgentById';
 import { getLocationById } from '@main/core/locations/store';
@@ -88,6 +91,24 @@ beforeEach(() => {
 });
 
 describe('agent_created', () => {
+  it("says which kind of server the agent is on, and sends it under that server's person", async () => {
+    onLocation('local');
+
+    await emit(
+      'agents',
+      'agent:created',
+      { providerId: 'codex', locationId: 'loc', serverId: 'srv-1' },
+      'sidebar',
+      'created'
+    );
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      expect.objectContaining({ server_kind: 'external' }),
+      { serverId: 'srv-1' }
+    );
+  });
+
   it('reports where the agent runs', async () => {
     onLocation('remote');
 
@@ -99,13 +120,18 @@ describe('agent_created', () => {
       'created'
     );
 
-    expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-      agent_type: 'codex',
-      location: 'remote',
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: 'sidebar',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      {
+        agent_type: 'codex',
+        location: 'remote',
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: 'sidebar',
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
   });
 
   it('says unknown rather than guessing when the location has gone', async () => {
@@ -119,13 +145,18 @@ describe('agent_created', () => {
       'created'
     );
 
-    expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-      agent_type: 'codex',
-      location: 'unknown',
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: 'sidebar',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      {
+        agent_type: 'codex',
+        location: 'unknown',
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: 'sidebar',
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
   });
 
   it('does not pass through a provider id it does not recognise', async () => {
@@ -141,13 +172,18 @@ describe('agent_created', () => {
       'created'
     );
 
-    expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-      agent_type: 'unknown',
-      location: 'local',
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: 'sidebar',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      {
+        agent_type: 'unknown',
+        location: 'local',
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: 'sidebar',
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
   });
 });
 
@@ -197,14 +233,19 @@ describe('a session started in a room', () => {
       }
     );
 
-    expect(trackEvent).toHaveBeenCalledWith('session_started', {
-      ...SESSION_START_CONTEXT,
-      agent_type: 'claude',
-      location: 'local',
-      start_source: 'user',
-      has_initial_prompt: true,
-      connected_to_room: true,
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_started',
+      {
+        ...SESSION_START_CONTEXT,
+        agent_type: 'claude',
+        location: 'local',
+        start_source: 'user',
+        has_initial_prompt: true,
+        connected_to_room: true,
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
     expect(JSON.stringify(vi.mocked(trackEvent).mock.calls)).not.toContain('alpha');
   });
 });
@@ -224,7 +265,11 @@ describe('a session the app adopted rather than started', () => {
 
     expect(vi.mocked(trackEvent).mock.calls).toEqual([
       ['session_discovered', { agent_type: 'codex', location: 'remote' }],
-      ['session_ended', { agent_type: 'codex', location: 'remote', outcome: 'normal' }],
+      [
+        'session_ended',
+        { agent_type: 'codex', location: 'remote', outcome: 'normal', server_kind: 'unknown' },
+        { serverId: null },
+      ],
     ]);
   });
 });
@@ -233,19 +278,24 @@ describe('a session ending', () => {
   it('reports a deliberate end as normal', async () => {
     onLocation('local');
     await startSession('s-normal');
-    expect(trackEvent).toHaveBeenCalledWith('session_started', {
-      agent_type: 'claude',
-      location: 'local',
-      ...SESSION_START_CONTEXT,
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_started',
+      {
+        agent_type: 'claude',
+        location: 'local',
+        ...SESSION_START_CONTEXT,
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
 
     await emit('sessionService', 'session:archived', 's-normal');
 
-    expect(trackEvent).toHaveBeenCalledWith('session_ended', {
-      agent_type: 'claude',
-      location: 'local',
-      outcome: 'normal',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_ended',
+      { agent_type: 'claude', location: 'local', outcome: 'normal', server_kind: 'unknown' },
+      { serverId: null }
+    );
   });
 
   it('ends a session once, not once per way of ending', async () => {
@@ -274,11 +324,11 @@ describe('a session ending', () => {
     // Unknown because a restore is the row coming back, not the session
     // running again: what it is gets re-learned when its runtime does.
     expect(trackEvent).toHaveBeenCalledTimes(1);
-    expect(trackEvent).toHaveBeenCalledWith('session_ended', {
-      agent_type: 'unknown',
-      location: 'unknown',
-      outcome: 'normal',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_ended',
+      { agent_type: 'unknown', location: 'unknown', outcome: 'normal', server_kind: 'unknown' },
+      { serverId: null }
+    );
   });
 
   it('reports one whose agent a person removed, which arrives on the other bus', async () => {
@@ -291,11 +341,11 @@ describe('a session ending', () => {
 
     await emit('sessionHooks', 'session:deleted', 's-removed', 'person');
 
-    expect(trackEvent).toHaveBeenCalledWith('session_ended', {
-      agent_type: 'claude',
-      location: 'remote',
-      outcome: 'normal',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_ended',
+      { agent_type: 'claude', location: 'remote', outcome: 'normal', server_kind: 'unknown' },
+      { serverId: null }
+    );
     expect(trackBackgroundEvent).not.toHaveBeenCalled();
   });
 
@@ -308,18 +358,48 @@ describe('a session ending', () => {
 
     await emit('sessionHooks', 'session:deleted', 's-pruned', 'app');
 
-    expect(trackBackgroundEvent).toHaveBeenCalledWith('session_ended', {
-      agent_type: 'claude',
-      location: 'remote',
-      outcome: 'normal',
-    });
+    expect(trackBackgroundEvent).toHaveBeenCalledWith(
+      'session_ended',
+      { agent_type: 'claude', location: 'remote', outcome: 'normal', server_kind: 'unknown' },
+      { serverId: null }
+    );
     expect(trackEvent).not.toHaveBeenCalled();
+  });
+
+  it("says which kind of server the session's agent is on, and sends it under that server's person", async () => {
+    // Not `startSession`: it sets `getAgentById` to an agent with no server,
+    // which would overwrite the one declared here.
+    onLocation('local');
+    vi.mocked(getAgentById).mockResolvedValue({
+      id: 'agent',
+      locationId: 'loc',
+      serverId: 'srv-1',
+    } as never);
+
+    await emit(
+      'sessionService',
+      'session:created',
+      { id: 's-on-server', agentId: 'agent', providerId: 'claude' },
+      { id: 's-on-server', agentId: 'agent', title: 'Session', entryPoint: 'sidebar' }
+    );
+    vi.mocked(trackEvent).mockClear();
+
+    await emit('sessionService', 'session:archived', 's-on-server');
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_ended',
+      { agent_type: 'claude', location: 'local', outcome: 'normal', server_kind: 'external' },
+      { serverId: 'srv-1' }
+    );
   });
 });
 
 describe('a session that outlived a restart', () => {
   it('is recognised when its runtime comes back, without counting as new', async () => {
     onLocation('remote');
+    // Set explicitly rather than relying on a previous test's value, since
+    // `rememberSession` now reads the agent too, to say which server it is on.
+    vi.mocked(getAgentById).mockResolvedValue(undefined as never);
     vi.mocked(getSession).mockResolvedValue({ id: 's-restored', providerId: 'codex' } as never);
 
     await emit('sessionService', 'session:runtime-ready', 's-restored', {
@@ -331,11 +411,11 @@ describe('a session that outlived a restart', () => {
 
     await emit('sessionService', 'session:deleted', 's-restored');
 
-    expect(trackEvent).toHaveBeenCalledWith('session_ended', {
-      agent_type: 'codex',
-      location: 'remote',
-      outcome: 'normal',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_ended',
+      { agent_type: 'codex', location: 'remote', outcome: 'normal', server_kind: 'unknown' },
+      { serverId: null }
+    );
   });
 
   it('does not overwrite what a session that started here is known to be', async () => {
@@ -350,11 +430,11 @@ describe('a session that outlived a restart', () => {
     });
     await emit('sessionService', 'session:deleted', 's-known');
 
-    expect(trackEvent).toHaveBeenLastCalledWith('session_ended', {
-      agent_type: 'claude',
-      location: 'local',
-      outcome: 'normal',
-    });
+    expect(trackEvent).toHaveBeenLastCalledWith(
+      'session_ended',
+      { agent_type: 'claude', location: 'local', outcome: 'normal', server_kind: 'unknown' },
+      { serverId: null }
+    );
   });
 
   it('is still reported as unknown if its row has gone by the time it ends', async () => {
@@ -366,11 +446,11 @@ describe('a session that outlived a restart', () => {
     });
     await emit('sessionService', 'session:deleted', 's-vanished');
 
-    expect(trackEvent).toHaveBeenCalledWith('session_ended', {
-      agent_type: 'unknown',
-      location: 'unknown',
-      outcome: 'normal',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_ended',
+      { agent_type: 'unknown', location: 'unknown', outcome: 'normal', server_kind: 'unknown' },
+      { serverId: null }
+    );
   });
 });
 
@@ -397,11 +477,11 @@ describe('a session that dies before we know what it was', () => {
     await created;
 
     expect(trackEvent).toHaveBeenCalledTimes(1);
-    expect(trackEvent).toHaveBeenCalledWith('session_ended', {
-      agent_type: 'unknown',
-      location: 'unknown',
-      outcome: 'normal',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_ended',
+      { agent_type: 'unknown', location: 'unknown', outcome: 'normal', server_kind: 'unknown' },
+      { serverId: null }
+    );
   });
 
   it('leaves nothing behind when it ends twice', async () => {

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
-from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -17,8 +17,10 @@ from switch_core.telemetry.catalogue import (
     DEPLOYMENT_KIND_PROPERTY,
     TelemetryCatalogueError,
 )
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService, emit_safely
 from switch_core.telemetry.sink import NullSink, OtlpRelaySink, TelemetryRecord
+from tests.switch_core.telemetry.test_catalogue import _valid_payload
 
 
 def _relay_sink(
@@ -59,6 +61,7 @@ def _service(sink: object, *, enabled: bool = True) -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
 
 
@@ -67,7 +70,7 @@ class TestConsent:
         sink = _RecordingSink()
         service = _service(sink, enabled=False)
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert sink.sent == []
@@ -84,7 +87,7 @@ class TestConsent:
         sink = _RecordingSink()
         service = _service(sink)
 
-        service.emit("deployment_started", tenant_count=2)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert [record.name for record in sink.sent] == [
@@ -97,7 +100,7 @@ class TestTagging:
         sink = _RecordingSink()
         service = _service(sink)
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert sink.sent[0].resource == {
@@ -122,9 +125,10 @@ class TestTagging:
             telemetry_environment=environment,
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert sink.sent[0].resource["switch_trust.env"] == environment
@@ -143,9 +147,10 @@ class TestTagging:
             telemetry_environment="prod",
             telemetry_internal=internal,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert sink.sent[0].resource["switch_trust.internal"] == sent
@@ -166,26 +171,11 @@ class TestTagging:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind=kind,  # type: ignore[arg-type]
+            pseudonyms=Pseudonyms(bytes(32)),
         )
 
-        service.emit("deployment_started", tenant_count=1)
-        service.emit_at(
-            "usage_day_counted",
-            datetime(2026, 11, 2, 12, tzinfo=UTC),
-            room_active=0,
-            person_identity_active=0,
-            bot_identity_active=0,
-            account_active=0,
-            agent_active=0,
-            message_count=0,
-            turn_human_to_agent=0,
-            turn_agent_to_human=0,
-            turn_agent_to_agent=0,
-            console_account_active=0,
-            console_only_account_active=0,
-            is_partial=False,
-            tenant_failed_count=0,
-        )
+        service.emit("deployment_started")
+        service.emit("document_attached_to_room")
         await service.aclose()
 
         assert [record.properties["deployment_kind"] for record in sink.sent] == [
@@ -212,9 +202,10 @@ class TestTagging:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert "service.version" not in sink.sent[0].resource
@@ -230,7 +221,7 @@ class TestFailuresDoNotReachTheCaller:
                 return None
 
         service = _service(_Broken())
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()  # must not raise
 
     def test_emit_safely_swallows_a_catalogue_mistake(self) -> None:
@@ -238,13 +229,39 @@ class TestFailuresDoNotReachTheCaller:
         service = _service(_RecordingSink())
         emit_safely(service, "deployment_started", {"tenant_count": "one"})
 
+    @pytest.mark.parametrize(
+        ("event", "prop"),
+        [
+            ("bridge_connected", "failure_reason"),
+            ("bridge_connected", "bridge_platform"),
+            ("template_run", "template"),
+            ("service_connected", "service"),
+        ],
+    )
+    def test_emit_safely_logs_the_refused_property_but_not_its_value(
+        self, event: str, prop: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The refused value is the free text the catalogue keeps off the
+        wire; logging it would put it in the log pipeline instead."""
+        leaked = "SlackApiError: invalid_auth for team acme-corp"
+        payload = _valid_payload(event)
+        payload[prop] = leaked
+        service = _service(_RecordingSink())
+
+        with caplog.at_level(logging.ERROR, logger="switch_core.telemetry.service"):
+            emit_safely(service, event, payload)  # type: ignore[arg-type]
+
+        assert f"'{event}'.{prop}: expected one of" in caplog.text
+        assert "got a str outside them" in caplog.text
+        assert leaked not in caplog.text
+
     def test_emit_safely_tolerates_no_service_at_all(self) -> None:
         emit_safely(None, "deployment_started", {"tenant_count": 1})
 
     def test_emit_outside_an_event_loop_does_not_raise(self) -> None:
         """Reported from a management command or a sync helper."""
         service = _service(_RecordingSink())
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
 
 
 class TestTheWireFormat:
@@ -275,6 +292,7 @@ class TestTheWireFormat:
                     "switch_trust.internal": "false",
                 },
                 timestamp_ns=1_700_000_000_000_000_000,
+                identity={},
             )
         )
         await sink.aclose()
@@ -316,6 +334,7 @@ class TestTheWireFormat:
                         "switch_trust.internal": "false",
                     },
                     timestamp_ns=1_700_000_000_000_000_000,
+                    identity={},
                 )
             )
         await sink.aclose()
@@ -370,6 +389,7 @@ class TestTheWireFormat:
                     "switch_trust.internal": "false",
                 },
                 timestamp_ns=1_700_000_000_000_000_000,
+                identity={},
             )
         )
         await sink.aclose()
@@ -424,6 +444,7 @@ class TestTheWireFormat:
                     "switch_trust.internal": "false",
                 },
                 timestamp_ns=1,
+                identity={},
             )
         )
         await sink.aclose()
@@ -565,6 +586,7 @@ def _a_record() -> TelemetryRecord:
             "switch_trust.internal": "false",
         },
         timestamp_ns=1,
+        identity={},
     )
 
 
@@ -582,7 +604,7 @@ class TestBatching:
         http = httpx.AsyncClient(transport=httpx.MockTransport(_handle))
         sink = _relay_sink(http)
         for name in ("switch_core.message_sent", "switch_core.agent_message_received"):
-            sink.send(TelemetryRecord(name, {}, _a_record().resource, 1))
+            sink.send(TelemetryRecord(name, {}, _a_record().resource, 1, {}))
 
         assert bodies == []
         await sink.aclose()
@@ -943,7 +965,7 @@ class TestShutdown:
 class TestNullSink:
     async def test_it_discards_and_closes(self) -> None:
         sink = NullSink()
-        sink.send(TelemetryRecord("switch_core.x", {}, {}, 1))
+        sink.send(TelemetryRecord("switch_core.x", {}, {}, 1, {}))
         await sink.aclose()
 
 
@@ -954,7 +976,7 @@ class TestHandOff:
         sink = _RecordingSink()
         service = _service(sink)
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
 
         assert [record.name for record in sink.sent] == [
             "switch_core.deployment_started"

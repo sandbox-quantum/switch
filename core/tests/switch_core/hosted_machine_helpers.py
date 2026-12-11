@@ -16,8 +16,11 @@ from switch_core.db.models import (
     CloudMachine,
     MachineWorkspace,
     Tenant,
+    require_tenant_id,
 )
-from switch_core.db.stores.hosted_machine_store import workspace_on
+from switch_core.db.stores.hosted_machine_store import _workspace_row
+from switch_core.db.tenant_lookup import tenants_of_cloud_machine
+from switch_core.tenant_context import current_tenant_id
 
 
 async def add_tenant(session: AsyncSession, tenant_id: str) -> None:
@@ -34,11 +37,15 @@ async def seed_machine(
     desired_state: str,
     stop_reason: str | None,
     revision: int,
+    backend: str = "vm",
 ) -> CloudMachine:
     now = datetime.now(UTC)
     machine = CloudMachine(
         id=str(uuid4()),
         owner_id=owner_id,
+        # A box serves the bound workspace; a v1 machine names none.
+        tenant_id=current_tenant_id() if backend == "box" else None,
+        backend=backend,
         state=state,
         desired_state=desired_state,
         stop_reason=stop_reason,
@@ -72,8 +79,10 @@ async def link_controller(
     session: AsyncSession, machine: CloudMachine
 ) -> AgentController:
     """The cloud controller the machine enrolled as in the bound workspace,
-    linked to the workspace's row on it."""
-    workspace = await workspace_on(session, machine.id)
+    linked to the workspace's row on it: the row whether or not the machine
+    serves that workspace now, so a test can seed an older box's second row
+    with its controller."""
+    workspace = await _workspace_row(session, machine.id)
     assert workspace is not None
     controller = AgentController(
         owner_id=machine.owner_id, name="Switch Cloud", kind="ec2"
@@ -124,3 +133,16 @@ async def place_managed_agent(
     session.add(definition)
     await session.flush()
     return definition
+
+
+async def no_revoke(session: AsyncSession, tenant_id: str, controller_id: str) -> None:
+    """A claim's `revoke` for a test with no controller worth revoking."""
+
+
+async def box_takes_its_workspace(factory, machine: CloudMachine) -> None:
+    """A machine a test turned into a box takes a workspace as the migration
+    gives one: the first it serves, or the bound one if it serves none."""
+    if machine.backend != "box" or machine.tenant_id is not None:
+        return
+    serving = await tenants_of_cloud_machine(factory, machine.id)
+    machine.tenant_id = serving[0] if serving else require_tenant_id()

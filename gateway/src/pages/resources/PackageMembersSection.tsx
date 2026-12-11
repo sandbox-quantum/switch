@@ -1,4 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
+import { Plus } from "lucide-react";
 import {
   Alert,
   Button,
@@ -243,7 +243,7 @@ function MemberList<T extends Member>({
         <Button
           size="small"
           variant="outlined"
-          startIcon={<AddIcon />}
+          startIcon={<Plus size="1em" />}
           onClick={onAdd}
           sx={{ alignSelf: "flex-start" }}
         >

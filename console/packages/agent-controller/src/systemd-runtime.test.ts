@@ -6,15 +6,16 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from './log';
 import type { SeparateUsersConfig } from './separate-users';
 import { ControllerStore } from './store';
-import { environmentLine, SystemdRuntime } from './systemd-runtime';
+import { SystemdRuntime } from './systemd-runtime';
 import { buildWatcherTemplate } from './template';
 
 const RELAY = {
@@ -160,9 +161,19 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     expect(statSync(root).mode & 0o7777).toBe(0o1770);
     expect(statSync(join(root, 'watcher', 'config.json')).mode & 0o777).toBe(0o640);
     // Only provider settings, and none naming a path in the controller's home.
-    expect(readFileSync(join(config.dataDir, 'units', '01', 'environment'), 'utf8')).toBe(
-      "ANTHROPIC_API_KEY='sk-placeholder'\n"
-    );
+    expect(
+      JSON.parse(readFileSync(join(config.dataDir, 'units', '01', 'environment.json'), 'utf8'))
+    ).toEqual({ ANTHROPIC_API_KEY: 'sk-placeholder' });
+    // The provider variables reach the host as a credential, not its saved configuration.
+    expect(saved.start.input.env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it('removes the environment file an older unit loaded as an EnvironmentFile', async () => {
+    const legacy = join(config.dataDir, 'units', '01', 'environment');
+    mkdirSync(dirname(legacy), { recursive: true });
+    writeFileSync(legacy, "LD_PRELOAD='/tmp/x.so'\n");
+    await start('agent-1');
+    expect(existsSync(legacy)).toBe(false);
   });
 
   it("gives an agent the variables a provider's runtime asks for, but a path in the controller's home", async () => {
@@ -173,9 +184,9 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     };
     runtime = makeRuntime();
     await start('agent-1');
-    expect(readFileSync(join(config.dataDir, 'units', '01', 'environment'), 'utf8')).toBe(
-      "ANTHROPIC_API_KEY='sk-placeholder'\nCOPILOT_GITHUB_TOKEN='token-placeholder'\n"
-    );
+    expect(
+      JSON.parse(readFileSync(join(config.dataDir, 'units', '01', 'environment.json'), 'utf8'))
+    ).toEqual({ ANTHROPIC_API_KEY: 'sk-placeholder', COPILOT_GITHUB_TOKEN: 'token-placeholder' });
   });
 
   it('gives each agent a user of its own, and says so when none is left', async () => {
@@ -271,6 +282,32 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     expect(await runtime.observe('agent-never-started')).toMatchObject({ alive: false });
   });
 
+  it('reads the agent’s records through no link and never repeats one it cannot read', async () => {
+    await start('agent-1');
+    const watcher = join(config.agentsDir, '01', 'watcher');
+    const secret = join(dir, 'controller-secret.json');
+    writeFileSync(secret, JSON.stringify({ message: 'SECRET' }));
+
+    symlinkSync(secret, join(watcher, 'health.json'));
+    rmSync(join(watcher, 'supervisor'), { recursive: true, force: true });
+    symlinkSync(dir, join(watcher, 'supervisor'));
+    writeFileSync(join(dir, 'failure.json'), JSON.stringify({ message: 'SECRET' }));
+    const linked = await runtime.observe('agent-1');
+    expect(linked.health).toBeNull();
+    expect(linked.failure).toContain('could not be read');
+    expect(linked.failure).not.toContain('SECRET');
+
+    rmSync(join(watcher, 'supervisor'));
+    mkdirSync(join(watcher, 'supervisor'));
+    writeFileSync(join(watcher, 'supervisor', 'failure.json'), 'SECRET is not JSON');
+    const garbled = await runtime.observe('agent-1');
+    expect(garbled.failure).toContain('is not JSON');
+    expect(garbled.failure).not.toContain('SECRET');
+
+    writeFileSync(join(watcher, 'supervisor', 'failure.json'), JSON.stringify({ message: 'boom' }));
+    expect((await runtime.observe('agent-1')).failure).toBe('boom');
+  });
+
   it('sets a removed agent’s directory aside, frees its user, and gives it back later', async () => {
     await start('agent-1');
     writeFileSync(join(config.agentsDir, '01', 'workspace', 'notes.md'), 'kept');
@@ -305,6 +342,55 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     await start('agent-1');
     expect(existsSync(join(config.agentsDir, 'released', 'agent-old', 'workspace'))).toBe(true);
     expect(readFileSync(join(stale, '.switch-agent-id'), 'utf8').trim()).toBe('agent-1');
+  });
+
+  it('sets aside a directory whose marker names a path as an unknown agent’s, inside released/', async () => {
+    const stale = join(config.agentsDir, '01');
+    mkdirSync(join(stale, 'workspace'), { recursive: true });
+    writeFileSync(join(stale, '.switch-agent-id'), '../../escaped\n');
+    await start('agent-1');
+    expect(existsSync(join(config.agentsDir, 'released', 'unknown-1000', 'workspace'))).toBe(true);
+    expect(existsSync(join(dir, 'escaped'))).toBe(false);
+  });
+
+  it('sets aside a directory whose marker cannot be read, rather than refusing to start', async () => {
+    const warn = vi.spyOn(silentLogger, 'warn');
+    const root = join(config.agentsDir, '01');
+    const marker = join(root, '.switch-agent-id');
+    const secret = join(dir, 'secret');
+    writeFileSync(secret, 'SECRET\n');
+    const unreadable: Array<[string, () => void]> = [
+      ['a link', () => symlinkSync(secret, marker)],
+      ['a directory', () => mkdirSync(marker)],
+      ['too large', () => writeFileSync(marker, 'x'.repeat(2048))],
+    ];
+    for (const [kind, make] of unreadable) {
+      mkdirSync(join(root, 'workspace'), { recursive: true });
+      rmSync(marker, { recursive: true, force: true });
+      make();
+      warn.mockClear();
+      await start('agent-1');
+      expect(
+        existsSync(join(config.agentsDir, 'released', 'unknown-1000', 'workspace')),
+        kind
+      ).toBe(true);
+      expect(readFileSync(marker, 'utf8').trim(), kind).toBe('agent-1');
+      expect(warn, kind).toHaveBeenCalledWith(
+        'An agent directory’s marker cannot be read; setting it aside',
+        expect.objectContaining({ directory: root })
+      );
+      expect(JSON.stringify(warn.mock.calls), kind).not.toContain('SECRET');
+      rmSync(join(config.agentsDir, 'released'), { recursive: true, force: true });
+    }
+    warn.mockRestore();
+  });
+
+  it('refuses an agent id that could name a path', async () => {
+    for (const agentId of ['../x', 'a/b', '..', '.hidden'])
+      await expect(runtime.workingDirectory(agentId, 'x', null)).rejects.toThrow(
+        'cannot be used in a file name'
+      );
+    expect(store.agentUser('../x')).toBeNull();
   });
 
   it('stops through the watch flags and the unit', async () => {
@@ -389,6 +475,7 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
       'provider-home/auth.json.switch-credential',
       'provider-data/opencode/auth.json',
       'provider-home/google-credentials.json',
+      'provider-home/antigravity-acp/acp_token.json',
     ];
     for (const file of files) {
       mkdirSync(dirname(join(watcher, file)), { recursive: true });
@@ -412,6 +499,68 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(env.KEPT).toBe('yes');
     expect(readFileSync(join(released, 'workspace', 'notes.md'), 'utf8')).toBe('kept');
+    // The directory that held only a login goes with it; the provider's home stays.
+    expect(existsSync(join(released, 'watcher', 'provider-home', 'antigravity-acp'))).toBe(false);
+    expect(existsSync(join(released, 'watcher', 'provider-home'))).toBe(true);
+
+    // Given back, it starts with no login and its work.
+    await start('agent-1');
+    const back = join(config.agentsDir, '01');
+    expect(readFileSync(join(back, 'workspace', 'notes.md'), 'utf8')).toBe('kept');
+    for (const file of files) expect(existsSync(join(back, 'watcher', file))).toBe(false);
+    expect(systemctl.units.get(`switch-agent-${config.uid}@01.service`)?.activeState).toBe(
+      'active'
+    );
+  });
+
+  it('removes the login from a directory set aside for another agent', async () => {
+    const stale = join(config.agentsDir, '01');
+    const auth = join(stale, 'watcher', 'provider-home', 'auth.json');
+    mkdirSync(dirname(auth), { recursive: true });
+    writeFileSync(auth, 'login-placeholder');
+    mkdirSync(join(stale, 'workspace'), { recursive: true });
+    writeFileSync(join(stale, 'workspace', 'notes.md'), 'kept');
+    writeFileSync(join(stale, '.switch-agent-id'), 'agent-old\n');
+    await start('agent-1');
+    const released = join(config.agentsDir, 'released', 'agent-old');
+    expect(existsSync(join(released, 'watcher', 'provider-home', 'auth.json'))).toBe(false);
+    expect(readFileSync(join(released, 'workspace', 'notes.md'), 'utf8')).toBe('kept');
+  });
+
+  it('deletes a removed agent’s directory, rather than keep it, when its login cannot be removed', async () => {
+    await start('agent-1');
+    // Something in the login's place that the login's removal cannot take.
+    const auth = join(config.agentsDir, '01', 'watcher', 'provider-home', 'auth.json');
+    mkdirSync(auth, { recursive: true });
+    writeFileSync(join(auth, 'token'), 'login-placeholder');
+    writeFileSync(join(config.agentsDir, '01', 'workspace', 'notes.md'), 'work');
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    runtime = new SystemdRuntime({
+      config,
+      store,
+      systemctl: systemctl.run,
+      env,
+      log: {
+        ...silentLogger,
+        error: (message) => void errors.push(message),
+        warn: (message) => void warnings.push(message),
+      },
+      now: () => 1_000,
+      codexTemplate: true,
+    });
+    await runtime.deleteCredentials('agent-1');
+    expect(errors).toEqual([
+      'Could not remove the provider login from the directory of an agent no longer here; deleting the directory instead of keeping it',
+    ]);
+    expect(warnings).toEqual(['Deleted the directory of an agent no longer here']);
+    expect(existsSync(join(config.agentsDir, '01'))).toBe(false);
+    expect(existsSync(join(config.agentsDir, 'released', 'agent-1'))).toBe(false);
+    expect(store.agentUser('agent-1')).toBeNull();
+
+    // Given again, it starts afresh.
+    await start('agent-1');
+    expect(existsSync(join(config.agentsDir, '01', 'workspace', 'notes.md'))).toBe(false);
   });
 
   it('removes a withdrawn login’s files from a stopped agent’s directory', async () => {
@@ -426,7 +575,7 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     await runtime.forgetProviderLogin('agent-unknown');
   });
 
-  it('logs a login it could not remove as an error, and still removes the agent', async () => {
+  it('sets aside what it could not delete of a directory whose login it could not remove, as an error, and still removes the agent', async () => {
     await start('agent-1');
     const home = join(config.agentsDir, '01', 'watcher', 'provider-home');
     mkdirSync(home, { recursive: true });
@@ -448,15 +597,11 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     } finally {
       chmodSync(join(config.agentsDir, 'released', 'agent-1', 'watcher', 'provider-home'), 0o700);
     }
-    expect(errors).toEqual(['Could not remove the provider login of an agent no longer here']);
+    expect(errors).toEqual([
+      'Could not remove the provider login from the directory of an agent no longer here; deleting the directory instead of keeping it',
+      'Could not delete the directory of an agent no longer here; setting aside what is left of it, provider login included',
+    ]);
+    expect(existsSync(join(config.agentsDir, '01'))).toBe(false);
     expect(store.agentUser('agent-1')).toBeNull();
-  });
-});
-
-// Linux only: systemd and Linux users.
-describe.skipIf(process.platform === 'win32')('environmentLine', () => {
-  it('quotes a value so systemd reads it back as is', () => {
-    expect(environmentLine('KEY', 'a b$c"d')).toBe(`KEY='a b$c"d'`);
-    expect(environmentLine('KEY', `it's $x "y" \\z`)).toBe(`KEY="it's \\$x \\"y\\" \\\\z"`);
   });
 });

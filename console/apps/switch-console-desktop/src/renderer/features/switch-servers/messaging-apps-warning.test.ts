@@ -20,6 +20,7 @@ function bridge(id: string, displayName: string): RemoteBridge {
     homeUrl: null,
     channelCreationSupported: true,
     canCreateChannels: true,
+    channelCreationBlocker: null,
     directorySearchSupported: true,
     directorySearchHint: 'Your name or handle',
     attention: null,

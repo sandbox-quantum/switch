@@ -68,8 +68,7 @@ export default function MidTurnDeliverySection({
           wherever. The agent reads it at its next step: Claude Code after the
           tool call or answer in progress. Agents whose CLI cannot steer always
           queue. Off: messages from rooms wait for the turn to end.
-          {!canEdit &&
-            " Only the agent's owner or a workspace admin can change this."}
+          {!canEdit && " Only the agent's owner can change this."}
         </Typography>
       </Stack>
     </>

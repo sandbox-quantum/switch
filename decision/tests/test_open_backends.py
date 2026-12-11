@@ -443,7 +443,7 @@ def _client_error(code: str) -> ClientError:
         ),
         (ReadTimeoutError(endpoint_url="https://bedrock.test"), "model_server_timeout"),
         (_client_error("AccessDeniedException"), "backend_refused"),
-        (_client_error("ThrottlingException"), "backend_refused"),
+        (_client_error("ThrottlingException"), "throttled"),
         (_client_error("ResourceNotFoundException"), "model_unavailable"),
         (_client_error("ModelNotReadyException"), "model_unavailable"),
         (_client_error("ModelTimeoutException"), "model_server_timeout"),
@@ -483,11 +483,11 @@ def test_bedrock_openai_failure_kinds(make_client, fake_qwen, caplog, outcome, k
 
 def test_more_agents_than_letters_is_a_classified_failure(make_client, fake_qwen):
     fake = fake_qwen(_openai_answer([("A", -0.01)]))
-    agents = [{"name": f"bot-{i}", "description": "d"} for i in range(14)]
+    agents = [{"name": f"bot-{i}", "description": "d"} for i in range(26)]
     r = make_client(_qwen_settings()).post("/decide", json={**BODY, "agents": agents})
     assert r.status_code == 502
     assert r.json()["error_kind"] == "model_server_error"
-    assert "at most 13 agents" in r.json()["detail"]
+    assert "at most 25 agents" in r.json()["detail"]
     assert fake.calls == []
 
 

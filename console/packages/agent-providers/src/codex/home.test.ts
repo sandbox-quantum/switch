@@ -29,6 +29,7 @@ it('isolates config, preserves rollouts and refreshed auth on resume, and protec
     sourceHome,
     config: 'model = "test-model"',
     defaultSandbox: null,
+    sandboxNetwork: false,
   };
   const { home, keyringLogin } = await prepareCodexSessionHome(input);
   expect(keyringLogin).toBe(false);
@@ -62,6 +63,7 @@ it('hands the session a keyring login when the source home has no auth.json', as
     sourceHome: join(root, 'missing'),
     config: '',
     defaultSandbox: null,
+    sandboxNetwork: false,
   });
   expect(keyringLogin).toBe(true);
   expect(await readdir(home)).not.toContain('auth.json');
@@ -79,6 +81,7 @@ it('leaves a copied login alone when the machine moves its own to the keyring', 
     sourceHome,
     config: '',
     defaultSandbox: null,
+    sandboxNetwork: false,
   };
   const { home } = await prepareCodexSessionHome(input);
   await rm(join(sourceHome, 'auth.json'));
@@ -96,6 +99,7 @@ it('removes a Switch skill file an earlier build left in the session home', asyn
     sourceHome: join(root, 'missing'),
     config: '',
     defaultSandbox: null,
+    sandboxNetwork: false,
   };
   const { home } = await prepareCodexSessionHome(input);
   await mkdir(join(home, 'skills/switch'), { recursive: true });
@@ -116,6 +120,7 @@ it('links the user’s own Codex skills into a session home that has no skills f
     sourceHome,
     config: '',
     defaultSandbox: null,
+    sandboxNetwork: false,
   });
   expect(await readFile(join(home, 'skills', '.system', 'SKILL.md'), 'utf8')).toBe('system skill');
 });
@@ -143,6 +148,53 @@ describe('managedCodexSandbox', () => {
   });
 });
 
+describe('the sandbox network', () => {
+  async function workspaceWrite(input: {
+    host: string | null;
+    agent: string;
+    sandboxNetwork: boolean;
+  }): Promise<unknown> {
+    const root = await mkdtemp(join(tmpdir(), 'codex-home-test-'));
+    roots.push(root);
+    const sourceHome = join(root, 'source');
+    await mkdir(sourceHome);
+    if (input.host !== null) await writeFile(join(sourceHome, 'config.toml'), input.host);
+    const { home } = await prepareCodexSessionHome({
+      root: join(root, 'sessions'),
+      sessionId: 'session',
+      sourceHome,
+      config: input.agent,
+      defaultSandbox: 'workspace-write',
+      sandboxNetwork: input.sandboxNetwork,
+    });
+    return parse(await readFile(join(home, 'config.toml'), 'utf8')).sandbox_workspace_write;
+  }
+
+  it('is left to Codex where the session does not ask for it', async () => {
+    expect(await workspaceWrite({ host: null, agent: '', sandboxNetwork: false })).toBeUndefined();
+    expect(
+      await workspaceWrite({
+        host: '[sandbox_workspace_write]\nnetwork_access = false\n',
+        agent: '',
+        sandboxNetwork: false,
+      })
+    ).toEqual({ network_access: false });
+  });
+
+  it('is allowed where the session asks for it, keeping the other settings', async () => {
+    expect(await workspaceWrite({ host: null, agent: '', sandboxNetwork: true })).toEqual({
+      network_access: true,
+    });
+    expect(
+      await workspaceWrite({
+        host: '[sandbox_workspace_write]\nnetwork_access = false\nwritable_roots = ["/srv"]\n',
+        agent: '',
+        sandboxNetwork: true,
+      })
+    ).toEqual({ network_access: true, writable_roots: ['/srv'] });
+  });
+});
+
 describe('the session sandbox', () => {
   async function sessionSandbox(input: {
     host: string | null;
@@ -160,6 +212,7 @@ describe('the session sandbox', () => {
       sourceHome,
       config: input.agent,
       defaultSandbox: input.defaultSandbox,
+      sandboxNetwork: false,
     });
     return parse(await readFile(join(home, 'config.toml'), 'utf8')).sandbox_mode;
   }

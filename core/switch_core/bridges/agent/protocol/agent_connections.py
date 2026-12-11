@@ -1477,6 +1477,15 @@ class AgentConnectionRegistry:
             if conn.tenant_id == tenant_id
         }
 
+    def tenant_of_agent(self, agent_id: str) -> str | None:
+        """The tenant this process knows the agent's connections are recorded
+        in, or None when it knows of none."""
+        for cid in self._by_agent.get(agent_id, ()):
+            conn = self._by_id.get(cid)
+            if conn is not None and conn.tenant_id is not None:
+                return conn.tenant_id
+        return self._agent_tenants.get(agent_id)
+
     def held_by_processes(self) -> set[str]:
         """Every other process this registry knows to hold an agent's or a
         controller's connection."""
@@ -1625,15 +1634,22 @@ class AgentConnectionRegistry:
         self._by_id[row.id] = copy
         self._by_agent.setdefault(row.agent_id, set()).add(row.id)
 
-    def drop_copies_held_by(self, process_ids: set[str]) -> set[str]:
+    def drop_copies_held_by(
+        self, process_ids: set[str], *, moving_until: dict[str, float]
+    ) -> set[str]:
         """Forget the connections these processes held, agents' and
-        controllers': their leases lapsed. Returns the agents that lost one."""
+        controllers': they stopped holding their leases. A controller moving
+        from one that shut down still reads as connected until the time
+        `moving_until` gives that process (`ControllerPresence.moving`).
+        Returns the agents that lost a connection."""
         agents: set[str] = set()
         for conn in list(self._by_id.values()):
             if conn.held_by in process_ids:
                 self._forget(conn.id)
                 agents.add(conn.agent_id)
-        for controller_id in self.controllers.forget_processes(process_ids):
+        for controller_id in self.controllers.forget_processes(
+            process_ids, moving_until=moving_until
+        ):
             agents |= self.controllers.agents_of(controller_id)
         return agents
 

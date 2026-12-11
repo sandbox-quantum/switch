@@ -6,10 +6,12 @@ so the rule lives in one table instead of at each call site.
 
 Four tiers, from narrowest to widest:
 
-- **owner** — the room's owner, or a workspace or organization admin
-  (`Principal.is_admin`). A room nobody owns is admins only.
-- **room admin** — the owner tier, plus the people the owner or a workspace
-  admin made room admins (`RoomAdmin`). They change the room as its owner
+- **owner** — the room's owner, or the platform operator
+  (`Principal.is_operator`). A room nobody owns is the operator's only.
+  Administering the workspace or its organization does not put anyone here:
+  an admin is in someone else's room only as anyone else is.
+- **room admin** — the owner tier, plus the people the owner made room
+  admins (`RoomAdmin`). They change the room as its owner
   does; what stays with the owner tier is deleting the room, changing who can
   see it, and choosing room admins. Handing the room to someone else is the
   owner's too (`accounts/transfer.py`, through `is_room_owner`).
@@ -59,12 +61,20 @@ FIXED_MEMBERSHIP = ("direct", "group")
 PRIVATE_CHANNELS = ("channel_private", "group", "direct")
 
 
+def channel_is_public(channel_type: str) -> bool:
+    """Whether anyone in the platform workspace may read a channel. Asked of
+    an existing channel someone binds a room to, where anything else, a
+    direct message with the app included, is treated as private: binding it
+    must not show its messages to more people than can read it now."""
+    return channel_type == "channel_public"
+
+
 def visibility_for_channel(channel_type: str) -> Literal["public", "private"]:
     """The read visibility a new room takes from its channel: private when
     only the channel's members can see it, public otherwise.
 
     Only at creation. Switching the channel on the platform afterwards does
-    not move the room; its owner or an admin changes the Switch side.
+    not move the room; its owner changes the Switch side.
     """
     return "private" if channel_type in PRIVATE_CHANNELS else "public"
 
@@ -212,7 +222,7 @@ class RoomCaller:
 
     `owner_rights` is False for an agent that takes requests from people
     other than its owner: it then gets the "in the room" tier at most, even
-    when its owner owns the room, is a room admin, or is an admin.
+    when its owner owns the room, is a room admin, or is the operator.
     """
 
     principal: Principal
@@ -232,9 +242,9 @@ class RoomPermissionError(PermissionError):
 
 
 def is_room_owner(principal: Principal, room: RoomFacts) -> bool:
-    """The owner tier: the room's owner, or a workspace or organization admin.
-    A room nobody owns has no owner to match."""
-    return principal.is_admin or (
+    """The owner tier: the room's owner, or the platform operator. A room
+    nobody owns has no owner to match."""
+    return principal.is_operator or (
         room.owner_id is not None and room.owner_id == principal.id
     )
 
@@ -316,13 +326,11 @@ def decide(
 def _refusal(tier: Tier, action: RoomAction) -> str:
     verb = _VERBS[action]
     if tier is Tier.CAN_SEE:
-        return "This room is private: only the people in it and admins can see it."
+        return "This room is private: only the people in it can see it."
     if tier is Tier.IN_ROOM:
         return f"Only people in the room can {verb}."
     who = (
-        "the room's owner or a workspace admin"
-        if tier is Tier.OWNER
-        else "the room's owner, a room admin or a workspace admin"
+        "the room's owner" if tier is Tier.OWNER else "the room's owner or a room admin"
     )
     hint = _OWN_THING_HINT.get(action)
     if hint is None:
@@ -346,7 +354,7 @@ def allows(
 
 def visible_from_outside(principal: Principal, room: RoomFacts) -> bool:
     """Whether `principal` may see `room` without taking part in it: as its
-    owner, as an admin, or because it is open to the workspace."""
+    owner, as the operator, or because it is open to the workspace."""
     return allows(RoomCaller(principal, in_room=False), room, "read")
 
 

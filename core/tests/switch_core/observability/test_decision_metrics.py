@@ -8,9 +8,11 @@ import pytest
 from switch_core.observability.catalogue import (
     CATALOGUE,
     DECISION_BACKEND_ERRORS,
+    DECISION_BREAKER_OPEN,
     DECISION_CONFIDENCE,
     DECISION_DURATION,
     DECISION_FAILURES,
+    DECISION_KILLSWITCH_OFF,
     DECISION_LATENCY_BOUNDS_MS,
     DECISION_MODEL_TIME,
     DECISION_NOTICES,
@@ -18,12 +20,17 @@ from switch_core.observability.catalogue import (
     DECISION_PENDING_OLDEST_AGE,
     DECISION_REQUESTS,
     DECISION_SETTLED,
+    DECISION_UNTAGGED,
     DECISION_WAIT,
+    ROOMS_ROUTING,
 )
 from switch_core.observability.metrics import MetricsRegistry
 
 EXPECTED = {
-    DECISION_REQUESTS: ("sum", {"backend", "model", "outcome"}),
+    DECISION_REQUESTS: (
+        "sum",
+        {"backend", "model", "outcome", "fallback", "answered_by"},
+    ),
     DECISION_FAILURES: ("sum", {"backend", "model", "reason"}),
     DECISION_BACKEND_ERRORS: ("sum", {"backend", "model", "kind"}),
     DECISION_DURATION: ("histogram", {"backend", "model"}),
@@ -34,6 +41,10 @@ EXPECTED = {
     DECISION_PENDING: ("gauge", set()),
     DECISION_PENDING_OLDEST_AGE: ("gauge", set()),
     DECISION_NOTICES: ("sum", set()),
+    DECISION_UNTAGGED: ("sum", {"outcome"}),
+    DECISION_BREAKER_OPEN: ("gauge", set()),
+    DECISION_KILLSWITCH_OFF: ("gauge", set()),
+    ROOMS_ROUTING: ("gauge", {"mode", "source"}),
 }
 
 # What would make a series one tenant's, or unbounded.
@@ -51,7 +62,11 @@ def test_each_decision_metric_is_declared_with_its_attributes(spec) -> None:
 
 
 def test_every_decision_metric_is_covered_here() -> None:
-    declared = {name for name in CATALOGUE if name.startswith("switch.decision.")}
+    declared = {
+        name
+        for name in CATALOGUE
+        if name.startswith(("switch.decision.", "switch.rooms."))
+    }
 
     assert declared == {spec.name for spec in EXPECTED}
 
@@ -74,6 +89,8 @@ def test_a_room_id_is_refused() -> None:
                 "backend": "server_default",
                 "model": "gemini-decision-1",
                 "outcome": "agent",
+                "fallback": "not_needed",
+                "answered_by": "gemini_decision",
                 "room_id": "r-1",
             },
         )
@@ -84,5 +101,11 @@ def test_the_model_cannot_be_left_off() -> None:
 
     with pytest.raises(ValueError, match="missing \\[.model.\\]"):
         registry.increment(
-            DECISION_REQUESTS, {"backend": "server_default", "outcome": "agent"}
+            DECISION_REQUESTS,
+            {
+                "backend": "server_default",
+                "outcome": "agent",
+                "fallback": "none",
+                "answered_by": "bedrock_openai",
+            },
         )

@@ -3,6 +3,10 @@
 // /gateway/management, except the provider list and advanced-configuration fields, which are always
 // served; every failure comes back as {"error": {"code", "message", "retryable"}}.
 
+import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
+import type { CloudMachine as CloudMachineContract } from "@switch-console/chat-ui/contracts/switch-servers";
+import { browserSignInState } from "@switch-console/chat-ui/model/browser-sign-in";
+import type { MachineAtRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { gatewayFetch } from "./gatewayFetch";
 
 const BASE = "/gateway/management";
@@ -147,6 +151,12 @@ export interface Controller {
    * its providers; and revoke it. */
   can_edit: boolean;
   can_remove: boolean;
+  /** The key a provider login is sealed to for it; null for a controller that keeps none. Absent from older servers. */
+  public_key?: { alg: string; key: string; key_id: string } | null;
+  /** Where it makes agents' folders (an agent's is `<workspaces_dir>/<name>`); null before it has said. */
+  workspaces_dir?: string | null;
+  /** Its controller signs a provider in through a browser: false for one too old to, or that has not said yet. */
+  browser_sign_in: boolean;
 }
 
 export interface Definition {
@@ -177,6 +187,8 @@ export interface ManagedAgent {
   status: AgentStatus | null;
   created_at: string;
   updated_at: string;
+  /** The template run that created it, as the server vouches for it; absent from older servers. */
+  template?: { id: string; key: string; revision?: number | null } | null;
   /** What the caller may do to it: start, stop, restart and edit it; and
    * stop managing it. */
   can_edit: boolean;
@@ -192,6 +204,11 @@ export interface Operation {
   state: "pending" | "claimed" | "succeeded" | "failed" | "cancelled" | "expired";
   lease_expires_at: string | null;
   result: Record<string, unknown> | null;
+  /** The device's latest progress report while it works on it; absent from older servers. */
+  progress?: {
+    message: string;
+    sign_in?: { url: string; user_code?: string; needs_code: boolean };
+  } | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -293,6 +310,24 @@ export function providerLabel(providers: ProviderInfo[], provider: Provider): st
   return providers.find((p) => p.id === provider)?.label ?? provider;
 }
 
+// shortcut: Cursor is the one provider Switch runs with no automatic review of
+// its own; read it from Switch once the providers list says which have one.
+const WITHOUT_AUTO_MODE = new Set(["cursor"]);
+
+/** Whether the provider reviews each action itself, so an agent of it can run in auto mode. */
+export function providerHasAutoMode(provider: Provider): boolean {
+  return !WITHOUT_AUTO_MODE.has(provider);
+}
+
+// shortcut: OpenCode is the one provider whose auto mode nothing reviews (Switch's
+// `new_agent_auto_mode`); read it from Switch once the providers list says.
+const UNREVIEWED_AUTO_MODE = new Set(["opencode"]);
+
+/** Whether auto mode on the provider runs every action unreviewed, so a new agent starts with it off. */
+export function providerAutoModeUnreviewed(provider: Provider): boolean {
+  return UNREVIEWED_AUTO_MODE.has(provider);
+}
+
 export function fetchManagedAgents(): Promise<ManagedAgent[]> {
   return request<ManagedAgent[]>("/agents");
 }
@@ -301,6 +336,8 @@ export function createManagedAgent(body: {
   name: string;
   description: string;
   display_name: string | null;
+  /** Null for the icon its name generates. */
+  icon_url: string | null;
   controller_id: string | null;
   desired_state: DesiredState;
   definition: Definition;
@@ -331,6 +368,80 @@ export function createOperation(body: {
   params: Record<string, unknown>;
 }): Promise<Operation> {
   return request<Operation>("/operations", { method: "POST", body: JSON.stringify(body) });
+}
+
+/** Where an operation sent to a device stands: still being worked on, done, or why not. */
+export type OperationOutcome =
+  | { state: "pending" }
+  | { state: "succeeded" }
+  | { state: "failed"; message: string; code?: string };
+
+/**
+ * How the device took up an operation, by its id, among those sent to it:
+ * the device's own reason for one that failed, else `words` for one that ran
+ * out of time (`expired`) or failed saying nothing (`failed`).
+ */
+export async function operationOutcome(
+  controllerId: string,
+  operationId: string,
+  words: { expired: string; failed: string },
+): Promise<OperationOutcome> {
+  const listed = await request<Operation[]>(`/operations?controller_id=${encodeURIComponent(controllerId)}`);
+  const found = listed.find((operation) => operation.id === operationId);
+  if (!found || found.state === "pending" || found.state === "claimed") return { state: "pending" };
+  const error = found.result?.error as { message?: string; code?: unknown } | undefined;
+  if (found.state === "succeeded" && !error) return { state: "succeeded" };
+  return {
+    state: "failed",
+    message: error?.message ?? (found.state === "expired" ? words.expired : words.failed),
+    ...(typeof error?.code === "string" ? { code: error.code } : {}),
+  };
+}
+
+/** The providers Switch holds a login for on the device: which ones only, never what the logins hold. */
+export async function fetchGivenLogins(controllerId: string): Promise<string[]> {
+  const listed = await request<{ provider: string }[]>(
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+  );
+  return listed.map((login) => login.provider);
+}
+
+/** Takes back the login Switch gave the device for `provider`; the device then checks the provider again. */
+export async function removeGivenLogin(controllerId: string, provider: string): Promise<void> {
+  await request<{ ok: boolean }>(
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** Starts signing `provider` in on the device through a browser; answers the operation it runs as. */
+export async function startBrowserSignIn(controllerId: string, provider: string): Promise<string> {
+  const answer = await request<{ operation: Operation }>(
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
+    { method: "POST" },
+  );
+  return answer.operation.id;
+}
+
+/** Where a browser sign-in on the device stands, by its operation's id. */
+export async function browserSignIn(
+  controllerId: string,
+  operationId: string,
+  words: { expired: string; cancelled: string; failed: string },
+): Promise<BrowserSignInState> {
+  const listed = await request<Operation[]>(`/operations?controller_id=${encodeURIComponent(controllerId)}`);
+  return browserSignInState(
+    listed.find((operation) => operation.id === operationId),
+    words,
+  );
+}
+
+/** Sends a browser sign-in the code its page showed. */
+export async function sendSignInCode(operationId: string, code: string): Promise<void> {
+  await request<{ ok: boolean }>(`/operations/${encodeURIComponent(operationId)}/sign-in-code`, {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
 }
 
 /** What a device is, as people tell them apart. */
@@ -371,6 +482,10 @@ export interface WorkspaceDevice {
   can_edit: boolean;
   can_recheck: boolean;
   can_remove: boolean;
+  /** For a Switch Cloud device, what of its machine says whether it rests
+   *  (`cloudMachineRest`), whoever's it is. Null for any other device, and
+   *  for a cloud device on no machine serving the workspace. */
+  cloud_rest: MachineAtRest | null;
 }
 
 /** A managed agent in the workspace's list, as the caller may see it. */
@@ -465,21 +580,7 @@ export async function unmanageOrganizationAgent(workspaceId: string, agentId: st
 }
 
 /** The caller's cloud machine, as its owner sees it from this workspace. */
-export interface CloudMachine {
-  machine_id: string;
-  state: string;
-  desired_state: string;
-  stop_reason: string | null;
-  stopped_by_admin: boolean;
-  sleeping: boolean;
-  revision: number;
-  error: string | null;
-  error_code: string | null;
-  retain_until: string | null;
-  heartbeat_at: string | null;
-  /** The controller it enrolled as here; null until it has. */
-  controller_id: string | null;
-}
+export type CloudMachine = CloudMachineContract;
 
 export type CloudMachineAction = "stop" | "start" | "retry";
 
@@ -525,7 +626,7 @@ export async function cloudMachineLifecycle(
 /** One word for a POSIX shell: as it is when nothing in it is special, else single-quoted. */
 export function shellQuote(value: string): string {
   if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-  return `'${value.replace(/'/g, `'\\''`)}'`;
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /** The enroll options for a machine's name and description, when given (blank is left out: the name then defaults to the host name). */

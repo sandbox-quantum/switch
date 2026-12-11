@@ -5,6 +5,8 @@ const fetchInvitations = vi.hoisted(() => vi.fn());
 const fetchInviteEmailEnabled = vi.hoisted(() => vi.fn());
 const createInvitation = vi.hoisted(() => vi.fn());
 const revokeInvitation = vi.hoisted(() => vi.fn());
+const fetchDirectoryOrganization = vi.hoisted(() => vi.fn());
+const inviteToOrganization = vi.hoisted(() => vi.fn());
 const leased = vi.hoisted(() => [] as string[]);
 
 const SERVER = vi.hoisted(() => ({
@@ -26,12 +28,16 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({
   fetchInviteEmailEnabled,
   createInvitation,
   revokeInvitation,
+  fetchDirectoryOrganization,
+  inviteToOrganization,
 }));
 
 import {
   createWorkspaceInvitation,
+  inviteToWorkspaceOrganization,
   listWorkspaceInvitations,
   revokeWorkspaceInvitation,
+  workspaceInviteWay,
 } from './invitations';
 
 const INVITATION = {
@@ -126,5 +132,60 @@ describe('workspace invitations', () => {
     await expect(listWorkspaceInvitations('ws-1')).rejects.toThrow(/not matched/);
     expect(leased).toEqual([]);
     expect(fetchInvitations).not.toHaveBeenCalled();
+  });
+});
+
+describe('how a workspace invites people', () => {
+  const ORGANIZATION = {
+    id: 'org-1',
+    name: 'Acme',
+    administers: true,
+    directoryTakesChanges: true,
+  };
+
+  it('invites with its own links where its members come from no directory', async () => {
+    fetchDirectoryOrganization.mockResolvedValue(null);
+
+    await expect(workspaceInviteWay('ws-1')).resolves.toEqual({ kind: 'links' });
+    expect(fetchDirectoryOrganization).toHaveBeenCalledWith(SERVER);
+    expect(leased).toEqual(['ws-1']);
+  });
+
+  it('invites through its organization where the directory keeps its members', async () => {
+    fetchDirectoryOrganization.mockResolvedValue(ORGANIZATION);
+
+    await expect(workspaceInviteWay('ws-1')).resolves.toEqual({
+      kind: 'directory',
+      organization: ORGANIZATION,
+    });
+  });
+
+  it('sends an organization invitation on the workspace’s own session', async () => {
+    const sent = {
+      id: 'invitation_01',
+      email: 'ada@example.com',
+      role: 'member',
+      state: 'pending',
+      createdAt: '2026-12-05T00:00:00Z',
+      expiresAt: '2026-12-12T00:00:00Z',
+    };
+    inviteToOrganization.mockResolvedValue(sent);
+
+    await expect(
+      inviteToWorkspaceOrganization({
+        workspaceId: 'ws-1',
+        email: 'ada@example.com',
+        role: 'member',
+      })
+    ).resolves.toEqual(sent);
+    expect(inviteToOrganization).toHaveBeenCalledWith(SERVER, 'ada@example.com', 'member');
+    expect(leased).toEqual(['ws-1']);
+  });
+
+  it('asks nothing of a workspace not yet matched to one on its server', async () => {
+    requireWorkspace.mockResolvedValue({ id: 'ws-1', name: 'Acme', tenantId: null });
+
+    await expect(workspaceInviteWay('ws-1')).rejects.toThrow('not matched to a workspace');
+    expect(fetchDirectoryOrganization).not.toHaveBeenCalled();
   });
 });

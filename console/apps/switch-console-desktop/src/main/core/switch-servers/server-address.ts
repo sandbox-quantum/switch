@@ -1,11 +1,13 @@
 import { getDomain } from 'tldts';
 import { log } from '@main/lib/logger';
+import { isUnencryptedRemoteUrl } from '@shared/core/switch-servers/loopback';
 import {
   dashboardOrigin,
   type SwitchServer,
   urlHost,
   urlOrigin,
 } from '@shared/core/switch-servers/switch-servers';
+import { CLIENT_HEADERS } from './client-header';
 import { clearDashboardUrl, listServers, setDashboardUrl } from './servers-store';
 
 const PROBE_TIMEOUT_MS = 5000;
@@ -24,6 +26,29 @@ export class NotTheServerAddressError extends Error {
         `connect to, often the same host on port 8000.`
     );
     this.name = 'NotTheServerAddressError';
+  }
+}
+
+/** A plain http address for a server on another machine, not confirmed by the user. */
+export class UnencryptedServerAddressError extends Error {
+  constructor(url: string) {
+    super(
+      `${url} is not encrypted: a password, the session and agents' tokens sent to it would ` +
+        `cross the network in the clear. Use the server's https address, or confirm that you ` +
+        `want to connect without encryption.`
+    );
+    this.name = 'UnencryptedServerAddressError';
+  }
+}
+
+/**
+ * Refuse plain http to another machine unless the user confirmed it. http to
+ * this computer itself is fine: nothing in between can read it, and it is
+ * where a server Console runs is reached.
+ */
+export function assertEncryptedOrConfirmed(url: string, allowUnencrypted: boolean): void {
+  if (isUnencryptedRemoteUrl(url) && !allowUnencrypted) {
+    throw new UnencryptedServerAddressError(url);
   }
 }
 
@@ -46,7 +71,7 @@ export async function assertServerAddress(url: string): Promise<void> {
   let response: Response;
   try {
     response = await fetch(`${url.replace(/\/+$/, '')}/health`, {
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...CLIENT_HEADERS },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
   } catch (error) {
@@ -70,7 +95,7 @@ export async function servesDashboard(origin: string): Promise<boolean | null> {
   let response: Response;
   try {
     response = await fetch(`${origin.replace(/\/+$/, '')}/`, {
-      headers: { Accept: 'text/html' },
+      headers: { Accept: 'text/html', ...CLIENT_HEADERS },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
   } catch (error) {
@@ -177,7 +202,7 @@ function registrableDomain(hostname: string): string | null {
  * `switch-gateway.example.com` beside `switch-api.example.com`, but not
  * `evil.ngrok.app` beside `acme.ngrok.app`, nor `evil.co.uk` beside
  * `acme.co.uk`. */
-function onTheSameDomain(a: string, b: string): boolean {
+export function onTheSameDomain(a: string, b: string): boolean {
   const [hostA, hostB] = [new URL(a).hostname, new URL(b).hostname];
   if (hostA === hostB) return true;
   const domain = registrableDomain(hostA);

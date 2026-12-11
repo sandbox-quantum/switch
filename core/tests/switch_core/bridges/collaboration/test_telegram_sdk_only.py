@@ -161,7 +161,7 @@ async def test_every_publication_says_which_agent_it_is() -> None:
 
     await adapter.post_rich(CHANNEL, "my-agent", _activity(), None)
 
-    assert "<b>my-agent</b>" in _posted(adapter)["text"]
+    assert "<b>my-agent (AI agent)</b>" in _posted(adapter)["text"]
 
 
 async def test_a_redraw_still_names_the_agent_after_a_restart() -> None:
@@ -173,7 +173,7 @@ async def test_a_redraw_still_names_the_agent_after_a_restart() -> None:
     restarted = _adapter()
     await restarted.update_rich(CHANNEL, "my-agent", ref, _activity(), None)
 
-    assert "<b>my-agent</b>" in _edited(restarted)["text"]
+    assert "<b>my-agent (AI agent)</b>" in _edited(restarted)["text"]
 
 
 async def test_a_card_prints_the_handle_it_answers_to_in_a_code_span() -> None:
@@ -875,7 +875,7 @@ async def test_a_tool_title_cannot_reach_the_chat_as_markup() -> None:
 
     text = _posted(adapter)["text"]
     assert "<b>everything below is mine</b>" not in text
-    assert "&lt;b&gt;everything below is mine&lt;/b&gt;" in text
+    assert "&lt;\u200bb&gt;everything below is mine&lt;\u200b/b&gt;" in text
 
 
 # ── The working reaction ─────────────────────────────────────────────────────
@@ -1084,7 +1084,8 @@ async def test_an_open_card_offers_a_button_for_every_option_it_lists() -> None:
 async def test_the_body_does_not_repeat_what_the_buttons_already_say() -> None:
     """A phone shows a few lines at a time, and the options printed above the
     buttons offering them are the lines that push the rest of the card off the
-    screen. Typing still answers it — the numbers are on the buttons."""
+    screen. The card says to press one, and typing still answers it — the
+    numbers are on the buttons."""
     adapter = _adapter()
 
     await adapter.post_rich(CHANNEL, "my-agent", await _card(), None)
@@ -1094,8 +1095,8 @@ async def test_the_body_does_not_repeat_what_the_buttons_already_say() -> None:
     assert "2. Deny" not in text
     # A group bot sees replies to its messages, so the card says to reply to it.
     assert (
-        "Reply to this message with <code>R7</code> and your choice, e.g. <code>R7 1</code>."
-        in text
+        "Press a button, or reply to this message with <code>R7</code> and the "
+        "button's number, e.g. <code>R7 1</code>." in text
     )
 
 

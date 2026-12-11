@@ -244,7 +244,6 @@ async def _suspend(
             keyring=config.keyring,
             public_url=config.gateway_public_url,
             server_name=config.id_server_name,
-            redirects=config.service_sign_in_redirect,
         )
         connector_apps = build_connector_apps(
             config, session_factory=factory, http=http, registration=registration
@@ -256,9 +255,7 @@ async def _suspend(
             OrganizationApps(
                 apps=connector_apps,
                 store=OrganizationAppCredentialStore(config.keyring),
-            )
-            if config.organization_connector_apps_enabled
-            else None,
+            ),
             session_factory=factory,
             http=http,
             registration=registration,

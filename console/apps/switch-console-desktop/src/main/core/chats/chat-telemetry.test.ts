@@ -121,7 +121,8 @@ describe('reportingChatCall', () => {
 
     expect(emit).toHaveBeenCalledExactlyOnceWith(
       { server_kind: 'cloud', outcome: 'success', failure_reason: 'none' },
-      'posted'
+      'posted',
+      { serverId: 'server' }
     );
   });
 
@@ -142,7 +143,8 @@ describe('reportingChatCall', () => {
 
     expect(emit).toHaveBeenCalledExactlyOnceWith(
       { server_kind: 'cloud', outcome: 'failure', failure_reason: 'refused' },
-      null
+      null,
+      { serverId: 'server' }
     );
   });
 
@@ -220,7 +222,8 @@ describe('reportingChatCallOn', () => {
 
     expect(emit).toHaveBeenCalledExactlyOnceWith(
       { server_kind: 'cloud', outcome: 'failure', failure_reason: 'network' },
-      null
+      null,
+      { serverId: 'server' }
     );
     expect(getServer).not.toHaveBeenCalled();
   });
@@ -247,7 +250,8 @@ describe('reportingChatCallOn', () => {
     expect(run).not.toHaveBeenCalled();
     expect(emit).toHaveBeenCalledExactlyOnceWith(
       { server_kind: 'cloud', outcome: 'failure', failure_reason: 'network' },
-      null
+      null,
+      { serverId: 'server' }
     );
   });
 

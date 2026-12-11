@@ -19,6 +19,8 @@ from switch_core.bridges.collaboration.teams.cards import (
     agent_message_card,
 )
 
+from .agent_senders import every_sender_an_agent
+
 
 def _config() -> TeamsConnectionConfig:
     return TeamsConnectionConfig(
@@ -33,6 +35,7 @@ def _config() -> TeamsConnectionConfig:
 
 def _adapter() -> TeamsAdapter:
     adapter = TeamsAdapter(config=_config())
+    every_sender_an_agent(adapter)
     adapter.set_third_party_avatars(True)
     return adapter
 
@@ -215,12 +218,12 @@ def test_inbound_bot_mention_carries_self_mention_token() -> None:
 # ── Inbound dispatch ─────────────────────────────────────────────────────────
 
 
-def test_inbound_attachment_is_disclosed_not_dropped() -> None:
-    # Inbound file/image relay is not implemented yet; the message text must
-    # still bridge and the dropped attachment must be disclosed (fail-loud), and
-    # the text/html body attachment must NOT be counted as a dropped file.
+def test_an_inbound_image_is_handed_over_and_the_html_body_is_not_a_file() -> None:
+    # The image is downloaded once the message is admitted; the text/html
+    # attachment carries the message's own body and is not a file.
     adapter = _adapter()
     captured = _capture_messages(adapter)
+    url = "https://smba.trafficmanager.net/amer/v3/attachments/a1/views/original"
 
     activity = {
         "type": "message",
@@ -228,23 +231,20 @@ def test_inbound_attachment_is_disclosed_not_dropped() -> None:
         "serviceUrl": "https://smba.example/amer/",
         "text": "look at this",
         "from": {"aadObjectId": "aad-1", "name": "Alice"},
-        "conversation": {
-            "id": "19:abc@thread.tacv2;messageid=att-1",
-            "conversationType": "channel",
-        },
-        "channelData": {"channel": {"id": "19:abc@thread.tacv2"}},
+        "conversation": {"id": "a:1chat", "conversationType": "personal"},
         "attachments": [
             {"contentType": "text/html", "content": "<p>look at this</p>"},
-            {"contentType": "image/png", "name": "diagram.png"},
+            {"contentType": "image/png", "name": "diagram.png", "contentUrl": url},
         ],
     }
     _run(adapter._dispatch_activity(activity))
 
     assert len(captured) == 1
-    content = captured[0].content
-    assert content.startswith("look at this")
-    assert "diagram.png" in content
-    assert "not relayed" in content
+    assert captured[0].content == "look at this"
+    assert [(f.filename, f.source) for f in captured[0].pending_files] == [
+        ("diagram.png", url)
+    ]
+    assert captured[0].attachment_failures == []
 
 
 class _FakeHttpRequest:
@@ -856,6 +856,7 @@ def test_configured_service_url_seeds_outbound_after_restart() -> None:
     config = _config()
     config.service_url = "https://smba.example/amer/"
     adapter = TeamsAdapter(config=config)
+    every_sender_an_agent(adapter)
     fake = _FakeConnector()
     adapter._connector = fake  # type: ignore[assignment]
 
@@ -986,7 +987,9 @@ def test_typing_false_is_noop() -> None:
 
 
 def _rendering(label: str, icon_url: str) -> AgentRendering:
-    return AgentRendering(field_label=label, body_label=label, icon_url=icon_url)
+    return AgentRendering(
+        field_label=label, body_label=label, icon_url=icon_url, is_agent=True
+    )
 
 
 def test_agent_card_carries_name_and_body() -> None:
@@ -1013,9 +1016,10 @@ async def test_message_activity_carries_notification_summary_and_fallback() -> N
     # link/search previews.
     adapter = _adapter()
     activity = await adapter._message_activity("worker", "hello world", [])
-    assert activity["summary"] == "worker: hello world"
+    assert activity["summary"] == "worker (AI agent): hello world"
     assert (
-        activity["attachments"][0]["content"]["fallbackText"] == "worker: hello world"
+        activity["attachments"][0]["content"]["fallbackText"]
+        == "worker (AI agent): hello world"
     )
 
 
@@ -1080,6 +1084,7 @@ def test_a_bring_your_own_bridge_starts_its_own_listener_and_client(
             update={"listen_host": "127.0.0.1", "listen_port": 0}
         )
     )
+    every_sender_an_agent(adapter)
 
     open_listener = adapter._open_listener
     ready_when_listening: list[bool] = []

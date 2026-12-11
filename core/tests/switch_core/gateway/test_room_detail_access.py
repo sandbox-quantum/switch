@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+from fastapi import Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.resource.service import ResourceService
@@ -19,7 +20,6 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.document_store import DocumentStore
-from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.package_store import PackageStore
 from switch_core.db.stores.reference_store import ReferenceStore
 from switch_core.db.stores.reference_type_store import ReferenceTypeStore
@@ -28,6 +28,7 @@ from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.gateway.rooms import get_room, list_rooms
 from switch_core.gateway.schemas import RoomSummary
@@ -86,9 +87,9 @@ async def _add_room(
 
 
 _NO_DECISIONS = DecisionAvailability(
-    enabled=False,
-    server=ServerDefault(endpoint_url=None, api_key=None, bedrock_enabled=False),
+    server=ServerDefault(endpoint_url=None, api_key=None, endpoint_allowed=True),
     store=DecisionSettingsStore(),
+    default_routing=RoutingMode.FOLLOW_UPS,
 )
 
 
@@ -141,10 +142,10 @@ class TestDetailMatchesList:
             _ROOM_STORE,
             RoomGroupStore(),
             CollaborationBridgeStore(),
-            ExternalUserStore(),
             _USER_STORE,
             viewer,
             is_admin,
+            Response(),
         )
         summary = next(r for r in listed if r.id == room.id)
         return detail.model_dump(

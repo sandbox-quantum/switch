@@ -11,8 +11,11 @@ import { errorMessage, type Logger } from './log';
 import type { Provider } from './schemas';
 import { SEALING_KEY, type SecretStore } from './secrets';
 
-/** A login Switch gave this machine for a provider, opened. */
-export type GivenLogin = Extract<HostedCredential, { status: 'connected' }>;
+/**
+ * A login Switch gave this machine for a provider, opened. `owner` is the
+ * user who gave it, from servers that say so.
+ */
+export type GivenLogin = Extract<HostedCredential, { status: 'connected' }> & { owner?: string };
 
 const keyPairSchema = z.strictObject({ publicKey: z.string(), privateKey: z.string() });
 
@@ -29,6 +32,16 @@ export async function sealingKeys(secrets: SecretStore): Promise<SealingKeyPair 
   const keys = generateSealingKeyPair();
   await secrets.set(SEALING_KEY, JSON.stringify(keys));
   return keys;
+}
+
+/**
+ * The public half of this machine's sealing keypair as the store keeps it, or
+ * null when it keeps none. Only reads: unlike {@link sealingKeys}, it never
+ * makes one.
+ */
+export async function savedSealingPublicKey(secrets: SecretStore): Promise<string | null> {
+  const saved = await secrets.get(SEALING_KEY);
+  return saved === null ? null : keyPairSchema.parse(JSON.parse(saved)).publicKey;
 }
 
 /**
@@ -99,17 +112,31 @@ export class SealedLogins {
           message: `No ${provider} login has been given to this machine.`,
         },
       };
+    return this.open(provider, answer.sealed, String(answer.revision), answer.sealed_by ?? null);
+  }
+
+  /**
+   * A sealed login opened here, as `fetch` opens the one Switch keeps: also
+   * for one sent only to be checked, which is never kept (`revision` says so).
+   * `owner` is who gave it, where Switch says so.
+   */
+  open(
+    provider: Provider,
+    sealed: unknown,
+    revision: string,
+    owner: string | null
+  ): { login: GivenLogin } | { problem: LoginProblem } {
     try {
       const opened = openProviderLogin({
         keys: this.deps.keys,
         controllerId: this.deps.controllerId,
         provider,
-        sealed: answer.sealed,
+        sealed: sealed as Parameters<typeof openProviderLogin>[0]['sealed'],
       });
       const login = hostedCredentialSchema.safeParse({
         status: 'connected',
         provider,
-        revision: String(answer.revision),
+        revision,
         kind: opened.kind,
         credential: opened.credential,
       });
@@ -117,7 +144,9 @@ export class SealedLogins {
         throw new Error(
           `The ${provider} login given to this machine cannot be used: ${login.error?.issues[0]?.message ?? 'it is not a connected login'}`
         );
-      return { login: login.data };
+      return {
+        login: { ...login.data, ...(owner ? { owner } : {}) },
+      };
     } catch (error) {
       return { problem: { code: 'internal', message: errorMessage(error) } };
     }
