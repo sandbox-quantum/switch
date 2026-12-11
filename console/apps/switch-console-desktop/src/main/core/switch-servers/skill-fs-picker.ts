@@ -168,3 +168,21 @@ export async function readCompanionFilesSafe(filePaths: string[]): Promise<Picke
 
   return { added, refused };
 }
+
+export async function readDroppedSkillPath(
+  filePath: string
+): Promise<
+  { kind: 'folder'; picked: PickedSkillFolder } | { kind: 'zip'; picked: PickedSkillZip }
+> {
+  const st = await fs.lstat(filePath);
+  if (st.isSymbolicLink()) {
+    throw new Error('Symbolic links cannot be imported.');
+  }
+  if (st.isDirectory()) {
+    return { kind: 'folder', picked: await readSkillFolderSafe(filePath) };
+  }
+  if (st.isFile() && filePath.toLowerCase().endsWith('.zip')) {
+    return { kind: 'zip', picked: await readSkillZipSafe(filePath) };
+  }
+  throw new Error('Drop a folder or a .zip archive.');
+}

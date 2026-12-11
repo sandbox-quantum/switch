@@ -51,6 +51,7 @@ describe("WorkspaceSkillsSection", () => {
       org_github_import_enabled: false,
       server_flag_enabled: true,
       disabled_by: "organization",
+      organization_name: "Acme Corp",
     });
 
     render(<WorkspaceSkillsSection />);
@@ -60,7 +61,7 @@ describe("WorkspaceSkillsSection", () => {
     });
     expect((toggle as HTMLInputElement).disabled).toBe(true);
     expect((toggle as HTMLInputElement).checked).toBe(false);
-    expect(screen.getByText(/Turned off for every workspace/)).toBeTruthy();
+    expect(screen.getByText(/Turned off for every workspace in Acme Corp/)).toBeTruthy();
   });
 
   it("renders the switch read-only for a workspace member", async () => {

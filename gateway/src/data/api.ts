@@ -3703,6 +3703,7 @@ export interface WorkspaceSkillsSettings {
   org_github_import_enabled: boolean;
   server_flag_enabled: boolean;
   disabled_by: "server_flag" | "organization" | "workspace" | null;
+  organization_name?: string | null;
 }
 
 export interface OrgSkillsSettings {

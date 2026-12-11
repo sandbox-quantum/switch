@@ -146,6 +146,7 @@ import {
 } from '@main/core/switch-servers/service-browser-flow';
 import {
   readCompanionFilesSafe,
+  readDroppedSkillPath,
   readSkillFolderSafe,
   readSkillZipSafe,
 } from '@main/core/switch-servers/skill-fs-picker';
@@ -1369,6 +1370,12 @@ export const workspacesController = createRPCController({
     if (picked.canceled || picked.filePaths.length === 0) return null;
     return readSkillZipSafe(picked.filePaths[0]);
   },
+
+  readDroppedSkillPath: async (params: {
+    filePath: string;
+  }): Promise<
+    { kind: 'folder'; picked: PickedSkillFolder } | { kind: 'zip'; picked: PickedSkillZip }
+  > => readDroppedSkillPath(params.filePath),
 
   pickSkillCompanionFiles: async (): Promise<PickedCompanionFiles | null> => {
     const picked = await dialog.showOpenDialog({

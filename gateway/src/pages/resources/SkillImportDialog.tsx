@@ -47,6 +47,44 @@ function formatDiffSummary(diff: { changed: number; added: number; removed: numb
   return `${changedPart}, ${addedPart} and ${removedPart}.`;
 }
 
+interface DropEntry {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (cb: (file: File) => void, err?: (e: unknown) => void) => void;
+  createReader?: () => {
+    readEntries: (cb: (entries: DropEntry[]) => void, err?: (e: unknown) => void) => void;
+  };
+}
+
+async function collectDroppedDirectory(
+  dir: DropEntry,
+  prefix: string,
+  out: { relativePath: string; size: number; readBytes: () => Promise<Uint8Array> }[],
+): Promise<void> {
+  if (!dir.createReader) return;
+  const reader = dir.createReader();
+  const readBatch = (): Promise<DropEntry[]> =>
+    new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+  while (true) {
+    const batch = await readBatch();
+    if (batch.length === 0) break;
+    for (const child of batch) {
+      const nextPath = `${prefix}/${child.name}`;
+      if (child.isDirectory) {
+        await collectDroppedDirectory(child, nextPath, out);
+      } else if (child.isFile && child.file) {
+        const file = await new Promise<File>((resolve, reject) => child.file!(resolve, reject));
+        out.push({
+          relativePath: nextPath,
+          size: file.size,
+          readBytes: async () => new Uint8Array(await file.arrayBuffer()),
+        });
+      }
+    }
+  }
+}
+
 type SourceChoice =
   | { kind: "folder"; prepared: PreparedFolderUpload }
   | { kind: "zip"; file: File }
@@ -76,6 +114,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
       : "",
   );
   const [selectedSource, setSelectedSource] = useState<SourceChoice | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const requestGenRef = useRef(0);
@@ -138,6 +177,52 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
       return;
     }
     setSelectedSource({ kind: "zip", file });
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    if (busyLabel) return;
+    setError(null);
+    const items = Array.from(e.dataTransfer.items ?? []);
+    const firstWithEntry = items.find(
+      (item) => typeof (item as DataTransferItem & { webkitGetAsEntry?: () => unknown }).webkitGetAsEntry === "function",
+    ) as (DataTransferItem & { webkitGetAsEntry: () => DropEntry | null }) | undefined;
+    const entry = firstWithEntry?.webkitGetAsEntry?.() ?? null;
+    if (entry?.isDirectory) {
+      try {
+        const collected: {
+          relativePath: string;
+          size: number;
+          readBytes: () => Promise<Uint8Array>;
+        }[] = [];
+        await collectDroppedDirectory(entry, entry.name, collected);
+        if (collected.length === 0) {
+          setError("That folder doesn't have any files.");
+          return;
+        }
+        const prepared = await prepareFolderUpload(collected);
+        setSelectedSource({ kind: "folder", prepared });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not read that folder.");
+      }
+      return;
+    }
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.name.toLowerCase().endsWith(".zip")) {
+      if (file.size > MAX_ZIP_UPLOAD_BYTES) {
+        setError(ZIP_TOO_BIG_MESSAGE);
+        return;
+      }
+      setSelectedSource({ kind: "zip", file });
+      return;
+    }
+    setError("Drop a folder or a .zip archive.");
+  };
+
+  const displaySource = (sourceUrl: string | null | undefined, src: SourceChoice): string => {
+    if (sourceUrl) return sourceUrl.replace(/^https?:\/\//, "");
+    return sourceLabel(src);
   };
 
   const effectiveSource = (): SourceChoice | null => {
@@ -362,7 +447,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                 {reimportPreview.result.files?.length ?? 0}{" "}
                 {(reimportPreview.result.files?.length ?? 0) === 1 ? "file" : "files"} from{" "}
                 <Box component="span" sx={MONO_SX}>
-                  {sourceLabel(reimportPreview.source)}
+                  {displaySource(reimportPreview.result.source_url, reimportPreview.source)}
                 </Box>
                 .
               </Typography>
@@ -417,7 +502,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
               <Typography variant="caption" color="text.secondary" noWrap>
                 From{" "}
                 <Box component="span" sx={MONO_SX}>
-                  {sourceLabel(importPreview.source)}
+                  {displaySource(importPreview.result.source_url, importPreview.source)}
                 </Box>
                 {importPreview.result.source_kind === "github" ? " · from GitHub" : ""}
               </Typography>
@@ -493,13 +578,21 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
           ) : (
             <Stack spacing={2}>
               <Box
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!busyLabel) setIsDragOver(true);
+                }}
+                onDragLeave={() => setIsDragOver(false)}
+                onDrop={(e) => void handleDrop(e)}
                 sx={{
                   border: 1,
                   borderStyle: "dashed",
-                  borderColor: "divider",
+                  borderColor: isDragOver ? "primary.main" : "divider",
+                  bgcolor: isDragOver ? "action.hover" : "transparent",
                   borderRadius: 1.5,
                   p: 3,
                   textAlign: "center",
+                  transition: "border-color 120ms ease, background-color 120ms ease",
                 }}
               >
                 <Typography variant="body2" mb={1.5}>
@@ -507,7 +600,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                     ? `Selected folder: ${selectedSource.prepared.folderName} (${Object.keys(selectedSource.prepared.files).length} files)`
                     : selectedSource?.kind === "zip"
                       ? `Selected archive: ${selectedSource.file.name}`
-                      : "Choose a folder or a .zip archive"}
+                      : "Drop a folder or a .zip here"}
                 </Typography>
                 <Stack direction="row" spacing={1.5} justifyContent="center">
                   <Button
@@ -570,6 +663,12 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                     onChange={(e) => {
                       setGithubUrl(e.target.value);
                       if (e.target.value.trim()) setSelectedSource(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && effectiveSource() && !busyLabel) {
+                        e.preventDefault();
+                        void handleContinue();
+                      }
                     }}
                     fullWidth
                   />

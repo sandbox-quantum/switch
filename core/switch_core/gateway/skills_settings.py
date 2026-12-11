@@ -50,6 +50,7 @@ class GitHubImportGate:
     server_flag_enabled: bool
     org_enabled: bool
     workspace_enabled: bool
+    organization_name: str | None = None
 
     @property
     def enabled(self) -> bool:
@@ -72,6 +73,7 @@ class WorkspaceSkillsSettingsResponse(BaseModel):
     org_github_import_enabled: bool
     server_flag_enabled: bool
     disabled_by: Literal["server_flag", "organization", "workspace"] | None = None
+    organization_name: str | None = None
 
 
 class OrganizationSkillsSettingsResponse(BaseModel):
@@ -98,6 +100,7 @@ async def get_github_import_gate(
         raise HTTPException(status_code=404, detail="Workspace not found")
     workspace_enabled = bool(tenant.skills_github_import_enabled)
     org_enabled = True
+    organization_name: str | None = None
     if tenant.organization_id is not None:
         org = (
             await session.execute(
@@ -106,10 +109,12 @@ async def get_github_import_gate(
         ).scalar_one_or_none()
         if org is not None:
             org_enabled = bool(org.skills_github_import_enabled)
+            organization_name = org.name
     return GitHubImportGate(
         server_flag_enabled=server_flag,
         org_enabled=org_enabled,
         workspace_enabled=workspace_enabled,
+        organization_name=organization_name,
     )
 
 
@@ -163,6 +168,7 @@ async def get_workspace_skills_settings(
         org_github_import_enabled=gate.org_enabled,
         server_flag_enabled=gate.server_flag_enabled,
         disabled_by=gate.disabled_by,
+        organization_name=gate.organization_name,
     )
 
 
@@ -225,6 +231,7 @@ async def update_workspace_skills_settings(
         org_github_import_enabled=gate.org_enabled,
         server_flag_enabled=gate.server_flag_enabled,
         disabled_by=gate.disabled_by,
+        organization_name=gate.organization_name,
     )
 
 

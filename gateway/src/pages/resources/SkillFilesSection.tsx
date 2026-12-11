@@ -1,11 +1,15 @@
-import { ChevronDown, ChevronRight, Plus, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Upload } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
   Divider,
+  IconButton,
+  Menu,
+  MenuItem,
   Stack,
   TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import { useRef, useState } from "react";
@@ -259,6 +263,10 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
     onChange(rows.map((r) => (r.id === row.id ? { ...r, removed: !r.removed } : r)));
   };
 
+  const [menuAnchor, setMenuAnchor] = useState<{ el: HTMLElement; row: EditableSkillFile } | null>(
+    null,
+  );
+
   const sortedRows = [
     ...rows.filter((r) => !r.isNew).sort((a, b) => a.path.localeCompare(b.path)),
     ...rows.filter((r) => r.isNew),
@@ -269,26 +277,34 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
       <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
         <Typography variant="subtitle2">More files</Typography>
         <Stack direction="row" spacing={1}>
-          <Button
-            type="button"
-            size="small"
-            variant="outlined"
-            startIcon={<Plus size="1em" />}
-            disabled={disabled || isFull}
-            onClick={handleNewFile}
-          >
-            New file
-          </Button>
-          <Button
-            type="button"
-            size="small"
-            variant="outlined"
-            startIcon={<Upload size="1em" />}
-            disabled={disabled || isFull}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            Add files…
-          </Button>
+          <Tooltip title={isFull ? `A skill can hold up to ${MAX_SKILL_EXTRA_FILES} files.` : ""}>
+            <span>
+              <Button
+                type="button"
+                size="small"
+                variant="outlined"
+                startIcon={<Plus size="1em" />}
+                disabled={disabled || isFull}
+                onClick={handleNewFile}
+              >
+                New file
+              </Button>
+            </span>
+          </Tooltip>
+          <Tooltip title={isFull ? `A skill can hold up to ${MAX_SKILL_EXTRA_FILES} files.` : ""}>
+            <span>
+              <Button
+                type="button"
+                size="small"
+                variant="outlined"
+                startIcon={<Upload size="1em" />}
+                disabled={disabled || isFull}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                Add files…
+              </Button>
+            </span>
+          </Tooltip>
           <input
             ref={fileInputRef}
             type="file"
@@ -365,7 +381,14 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
               : validateCompanionFilePath(isRenaming ? renameDraft : row.path, otherPaths);
 
             return (
-              <Box key={row.id}>
+              <Box
+                key={row.id}
+                sx={{
+                  "&:hover .skill-row-actions, &:focus-within .skill-row-actions": {
+                    opacity: 1,
+                  },
+                }}
+              >
                 {idx > 0 && <Divider />}
                 <Stack
                   direction="row"
@@ -465,26 +488,51 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                     </Stack>
                   ) : (
                     <Stack direction="row" spacing={1} alignItems="center">
-                      <Typography variant="caption" color="text.secondary">
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ display: { xs: "none", sm: "inline" } }}
+                      >
                         {formatKb(utf8ByteLength(row.content))}
                       </Typography>
-                      <Button
-                        type="button"
-                        size="small"
-                        disabled={disabled}
-                        onClick={() => startRename(row)}
+                      <Stack
+                        direction="row"
+                        spacing={0.5}
+                        alignItems="center"
+                        className="skill-row-actions"
+                        sx={{
+                          display: { xs: "none", sm: "flex" },
+                          opacity: isOpen ? 1 : 0,
+                          transition: "opacity 120ms ease",
+                        }}
                       >
-                        Rename
-                      </Button>
-                      <Button
-                        type="button"
+                        <Button
+                          type="button"
+                          size="small"
+                          disabled={disabled}
+                          onClick={() => startRename(row)}
+                        >
+                          Rename
+                        </Button>
+                        <Button
+                          type="button"
+                          size="small"
+                          color="error"
+                          disabled={disabled}
+                          onClick={() => toggleRemove(row)}
+                        >
+                          Remove
+                        </Button>
+                      </Stack>
+                      <IconButton
                         size="small"
-                        color="error"
+                        aria-label={`Actions for ${row.path || "unnamed file"}`}
                         disabled={disabled}
-                        onClick={() => toggleRemove(row)}
+                        onClick={(e) => setMenuAnchor({ el: e.currentTarget, row })}
+                        sx={{ display: { xs: "inline-flex", sm: "none" } }}
                       >
-                        Remove
-                      </Button>
+                        <MoreHorizontal size={16} />
+                      </IconButton>
                     </Stack>
                   )}
                 </Stack>
@@ -527,6 +575,29 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
           })}
         </Box>
       )}
+      <Menu
+        anchorEl={menuAnchor?.el ?? null}
+        open={Boolean(menuAnchor)}
+        onClose={() => setMenuAnchor(null)}
+      >
+        <MenuItem
+          onClick={() => {
+            if (menuAnchor) startRename(menuAnchor.row);
+            setMenuAnchor(null);
+          }}
+        >
+          Rename
+        </MenuItem>
+        <MenuItem
+          sx={{ color: "error.main" }}
+          onClick={() => {
+            if (menuAnchor) toggleRemove(menuAnchor.row);
+            setMenuAnchor(null);
+          }}
+        >
+          Remove
+        </MenuItem>
+      </Menu>
     </Stack>
   );
 }

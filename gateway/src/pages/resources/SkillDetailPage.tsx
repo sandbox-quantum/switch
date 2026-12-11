@@ -20,7 +20,7 @@ import { Link as RouterLink, useBlocker, useNavigate, useParams } from "react-ro
 import PageHeader from "../../components/PageHeader";
 import { agentPath } from "../../data/agentPaths";
 import { type SkillDetail, deleteSkill, loadSkill, updateSkill } from "../../data/api";
-import { MONO_SX, formatDateTime } from "../../theme/format";
+import { MONO_SX, formatDate, formatDateTime } from "../../theme/format";
 import {
   parseSkillFrontmatter,
   setFrontmatterKeyInPlace,
@@ -278,7 +278,7 @@ export default function SkillDetailPage() {
                 {skill.source_url.replace(/^https?:\/\//, "")}
               </MuiLink>
               {" on "}
-              {new Date(skill.imported_at ?? skill.created_at).toLocaleDateString()}
+              {formatDate(skill.imported_at ?? skill.created_at)}
             </>
           )}
         </Typography>

@@ -81,6 +81,7 @@ export function SkillImportDialog({
       : ''
   );
   const [selectedSource, setSelectedSource] = useState<SourceChoice | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const requestGenRef = useRef(0);
@@ -182,6 +183,31 @@ export function SkillImportDialog({
     if (localSkipped.length === 0) return serverSkipped;
     const seen = new Set(serverSkipped.map((item) => item.path));
     return [...localSkipped.filter((item) => !seen.has(item.path)), ...serverSkipped];
+  };
+
+  const handleDrop = async (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragOver(false);
+    if (busyLabel) return;
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length === 0) return;
+    const filePath = window.electronAPI?.getPathForFile?.(files[0])?.trim() ?? '';
+    if (!filePath) {
+      setError('Could not read the dropped item. Use Choose a folder or Choose a zip instead.');
+      return;
+    }
+    setError(null);
+    try {
+      const dropped = await rpc.workspaces.readDroppedSkillPath({ filePath });
+      setSelectedSource(dropped);
+    } catch (err) {
+      setError(failureText(err, 'Drop a folder or a .zip archive.'));
+    }
+  };
+
+  const displaySource = (sourceUrl: string | null | undefined, src: SourceChoice): string => {
+    if (sourceUrl) return sourceUrl.replace(/^https?:\/\//, '');
+    return sourceLabel(src);
   };
 
   const handleCancel = () => {
@@ -371,7 +397,10 @@ export function SkillImportDialog({
               <p className="text-foreground">
                 All its files will be replaced with the {reimportPreview.result.files.length}{' '}
                 {reimportPreview.result.files.length === 1 ? 'file' : 'files'} from{' '}
-                <span className="font-mono">{sourceLabel(reimportPreview.source)}</span>.
+                <span className="font-mono">
+                  {displaySource(reimportPreview.result.sourceUrl, reimportPreview.source)}
+                </span>
+                .
               </p>
               {reimportPreview.result.editedSinceImport && (
                 <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-900 dark:text-amber-200">
@@ -428,8 +457,11 @@ export function SkillImportDialog({
           ) : importPreview ? (
             <div className="flex flex-col gap-3 text-xs">
               <p className="text-muted-foreground truncate">
-                From <span className="font-mono">{sourceLabel(importPreview.source)}</span> ·{' '}
-                {sourceTag(importPreview.result.sourceKind)}
+                From{' '}
+                <span className="font-mono">
+                  {displaySource(importPreview.result.sourceUrl, importPreview.source)}
+                </span>{' '}
+                · {sourceTag(importPreview.result.sourceKind)}
               </p>
               <div className="rounded-md border border-border p-3">
                 <div className="flex items-center justify-between gap-2">
@@ -507,20 +539,31 @@ export function SkillImportDialog({
                     disabled={Boolean(busyLabel)}
                     onClick={() => void handleConfirm()}
                   >
-                    {busyLabel ?? `Import ${importPreview.result.fileCount} files`}
+                    {busyLabel ??
+                      `Import ${importPreview.result.fileCount} ${importPreview.result.fileCount === 1 ? 'file' : 'files'}`}
                   </Button>
                 </div>
               </div>
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              <div className="bg-muted/20 flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-4 py-6 text-center">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!busyLabel) setIsDragOver(true);
+                }}
+                onDragLeave={() => setIsDragOver(false)}
+                onDrop={(e) => void handleDrop(e)}
+                className={`flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors ${
+                  isDragOver ? 'border-primary bg-primary/5' : 'bg-muted/20 border-border'
+                }`}
+              >
                 <p className="text-xs font-medium text-foreground">
                   {selectedSource?.kind === 'folder'
                     ? `Selected folder: ${selectedSource.picked.folderName} (${Object.keys(selectedSource.picked.files).length} files)`
                     : selectedSource?.kind === 'zip'
                       ? `Selected archive: ${selectedSource.picked.fileName}`
-                      : 'Choose a folder or a .zip archive'}
+                      : 'Drop a folder or a .zip here'}
                 </p>
                 <div className="flex items-center gap-2">
                   <Button
@@ -569,6 +612,12 @@ export function SkillImportDialog({
                           onChange={(e) => {
                             setGithubUrl(e.target.value);
                             if (e.target.value.trim()) setSelectedSource(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && canContinue) {
+                              e.preventDefault();
+                              void handleContinue();
+                            }
                           }}
                           className="border-input rounded-md border bg-background px-3 py-2 text-xs text-foreground"
                         />
