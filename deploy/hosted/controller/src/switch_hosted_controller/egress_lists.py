@@ -108,9 +108,10 @@ PARTS: dict[str, tuple[str, ...]] = {
     ),
     # One part per provider whose agents call it with their own API key, kept on the box (`kept-logins.ts`, a given
     # key in the agents' environment): the gateway doesn't speak its API. Each names only the hosts its CLI reaches
-    # with that key, as switch-core's `cloud.egress_hosts` for the provider (a core test holds the two together). A
-    # box offers every Switch Cloud provider (the controller's `BOX_PROVIDERS`), so each is on for every box's agents
-    # (and so the controller's), as `provider-clis` is; a part for a provider a box doesn't offer would be left off.
+    # with that key, as switch-core's `cloud.egress_hosts` for the provider (a core test holds the two together). They
+    # are switch-core's flagged providers (`additional_agent_providers`), which a box offers only where the server
+    # turns that flag on, so each part is on for every box's agents (and so the controller's) only where this
+    # deployment names the flag too (`FEATURE_FLAGS_ENABLED`, `BoxEgress.flagged_providers`), and never otherwise.
     "provider-copilot": (
         "api.github.com",
         "api.githubcopilot.com",
@@ -137,8 +138,10 @@ PARTS: dict[str, tuple[str, ...]] = {
         "oauth.account.jetbrains.com",
     ),
 }
-# The per-provider parts every box has, as it offers every Switch Cloud provider.
+# The per-provider parts every box has where the flagged providers are on (`BoxEgress.flagged_providers`).
 PROVIDER_PARTS = ("provider-copilot", "provider-droid", "provider-cline", "provider-junie")
+# switch-core's flag for the providers `PROVIDER_PARTS` serve, read from the same list it reads (`ENV_FEATURE_FLAGS`).
+FLAGGED_PROVIDERS_FLAG = "additional_agent_providers"
 OPTIONAL_PARTS = (
     frozenset(PARTS)
     - {
@@ -150,7 +153,8 @@ OPTIONAL_PARTS = (
         "provider-cline",
         "provider-junie",
     }
-)  # ai-providers follows the split rule, and provider-clis and each provider's part are on for every box, not a choice
+)  # ai-providers follows the split rule, provider-clis is on for every box, and each provider's part for every box
+# where the flagged providers are on (`flagged_providers`): none is an operator's choice
 MAX_EXTRAS = 10
 HOST_RE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 BOX_ID_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,49}[a-z0-9])?")
@@ -176,6 +180,9 @@ class BoxEgress:
     # The open web (`SWITCH_EGRESS_OPEN`): the box's agents may reach any public host (CONNECT to 443, GET or HEAD
     # on 80), the proxy's block list still first. On a split box the AI provider hosts stay the controller's.
     open_web: bool = False
+    # switch-core's flagged providers (`additional_agent_providers` in `FEATURE_FLAGS_ENABLED`): the box's agents may
+    # reach the hosts of each provider whose key they hold (`PROVIDER_PARTS`). Off, the lists are as before them.
+    flagged_providers: bool = False
 
     @property
     def box_id(self) -> str:
@@ -199,9 +206,12 @@ class BoxEgress:
         """The box's own login's list. On an unsplit box the provider hosts stay on it, as today."""
         if self.fixed_hosts is not None:
             return sorted(self.fixed_hosts)
-        names = ["base", "provider-clis", *PROVIDER_PARTS, *self.parts] + (
-            [] if self.split else ["ai-providers"]
-        )
+        names = [
+            "base",
+            "provider-clis",
+            *(PROVIDER_PARTS if self.flagged_providers else ()),
+            *self.parts,
+        ] + ([] if self.split else ["ai-providers"])
         return sorted({h for n in names for h in PARTS[n]} | set(self.extras))
 
     def ctl_hosts(self) -> list[str]:
@@ -228,6 +238,7 @@ def parse_egress(
     default_split: bool = False,
     open_web: bool = False,
     owners: Mapping[str, str] | None = None,
+    flagged_providers: bool = False,
 ) -> list[BoxEgress]:
     """The operator's egress settings: `{namespace: {"parts": [...], "extras": [...], "split": bool}}`.
 
@@ -238,6 +249,9 @@ def parse_egress(
     `open_web` (`SWITCH_EGRESS_OPEN`): every box with a login gets the open web (`BoxEgress.open_web`). Its parts are
     still parsed and checked, so nothing that's valid today breaks, but don't limit its agents. The gate never gets
     it: it keeps exactly its listed hosts.
+
+    `flagged_providers` (`FEATURE_FLAGS_ENABLED` naming `additional_agent_providers`): every box with a login gets
+    the hosts of switch-core's flagged providers whose keys its agents hold (`PROVIDER_PARTS`). Off, no box does.
 
     A box-keyed box (`agents-box-…`) takes its owner's settings, from `owners` (`box-owners`, namespace to person):
     the entry named after the person (`agents-user-<their keyed id>`), the same one their person-keyed box would
@@ -334,6 +348,11 @@ def parse_egress(
     if open_web:
         result = {
             n: (b if b.fixed_hosts is not None else replace(b, open_web=True))
+            for n, b in result.items()
+        }
+    if flagged_providers:
+        result = {
+            n: (b if b.fixed_hosts is not None else replace(b, flagged_providers=True))
             for n, b in result.items()
         }
     return [result[n] for n in sorted(result)]
@@ -1111,6 +1130,8 @@ ENV_DEFAULT_SPLIT = "SWITCH_EGRESS_DEFAULT_SPLIT"
 # `true`: every box with a login gets the open web (`BoxEgress.open_web`); `false` or unset, the per-box allow-lists.
 ENV_OPEN = "SWITCH_EGRESS_OPEN"
 ENV_PROXY = "SWITCH_EGRESS_PROXY"  # host:port of squid, as boxes reach it
+# switch-core's own list of the flags it turns on (comma-separated): only `FLAGGED_PROVIDERS_FLAG` is read here.
+ENV_FEATURE_FLAGS = "FEATURE_FLAGS_ENABLED"
 PROXY_RE = re.compile(r"[a-z0-9.-]+:[0-9]{1,5}")
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
@@ -1120,6 +1141,13 @@ def open_web_from_env(env: Mapping[str, str]) -> bool:
     if value not in ("true", "false"):
         raise EgressConfigError(f"{ENV_OPEN} must be true or false")
     return value == "true"
+
+
+def flagged_providers_from_env(env: Mapping[str, str]) -> bool:
+    """Whether this deployment turns on switch-core's flagged providers (`FEATURE_FLAGS_ENABLED` naming
+    `additional_agent_providers`), so every box's agents may reach their hosts (`PROVIDER_PARTS`). Unset: off."""
+    flags = {flag.strip() for flag in env.get(ENV_FEATURE_FLAGS, "").split(",")}
+    return FLAGGED_PROVIDERS_FLAG in flags
 
 
 def default_split_from_env(env: Mapping[str, str]) -> bool:
@@ -1147,6 +1175,7 @@ def main(env: Mapping[str, str] | None = None, sa_dir: Path = SA_DIR) -> int:
     try:
         split = default_split_from_env(env)
         open_web = open_web_from_env(env)
+        flagged = flagged_providers_from_env(env)
         server = in_cluster_server(env)
     except (
         ValueError
@@ -1160,7 +1189,13 @@ def main(env: Mapping[str, str] | None = None, sa_dir: Path = SA_DIR) -> int:
         api,
         lambda: without_held(
             parse_egress(
-                api.settings(), api.live_box_map(), parts, split, open_web, api.box_owners()
+                api.settings(),
+                api.live_box_map(),
+                parts,
+                split,
+                open_web,
+                api.box_owners(),
+                flagged_providers=flagged,
             ),
             api.egress_held(),
         ),

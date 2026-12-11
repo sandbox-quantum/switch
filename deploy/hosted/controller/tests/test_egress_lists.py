@@ -12,6 +12,7 @@ from switch_hosted_controller.egress_lists import (
     EgressConfigError,
     EgressKubeApi,
     box_files,
+    flagged_providers_from_env,
     hash_matches,
     load_egress,
     login_from_url,
@@ -114,10 +115,7 @@ def test_a_bad_default_part_is_refused(tmp_path):
 def test_an_unsplit_box_keeps_the_provider_hosts_on_its_own_login_as_today():
     box = BoxEgress("agents-user-bo", ())
     assert set(box.agent_hosts()) == (
-        set(PARTS["base"])
-        | set(PARTS["provider-clis"])
-        | {host for part in PROVIDER_PARTS for host in PARTS[part]}
-        | set(PARTS["ai-providers"])
+        set(PARTS["base"]) | set(PARTS["provider-clis"]) | set(PARTS["ai-providers"])
     )
     files = box_files(box)
     assert set(files) == {"bo.conf", "bo.list"}
@@ -165,16 +163,17 @@ def test_every_box_lets_its_agents_cursor_and_antigravity_reach_their_providers(
         parse_egress(json.dumps({"agents-user-ada": {"parts": ["provider-clis"]}}), BOXES, ())
 
 
-def test_every_box_lets_its_agents_reach_each_kept_key_providers_hosts():
+def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept_key_providers_hosts():
     """Copilot, Droid, Cline and Junie run on a box with the person's own key in the agents' environment: the
     agents' CLI calls the provider itself, so on a split box its hosts are on the agents' login, not only the
-    controller's. Each provider's part is on for every box and isn't an operator's choice."""
+    controller's. Where the deployment turns the flagged providers on, each provider's part is on for every box and
+    isn't an operator's choice."""
     assert PROVIDER_PARTS == tuple(sorted(PROVIDER_PARTS, key=list(PARTS).index))
     assert {
         name for name in PARTS if name.startswith("provider-") and name != "provider-clis"
     } == set(PROVIDER_PARTS)
     for split in (False, True):
-        box = BoxEgress("agents-user-ada", (), split=split)
+        box = BoxEgress("agents-user-ada", (), split=split, flagged_providers=True)
         files = box_files(box)
         for host in (
             "api.githubcopilot.com",
@@ -186,14 +185,54 @@ def test_every_box_lets_its_agents_reach_each_kept_key_providers_hosts():
             if split:
                 assert host in files["ada.ctl.list"].split()
     # None of them opens GitHub itself: that stays the operator's `github` part.
-    assert "github.com" not in BoxEgress("agents-user-ada", ()).agent_hosts()
+    assert (
+        "github.com" not in BoxEgress("agents-user-ada", (), flagged_providers=True).agent_hosts()
+    )
     for part in PROVIDER_PARTS:
         with pytest.raises(EgressConfigError):
             parse_egress(json.dumps({"agents-user-ada": {"parts": [part]}}), BOXES, ())
 
 
+def test_with_the_flagged_providers_off_no_box_reaches_their_hosts():
+    """Off (prod today), every box's lists are as before the flagged providers: none of their hosts, split or not."""
+    flagged = {host for part in PROVIDER_PARTS for host in PARTS[part]} - set().union(
+        *(PARTS[n] for n in PARTS if n not in PROVIDER_PARTS)
+    )
+    assert flagged
+    for split in (False, True):
+        files = box_files(BoxEgress("agents-user-ada", (), split=split))
+        listed = set(files["ada.list"].split()) | set(files.get("ada.ctl.list", "").split())
+        assert not flagged & listed
+    for box in parse_egress("{}", BOXES, ()):
+        assert not box.flagged_providers
+
+
+def test_parse_egress_turns_the_flagged_providers_on_for_every_box_but_the_gate():
+    boxes = parse_egress(
+        json.dumps({"_gate": {"hosts": ["example.com"]}}), BOXES, (), flagged_providers=True
+    )
+    for box in boxes:
+        if box.fixed_hosts is None:
+            assert box.flagged_providers
+            assert "api.cline.bot" in box.agent_hosts()
+        else:
+            assert box.agent_hosts() == ["example.com"]
+
+
+def test_the_flagged_providers_follow_switch_cores_feature_flags():
+    assert not flagged_providers_from_env({})
+    assert not flagged_providers_from_env(
+        {"FEATURE_FLAGS_ENABLED": "agent_management,switch_cloud"}
+    )
+    assert flagged_providers_from_env(
+        {"FEATURE_FLAGS_ENABLED": "agent_management, additional_agent_providers"}
+    )
+
+
 def test_an_open_web_split_box_still_lets_its_agents_reach_their_kept_key_providers():
-    files = box_files(BoxEgress("agents-user-ada", (), split=True, open_web=True))
+    files = box_files(
+        BoxEgress("agents-user-ada", (), split=True, open_web=True, flagged_providers=True)
+    )
     denied = next(line for line in files["ada.conf"].splitlines() if line.startswith("acl ai_ada"))
     for part in PROVIDER_PARTS:
         for host in PARTS[part]:

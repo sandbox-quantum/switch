@@ -46,15 +46,28 @@ def _assigned(module: ast.Module, name: str) -> ast.expr:
     raise AssertionError(f"{name} is not assigned in {_EGRESS_LISTS}")
 
 
-def _every_box_egress_hosts() -> frozenset[str]:
+def _every_box_egress_hosts(flagged: bool) -> frozenset[str]:
     """The hosts on the egress parts every box has: `PARTS` but the optional
-    ones a box switches on."""
+    ones a box switches on, and but the flagged providers' own parts
+    (`PROVIDER_PARTS`) unless `flagged`, as a deployment with
+    `additional_agent_providers` on has them."""
     module = ast.parse(_EGRESS_LISTS.read_text())
     parts: dict[str, tuple[str, ...]] = ast.literal_eval(_assigned(module, "PARTS"))
     optional = _assigned(module, "OPTIONAL_PARTS")
     assert isinstance(optional, ast.BinOp) and isinstance(optional.op, ast.Sub)
     not_optional: set[str] = ast.literal_eval(optional.right)
-    return frozenset(host for name in not_optional for host in parts[name])
+    flagged_parts: tuple[str, ...] = ast.literal_eval(
+        _assigned(module, "PROVIDER_PARTS")
+    )
+    names = not_optional if flagged else not_optional - set(flagged_parts)
+    return frozenset(host for name in names for host in parts[name])
+
+
+def _flagged_provider_parts() -> dict[str, tuple[str, ...]]:
+    module = ast.parse(_EGRESS_LISTS.read_text())
+    parts: dict[str, tuple[str, ...]] = ast.literal_eval(_assigned(module, "PARTS"))
+    names: tuple[str, ...] = ast.literal_eval(_assigned(module, "PROVIDER_PARTS"))
+    return {name: parts[name] for name in names}
 
 
 def test_switch_console_names_the_same_providers() -> None:
@@ -83,12 +96,32 @@ def test_each_providers_support_is_switch_consoles(provider: Any) -> None:
 def test_each_cloud_providers_hosts_are_on_every_boxs_egress_list(
     provider: Any,
 ) -> None:
+    # A flagged provider's hosts are on every box's list only where its flag
+    # is on; every other provider's are on every box's list, flag or not.
     assert provider.cloud is not None
-    missing = set(provider.cloud.egress_hosts) - _every_box_egress_hosts()
+    hosts = _every_box_egress_hosts(flagged=provider.flag is not None)
+    missing = set(provider.cloud.egress_hosts) - hosts
     assert not missing, (
         f"{provider.id} reaches {sorted(missing)} from a box, which no egress part "
         "every box has lets out"
     )
+
+
+def test_the_flagged_providers_egress_parts_open_only_their_hosts() -> None:
+    # With `additional_agent_providers` off, a box's list is as before the
+    # flagged providers: their parts carry only flagged providers' hosts, so
+    # leaving them off takes nothing from a provider every deployment offers.
+    flagged_hosts = {
+        host
+        for p in agent_providers()
+        if p.flag is not None and p.cloud is not None
+        for host in p.cloud.egress_hosts
+    }
+    for name, hosts in _flagged_provider_parts().items():
+        assert set(hosts) <= flagged_hosts, name
+    for p in agent_providers():
+        if p.flag is None and p.cloud is not None:
+            assert set(p.cloud.egress_hosts) <= _every_box_egress_hosts(flagged=False)
 
 
 @pytest.mark.parametrize("provider", agent_providers(), ids=lambda p: p.id)
