@@ -438,6 +438,49 @@ def test_switch_buddy_tells_telegram_users_to_reply_to_the_bot():
     )
 
 
+def test_switch_buddy_offers_google_chat_only_where_the_server_has_it():
+    """Google Chat is behind a server feature flag, so buddy names it only
+    when its context lists it, and its always-on text does not name it."""
+    assert "Google Chat" not in _buddy_words()
+    section = _google_chat_section()
+    assert "Only some servers have it." in section
+    assert "only when `get_my_context` lists it" in section
+    assert "`messaging_apps.connected`" in section
+    assert "`how_to_add`" in section
+
+
+def test_switch_buddy_promises_no_hand_off_on_google_chat():
+    """Switch cannot open a direct chat on Google Chat, and makes a space only
+    with a person's sign-in most connections lack, so the person comes to
+    buddy: a direct chat with the Switch app, or a space they add it to."""
+    section = _google_chat_section()
+    assert "never promise a private channel, a hand-off or a first message" in section
+    assert "A direct chat with the Switch app" in section
+    assert "Add apps" in section
+    assert "`!invite-agent @<your-name>`" in section
+    assert "mention the Switch app and the agent's name together" in section
+    # The direct chat with the app is a room here, unlike elsewhere.
+    assert "Google Chat is the exception" in " ".join(_buddy_skills_text().split())
+    # No docs page of its own yet: nothing to fetch or guess.
+    assert "docs.switchagents.ai" not in section
+    assert "\u2014" not in section
+
+
+def test_switch_buddy_s_other_guides_point_at_the_google_chat_section():
+    for name in ("switch-buddy-first-agent", "switch-buddy-onboarding"):
+        guide = " ".join((_BUDDY_SKILLS_DIR / name / "SKILL.md").read_text().split())
+        assert '§ "Google Chat"' in guide, name
+    router = (_BUDDY_SKILLS_DIR / "switch-buddy" / "SKILL.md").read_text()
+    assert "Google Chat" in router
+
+
+def _google_chat_section() -> str:
+    channels = (_BUDDY_SKILLS_DIR / "switch-buddy-channels" / "SKILL.md").read_text()
+    sections = [s for s in channels.split("\n## ") if s.startswith("Google Chat\n")]
+    assert len(sections) == 1
+    return " ".join(sections[0].split())
+
+
 def test_switch_buddy_offers_choices_in_its_question_form():
     """Switch draws a host's question form as a card with buttons on Slack and
     Discord, but only for one single-choice question, and hosts without forms

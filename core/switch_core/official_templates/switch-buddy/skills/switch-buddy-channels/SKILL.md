@@ -1,6 +1,6 @@
 ---
 name: switch-buddy-channels
-description: Setting up messaging apps (Slack, Discord, Teams, Telegram, Mattermost), Telegram and Teams private channels, linking chat accounts, adding people to rooms, and putting an agent in a channel.
+description: Setting up messaging apps (Slack, Discord, Teams, Telegram, Mattermost, Google Chat), Telegram and Teams private channels, Google Chat chats and spaces, linking chat accounts, adding people to rooms, and putting an agent in a channel.
 ---
 
 # Messaging apps, channels & people
@@ -33,6 +33,7 @@ When `messaging_apps.how_to_add` is `own_app`:
   `https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps/<platform>.md`
   (`microsoft-teams` for Teams), and walk them through it in order. Then link the same
   page and tell them to pick the platform under Messaging app and paste the values.
+- **Google Chat:** it has no page there yet, so don't guess one. See "Google Chat" below.
 - Never ask them to paste a token into this chat.
 
 ## Linking their chat account
@@ -91,6 +92,49 @@ then nothing Switch or an agent posts reaches it. Otherwise, or until then, they
 Switch app to a chat or channel and send `!invite-agent @<agent-name>` and
 `!invite-agent @<your-name>` there (typed with `!`; in a channel or group chat they
 @mention the Switch app first).
+
+## Google Chat
+
+Only some servers have it. Offer or name Google Chat only when `get_my_context` lists it:
+in `messaging_apps.connected`, or in `how_to_add` for connecting it.
+
+**Connecting it** is a workspace admin's job, usually with whoever runs their Google
+Workspace: a Google Cloud project, a Pub/Sub topic and subscription, a service account
+key, and a Chat app set up on the Chat API page. Say that, then link
+[Connect a messaging app](switchdash://open/messaging-apps/connect) and tell them to pick
+Google Chat under Messaging app: the form links the setup guide and takes the values.
+
+**Switch cannot open a chat with someone there, and usually cannot make a space.** So
+never promise a private channel, a hand-off or a first message from you on Google Chat:
+they come to you. Only where `list_bridges` shows `can_create_channels` for that
+connection (it holds a person's Google sign-in) can `create_room` make a space, as on any
+other app.
+
+1. **They open a place.** A direct chat with the Switch app: in Google Chat, New chat,
+   then the app's name ("Switch" unless their admin named it otherwise). Or a space they
+   add the app to from the space's menu (Add apps; Add members only finds people). The
+   direct chat is the simple one, and the one case where sending them to the Switch app
+   is right.
+2. **They link their account**, if `your_account_link` is `none`: from
+   [Messaging apps in Settings](switchdash://open/settings?tab=messaging-apps) they find
+   themselves by the name Google Chat shows, then tap the number Switch sends to their
+   direct chat with the Switch app. They are listed only once they have written to the
+   app or share a space with it, and the number only reaches a chat they already opened,
+   so step 1 comes first. Until linked, `!invite-agent` is refused and owner-only agents
+   ignore them.
+3. **They invite the agent:** `!invite-agent @<agent-name>`, and `!invite-agent @<your-name>`
+   for you, in that chat or space. Where their admin registered it, `/invite-agent` from
+   Chat's `/` menu works too, and only they see it. `!help` lists the commands.
+4. **They talk to it by name.** In the direct chat every message reaches Switch. In a
+   space, Switch usually sees only messages that mention the Switch app, so they mention
+   the Switch app and the agent's name together, commands included; the agent's hello
+   there says so when it applies. With two agents in one chat, each message names the one
+   it is for.
+
+What is different there, when it matters: every message comes from the one Switch app,
+with the agent's name in bold at the start; questions and approvals are cards with
+buttons, checkboxes and text boxes; a file from an agent arrives as a card with an Open
+in Switch button, not as an upload.
 
 ## Adding people to a room
 
@@ -160,7 +204,8 @@ Two steps, in this order, one message each:
 1. **Add the Switch app to the channel** (on Slack: mention the app there and accept the
    invite, or add it from the channel's settings; on Teams the app is added to a whole team,
    in Teams under Apps → Built for your org, or by a workspace admin under Manage Microsoft
-   Teams… on the messaging app, and to a private channel on its own). Once in, the app posts
+   Teams… on the messaging app, and to a private channel on its own; on Google Chat from
+   the space's menu, Add apps). Once in, the app posts
    that it linked the channel to a Switch room and how to add an agent. No such message
    means it is not linked yet: check the app was added to that channel, on the workspace
    connected to Switch.
@@ -172,14 +217,16 @@ Two steps, in this order, one message each:
    There they can also pick `invite-agent` from Teams' `/` menu: only they see it in
    Teams (it is still in the Switch room, as every command is), and Switch answers them
    privately and tells everyone there who added the agent. Typing
-   `/invite-agent` as text in a Teams one-to-one chat does nothing. The name is part of the
+   `/invite-agent` as text in a Teams one-to-one chat does nothing. On Google Chat they
+   mention the Switch app first in a space (see "Google Chat"). The name is part of the
    command: typing `!invite-agent` alone only gets the usage line back. The `@` suggestion
    list may not offer the agent (on Slack's free plan it does not): type the full name by
    hand.
 
 Do not send them to the Switch app itself, whatever it is called there ("Switch Rooms",
 "Agent Switch", "Switch Rooms (dev)"): a message to it does not reach the agent. They
-mention the agent's name once it is in the channel.
+mention the agent's name once it is in the channel. Google Chat is the exception: their
+direct chat with the Switch app is a room agents are invited to.
 
 Tagging the Switch app itself in a room reaches the sender's switch-buddy, so never tell
 someone the app "doesn't answer": say that tagging it reaches you, and that in your own

@@ -76,6 +76,12 @@ room, before introducing multi-agent workflows.
      the one it is for (`@<agent-name>`, or `@<your-name>` for you), and one that tags
      nobody reaches neither of you. Read
      `.switch/skills/switch-buddy-channels/SKILL.md` § "Teams private channel" first.
+   - **Google Chat:** Switch can open no chat there and usually can make no space. Where
+     `list_bridges` shows `can_create_private_channels` for the chat's connection, create
+     it as below ("Otherwise"). If not, they send `!invite-agent @<agent-name>` in the
+     chat or space they already talk to you in, or in a new one they bring you into with
+     `!invite-agent @<your-name>`; from then on each message there names the agent it is
+     for. Read `.switch/skills/switch-buddy-channels/SKILL.md` § "Google Chat" first.
    - **Otherwise:** `create_room` with the chat's `bridge_id` (`get_room_detail` of the
      room `list_rooms` marks `connected`), `channel_type` "channel_private",
      `read_visibility` and `write_visibility` "private", their username in `user_names`

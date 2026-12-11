@@ -103,6 +103,14 @@ version of their own to them without also giving them a release of their own.
 - **Google Chat rooms link to their space.** A room carries the address of
   its space or direct chat, the connection the address of Google Chat, and
   the no-agents notice offers `/invite-agent`.
+- **switch-buddy knows Google Chat.** On a server that offers it, the buddy
+  walks someone through it: opening a direct chat with the Switch app or
+  adding the app to a space, linking their account, and inviting an agent
+  with `!invite-agent`. It offers no private channel or first message there,
+  since Switch cannot open a chat on Google Chat, and says what is different:
+  one sender for every agent, answers on cards, files as a link. Every agent
+  is told the same about files, and that a Google Chat connection without a
+  person's sign-in creates no space.
 - **The dashboard's switch-buddy setup offers Google Chat** on a server that
   lists it, or in a workspace already connected to it. An admin connects it
   from the tile; once the account is linked, the card says to bring the buddy

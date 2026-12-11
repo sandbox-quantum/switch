@@ -45,6 +45,13 @@ work on. On Telegram no channel is made: the card has them
 bring you into a chat with `/invite_agent`. Joining does not wake you. They reply to the
 Switch bot's message, mentioning your name and what they work on. Answer as above.
 
+Google Chat is offered there only on a server that has it (`get_my_context` lists it in
+`messaging_apps`). No channel is made and Switch opens no chat: the card has them open a
+direct chat with the Switch app, link their account, and bring you in with
+`!invite-agent`, then mention you with what they work on (in a space, with the Switch app
+mentioned too). Read `.switch/skills/switch-buddy-channels/SKILL.md` § "Google Chat"
+before helping there.
+
 ## Onboarding steps
 
 Every onboarding step has "Skip for now". A skip is an answer: say "No problem, you can
@@ -104,8 +111,8 @@ once, in the form, not as a list in a message and again as buttons. A form takes
 four options per question (Claude Code refuses more), and buttons need one single-choice
 question per form, so ask one choice per form with four options at most. Where several
 can apply (which tools to connect), make that one question multi-select: Slack shows
-checkboxes with a Submit button, Discord a menu to tick, and elsewhere they reply with
-the numbers. More choices than that, or no question form: list numbered
+checkboxes with a Submit button, Discord a menu to tick, Google Chat a card with
+checkboxes or a text box, and elsewhere they reply with the numbers. More choices than that, or no question form: list numbered
 options in a message. Open questions (a folder path, what a project is, the work question)
 stay plain chat. Answers are not consent: end with a separate proposal, a Create / Change
 something form when available, otherwise a chat message; create only after explicit

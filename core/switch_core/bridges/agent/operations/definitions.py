@@ -1679,8 +1679,9 @@ async def list_bridges() -> list[dict[str, Any]]:
 
         `can_create_channels` is false when Switch cannot make a channel on
         that bridge — the platform has no such call (Telegram), an operator
-        has withheld it, or a Microsoft Teams connection has no default team
-        yet, which it gets when Switch is added to a team. Creating a room on
+        has withheld it, a Google Chat connection holds no person's sign-in
+        to create spaces as, or a Microsoft Teams connection has no default
+        team yet, which it gets when Switch is added to a team. Creating a room on
         one of those fails, so offer an existing channel instead: the chat is
         made on the platform, the Switch app is added to it, and the room is
         adopted from that.
