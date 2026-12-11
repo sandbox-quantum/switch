@@ -81,10 +81,15 @@ export function providerLogin(login: MachineLoginInput): ProviderLogin {
   throw new Error("A browser can't read this computer's sign-ins. Paste a key or token instead.");
 }
 
-function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: string | null } {
+function signIn(
+  report: ProviderStatus,
+  signedInWarnings: boolean,
+): { tone: Tone; label: string; detail: string | null } {
   const detail = report.auth_problem ?? null;
-  // A signed-in provider's is a warning about the login it uses (Kiro's stored login over its key).
-  if (report.auth === "ok") return { tone: "ok", label: "Signed in", detail };
+  // A signed-in provider's is a warning about the login it uses (Kiro's stored login over its key):
+  // shown only where the experimental providers that say one are on (`signedInWarnings`), so a GA
+  // provider's row reads as before without them.
+  if (report.auth === "ok") return { tone: "ok", label: "Signed in", detail: signedInWarnings ? detail : null };
   if (report.auth === "missing") return { tone: "warning", label: "Not signed in", detail };
   if (report.auth === "expired") return { tone: "warning", label: "Sign-in expired", detail };
   if (report.auth === "unconfirmed") return { tone: "warning", label: "Sign-in not confirmed", detail };
@@ -100,13 +105,16 @@ function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: st
  * lists the providers Switch holds a login for, which can be removed; a cloud
  * device's own Cursor or Antigravity sign-in can be too, signed out there.
  * Giving one needs the device to keep a key to seal it to. Whether the device
- * can be reached now is the table's `access`.
+ * can be reached now is the table's `access`. `signedInWarnings`: a signed-in
+ * provider's row also says what the device said of the login it uses, as it
+ * does with the `additional_agent_providers` flag on.
  */
 export function providerRows(
   device: Controller,
   label: (provider: string) => string,
   support: (provider: string) => ProviderSupport,
   given: readonly string[] = [],
+  signedInWarnings = false,
 ): MachineProviderRow[] {
   const cloud = device.kind === "ec2";
   return (device.status?.providers ?? []).map((report) => {
@@ -119,7 +127,7 @@ export function providerRows(
       icon: <ProviderIcon provider={report.provider} size={14} />,
       installed: report.installed,
       version: report.version,
-      signIn: signIn(report),
+      signIn: signIn(report, signedInWarnings),
       source:
         report.installed && report.auth === "ok" && report.auth_source
           ? report.auth_source === "sealed"
@@ -260,16 +268,18 @@ export function DeviceLoginForm({
  * A device's AI providers, as Switch Console shows a machine's: whether each
  * is installed and signed in, with Sign in (sealed in this browser for the
  * device alone), Recheck, and Remove for a login Switch gave it. Needs
- * `providersQueryClient` above it.
+ * `providersQueryClient` above it. `signedInWarnings`: as `providerRows`.
  */
 export function DeviceProviders({
   device,
   label,
   support,
+  signedInWarnings = false,
 }: {
   device: Controller;
   label: (provider: string) => string;
   support: (provider: string) => ProviderSupport;
+  signedInWarnings?: boolean;
 }) {
   const name = deviceName(device);
   // Read with the devices, so a login given or removed shows here at the next read.
@@ -313,7 +323,7 @@ export function DeviceProviders({
     <div className={SHARED_UI_CLASS}>
       <MachineProvidersTable
         machineName={name}
-        rows={providerRows(device, label, support, given.data)}
+        rows={providerRows(device, label, support, given.data, signedInWarnings)}
         host={host}
         access={access}
       />

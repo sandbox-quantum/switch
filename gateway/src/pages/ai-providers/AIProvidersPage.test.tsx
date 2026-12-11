@@ -2,10 +2,16 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudMachine, Controller, ProviderStatus } from "../../data/management";
-import { answer } from "../../test/signedIn";
+import { ALL_OFF } from "../../data/featureFlags";
+import { answer, signedInAs } from "../../test/signedIn";
 import AIProvidersPage, { cloudRestLabel } from "./AIProvidersPage";
 import { providersQueryClient } from "./DeviceProviders";
 import { servedProvider } from "../../test/servedProviders";
+
+vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
+
+/** The experimental providers on (`additional_agent_providers`). */
+const EXPERIMENTAL_ON = { ...ALL_OFF, additional_agent_providers: true };
 
 function report(provider: string, extra: Partial<ProviderStatus> = {}): ProviderStatus {
   return {
@@ -100,6 +106,7 @@ function providerRow(name: string): HTMLElement {
 describe("AIProvidersPage", () => {
   beforeEach(() => {
     vi.stubGlobal("isSecureContext", true);
+    signedInAs("member");
   });
 
   afterEach(() => {
@@ -154,6 +161,7 @@ describe("AIProvidersPage", () => {
   });
 
   it("says a signed-in Kiro uses its stored login over its key, on the sign-in cell, still signed in", async () => {
+    signedInAs("member", EXPERIMENTAL_ON);
     const warning =
       "Signed in to Kiro CLI with the login stored on this device, which Kiro uses instead of the KIRO_API_KEY it was given. Run kiro-cli logout on this device to use the key.";
     answer({
@@ -165,6 +173,37 @@ describe("AIProvidersPage", () => {
 
     await waitFor(() => expect(providerRow("kiro").textContent).toContain("Signed in"));
     expect(providerRow("kiro").textContent).toContain("On the device");
+    expect(within(providerRow("kiro")).getByTitle(warning)).toBeTruthy();
+  });
+
+  it("says nothing beside a signed-in provider without the experimental providers, as before them", async () => {
+    // A device says why a login given to it is not used while its own works, and Kiro why it
+    // uses its stored login: shown beside "Signed in" only with additional_agent_providers on.
+    const unused = "The claude login given to this machine is not used: it can't be opened here.";
+    const warning = "Signed in to Kiro CLI with the login stored on this device.";
+    const routes = {
+      "GET /management/controllers": [
+        200,
+        [device("laptop", [report("claude", { auth_problem: unused }), report("kiro", { auth_problem: warning })])],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    } as const;
+    answer(routes as never);
+    renderPage();
+
+    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Signed in"));
+    expect(within(providerRow("Claude Code")).queryByTitle(unused)).toBeNull();
+    expect(providerRow("kiro").textContent).toContain("Signed in");
+    expect(within(providerRow("kiro")).queryByTitle(warning)).toBeNull();
+
+    cleanup();
+    providersQueryClient.clear();
+    signedInAs("member", EXPERIMENTAL_ON);
+    answer(routes as never);
+    renderPage();
+
+    await waitFor(() => expect(within(providerRow("Claude Code")).getByTitle(unused)).toBeTruthy());
     expect(within(providerRow("kiro")).getByTitle(warning)).toBeTruthy();
   });
 
