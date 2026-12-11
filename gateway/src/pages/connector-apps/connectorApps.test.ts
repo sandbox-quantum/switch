@@ -788,6 +788,7 @@ describe("one-click GitHub setup", () => {
       PUBLIC_URL,
     );
     expect(pagerduty[0]?.link?.href).toBe("https://developer.pagerduty.com/docs/register-an-app");
+    expect(pagerduty[0]?.text).toContain("Scoped OAuth");
     expect(pagerduty[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`]);
     expect(pagerduty[2]?.items).toEqual(["openid", "incidents.read", "incidents.write"]);
   });

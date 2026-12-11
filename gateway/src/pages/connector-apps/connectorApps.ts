@@ -719,22 +719,22 @@ export function setupInstructions(
   if (app.slug === PAGERDUTY)
     return [
       {
-        title: "Register an OAuth 2.0 app in PagerDuty",
-        text: "In PagerDuty, open Integrations → App Registration → New App, name it Switch, and enable OAuth 2.0.",
+        title: "Register a Scoped OAuth app in PagerDuty",
+        text: "In PagerDuty, open Integrations → App Registration → New App, name it Switch, enable OAuth 2.0, choose Scoped OAuth (not Classic User OAuth), and leave Confidential client checked.",
         copy: [],
         link: { label: "Open PagerDuty App Registration Guide", href: "https://developer.pagerduty.com/docs/register-an-app" },
         items: [],
         fields: [],
       },
-      redirectStep("Under Redirect URLs, add this one:", app.redirect_uris),
+      redirectStep("Under Redirect URL, add this one:", app.redirect_uris),
       {
-        title: "Select minimal scopes and copy credentials",
-        text: "Tick exactly these scopes (leave user, team, service, and webhook admin scopes off):",
+        title: "Select minimal Permission Scopes and copy credentials",
+        text: "Use Search Resource to tick Read/Write Access for these exact scopes (leave user, team, service, and webhook Write scopes off):",
         copy: [],
         link: null,
         items: scopeRows(app.scopes),
         fields: [],
-        after: "Save the app and copy its Client ID and Client Secret (the secret is shown only once).",
+        after: "Click Register App and copy the Client ID and Client Secret (the secret is shown only once).",
       },
     ];
   const steps = [
