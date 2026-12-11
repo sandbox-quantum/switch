@@ -143,6 +143,34 @@ version of their own to them without also giving them a release of their own.
   whole reply was read.
 
 #### Added
+- **Switch's notices offer to invite the agents they name.** When Switch is
+  added to a channel with no agents, its welcome now has Invite buttons for
+  up to three agents. These are agents the person who added Switch could
+  invite themselves: their own first, then agents open to anyone, most
+  recently active first. The notice that a tagged agent isn't in the room has
+  an Invite button for that agent. Pressing one works like typing
+  `!invite-agent`: the same check on who may invite, refused in a frozen or
+  archived room, and the room is told who added the agent. The button is then
+  replaced by a line saying the agent is in the room, and an agent invited
+  from that notice picks up the message that tagged it. The buttons appear on
+  Slack, Discord, Microsoft Teams, Telegram and Mattermost (on Mattermost,
+  where the bridge has a callback address).
+- **Telegram and Mattermost draw buttons on Switch's notices.** The notice
+  asking an owner to approve an agent change has Approve and Drop buttons
+  there too, with its expiry (on Mattermost, where the bridge has a callback
+  address).
+- **A new Discord or Microsoft Teams channel Switch is in connects it.** On
+  Discord, a text channel the Switch bot can post in from its creation, or a
+  private channel opened up to it, gets a room and the welcome with its
+  Invite buttons, without waiting for a first message. On Teams, so does a
+  new standard channel in a team Switch is in; a private channel still waits
+  for Switch to be added there.
+- **Adding Switch to a Mattermost channel connects it.** Adding the Switch bot
+  (switch-admin) to a channel now does what adding the Switch app does on
+  other platforms: the channel gets a room, owned by whoever added the bot,
+  and the welcome with its Invite buttons. Switch also hears a channel through
+  its own bot, so `!invite-agent` and other commands work in a channel with no
+  agent in it yet.
 - **The Helm chart can set the creation quotas.** `switchCore.quotas` takes
   the eight limits on what one person and one workspace may create (agents,
   subagents, rooms, API keys, machines, enrollment codes), so a server
