@@ -1818,8 +1818,7 @@ async def _cmd_agent_settings(
         room,
         event,
         f"**{label}** in this room:\n"
-        + "".join(f"- {line}\n" for line in room_settings_lines(stored))
-        + "\nIts conversation here restarts with that once it is idle.",
+        + "\n".join(f"- {line}" for line in room_settings_lines(stored)),
     )
 
 
