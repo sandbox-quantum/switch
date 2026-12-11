@@ -24,11 +24,24 @@ records and sessions keep it, so it can't be renamed later.
 | 5 | `core/switch_core/providers/registry.py` | One entry in the server's provider table: the id and a label |
 | 6 | `console/packages/agent-providers/src/<id>/<id>.integration.test.ts` | The conformance suite, run against the real CLI |
 
-That's all you touch. Console's create-agent flow, the provider settings, the
-agent controller's status report, the gateway's provider list and the server's
-validation all read these registrations. If a change outside these files seems
-to be needed, the registration is missing something. Say so in your PR rather
-than adding another hardcoded provider list.
+That is all a provider needs to run on a person's own computer and on a
+self-installed agent controller. Console's create-agent flow, the provider
+settings, the agent controller's status report, the gateway's provider list and
+the server's validation all read these registrations.
+
+Everything Switch does for a provider beyond running it is opt-in, one field at
+a time, on registrations 2 and 5 (see
+[5. What Switch can do beyond running it](#5-what-switch-can-do-beyond-running-it)):
+
+- giving a machine its login through Switch;
+- sending another machine this computer's sign-in;
+- signing it in through a browser on a machine nobody sits at;
+- running it on Switch Cloud.
+
+A provider that sets none of them gets none of them, and every surface says so
+the same way. If a change outside these files and fields seems to be needed,
+the registration is missing something. Say so in your PR rather than adding
+another hardcoded provider list.
 
 Registrations 2 and 4 must name the same providers. Console and the agent
 controller refuse to start when they don't, and the error names the half that's
@@ -179,6 +192,10 @@ server really needs it:
   `core/switch_core/providers/advanced_fields.py`, and have the plugin apply
   each by its key (step 2).
 - **Known-agent profile:** the generic managed-agent profile, keyed by the id.
+- **What Switch can do beyond running it:** nothing by default. The logins it
+  can be given, browser sign-in, Switch Cloud and this computer's sign-in are
+  each a field, set with the runtime's matching field
+  ([5](#5-what-switch-can-do-beyond-running-it)).
 
 The server validates agent definitions, the gateway's provider list and
 `get_advanced_config` from this table, and no migration is needed.
@@ -237,7 +254,223 @@ Skip a scenario only when the CLI really can't do it, and give the reason in
 `skip`, with the CLI version and date. Record the result in the known-limits table in
 `console/packages/agent-providers/README.md`.
 
-## 5. Checks before you open the PR
+## 5. What Switch can do beyond running it
+
+Each capability below is a field on Console's runtime registry
+(`console/packages/agent-providers/src/providers/registry.ts`, whose types and
+GA values are in `src/providers/support.ts`) and the matching field on core's
+provider table (`core/switch_core/providers/registry.py`). A new provider
+starts with none of them: `acpProviderRuntime(<id>Acp)` uses `NO_SUPPORT`,
+and core's fields default to empty.
+
+| Capability | Console runtime (`ProviderSupport`) | Core (`AgentProvider`) |
+|---|---|---|
+| Logins Switch can give a machine | `loginKinds`, `loginEnvironment` | `login_kinds` |
+| This computer's sign-in | `localSignIn` | `local_sign_in` |
+| Browser sign-in on a machine nobody sits at | `browserSignIn: { account }` | `browser_sign_in=BrowserSignIn(account=…)` |
+| Switch Cloud | `box: { login, browserSignIn, loginKinds, signInProxyHost }` | `cloud=CloudSupport(login=…, browser_sign_in=…, login_kinds=…, egress_hosts=…)` |
+
+The two halves must agree:
+
+- `console/packages/agent-providers/src/providers/support.json` holds every
+  provider's values, in the shape the server serves them. Update it with the
+  two registries.
+- `support.test.ts` holds Console's runtime registry to that file, and
+  `core/tests/switch_core/providers/test_provider_support.py` holds core's table
+  to it. Change one side alone and one of the two fails.
+
+Nothing else lists providers for these. Each surface reads the fields:
+
+- core's management service: `browser_sign_in_offered` and `kept_on_box`;
+- the providers list the gateway serves, which the web reads;
+- the agent host's login schema, and the agent controller's box lists;
+- Console's provider catalogue, which its interface reads (`providerSupport`).
+
+Where a capability needs code as well as data, that code sits beside the
+feature, and a test holds it to the field. Those places are named below.
+
+Pass a runtime's support as the second argument of `acpProviderRuntime`, or
+spread it into a runtime written out in full:
+
+```ts
+acpProviderRuntime(exampleAcp, EXAMPLE_SUPPORT),
+```
+
+Put `EXAMPLE_SUPPORT` in `support.ts` beside the GA five's.
+
+### Sign-in from Console on this computer
+
+Console runs the provider's `loginCommand` itself
+(`apps/switch-console-desktop/src/main/core/providers/provider-login.ts`). It
+pipes stdin and stdout, with no terminal, and relays each line it prints to
+the Sign in card in Meet switch-buddy and in Settings → AI providers. The
+person can paste a code back. If the command fails, the card tells them to run
+it in a terminal.
+
+This works for a command that prints a link or a device code and exits:
+`claude auth login`, `codex login`, `agent login`. It cannot work for a
+terminal app with no device flow (a bare `pi`, `qwen`, `droid`, `junie`,
+`goose configure`). For those, `loginCommand` stays as the terminal fallback,
+and giving a login through Switch (below) is the way to sign in without one.
+
+### Giving a machine a login (Give login)
+
+The owner gives a remote or headless machine a login from the web
+(AI providers → device → Give login) or from Console. The login is sealed to
+that machine's key in the browser or in Console, and Switch only passes it on.
+
+1. **Core:** set `login_kinds` to the kinds it takes, in the order the form
+   offers them. A kind is one of `api-key`, `setup-token` (Claude only),
+   `auth-json` (the CLI's own sign-in file) and `vertex` (Claude and
+   Antigravity only, through `vertex-login.ts`).
+2. **Console runtime:** set the same `loginKinds`, and a `loginEnvironment`
+   that returns the variables a session needs to use the login. For an API key
+   that is usually one variable:
+
+   ```ts
+   loginEnvironment: (_root, login) => ({ EXAMPLE_API_KEY: login.credential }),
+   ```
+
+   For a sign-in file, it returns the directory `materializeHostedProvider`
+   writes the file into under `root`. The agent controller hands this
+   environment to the agent's sessions (`providerLoginEnvironment`), and the
+   agent host's login schema (`hostedCredentialSchema`) accepts a given login
+   only for a provider with a `loginEnvironment`. `support.test.ts` holds the
+   two together: kinds without an environment, or an environment without
+   kinds, fails.
+3. **The agent host:** `applyHostedProvider` and `materializeHostedProvider` in
+   `src/host/hosted-provider.ts` still name the variable each provider's key
+   goes in, and the file each sign-in file is written to. Add your provider's
+   there. Otherwise a session started with the login refuses it ("This
+   provider requires its native authentication file").
+4. **Wording (optional):** `loginHint` in
+   `console/packages/chat-ui/src/model/provider-catalogue.ts` says what to
+   paste. Its fallback is "Paste a <name> API key.", and "Pick the sign-in file
+   <name> writes when you sign in." for a sign-in file. Add a line there only
+   if the key comes from somewhere a person wouldn't guess.
+5. **Signed-in check:** the controller rechecks the provider once the login is
+   in place, through the provider's `checkSignIn`. Make sure the check sees the
+   variable `loginEnvironment` sets. Where it can't tell whether a key works,
+   add a `verifySignIn`, as Claude Code has.
+
+The web form and Console's form then offer the kinds. A device row whose
+provider is installed and signed out shows "Give login". Once the machine
+takes the login, the row reads "Given through Switch".
+
+### This computer's sign-in
+
+"This computer's sign-in" sends the login the CLI already has on the
+computer Console runs on, as an `auth-json` login. Set `localSignIn` (core:
+`local_sign_in`), which needs `auth-json` among the login kinds. Then add where
+the CLI keeps its sign-in file to `localProviderAuthPath` in
+`apps/switch-console-desktop/src/main/core/switch-servers/local-provider-sign-in.ts`.
+A test there holds every provider with `localSignIn` to a path, and every
+other provider to none.
+
+### Browser sign-in on a machine nobody sits at
+
+The agent controller runs the CLI's own sign-in on the machine, and relays
+the page and the code to the person in the web or in Console. It keeps the
+login the sign-in ends with as a login given to it.
+
+1. Set `browserSignIn: { account: '<whose account>' }` on the runtime, and
+   `browser_sign_in=BrowserSignIn(account=…)` in core. The account is what the
+   forms say the person signs in with: "Sign in with your ChatGPT account".
+2. Teach `startBrowserSignIn` in
+   `console/packages/plugins/src/provider-login/browser-sign-in.ts` the
+   command to run, how it shows its page (a link, or a link and a device code),
+   and the login it ends with: a token it prints, or the file it writes. Add
+   the provider to `BROWSER_SIGN_IN_PROVIDERS` there.
+   `agent-controller/src/box/box-support.test.ts` holds that list to the
+   runtimes with a `browserSignIn`.
+3. **Wording (optional):** `BROWSER_HINTS` and `browserCodePrompt` in
+   `chat-ui/src/model/provider-catalogue.ts` say what the page asks of the
+   person.
+
+The machine's controller must also report the `provider.login.browser`
+feature. Every controller since browser sign-in shipped does.
+
+### Switch Cloud
+
+A Switch Cloud box runs only the providers with a `box` (core: `cloud`). Set
+it once the provider is in the box image and its sign-in works there. All four
+of these are needed:
+
+1. **The image.** In `deploy/hosted/box/image/Dockerfile`, add a version
+   `ARG` (and a checksum for a tarball), install the CLI under
+   `/opt/switch/providers`, run its `--version` at build time, and turn its
+   self-update off in the image's `ENV`.
+2. **How it signs in on a box (`box.login`):**
+   - `gateway`: the controller's provider gateway holds the login, and the
+     agents' CLI gets only a base URL on the gateway and an opaque token. Only
+     a provider whose API the gateway already forwards can be fronted
+     (`agent-controller/src/box/provider-gateway.ts`). Add its plan to
+     `gatewayPlanFor` in `box/gateway-logins.ts`, one per login kind in
+     `box.loginKinds`. A test in `gateway-logins.test.ts` holds each of those
+     kinds to a plan, and every provider that is not `gateway` to none. Add
+     words for a login the box can't use, and for a key the provider refused,
+     to `unusableLoginMessage` and `loginRejected` in
+     `agent-controller/src/status.ts`, where the generic ones don't fit.
+   - `kept`: the CLI reads a login only from its own files, so the box keeps
+     its browser sign-in in the agents' home, where its agents could read it.
+     That risk is accepted for Cursor and Antigravity, because a box is one
+     person's. Name the files the sign-in writes in `KEPT_LOGIN_FILES`
+     (`plugins/src/provider-login/browser-sign-in.ts`), and have
+     `startBrowserSignIn` write them under its own home with `keepLoginFiles`.
+     The controller refuses to start if a kept provider has no files there.
+     Removing the login signs the provider out on the box.
+3. **What a box offers:** `box.browserSignIn`, and `box.loginKinds` for the
+   logins a box may be given. For a `gateway` provider, those are only the
+   kinds the gateway fronts. `box.signInProxyHost` is a host its browser
+   sign-in reaches, which the box asks its egress proxy for before the sign-in
+   starts.
+4. **Egress.** Core's `cloud.egress_hosts` lists every host the CLI and its
+   sign-in reach from a box, including `signInProxyHost`. Each must be on a part
+   every box has in
+   `deploy/hosted/controller/src/switch_hosted_controller/egress_lists.py`.
+   That means `ai-providers` for a host only the gateway calls, or
+   `provider-clis` for one the agents' CLI calls itself. `test_provider_support.py`
+   holds every provider's hosts to those parts.
+
+Hosted metrics still count box providers from their own list,
+`PROVIDERS` in `core/switch_core/observability/hosted.py`. Add the provider
+there too, or its counts land in `other`.
+
+### Onboarding: Get started and Meet switch-buddy
+
+Onboarding reads the fields above. No onboarding code names a provider for
+them:
+
+- **The provider cards** (web Get started, and Console's cloud path in Meet
+  switch-buddy) offer a provider's browser sign-in first, then the logins it
+  can be given, with the account name from `browserSignIn`.
+- **On Switch Cloud,** a provider with a `box` can be picked before the box
+  has reported, because every box installs it. A provider without one shows
+  "Coming soon" there once the box reports it missing.
+- **On a device,** a provider that is installed and signed out, with nothing
+  Switch can give it, reads "Sign in to it on <device> itself".
+- **Order:** Claude Code and Codex are offered first in Meet switch-buddy
+  (`PREFERRED` in `renderer/features/switch-buddy/buddy-providers.ts`). The
+  web's "start with the provider already signed in" picks by recent use, then
+  `OFFER_FIRST` in `gateway/src/pages/get-started/readyProvider.ts`. Both are
+  preferences, not capabilities: a provider left out of them is offered after
+  the ones they name.
+
+### Checking it from the user's side
+
+Walk each capability you set on a stack built from your branch, and put
+screenshots in the PR:
+
+- **Give login:** on the web, AI providers → a self-installed Linux device
+  where the CLI is installed and signed out → Give login → paste a key. The row
+  turns "Given through Switch", and a new agent on the device answers.
+- **Browser sign-in:** AI providers → a headless device → Sign in with browser.
+  The page opens, any code is pasted back, the row reads ready, and an agent
+  answers.
+- **Switch Cloud:** Get started → Switch Cloud → the provider → its login →
+  switch-buddy answers on it. Then remove the login from AI providers.
+
+## 6. Checks before you open the PR
 
 ```bash
 cd console

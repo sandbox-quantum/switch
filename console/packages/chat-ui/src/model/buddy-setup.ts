@@ -1,6 +1,6 @@
 import type { SetupStageState } from '../components/setup-checklist';
 import type { BrowserSignInState } from '../contracts/machine-logins';
-import type { LoginKindOption, MachineProviderOption } from './provider-catalogue';
+import type { LoginKindOption, MachineProviderOption, ProviderSupport } from './provider-catalogue';
 
 /**
  * Setting switch-buddy up on a machine the person does not sit at (their
@@ -12,15 +12,6 @@ import type { LoginKindOption, MachineProviderOption } from './provider-catalogu
 
 /** buddy's line asking for a provider, last before the providers. */
 export const BUDDY_PROVIDER_ASK = 'To start things off, let’s set up an AI provider for me!';
-
-/** What every Switch Cloud box installs, so these can be picked before it has reported its own. */
-export const CLOUD_BOX_PROVIDERS: readonly string[] = [
-  'claude',
-  'codex',
-  'opencode',
-  'cursor',
-  'antigravity',
-];
 
 /** How long setting up runs before buddy says a long one is expected. */
 export const LONG_SETUP_MS = 30_000;
@@ -41,18 +32,9 @@ export function sealedLoginNote(app: 'dashboard' | 'console', device: string): s
   return `It is encrypted here, ${app === 'dashboard' ? 'in your browser' : 'on this computer'}, for ${device} alone: Switch only passes it on.`;
 }
 
-/** Whose account a browser sign-in is with, by provider, where it isn't the provider's own name. */
-const SIGN_IN_ACCOUNTS: Record<string, string> = {
-  claude: 'Claude',
-  codex: 'ChatGPT',
-  opencode: 'ChatGPT',
-  cursor: 'Cursor',
-  antigravity: 'Google',
-};
-
 /** The account a browser sign-in for `provider` (called `name`) is with, as its form names it. */
-export function browserSignInAccount(provider: string, name: string): string {
-  return SIGN_IN_ACCOUNTS[provider] ?? name;
+export function browserSignInAccount(provider: ProviderSupport, name: string): string {
+  return provider.browserSignIn?.account ?? name;
 }
 
 /** A provider as a card to pick: what its tag says, and whether it can be picked and given a login. */
@@ -66,6 +48,8 @@ export type ProviderChoice = {
   logins: LoginKindOption[];
   /** Why a browser sign-in is not among `logins` where an update to the machine would add it; else null. */
   browserNote: string | null;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
 };
 
 /**
@@ -74,7 +58,7 @@ export type ProviderChoice = {
  * be picked. Until a cloud box has checked a provider it can be picked if
  * every cloud box installs it; otherwise it waits for the machine to start
  * (`started`) and then for its check. One a cloud box does not run is coming
- * soon there.
+ * soon there. What each can do comes from `support`.
  */
 export function providerChoices(input: {
   /** Each provider offered, as the machine last reported it (`machineProviderOptions`). */
@@ -83,11 +67,13 @@ export function providerChoices(input: {
   cloud: boolean;
   started: boolean;
   logins: (provider: string) => { kinds: LoginKindOption[]; browserNote: string | null };
+  support: (provider: string) => ProviderSupport;
 }): ProviderChoice[] {
   const { deviceName, cloud, started } = input;
   return input.options.map(({ id, name, ready, problem }) => {
     const { kinds: logins, browserNote } = input.logins(id);
-    const card = { id, name, logins, browserNote };
+    const support = input.support(id);
+    const card = { id, name, logins, browserNote, account: browserSignInAccount(support, name) };
     if (ready)
       return {
         ...card,
@@ -111,7 +97,8 @@ export function providerChoices(input: {
         tone: 'plain',
         disabled: true,
       } as const;
-    if (problem === 'not checked yet' && !(cloud && CLOUD_BOX_PROVIDERS.includes(id)))
+    // Every cloud box installs the providers a box runs, so those can be picked before it reports.
+    if (problem === 'not checked yet' && !(cloud && support.cloud !== null))
       return started
         ? ({ ...card, tag: `Checking ${deviceName}…`, tone: 'checking', disabled: true } as const)
         : ({

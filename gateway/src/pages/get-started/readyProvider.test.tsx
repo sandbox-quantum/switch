@@ -24,7 +24,6 @@ vi.mock("../../data/management", () => ({
   fetchProviders: vi.fn(),
 }));
 vi.mock("./onboarding", () => ({
-  CLOUD_DEVICE_PROVIDERS: ["claude", "codex", "opencode", "cursor", "antigravity"],
   ensureCloudMachine: vi.fn(),
   fetchHostedMachines: vi.fn(),
 }));

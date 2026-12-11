@@ -1,7 +1,6 @@
 import { TriangleAlert } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { MachineLoginInput } from '../contracts/machine-logins';
-import { browserSignInAccount } from '../model/buddy-setup';
 import { type LoginKind, type LoginKindOption, loginHint } from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
 import { VERTEX_DEFAULT_REGION, vertexLoginCredential } from '../model/vertex-login';
@@ -57,6 +56,7 @@ function message(error: unknown, fallback: string): string {
 export function BuddyLoginForm({
   provider,
   name,
+  account,
   kinds,
   thisComputer,
   sealedNote,
@@ -65,6 +65,8 @@ export function BuddyLoginForm({
 }: {
   provider: string;
   name: string;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`), such as "ChatGPT". */
+  account: string;
   /** The logins it can be given here, the first picked at first. */
   kinds: LoginKindOption[];
   /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
@@ -86,7 +88,6 @@ export function BuddyLoginForm({
   const picker = useRef<HTMLInputElement>(null);
   const value = shown.value;
   const browser = value === 'browser';
-  const account = browserSignInAccount(provider, name);
   const vertexKey = value === 'vertex' && vertexSource === 'key';
   const needsCredential = vertexKey || value === 'setup-token' || value === 'api-key';
   const ready =

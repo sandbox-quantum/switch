@@ -10,6 +10,13 @@ a new agent may name are the providers whose flag is on
 (`offered_providers()`); everything that reads an agent already defined sees
 them all.
 
+What Switch can do for a provider beyond running it is data on its entry too:
+the logins it can be given (`login_kinds`), its browser sign-in
+(`browser_sign_in`), Switch Cloud (`cloud`) and sending this computer's sign-in
+(`local_sign_in`). A provider opts into each by setting the field; nothing
+else in core lists providers for them. Switch Console's runtime registry holds
+the same fields, which a test holds equal.
+
 Read the table through `agent_providers()` / `agent_provider()` rather than
 importing `AGENT_PROVIDERS`, so every reader sees the same table.
 """
@@ -18,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator
 
@@ -34,6 +41,53 @@ from switch_core.providers.advanced_fields import (
 
 class UnknownProvider(ValueError):
     pass
+
+
+LoginKind = Literal["setup-token", "api-key", "auth-json", "vertex"]
+"""A kind of login Switch can give a machine for a provider, sealed to that
+machine (`management/sealed_logins.py`): a Claude setup token, an API key, the
+CLI's own sign-in file, or a Google Vertex AI login."""
+
+
+@dataclass(frozen=True)
+class BrowserSignIn:
+    """The machine's controller can sign the provider in through a browser
+    for someone elsewhere (`provider.login` with `method: "browser"`): it runs
+    the CLI's own sign-in, relays the page and code, and keeps the login it
+    ends with. Switch Console's `browserSignIn` on the provider's runtime is
+    the same, which a test holds this to."""
+
+    account: str
+    """Whose account the person signs in with, as the forms name it:
+    "ChatGPT" for Codex, "Google" for Antigravity."""
+
+
+@dataclass(frozen=True)
+class CloudSupport:
+    """How the provider runs on a Switch Cloud box. Switch Console's `box` on
+    the provider's runtime is the same, but for `egress_hosts`, which a test
+    holds this to."""
+
+    login: Literal["gateway", "kept"]
+    """Where its login is held on a box. `gateway`: the controller's provider
+    gateway holds it, and the agents' CLI gets only a base URL on the gateway
+    and an opaque token. `kept`: the CLI reads a login only from its own files,
+    so the box keeps it in the agents' home, where they could read it (a risk
+    accepted, as a box is one person's); removing it signs the provider out on
+    the box (`provider.sign_out`)."""
+
+    browser_sign_in: bool
+    """Whether a box signs it in through a browser. Needs `browser_sign_in`
+    on the provider."""
+
+    login_kinds: tuple[LoginKind, ...]
+    """The logins a box may be given for it, in the order offered: for a
+    `gateway` provider, only those the gateway fronts."""
+
+    egress_hosts: tuple[str, ...]
+    """The hosts its CLI and its sign-in reach from a box. A test holds each
+    to a part of the hosted egress lists
+    (`deploy/hosted/controller/.../egress_lists.py`)."""
 
 
 @dataclass(frozen=True)
@@ -71,6 +125,26 @@ class AgentProvider:
     tools: tuple[ToolSpec, ...] = ()
     """The built-in tools its agents register."""
 
+    login_kinds: tuple[LoginKind, ...] = ()
+    """The logins Switch can give a machine for it, in the order offered.
+    Empty: none, so its owner signs it in on the machine itself. Switch
+    Console's `loginKinds` on the provider's runtime is the same, which a test
+    holds this to."""
+
+    browser_sign_in: BrowserSignIn | None = None
+    """How a machine's controller signs it in through a browser, or None
+    where it can't."""
+
+    cloud: CloudSupport | None = None
+    """How it runs on a Switch Cloud box, or None where a box neither installs
+    nor runs it."""
+
+    local_sign_in: bool = False
+    """Whether Switch Console can send another machine this computer's own
+    sign-in for it (the CLI's sign-in file, given as `auth-json`). Switch
+    Console's `localSignIn` on the provider's runtime is the same, which a
+    test holds this to."""
+
     new_agent_auto_mode: bool = True
     """Whether a new agent on it starts in auto mode when whoever creates it
     does not say. False where nothing reviews an action before it runs in
@@ -93,6 +167,19 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Claude Code",
         sign_in_command="claude auth login",
         flag=None,
+        login_kinds=("setup-token", "api-key", "vertex"),
+        browser_sign_in=BrowserSignIn(account="Claude"),
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=True,
+            login_kinds=("setup-token", "api-key", "vertex"),
+            egress_hosts=(
+                "api.anthropic.com",
+                "platform.claude.com",
+                "aiplatform.googleapis.com",
+                "oauth2.googleapis.com",
+            ),
+        ),
         known_agent_type="claude-code",
         advanced_fields=CLAUDE_FIELDS,
         tools=(
@@ -117,6 +204,16 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Codex",
         sign_in_command="codex login",
         flag=None,
+        login_kinds=("api-key", "auth-json"),
+        browser_sign_in=BrowserSignIn(account="ChatGPT"),
+        # A ChatGPT sign-in is given on a box through the browser alone.
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=True,
+            login_kinds=("api-key",),
+            egress_hosts=("api.openai.com", "chatgpt.com", "auth.openai.com"),
+        ),
+        local_sign_in=True,
         connector_type="Codex CLI",
         advanced_fields=CODEX_FIELDS,
         tools=(
@@ -130,6 +227,17 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="OpenCode",
         sign_in_command="opencode auth login",
         flag=None,
+        login_kinds=("api-key", "auth-json"),
+        browser_sign_in=BrowserSignIn(account="ChatGPT"),
+        # On a box it signs in with an OpenCode Go API key only; a ChatGPT
+        # sign-in given before is still fronted, hence its OpenAI hosts.
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("api-key",),
+            egress_hosts=("opencode.ai", "chatgpt.com", "auth.openai.com"),
+        ),
+        local_sign_in=True,
         connector_type="OpenCode CLI",
         advanced_fields=OPENCODE_FIELDS,
         # OpenCode's auto mode answers every permission ask itself, as its own
@@ -152,6 +260,19 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Antigravity",
         sign_in_command="agy acp --login",
         flag=None,
+        login_kinds=("auth-json", "vertex"),
+        browser_sign_in=BrowserSignIn(account="Google"),
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=True,
+            login_kinds=(),
+            egress_hosts=(
+                "oauth2.googleapis.com",
+                "www.googleapis.com",
+                "cloudcode-pa.googleapis.com",
+            ),
+        ),
+        local_sign_in=True,
         connector_type="Antigravity CLI",
         tools=(
             ToolSpec(name="run_command", description="Executes shell commands"),
@@ -177,6 +298,23 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Cursor CLI",
         sign_in_command="agent login",
         flag=None,
+        login_kinds=("api-key",),
+        browser_sign_in=BrowserSignIn(account="Cursor"),
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=True,
+            login_kinds=(),
+            egress_hosts=(
+                "api2.cursor.sh",
+                "api5.cursor.sh",
+                "agent.api5.cursor.sh",
+                "agentn.api5.cursor.sh",
+                "agent.us.api5.cursor.sh",
+                "agentn.us.api5.cursor.sh",
+                "agent.global.api5.cursor.sh",
+                "agentn.global.api5.cursor.sh",
+            ),
+        ),
         tools=(
             ToolSpec(name="shell", description="Executes shell commands"),
             ToolSpec(name="read_file", description="Reads file contents"),
@@ -372,6 +510,25 @@ def new_agent_auto_mode(provider_id: str) -> bool:
     does not run."""
     provider = agent_provider(provider_id)
     return provider.supports_auto_mode and provider.new_agent_auto_mode
+
+
+def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:
+    """Whether a machine's controller signs `provider_id` in through a
+    browser: on a Switch Cloud box (`cloud`) only where the box does
+    (`CloudSupport.browser_sign_in`). Raises UnknownProvider for a provider
+    Switch does not run."""
+    provider = agent_provider(provider_id)
+    if cloud:
+        return provider.cloud is not None and provider.cloud.browser_sign_in
+    return provider.browser_sign_in is not None
+
+
+def kept_on_box(provider_id: str) -> bool:
+    """Whether a box keeps `provider_id`'s login itself, in its agents' home,
+    rather than being given it through Switch. Raises UnknownProvider for a
+    provider Switch does not run."""
+    provider = agent_provider(provider_id)
+    return provider.cloud is not None and provider.cloud.login == "kept"
 
 
 def with_new_agent_auto_mode(data: Any) -> Any:

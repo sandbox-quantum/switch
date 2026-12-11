@@ -8,6 +8,7 @@ import {
   sealedLoginNote,
 } from './buddy-setup';
 import { machineProviderOptions, type LoginKindOption } from './provider-catalogue';
+import { registeredSupport } from './registered-provider-support.testing';
 
 const OFFERED = [
   { id: 'claude', name: 'Claude Code' },
@@ -27,6 +28,7 @@ function choices(
     cloud: true,
     started: options.started,
     logins: () => ({ kinds: options.logins ?? [BROWSER], browserNote: null }),
+    support: registeredSupport,
   });
 }
 
@@ -89,12 +91,14 @@ describe('what buddy says', () => {
   });
 
   it('names the account a browser sign-in is with', () => {
-    expect(browserSignInAccount('claude', 'Claude Code')).toBe('Claude');
-    expect(browserSignInAccount('codex', 'Codex')).toBe('ChatGPT');
-    expect(browserSignInAccount('opencode', 'OpenCode')).toBe('ChatGPT');
-    expect(browserSignInAccount('cursor', 'Cursor')).toBe('Cursor');
-    expect(browserSignInAccount('antigravity', 'Antigravity')).toBe('Google');
-    expect(browserSignInAccount('kiro', 'Kiro CLI')).toBe('Kiro CLI');
+    const account = (id: string, name: string) => browserSignInAccount(registeredSupport(id), name);
+    expect(account('claude', 'Claude Code')).toBe('Claude');
+    expect(account('codex', 'Codex')).toBe('ChatGPT');
+    expect(account('opencode', 'OpenCode')).toBe('ChatGPT');
+    expect(account('cursor', 'Cursor')).toBe('Cursor');
+    expect(account('antigravity', 'Antigravity')).toBe('Google');
+    // One with no browser sign-in of its own is named as itself.
+    expect(account('kiro', 'Kiro CLI')).toBe('Kiro CLI');
   });
 
   it('sets itself up out loud: the sign-in it needs, the wait, a long one, and done', () => {

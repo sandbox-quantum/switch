@@ -1,3 +1,7 @@
+import {
+  noProviderSupport,
+  type ProviderSupport,
+} from '@switch-console/chat-ui/model/provider-catalogue';
 import type { FeatureFlagKey, FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 
 /**
@@ -35,6 +39,12 @@ export type AgentProviderDefinition = {
    * `newAgentPermissions`.
    */
   newAgentAutoMode: boolean;
+  /**
+   * What Switch can do for it beyond running it, from its runtime: the logins
+   * a machine can be given, its browser sign-in, Switch Cloud and sending this
+   * computer's sign-in. Read it through `providerSupport`.
+   */
+  support: ProviderSupport;
 };
 
 type Catalogue = {
@@ -117,6 +127,15 @@ export function offeredAgentProviders(flags: FeatureFlags): readonly AgentProvid
 
 export function getProvider(id: string): AgentProviderDefinition | undefined {
   return loaded().byId.get(id);
+}
+
+/**
+ * What Switch can do for `id` beyond running it: none for an id this build
+ * does not know, which an agent row or a machine's report from a newer
+ * install can hold.
+ */
+export function providerSupport(id: string): ProviderSupport {
+  return getProvider(id)?.support ?? noProviderSupport(id);
 }
 
 export function providerSupportsAutoMode(id: string): boolean {

@@ -4,6 +4,8 @@ import { userEvent } from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserSignInState } from '../contracts/machine-logins';
+import { browserSignInAccount } from '../model/buddy-setup';
+import { registeredSupport } from '../model/registered-provider-support.testing';
 import { GiveMachineLogin, type OperationOutcome } from './give-machine-login';
 import {
   type MachineProviderRow,
@@ -436,6 +438,11 @@ describe('GiveMachineLogin', () => {
       machineName: 'laptop',
       provider: 'claude',
       providerName: 'Claude',
+      // Whose account each provider's browser sign-in is with, as the registries say.
+      account: browserSignInAccount(
+        registeredSupport(extra.provider ?? 'claude'),
+        extra.providerName ?? 'Claude'
+      ),
       kinds: [
         { value: 'api-key', label: 'API key' },
         { value: 'vertex', label: 'Vertex AI' },

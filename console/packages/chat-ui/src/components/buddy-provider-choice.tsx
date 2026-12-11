@@ -135,6 +135,7 @@ export function BuddyProviderChoice({
                 key={selected.id}
                 provider={selected.id}
                 name={selected.name}
+                account={selected.account}
                 kinds={selected.logins}
                 thisComputer={thisComputer}
                 sealedNote={sealedNote}
