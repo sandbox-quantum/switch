@@ -778,6 +778,14 @@ class PlatformAdapter(ABC):
     #: `removes_cleared_attention`, `removes_answered_cards`).
     edits_messages: ClassVar[bool] = True
 
+    #: Whether a person's direct chat with the app is the lobby
+    #: (`channel_type` "lobby"), which becomes their room with their
+    #: switch-buddy and reaches it only while they are linked to its owner.
+    #: Where True, a person unlinking the chat account lets that room go at
+    #: once (`RoomService.unbridge_buddy_chats`), rather than on the chat's
+    #: next message.
+    direct_chats_are_buddy_chats: ClassVar[bool] = False
+
     supports_activity_reactions: ClassVar[bool] = False
 
     #: Whether a prompt still waiting its turn can be marked as well.

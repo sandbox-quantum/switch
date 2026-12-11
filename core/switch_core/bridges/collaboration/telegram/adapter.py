@@ -641,6 +641,7 @@ class TelegramAdapter(PlatformAdapter):
     # a chat's messages between them. A bridge on the shared app bot polls
     # nowhere; its updates reach any process as webhooks.
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
 
     @classmethod
     async def verify_credentials(

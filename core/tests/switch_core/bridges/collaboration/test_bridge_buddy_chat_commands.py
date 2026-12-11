@@ -49,6 +49,7 @@ from switch_core.db.stores.messaging_event_store import MessagingEventReceiptSto
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.ui_spec import UI_ACTION_PREFIX
+from tests.buddy_chat_rooms import BuddyChatBridges, room_service
 
 CHAT = "D-ada"
 
@@ -199,6 +200,7 @@ async def _core(
     core._user_store = UserStore()
     core._receipts = MessagingEventReceiptStore()
     core._room_store = RoomStore()
+    core._room_service = room_service(world.session_factory, BuddyChatBridges())
     core._adapter = adapter  # type: ignore[assignment]
     core._channel_to_room = {} if room is None else {CHAT: room}
     core._room_tenants = {} if room is None else {room[0]: TENANT_ZERO_ID}

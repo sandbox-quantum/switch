@@ -369,6 +369,7 @@ class WhatsAppAdapter(PlatformAdapter):
     #: Nothing sent on WhatsApp can be edited or deleted, so the core never
     #: asks this adapter to.
     edits_messages: ClassVar[bool] = False
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
 
     #: A problem somebody has to act on gets its own message, because no
     #: message here can be edited to say so.

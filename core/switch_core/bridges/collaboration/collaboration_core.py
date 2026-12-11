@@ -3462,6 +3462,7 @@ class CollaborationCore:
                     session,
                     external_user_store=self._external_user_store,
                     user_store=self._user_store,
+                    room_service=self._room_service,
                     account=account,
                     wanted=cmd.args,
                     only_here=only_here,

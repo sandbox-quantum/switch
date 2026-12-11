@@ -143,8 +143,9 @@ version of their own to them without also giving them a release of their own.
   Telegram and WhatsApp, and commands that would change that room are refused
   there, as is an Invite button, which Switch's notices there no longer
   draw. The chat reaches that room only while the person writing owns it and
-  is still in the workspace; once they unlink their account or leave, the next
-  message there lets the room go.
+  is still in the workspace. Unlinking the chat account lets the room go at
+  once, wherever it is unlinked; after the person leaves the workspace, the
+  chat's next message does.
 - **The room is told when a reply only partly reaches a messaging app**, and
   the agent that wrote it is addressed, so it doesn't carry on as if the
   whole reply was read.

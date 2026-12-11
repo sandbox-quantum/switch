@@ -923,6 +923,7 @@ class DiscordAdapter(PlatformAdapter):
     # no Gateway socket. A shared-delivery bridge opens none either way: it
     # listens where the shared connection runs (`held_with`).
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
 
     @classmethod
     def held_with(cls, connection_config: dict[str, object]) -> tuple[str, str] | None:
