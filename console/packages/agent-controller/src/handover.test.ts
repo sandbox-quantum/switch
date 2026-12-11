@@ -2,14 +2,18 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { generateSealingKeyPair } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ConfigurationError } from './errors';
 import {
   adoptIdentity,
+  handover,
   readCredential,
   resolveSharedHostBundle,
   SHARED_HOST_BUNDLE_ENV,
 } from './handover';
+import { sealingKeys } from './sealed-logins';
+import { CONTROLLER_CREDENTIAL, MemorySecretStore, SEALING_KEY } from './secrets';
 import { ControllerStore } from './store';
 
 let dir: string;
@@ -68,6 +72,38 @@ describe('readCredential', () => {
     for (const error of errors) expect(error).toBeInstanceOf(ConfigurationError);
     expect((errors[4] as Error).message).toMatch(/could not be read from stdin: EPIPE/);
     open.destroy();
+  });
+});
+
+describe('handover', () => {
+  it('is the credential alone, or with --sealing-key-stdin the credential and a sealing keypair', () => {
+    expect(handover('swc_token', false)).toEqual({ credential: 'swc_token', sealingKey: null });
+    const keys = generateSealingKeyPair();
+    const given = handover(JSON.stringify({ credential: 'swc_token', sealingKey: keys }), true);
+    expect(given.credential).toBe('swc_token');
+    expect(JSON.parse(given.sealingKey!)).toEqual(keys);
+  });
+
+  it('refuses a handover that is not one, as a configuration error', () => {
+    expect(() => handover('swc_token', true)).toThrow(ConfigurationError);
+    expect(() => handover(JSON.stringify({ credential: 'swc_token' }), true)).toThrow(
+      /a credential and a sealing keypair/
+    );
+  });
+});
+
+describe('the sealing keypair of a controller handed its credential', () => {
+  it('is the one its parent handed over, and none where it handed none', async () => {
+    const keys = generateSealingKeyPair();
+    const handed = new MemorySecretStore(
+      { [CONTROLLER_CREDENTIAL]: 'swc_token', [SEALING_KEY]: JSON.stringify(keys) },
+      'handed over on stdin'
+    );
+    expect(await sealingKeys(handed)).toEqual(keys);
+    // A key made here would be gone at the next start, while Switch sealed to it.
+    const bare = new MemorySecretStore({ [CONTROLLER_CREDENTIAL]: 'swc_token' }, 'handed over');
+    expect(await sealingKeys(bare)).toBeNull();
+    expect(await bare.get(SEALING_KEY)).toBeNull();
   });
 });
 

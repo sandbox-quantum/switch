@@ -1,8 +1,11 @@
 import { GiveMachineLogin as GiveLogin } from '@switch-console/chat-ui/components/give-machine-login';
 import type { BrowserSignInHost } from '@switch-console/chat-ui/contracts/machine-logins';
+import { browserSignInAccount } from '@switch-console/chat-ui/model/buddy-setup';
 import {
   browserSignInOffer,
+  type LoginKind,
   type LoginKindOption,
+  modelKeyOn,
   providerLoginKinds,
 } from '@switch-console/chat-ui/model/provider-catalogue';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -11,12 +14,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { openExternalUrl } from '@renderer/lib/open-external';
+import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type { MachineSealingKey, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
   providerDisplayName,
+  providerSupportOn,
 } from '@shared/core/providers/agent-provider-registry';
 
 function Fingerprint({ value }: { value: string }) {
@@ -152,13 +158,16 @@ export function SealingKeyNote({
  */
 export function machineLoginKinds(
   machine: Pick<OwnedMachine, 'cloud' | 'browserSignIn'>,
-  provider: AgentProviderId
+  provider: AgentProviderId,
+  /** The server's flags: a provider it does not offer is given nothing from here (`providerSupportOn`). */
+  flags: FeatureFlags
 ): { kinds: LoginKindOption[]; browserNote: string | null } {
+  const support = providerSupportOn(provider, flags);
   const { kind: browser, note } =
     machine.browserSignIn === null
       ? { kind: null, note: null }
-      : browserSignInOffer(provider, machine.cloud, machine.browserSignIn);
-  const pasted = providerLoginKinds(provider, true, machine.cloud);
+      : browserSignInOffer(support, machine.cloud, machine.browserSignIn);
+  const pasted = providerLoginKinds(support, true, machine.cloud);
   return { kinds: browser ? [browser, ...pasted] : pasted, browserNote: note };
 }
 
@@ -224,6 +233,7 @@ export function GiveMachineLogin({
   provider,
   onClose,
   ready,
+  only = null,
 }: {
   serverId: string;
   machine: OwnedMachine;
@@ -231,8 +241,11 @@ export function GiveMachineLogin({
   onClose: () => void;
   /** Awaited before anything is sent to the machine: Switch Cloud stopped is started first, after asking. */
   ready: () => Promise<void>;
+  /** The kinds of login to offer of those the machine can be given, as the key form offers only keys; null for all. */
+  only?: readonly LoginKind[] | null;
 }) {
   const queryClient = useQueryClient();
+  const flags = useFeatureFlags(serverId);
   const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'sealing-key', machine.id];
   const sealingKey = useQuery({
     queryKey: sealingKeyQueryKey,
@@ -260,8 +273,9 @@ export function GiveMachineLogin({
         Checking how Claude signs in on this computer…
       </p>
     );
-  const offered = machineLoginKinds(machine, provider);
-  const kinds = claudeOnVertex.data === true ? vertexFirst(offered.kinds) : offered.kinds;
+  const offered = machineLoginKinds(machine, provider, flags);
+  const allowed = only ? offered.kinds.filter((kind) => only.includes(kind.value)) : offered.kinds;
+  const kinds = claudeOnVertex.data === true ? vertexFirst(allowed) : allowed;
   const { browserNote } = offered;
 
   return (
@@ -269,7 +283,12 @@ export function GiveMachineLogin({
       machineName={machine.name}
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
+      account={browserSignInAccount(
+        providerSupportOn(provider, flags),
+        providerDisplayName(provider) ?? provider
+      )}
       kinds={kinds}
+      modelKey={modelKeyOn(providerSupportOn(provider, flags), machine.cloud)}
       thisComputer
       browser={
         kinds.some((kind) => kind.value === 'browser')

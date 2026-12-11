@@ -119,7 +119,20 @@ GATEWAY_KINDS = ("agents", "refused")
 # The providers a controller runs (`agent-providers`), and the login states a
 # report can carry that mean a provider can't be used. `unknown` (the check
 # could not tell) is not counted. Anything else is `other`.
-PROVIDERS = ("claude", "codex", "opencode", "cursor", "antigravity")
+PROVIDERS = (
+    "claude",
+    "codex",
+    "opencode",
+    "cursor",
+    "antigravity",
+    "copilot",
+    "droid",
+    "cline",
+    "junie",
+    "goose",
+    "qwen",
+    "pi",
+)
 LOGIN_PROBLEMS = ("missing", "expired")
 # The kinds of cloud machine (`cloud_machines.backend`): a v1 machine and a
 # box. Anything else is left out of the gauges, and `other`
@@ -392,7 +405,8 @@ START_STAGES = (
     "total",  # the click to ready: the stages above, added up
     "since_box_request",  # a first start's box request to ready
     "first_reply",  # the click to the agent's first message, after ready
-    "reply_after_ready",  # ready to the agent's first message
+    "reply_after_ready",  # ready to the agent's first message, typing included
+    "reply_after_message",  # the first message to the agent, or ready if later
 )
 # Whether a first start's box came from the warm pool: `yes`, `no` (made from
 # scratch), or `none` for a wake, or a start the claim didn't record.
@@ -634,7 +648,9 @@ AGENT_BUCKETS = ("0", "1", "2", "3-4", "5-8", "9+")
 # stages it moves boxes in (then `done` or `idle`), the states it counts moved
 # boxes in, and what can hold it up. Fixed words: the report is refused
 # unless it uses only these.
-ROLLOUT_MOVING_STAGES = ("dropped", "canary", "ten_percent", "rest")
+# A critical update moves boxes in one `critical` batch; the others go
+# `dropped`, `canary`, then `rest`.
+ROLLOUT_MOVING_STAGES = ("dropped", "canary", "rest", "critical")
 ROLLOUT_STAGES = (*ROLLOUT_MOVING_STAGES, "done", "idle")
 ROLLOUT_BOX_STATES = ("moved", "waiting_to_wake", "ready")
 ROLLOUT_BLOCKED = (

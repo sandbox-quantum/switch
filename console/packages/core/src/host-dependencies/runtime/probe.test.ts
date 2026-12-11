@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { IExecutionContext } from '../../exec/execution-context';
-import { resolveAllCommandPaths, resolveCommandPath, resolveRealpath } from './probe';
+import {
+  resolveAllCommandPaths,
+  resolveCommandPath,
+  resolveRealpath,
+  runVersionProbe,
+} from './probe';
 
 function makeCtx(
   handler: (command: string, args: string[]) => Promise<{ stdout: string; stderr: string }>
@@ -152,5 +157,43 @@ describe('transport failures propagate instead of reading as absence', () => {
     });
     await expect(resolveCommandPath('git', ctx, 'linux')).resolves.toBeNull();
     await expect(resolveAllCommandPaths('git', ctx, 'linux')).resolves.toEqual([]);
+  });
+});
+
+describe("runVersionProbe with the CLI's own environment", () => {
+  const calls: Array<[string, string[]]> = [];
+  const ctx = makeCtx(async (command, args) => {
+    calls.push([command, args]);
+    return { stdout: '1.0.123\n', stderr: '' };
+  });
+
+  it('runs the CLI through env on macOS and Linux', async () => {
+    calls.length = 0;
+    const env = { vars: { COPILOT_AUTO_UPDATE: 'false' }, platform: 'linux' as const };
+    const result = await runVersionProbe(
+      'copilot',
+      '/home/u/.local/bin/copilot',
+      ['--version'],
+      ctx,
+      undefined,
+      env
+    );
+    expect(calls).toEqual([
+      ['env', ['COPILOT_AUTO_UPDATE=false', '/home/u/.local/bin/copilot', '--version']],
+    ]);
+    expect(result.stdout).toBe('1.0.123\n');
+  });
+
+  it('runs the CLI itself on Windows, which has no env command', async () => {
+    calls.length = 0;
+    const env = { vars: { COPILOT_AUTO_UPDATE: 'false' }, platform: 'windows' as const };
+    await runVersionProbe('copilot', 'C:\\npm\\copilot.cmd', ['--version'], ctx, undefined, env);
+    expect(calls).toEqual([['C:\\npm\\copilot.cmd', ['--version']]]);
+  });
+
+  it('runs the CLI itself when it has none', async () => {
+    calls.length = 0;
+    await runVersionProbe('codex', '/usr/bin/codex', ['--version'], ctx);
+    expect(calls).toEqual([['/usr/bin/codex', ['--version']]]);
   });
 });

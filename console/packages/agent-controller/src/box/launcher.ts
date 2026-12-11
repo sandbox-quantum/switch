@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { sharedConfigSchema } from '@switch-console/agent-providers';
+import type { KeptLoginProvider } from '@switch-console/plugins/browser-sign-in';
 import { relayCredentialsBody, writeAtomic } from '../runtime';
 import type { AgentObservation, AgentRunner } from '../runtime';
 import { syncDefinitionSkills } from '../skills';
@@ -104,10 +105,10 @@ export type LauncherDeps = {
   ) => Promise<unknown>;
   /** Asks a host to start a room's session early, over its control port (`warmOverControlPort`). */
   warm: (agentId: string, roomId: string) => Promise<void>;
-  /** Puts a Cursor or Antigravity login's files in the agents' home (`writeKeptLogin`). */
-  keepLogin: (provider: 'cursor' | 'antigravity', files: Record<string, string>) => Promise<void>;
-  /** Removes a Cursor or Antigravity login's files from the agents' home (`forgetKeptLogin`). */
-  forgetLogin: (provider: 'cursor' | 'antigravity') => Promise<void>;
+  /** Puts a kept login's files (Cursor's, Antigravity's) in the agents' home (`writeKeptLogin`). */
+  keepLogin: (provider: KeptLoginProvider, files: Record<string, string>) => Promise<void>;
+  /** Removes a kept login's files from the agents' home (`forgetKeptLogin`). */
+  forgetLogin: (provider: KeptLoginProvider) => Promise<void>;
   /** The workspaces folder: a launch's `directory` is made only inside it. */
   workspacesRoot?: string;
   /** The agents' data folder: a launch's `directory` may also be an existing one inside it. */
@@ -189,6 +190,7 @@ export class Launcher {
     const operatorNow = new Set<string>();
     const strangersNow = new Set<string>();
     const toEnd: SeenProcess[] = [];
+    const self = this.deps.proc?.self ?? process.pid;
     const byPid = new Map(scan.map((entry) => [entry.pid, entry]));
     for (const entry of scan) {
       const { agentId, disputed } = this.sight.attribute(entry);
@@ -196,7 +198,7 @@ export class Launcher {
         // No first sight and no current marker: no agent's. Counted to the box,
         // and ended once it has been seen two scans in a row, unless it is this
         // launcher's own (a provider's sign-in check it is running).
-        if (entry.pid === 1) continue; // tini
+        if (entry.pid === 1 || entry.pid === self) continue; // tini, or this launcher
         const k = `${entry.pid}:${entry.startTicks}`;
         strangers.processes++;
         strangers.bytes += await this.bytesOf(entry);
@@ -332,9 +334,10 @@ export class Launcher {
             if (!inside(this.deps.workspacesRoot) && !inside(this.deps.dataRoot))
               return this.reply(order.id, false, 'bad_directory');
             if (inside(this.deps.workspacesRoot)) await mkdir(wanted, { recursive: true });
-            // The agent reads its skills from its own folder, which only this
-            // side of the box can write.
-            if (order.skills !== undefined) await syncDefinitionSkills(wanted, order.skills);
+            // Skills now travel in `SharedHostConfig.execution.skills` and are
+            // installed only into Switch's session-isolated provider directories;
+            // prune any legacy `.switch/skills` left by earlier builds.
+            if (order.skills !== undefined) await syncDefinitionSkills(wanted, []);
           }
           this.markers.set(order.agentId, order.marker);
           this.launches.set(order.agentId, order.launchId);
@@ -491,6 +494,7 @@ export class Launcher {
    */
   private launchersOwn(entry: SeenProcess, byPid: ReadonlyMap<number, SeenProcess>): boolean {
     const self = this.deps.proc?.self ?? process.pid;
+    if (entry.pid === self) return true;
     let current: SeenProcess | undefined = entry;
     for (let depth = 0; current && depth < FIRST_SIGHT_DEPTH; depth++) {
       if (current.ppid === self) return true;

@@ -92,14 +92,13 @@ from switch_core.decision.room import (
 )
 from switch_core.decision.routing import RoutingMode
 from switch_core.delivery.addressing import (
-    ADDRESSING_UNCLAIMED_MESSAGE,
     AddressingResolver,
     SenderPrincipal,
 )
 from switch_core.delivery.conversation import UntaggedReach
 from switch_core.events import CommandEvent
 from switch_core.platform_access import administers_on_record
-from switch_core.room_invites import not_addressable_refusal
+from switch_core.room_invites import chat_invite_refusal
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
 from switch_core.room_service import names_the_owner
 from switch_core.telemetry.attribution import Attribution, Source, chat_account_key
@@ -848,7 +847,7 @@ async def _report_session_control(
                     chat_account = chat_account_key(
                         account.bridge_id, account.external_user_id
                     )
-                    claimants = await client._external_user_store.claimant_ids(
+                    claimants = await client._external_user_store.verified_claimant_ids(
                         session, account.id
                     )
                     person = claimants[0] if len(claimants) == 1 else None
@@ -1902,20 +1901,15 @@ async def _cmd_invite(
                 f"**{agent_label_with_identifier(target.display_name, target.name)}** is already in this room.",
             )
             return
-        # The invite rule every path shares (`room_invites`): whoever posts
-        # here is in the room, linked chat account or not, so what is left is
-        # whether they may address the agent. An unlinked poster passes only
-        # an agent anyone may address.
-        decision = await _command_resolver(cast("CommandConsumer", client)).permitted(
-            session, agent=target, room_id=meta.room_id, sender=event.user_id
+        refusal = await chat_invite_refusal(
+            _command_resolver(cast("CommandConsumer", client)),
+            session,
+            target=target,
+            room_id=meta.room_id,
+            sender=event.user_id,
+            markdown=True,
         )
-        if not decision.allowed:
-            refusal = not_addressable_refusal(target, markdown=True)
-            if decision.refusal == ADDRESSING_UNCLAIMED_MESSAGE:
-                refusal += (
-                    " If it's yours, this chat account isn't linked to your "
-                    "Switch user yet: link it in Switch Console and try again."
-                )
+        if refusal is not None:
             await _reply(client, room, event, refusal)
             return
 
@@ -2396,6 +2390,7 @@ async def _cmd_unlink_account(
                 session,
                 external_user_store=host._external_user_store,
                 user_store=host._user_store,
+                room_service=host._room_service,
                 account=account,
                 wanted=event.args or "",
                 only_here=True,

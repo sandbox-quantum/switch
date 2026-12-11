@@ -34,10 +34,12 @@ describe('fill', () => {
       agentId: 'a',
       referenceId: 'ref',
       documentId: 'd',
+      skillId: 's',
       packageId: 'p',
       templateId: 't',
       names: {},
     };
     expect(fill('/settings/devices/:deviceId', objects)).toBe('/settings/devices/no-such-device');
+    expect(fill('/resources/skills/:id', objects)).toBe('/resources/skills/s');
   });
 });

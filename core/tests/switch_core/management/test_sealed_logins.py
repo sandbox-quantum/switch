@@ -330,6 +330,41 @@ class TestSealedLogins:
             ("provider.sign_out", {"provider": "antigravity"}),
         ]
 
+    async def test_removing_a_key_a_box_keeps_for_its_agents_withdraws_it(
+        self, harness: Harness
+    ) -> None:
+        # Copilot's key is kept on a box, in its agents' environment, but it is
+        # a login Switch gave: removing it withdraws it, and signs nothing out.
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            box = await enroll_console(harness, client, owner, name="box")
+            await _on_box(harness, box)
+            await _register_key(client, box, key)
+            given = await client.put(
+                _logins_path(box, "copilot"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            withdrawn = await client.delete(
+                _logins_path(box, "copilot"), cookies=cookies_for(owner)
+            )
+            twice = await client.delete(
+                _logins_path(box, "copilot"), cookies=cookies_for(owner)
+            )
+            pending = await client.get(
+                f"/v1/management/controllers/{box.controller_id}/operations",
+                params={"state": "pending"},
+                headers=box.headers,
+            )
+        assert given.status_code == 200, given.text
+        assert withdrawn.status_code == 200, withdrawn.text
+        assert twice.status_code == 404, twice.text
+        assert [
+            (operation["kind"], operation["params"].get("provider"))
+            for operation in pending.json()["operations"]
+        ] == [("provider.login", "copilot"), ("provider.recheck", "copilot")]
+
     async def test_revoking_the_machine_drops_its_logins(
         self, harness: Harness
     ) -> None:

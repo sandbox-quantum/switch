@@ -529,6 +529,32 @@ that many decisions in a row fail (defaults 5 and 300 s). To turn auto-route
 off for the whole server during an incident, run `switch-auto-route off` in a
 switch-core pod; see `docs/old/decision-routing.md`.
 
+## Creation quotas
+
+switch-core limits how much one person and one workspace may create. Each
+limit has a default, and `switchCore.quotas` raises or lowers it for this
+server:
+
+```yaml
+switchCore:
+  quotas:
+    agentsPerUser: 200            # default 100
+    agentsPerWorkspace: 1000      # default 500
+    subagentsPerAgent: 200        # default 100
+    roomsPerWorkspace: 10000      # default 5000
+    roomsPerUserPerHour: 200      # default 100
+    apiKeysPerUser: 100           # default 50
+    controllersPerUser: 40        # default 20
+    enrollmentCodesPerUser: 20    # default 10
+```
+
+Set only the ones to change; an empty or missing one keeps the default. Each
+is a whole number of at least 1, and switch-core refuses to start on anything
+else. A request past a quota is refused with a sentence naming the setting
+(`QUOTA_AGENTS_PER_WORKSPACE`, and so on); lowering one below what already
+exists removes nothing. Operators are exempt. The chart refuses a key under
+`quotas` that is not one of these.
+
 ## Agent management
 
 Managed agents, and the agent controllers that run them on users' machines, are

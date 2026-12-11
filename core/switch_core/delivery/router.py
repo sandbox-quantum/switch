@@ -2297,6 +2297,109 @@ class MessageRouter:
         if tell_room:
             await self._tell_room(tenant_id, room_id, transport_room_id)
 
+    async def hand_over(
+        self, tenant_id: str, room_id: str, message_id: str, agent_id: str
+    ) -> None:
+        """Decide the room message `message_id` again for the agent
+        `agent_id`, which has joined the room since the message was written,
+        as it would have been decided had the agent been in the room then.
+
+        This is how an agent invited from the notice saying it was not in the
+        room picks up the message that tagged it (`invite_offers`). It gets
+        what a mention gets: its own event when its addressing policy and
+        budget let the sender through, a refusal posted when they do not, and
+        a session started or an offline notice when it has none. A message
+        that does not name the agent, or that it already has, is not handed
+        over again, and owes nothing more.
+
+        Nothing is handed over, and a warning says why, when the room or the
+        message is gone, the agent is not a member, or the room takes no
+        posts (frozen or archived), where no agent is woken.
+        """
+        async with tenant_session(self.services.session_factory, tenant_id) as session:
+            reads = await self._reads_now(session, tenant_id, room_id)
+            message = await session.scalar(
+                select(Message).where(
+                    Message.room_id == room_id,
+                    Message.transport_event_id == message_id,
+                )
+            )
+            member = (
+                next((m for m in reads.members if m.agent.id == agent_id), None)
+                if reads is not None
+                else None
+            )
+            row = (
+                to_inbound(
+                    message,
+                    (await self._messages.attachments_for(session, [message.id])).get(
+                        message.id, []
+                    ),
+                    transport_room_id=reads.transport_room_id,
+                )
+                if reads is not None and message is not None
+                else None
+            )
+            gone: str | None = None
+            if reads is None or message is None:
+                gone = "the room or the message is gone"
+            elif reads.read_only is not None:
+                gone = f"the room is {reads.read_only}"
+            elif member is None:
+                gone = "the agent is not in the room"
+            elif not isinstance(row, InboundMessage):
+                gone = "it is not a message"
+            if gone is not None:
+                logger.warning(
+                    "Hand-over: room=%s message=%s agent=%s not handed over: %s",
+                    room_id,
+                    message_id,
+                    agent_id,
+                    gone,
+                )
+                return
+            assert reads is not None and member is not None
+            assert isinstance(row, InboundMessage)
+            recipient = self._recipient(reads, member)
+            delivery = await recipient.decide_message(session, row)
+            stored = False
+            if delivery.own_event is not None:
+                own = delivery.own_event(row)
+                stored = (
+                    await self.services.event_buffer.store(
+                        session,
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        client_id=recipient.client_id,
+                        room_id=room_id,
+                        event=own.event,
+                        room_seq=own.room_seq,
+                        message_key=own.message_key,
+                    )
+                    is not None
+                )
+            await session.commit()
+        logger.info(
+            "Hand-over: room=%s message=%s agent=%s outcome=%s",
+            room_id,
+            message_id,
+            agent_id,
+            "delivered"
+            if stored
+            else "refused"
+            if delivery.own_event is None and delivery.after is not None
+            else "not_delivered",
+        )
+        if stored:
+            self.services.event_buffer.ring(agent_id)
+        # A message the agent has already been handed, or one it left the
+        # room before taking, owes nothing more: only a stored event or a
+        # refusal does.
+        owes = stored or delivery.own_event is None
+        if owes and delivery.after is not None:
+            await recipient.actor.connect()
+            await delivery.after(row)
+
     async def _tell_room(
         self, tenant_id: str, room_id: str, transport_room_id: str
     ) -> None:

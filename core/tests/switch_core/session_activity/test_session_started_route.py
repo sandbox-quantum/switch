@@ -100,7 +100,8 @@ def _started(sink: _RecordingSink) -> list[dict[str, object]]:
 async def test_a_new_session_is_reported_with_how_it_started(session_factory) -> None:
     sink = _RecordingSink()
     telemetry = _telemetry(sink, enabled=True)
-    app = _app(session_factory, telemetry, _agent("claude-code"))
+    agent = _agent("claude-code")
+    app = _app(session_factory, telemetry, agent)
 
     response = await _post(app, SESSION, {"start_source": "user"})
     await telemetry.aclose()
@@ -108,6 +109,7 @@ async def test_a_new_session_is_reported_with_how_it_started(session_factory) ->
     assert (response.status_code, response.json()) == (200, {"reported": True})
     assert _started(sink) == [
         {
+            "agent_ref": Pseudonyms(bytes(32)).ref("agent", agent.id),
             "start_source": "user",
             "known_agent_type": "claude-code",
             "agent_origin": "other",

@@ -41,18 +41,21 @@ export function takeLinkStart(bridgeId: string): string | null {
     // Only a page of this dashboard: never somewhere a stored value could send the browser.
     const path = dashboardLocation(kept.path);
     if (path === null) return null;
-    const base = window.location.origin || "http://localhost";
+    const base =
+      window.location?.origin && window.location.origin !== "null"
+        ? window.location.origin
+        : "https://switch.local";
     const url = new URL(path, base);
     if (
       (url.protocol !== "http:" && url.protocol !== "https:") ||
-      url.origin !== base ||
+      url.origin !== new URL(base).origin ||
       !url.pathname.startsWith("/") ||
       url.pathname.startsWith("//") ||
       url.pathname.startsWith("/\\")
     ) {
       return null;
     }
-    return Date.now() - kept.at <= KEPT_MS ? path : null;
+    return Date.now() - kept.at <= KEPT_MS ? `${url.pathname}${url.search}${url.hash}` : null;
   } catch {
     return null;
   }

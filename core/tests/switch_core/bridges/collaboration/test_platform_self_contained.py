@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -37,7 +38,7 @@ from switch_core.db.stores.messaging_event_store import MessagingEventReceiptSto
 from switch_core.gateway.collaborations import list_bridge_types
 from switch_core.sessions.contract import DecidedBy
 from switch_core.telemetry.catalogue import validate
-from switch_core.telemetry.snapshot import UsageCounts, normalise_platform
+from switch_core.telemetry.snapshot import normalise_platform
 from switch_core.tenant_context import tenant_scope
 
 from .dummy_platform.adapter import (
@@ -68,7 +69,14 @@ class TestEverythingLearnsThePlatformFromItsAdapter:
     async def test_the_gateway_lists_it_with_its_name_icon_docs_and_capabilities(
         self, lifecycle: CollaborationBridgeLifecycleService
     ) -> None:
-        types = {t.key: t for t in await list_bridge_types(lifecycle, MagicMock())}
+        types = {
+            t.key: t
+            for t in await list_bridge_types(
+                lifecycle,
+                SimpleNamespace(messaging_public_url="https://switch.example"),  # type: ignore[arg-type]
+                MagicMock(),
+            )
+        }
 
         dummy = types["dummychat"]
         assert dummy.display_name == "Dummy Chat"
@@ -78,7 +86,9 @@ class TestEverythingLearnsThePlatformFromItsAdapter:
         assert dummy.directory_search_supported is False
         assert dummy.receives_webhooks is False
         assert dummy.config_schema["required"] == ["api_token"]
+        assert dummy.public_address is None
         assert types["dummyhook"].receives_webhooks is True
+        assert types["dummyhook"].public_address is True
 
     async def test_telemetry_reports_it_by_name(
         self, lifecycle: CollaborationBridgeLifecycleService
@@ -94,17 +104,6 @@ class TestEverythingLearnsThePlatformFromItsAdapter:
                 "duration_ms": 12,
             },
         )
-
-    async def test_the_daily_snapshot_counts_its_connections(
-        self, lifecycle: CollaborationBridgeLifecycleService
-    ) -> None:
-        counts = UsageCounts()
-        counts.connector_counts["dummychat"] += 2
-        properties = counts.as_event_properties(session_live_count=0)
-
-        assert properties["connector_dummychat_count"] == 2
-        assert properties["connector_slack_count"] == 0
-        validate("usage_snapshot", properties)
 
     async def test_a_platform_nobody_registered_is_unknown_not_no_bridge(self) -> None:
         assert normalise_platform("neverregistered") == "unknown"

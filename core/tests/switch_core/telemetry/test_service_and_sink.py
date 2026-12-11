@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import uuid
-from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -71,7 +70,7 @@ class TestConsent:
         sink = _RecordingSink()
         service = _service(sink, enabled=False)
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert sink.sent == []
@@ -88,7 +87,7 @@ class TestConsent:
         sink = _RecordingSink()
         service = _service(sink)
 
-        service.emit("deployment_started", tenant_count=2)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert [record.name for record in sink.sent] == [
@@ -101,7 +100,7 @@ class TestTagging:
         sink = _RecordingSink()
         service = _service(sink)
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert sink.sent[0].resource == {
@@ -129,7 +128,7 @@ class TestTagging:
             pseudonyms=Pseudonyms(bytes(32)),
         )
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert sink.sent[0].resource["switch_trust.env"] == environment
@@ -151,7 +150,7 @@ class TestTagging:
             pseudonyms=Pseudonyms(bytes(32)),
         )
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert sink.sent[0].resource["switch_trust.internal"] == sent
@@ -175,25 +174,8 @@ class TestTagging:
             pseudonyms=Pseudonyms(bytes(32)),
         )
 
-        service.emit("deployment_started", tenant_count=1)
-        service.emit_at(
-            "usage_day_counted",
-            datetime(2026, 11, 2, 12, tzinfo=UTC),
-            room_active=0,
-            person_identity_active=0,
-            bot_identity_active=0,
-            account_active=0,
-            agent_active=0,
-            message_count=0,
-            turn_human_to_agent=0,
-            turn_agent_to_human=0,
-            turn_agent_to_agent=0,
-            console_account_active=0,
-            console_only_account_active=0,
-            unlinked_person_active=0,
-            is_partial=False,
-            tenant_failed_count=0,
-        )
+        service.emit("deployment_started")
+        service.emit("document_attached_to_room")
         await service.aclose()
 
         assert [record.properties["deployment_kind"] for record in sink.sent] == [
@@ -223,7 +205,7 @@ class TestTagging:
             pseudonyms=Pseudonyms(bytes(32)),
         )
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()
 
         assert "service.version" not in sink.sent[0].resource
@@ -239,7 +221,7 @@ class TestFailuresDoNotReachTheCaller:
                 return None
 
         service = _service(_Broken())
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         await service.aclose()  # must not raise
 
     def test_emit_safely_swallows_a_catalogue_mistake(self) -> None:
@@ -279,7 +261,7 @@ class TestFailuresDoNotReachTheCaller:
     def test_emit_outside_an_event_loop_does_not_raise(self) -> None:
         """Reported from a management command or a sync helper."""
         service = _service(_RecordingSink())
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
 
 
 class TestTheWireFormat:
@@ -994,7 +976,7 @@ class TestHandOff:
         sink = _RecordingSink()
         service = _service(sink)
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
 
         assert [record.name for record in sink.sent] == [
             "switch_core.deployment_started"

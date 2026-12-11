@@ -8,6 +8,7 @@ import DOMPurify from 'dompurify';
 import { Expand } from 'lucide-react';
 import React, { useMemo } from 'react';
 import { cn } from '@renderer/utils/utils';
+import { decodeNumericEntities, isSafeSvgAttrValue, stripCssComments } from '../svg-sanitizer';
 
 interface MermaidDiagramPreviewProps {
   svg: string;
@@ -367,23 +368,6 @@ const FRAGMENT_HREF_TAGS = new Set([
 
 const VOID_HTML_TAGS = new Set(['br', 'hr', 'xhtml:br']);
 
-function decodeNumericEntities(value: string): string {
-  return value
-    .replace(/&#x([0-9a-fA-F]+);?/g, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/&#([0-9]+);?/g, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/&(colon|tab|newline);/gi, ':');
-}
-
 const NAMED_HTML_ENTITIES: Record<string, string> = {
   amp: '&',
   lt: '<',
@@ -417,34 +401,6 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function isSafeSvgAttrValue(rawValue: string): boolean {
-  const decoded = decodeNumericEntities(rawValue);
-  const normalized = decoded
-    .replace(/\\([0-9a-fA-F]{1,6}\s?|.)/g, '')
-    .replace(/[\u0000-\u0020]+/g, '')
-    .toLowerCase();
-  if (
-    normalized.includes('javascript:') ||
-    normalized.includes('vbscript:') ||
-    normalized.includes('data:') ||
-    normalized.includes('expression(') ||
-    normalized.includes('-moz-binding') ||
-    normalized.includes('behavior:') ||
-    normalized.includes('@import')
-  ) {
-    return false;
-  }
-  const urlMatches = decoded.match(/url\s*\(([^)]*)\)/gi);
-  if (urlMatches) {
-    for (const match of urlMatches) {
-      if (!/^url\(\s*['"]?#[a-zA-Z0-9_.:-]+['"]?\s*\)$/i.test(match.trim())) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 function isSafeMermaidLinkHref(rawValue: string): boolean {
   const trimmed = decodeNumericEntities(rawValue)
     .replace(/[\u0000-\u0020]+/g, '')
@@ -460,9 +416,10 @@ function isSafeFragmentHref(rawValue: string): boolean {
 }
 
 function isSafeSvgStyleContent(css: string): boolean {
-  const withoutComments = decodeNumericEntities(css).replace(/\/\*[\s\S]*?\*\//g, '');
-  if (withoutComments.includes('<')) return false;
-  return isSafeSvgAttrValue(withoutComments);
+  const withoutComments = stripCssComments(css);
+  const decoded = decodeNumericEntities(withoutComments);
+  if (decoded.includes('<') || decoded.includes('/*') || decoded.includes('*/')) return false;
+  return isSafeSvgAttrValue(decoded);
 }
 
 function sanitizeWithDOMPurify(raw: string): string {
@@ -505,7 +462,7 @@ export function sanitizeMermaidSvg(raw: string): string {
     /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi,
     (_, cssContent: string) => {
       if (!isSafeSvgStyleContent(cssContent)) return '';
-      const sanitizedCss = cssContent.replace(/\/\*[\s\S]*?\*\//g, '');
+      const sanitizedCss = stripCssComments(cssContent);
       const index = styleBlocks.push(`<style>${sanitizedCss}</style>`) - 1;
       return `\u0000STYLE_${index}\u0000`;
     }

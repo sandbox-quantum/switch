@@ -1169,6 +1169,12 @@ export interface BridgeTypeInfo {
   docs_slug: string | null;
   // Whether its people can be searched, which linking an account needs.
   directory_search_supported: boolean;
+  // Whether its connections receive the platform's events on an address of their own.
+  receives_webhooks: boolean;
+  // For a platform that receives webhooks, whether Switch has a public address
+  // for it to send them to; null for one that receives none. Absent on an
+  // older server.
+  public_address?: boolean | null;
 }
 
 export async function fetchBridges(): Promise<BridgeDetail[] | null> {
@@ -2394,6 +2400,9 @@ export interface OrganizationMemberWorkspace {
   name: string;
   role: TenantRole;
   archived: boolean;
+  // Why they can't be removed from it, whoever asks: set only for the
+  // agent-registration service account in the default workspace.
+  remove_blocked_reason: string | null;
 }
 
 /** Add someone already in the organization to one of its workspaces. */
@@ -3642,6 +3651,94 @@ export async function deleteDocument(id: string): Promise<ResourceDeleteResult> 
 
 export async function fetchDocumentRooms(id: string): Promise<ResourceRoom[] | null> {
   return fetchJson<ResourceRoom[]>(`/documents/${id}/rooms`);
+}
+
+// ── Skills (MVP) ────────────────────────────────────────────────────────────
+
+export interface SkillAttachedAgent {
+  id: string;
+  name: string;
+  display_name?: string | null;
+  controller_supports_skills?: boolean | null;
+}
+
+export interface SkillSummary {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  owner_id: string;
+  owner_name?: string | null;
+  attached_agents_count: number;
+  file_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SkillDetail extends SkillSummary {
+  content: string;
+  files: Record<string, string>;
+  attached_agents: SkillAttachedAgent[];
+}
+
+export interface SkillCreateInput {
+  slug: string;
+  title?: string;
+  description: string;
+  content: string;
+}
+
+export interface SkillUpdateInput {
+  slug?: string;
+  title?: string;
+  description?: string;
+  content?: string;
+}
+
+export async function loadSkills(): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>("/skills", "GET");
+}
+
+export async function loadSkill(id: string): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "GET");
+}
+
+export async function createSkill(input: SkillCreateInput): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>("/skills", "POST", input);
+}
+
+export async function updateSkill(id: string, input: SkillUpdateInput): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "PATCH", input);
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+  const res = await gatewayFetch(`${BASE}/skills/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) throw await failure(res);
+}
+
+export async function loadAgentSkills(agentId: string): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>(`/agents/${encodeURIComponent(agentId)}/skills`, "GET");
+}
+
+export async function attachAgentSkill(agentId: string, skillId: string): Promise<SkillSummary> {
+  return jsonRequest<SkillSummary>(
+    `/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    "POST",
+  );
+}
+
+export async function detachAgentSkill(agentId: string, skillId: string): Promise<void> {
+  const res = await gatewayFetch(
+    `${BASE}/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    {
+      method: "DELETE",
+      credentials: "include",
+    },
+  );
+  if (!res.ok) throw await failure(res);
 }
 
 export async function loadDocumentRooms(id: string): Promise<ResourceRoom[]> {

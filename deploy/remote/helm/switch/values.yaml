@@ -312,6 +312,19 @@ switchCore:
   # The most live boxes one person may have, one per workspace (1-100). Empty
   # uses switch-core's default (8).
   hostedBoxesPerPerson: ""
+  # How much one person and one workspace may create. Each is a whole number
+  # of at least 1; empty uses switch-core's default, given beside it. A
+  # request past one is refused, and nothing that exists is removed.
+  # Operators are exempt.
+  quotas:
+    agentsPerUser: ""           # agents one person owns (100)
+    agentsPerWorkspace: ""      # agents in one workspace (500)
+    subagentsPerAgent: ""       # subagents of one agent (100)
+    roomsPerWorkspace: ""       # rooms and chats in one workspace (5000)
+    roomsPerUserPerHour: ""     # rooms one person creates in an hour (100)
+    apiKeysPerUser: ""          # API keys one person holds (50)
+    controllersPerUser: ""      # machines one person enrolls (20)
+    enrollmentCodesPerUser: ""  # unused enrollment codes one person holds (10)
   # The Hosted area for Switch operators. Each is an existing Secret,
   # mounted as a single file (subPath, mode 0400), because switch-core
   # refuses a key or operator list that is a link or that anyone else can
@@ -697,7 +710,8 @@ switchCore:
   # additional_messaging_platforms (WhatsApp, Google Chat, Zulip, Signal,
   # Matrix, Rocket.Chat, Webex), additional_agent_providers (DeepSeek
   # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory
-  # Droid, Cline, Junie) and hosted_awake_budgets (hosted agents v2).
+  # Droid, Cline, Junie, Hermes Agent), grok_build (the cursor provider as
+  # Grok Build, which Cursor became) and hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are

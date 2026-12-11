@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import type { Environment, SwitchEnv } from '../core/env.ts';
+import type { Environment, HarnessAgentType, SwitchEnv } from '../core/env.ts';
 import { assertAllowed } from '../core/guard.ts';
 import type { IssuedSecrets } from '../core/secrets.ts';
 
@@ -1103,6 +1103,20 @@ export class SwitchClient {
     await this.gateway('DELETE', `/documents/${documentId}`);
   }
 
+  /** `POST /gateway/skills` — a private skill, owned by the signed-in user. */
+  async createSkill(params: {
+    title: string;
+    slug: string;
+    description: string;
+    content: string;
+  }): Promise<{ id: string }> {
+    return this.gateway<{ id: string }>('POST', '/skills', params);
+  }
+
+  async deleteSkill(skillId: string): Promise<void> {
+    await this.gateway('DELETE', `/skills/${skillId}`);
+  }
+
   /** `POST /gateway/rooms/{room_id}/documents/{document_id}` — attach a library document to a room. */
   async attachDocumentToRoom(roomId: string, documentId: string): Promise<void> {
     await this.gateway('POST', `/rooms/${roomId}/documents/${documentId}`);
@@ -1872,8 +1886,7 @@ export class SwitchClient {
 
   /**
    * Register a "known agent" (`POST /agents/register-known`, registration-token
-   * auth). `agentType` is one of the gateway's known types — `claude-code`,
-   * `codex`, `opencode`, `cursor`, `antigravity` or `deepseek-harness` — and
+   * auth). `agentType` is one of the harness's agent types (`AGENT_TYPES`), and
    * `options` is that type's option schema, which for OpenCode is `{ auto_session, repo_dir }`.
    *
    * Registration is also what mints the agent's Mattermost bot account: the
@@ -1883,7 +1896,7 @@ export class SwitchClient {
    * be added to a channel.
    */
   async registerKnownAgent(params: {
-    agentType: 'opencode' | 'codex' | 'claude-code' | 'antigravity' | 'cursor' | 'deepseek-harness';
+    agentType: HarnessAgentType;
     name: string;
     description: string;
     options?: Record<string, unknown>;

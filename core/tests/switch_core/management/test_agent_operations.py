@@ -61,13 +61,17 @@ from switch_core.db.models import (
     ApiKey,
     AuditEvent,
     Client,
+    CollaborationBridge,
+    ExternalUser,
     PendingAgentRequest,
     Room,
     ServiceGrant,
     Template,
     TemplateInstall,
+    Tenant,
     User,
 )
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
@@ -1381,7 +1385,7 @@ class TestUpdateAgentDetail:
 
 class TestTheOwnerConfirms:
     """An agent may ask to change what another agent may do on its own; only
-    the owner, in person, makes it so (AI agent) (`agent_change_requests`)."""
+    the owner, in person, makes it so (`agent_change_requests`)."""
 
     async def _builder(
         self, harness: Harness, client: httpx.AsyncClient
@@ -1657,7 +1661,7 @@ class TestTheOwnerConfirms:
             "brief": reply,
         }
         assert settled["text"] == (
-            "🛠️ **helper (AI agent)** wants to change **builder (AI agent)**\n\n"
+            "🛠️ **helper** wants to change **builder**\n\n"
             "- bypass mode on: every tool runs without asking anyone\n\n"
             "✅ **Approved by someone** · builder was changed"
         )
@@ -2636,10 +2640,7 @@ class TestTheOwnerConfirms:
         assert held.json()["result"]["status"] == "awaiting_confirmation"
         assert held.json()["result"]["confirm_with"] == "!agent-change builder confirm"
         assert await grants() == []
-        assert (
-            "wants to give **builder (AI agent)** access to a service"
-            in desk.posted[-1]
-        )
+        assert "wants to give **builder** access to a service" in desk.posted[-1]
 
         reply = await desk.send(await desk.in_person(owner), "builder confirm")
 
@@ -2786,6 +2787,61 @@ class TestARuleWaitsForTheOwner:
         assert colleague.email in desk.posted[-1]
         await desk.send(await desk.in_person(owner), "solo confirm")
         assert (await _rules(harness, solo_id))[-1]["users"] == [colleague.id]
+
+    async def test_a_chat_account_in_another_workspace_is_not_found(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+        await _restricted(harness, solo_id)
+        async with harness.session_factory() as session:
+            session.add(Tenant(id="tenant-other", slug="other", name="Other"))
+            await session.commit()
+        async with tenant_session(harness.session_factory, "tenant-other") as session:
+            bridge_client = Client(
+                type="bridge",
+                transport_user_id="@other-slack-bridge:test",
+                display_name="other slack",
+            )
+            account_client = Client(
+                type="external_user",
+                transport_user_id="@other-slack-user:test",
+                display_name="outsider",
+            )
+            session.add_all([bridge_client, account_client])
+            await session.flush()
+            bridge = CollaborationBridge(
+                type="slack",
+                display_name="Other Slack",
+                status="active",
+                is_default=True,
+                client_id=bridge_client.id,
+            )
+            session.add(bridge)
+            await session.flush()
+            session.add(
+                ExternalUser(
+                    bridge_id=bridge.id,
+                    external_user_id="U-OUTSIDER",
+                    external_username="outsider",
+                    client_id=account_client.id,
+                )
+            )
+            await session.commit()
+
+        refused = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {"agent_name": "solo", "user_names": ["outsider"]},
+        )
+
+        assert refused.status_code != 200, refused.text
+        assert "nobody in this workspace is named 'outsider'" in refused.text
+        assert desk.posted == []
 
 
 class TestGetAdvancedConfig:
