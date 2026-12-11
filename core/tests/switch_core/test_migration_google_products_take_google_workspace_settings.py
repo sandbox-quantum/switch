@@ -17,7 +17,7 @@ from tests.switch_core.test_migration_operator_owns_tenant_zero import (
     _upgrade_to,
 )
 
-_PRE_MIGRATION_REVISION = "c7d2e9a4f816"
+_PRE_MIGRATION_REVISION = "9d4e7f12b801"
 _MIGRATION_UNDER_TEST = "bd4f29bd588b"
 _TENANT_ZERO_ID = "00000000-0000-0000-0000-000000000000"
 _PRODUCTS = {

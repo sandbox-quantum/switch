@@ -23,7 +23,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
@@ -113,6 +113,7 @@ from switch_core.gateway.known_agents import known_agent_for
 from switch_core.observability.catalogue import OBSERVER_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.observability.throttle import WarningThrottle
+from switch_core.providers.registry import provider_with_flags
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.transport import (
     InboundCustomEvent,
@@ -239,6 +240,9 @@ class RecipientServices:
     # writes once they have committed (`announcer.py`). Without one, the
     # triggers announce them from inside the transaction, as they did.
     announcer: Announcer | None = None
+    # The deployment's feature flags, for what a reply names that one decides
+    # (the sign-in command of a provider with a variant). Unset, all are off.
+    feature_flags: Mapping[str, bool] = field(default_factory=dict)
 
 
 class SwitchNotices(Protocol):
@@ -355,7 +359,7 @@ def _passive_message(owner_handle: str | None, asker_handle: str) -> str:
 def _start_from_console_message(
     agent_name: str,
     room_name: str,
-    sign_in_command: str,
+    sign_in_command: str | None,
     owner_handle: str | None,
     asker_handle: str,
     other_room_names: list[str] | None,
@@ -369,8 +373,9 @@ def _start_from_console_message(
     what the reply says, naming the room to connect the session to. A CLI
     started by hand in a terminal gets none of the Switch tools, which is why
     no terminal command is offered; the provider's sign-in command is, since a
-    signed-out CLI is the usual reason Console cannot start one. The owner is
-    named where the action is, and called "you" when they are the one asking.
+    signed-out CLI is the usual reason Console cannot start one. A provider
+    with none offered (Pi) is signed in from Switch Console instead. The owner
+    is named where the action is, and called "you" when they are the one asking.
     """
     actor = _owner_actor(owner_handle, asker_handle)
     sentence_actor = actor if actor.startswith("@") else actor.capitalize()
@@ -378,6 +383,9 @@ def _start_from_console_message(
     sign_in = (
         "If Switch Console says I'm signed out, sign me in first with "
         f"`{sign_in_command}` on the device I run on."
+        if sign_in_command is not None
+        else "If Switch Console says I'm signed out, sign me in first from "
+        "Settings → AI providers in Switch Console."
     )
     if connected_not_live:
         return (
@@ -693,6 +701,7 @@ class AgentRecipient:
         self._connections = services.connections
         self._message_telemetry = services.message_telemetry
         self.telemetry = services.telemetry
+        self._feature_flags = services.feature_flags
         self._frontend_base_url = (
             services.frontend_base_url.rstrip("/")
             if services.frontend_base_url
@@ -1982,7 +1991,9 @@ class AgentRecipient:
             return _start_from_console_message(
                 agent.name,
                 meta.name,
-                spec_options[0].provider.sign_in_command,
+                provider_with_flags(
+                    spec_options[0].provider, self._feature_flags
+                ).sign_in_command,
                 await self.owner_handle_in(session, agent, meta.bridge_id),
                 asker_handle,
                 other_room_names,

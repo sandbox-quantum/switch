@@ -1,0 +1,50 @@
+{
+  "generatedAt": "2026-12-09T18:07:17.689Z",
+  "timeoutMs": 10000,
+  "ok": true,
+  "results": [
+    {
+      "id": "env.info",
+      "category": "environment",
+      "label": "Droid environment",
+      "status": "pass",
+      "detail": "v1.30.0 on darwin arm64 (bun 1.4.5)",
+      "data": {
+        "cliVersion": "1.30.0",
+        "platform": "darwin arm64",
+        "osRelease": "Darwin 25.6.0",
+        "runtime": "bun 1.4.5",
+        "deploymentEnv": "production",
+        "apiBaseUrl": "https://api.factory.ai",
+        "appBaseUrl": "https://app.factory.ai",
+        "factoryDir": "~/.factory",
+        "logsDir": "~/.factory/logs"
+      }
+    },
+    {
+      "id": "auth.credentials",
+      "category": "auth",
+      "label": "Credential storage read",
+      "status": "pass",
+      "detail": "credential storage responded; no stored login found",
+      "durationMs": 2
+    },
+    {
+      "id": "auth.workosRefresh",
+      "category": "auth",
+      "label": "WorkOS token refresh endpoint",
+      "status": "pass",
+      "detail": "POST api.workos.com/authenticate answered HTTP 400 (invalid-credential probe; any response proves the refresh request transits the network)",
+      "durationMs": 633
+    },
+    {
+      "id": "auth.verify",
+      "category": "auth",
+      "label": "Auth verification",
+      "durationMs": 2,
+      "status": "warn",
+      "detail": "no usable credentials found (not logged in)",
+      "remediation": "Run `droid` and complete the login flow."
+    }
+  ]
+}

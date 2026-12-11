@@ -56,6 +56,7 @@ PROVIDER = one_of(
     "droid",
     "cline",
     "junie",
+    "hermes",
     "none",
 )
 

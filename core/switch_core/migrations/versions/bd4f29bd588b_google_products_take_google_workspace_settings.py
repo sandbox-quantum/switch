@@ -17,7 +17,7 @@ Expand only: it adds rows, and a release from before this revision reads a
 product's own setting the same way.
 
 Revision ID: bd4f29bd588b
-Revises: c7d2e9a4f816
+Revises: 9d4e7f12b801
 Create Date: 2026-12-11 12:00:00.000000
 
 """
@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "bd4f29bd588b"
-down_revision: str | None = "c7d2e9a4f816"
+down_revision: str | None = "9d4e7f12b801"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

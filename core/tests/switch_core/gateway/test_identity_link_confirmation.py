@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -59,6 +59,7 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.telemetry.attribution import chat_account_key
 from switch_core.telemetry.pseudonyms import Pseudonyms
+from tests.buddy_chat_rooms import BuddyChatBridges, bridge_of, chat_room, room_service
 from tests.telemetry_records import recording_telemetry
 
 _STORE = ExternalUserStore()
@@ -729,6 +730,7 @@ class TestCancelling:
                 world.ada,
                 False,
                 CollaborationBridgeStore(),
+                room_service(world.session_factory, BuddyChatBridges()),
             )
 
         async with world.session_factory() as session:
@@ -829,6 +831,7 @@ class TestCancelling:
                 world.ada,
                 False,
                 CollaborationBridgeStore(),
+                room_service(world.session_factory, BuddyChatBridges()),
             )
 
         async with world.session_factory() as session:
@@ -854,8 +857,67 @@ class TestCancelling:
                     world.ada,
                     False,
                     CollaborationBridgeStore(),
+                    room_service(world.session_factory, BuddyChatBridges()),
                 )
         assert refused.value.status_code == 404
+
+
+class TestUnlinkingLetsTheBuddyChatGo:
+    async def _unlink_with_a_buddy_chat(
+        self, world: _World
+    ) -> tuple[str, BuddyChatBridges]:
+        async with world.session_factory() as session:
+            room_id = await chat_room(
+                session,
+                bridge_id=world.bridge_id,
+                owner_id=world.ada.id,
+                chat_client_id=world.account.client_id,
+                channel_type="direct",
+            )
+            await session.commit()
+        bridges = BuddyChatBridges()
+        async with world.session_factory() as session:
+            await release_bridge_identity(
+                world.bridge_id,
+                world.account.id,
+                session,
+                _STORE,
+                UserStore(),
+                world.ada,
+                False,
+                CollaborationBridgeStore(),
+                room_service(world.session_factory, bridges),
+            )
+        return room_id, bridges
+
+    async def test_unlinking_lets_the_chat_go_at_once(self, world: _World) -> None:
+        async with world.session_factory() as session:
+            session.add(
+                ExternalUserClaim(
+                    external_user_id=world.account.id,
+                    user_id=world.ada.id,
+                    verified_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
+
+        room_id, bridges = await self._unlink_with_a_buddy_chat(world)
+
+        async with world.session_factory() as session:
+            assert await bridge_of(session, room_id) is None
+        assert bridges.unmapped == [room_id]
+        assert bridges.changed == [world.bridge_id]
+
+    async def test_cancelling_a_waiting_link_lets_nothing_go(
+        self, world: _World
+    ) -> None:
+        await _claim(world, world.ada)
+
+        room_id, bridges = await self._unlink_with_a_buddy_chat(world)
+
+        async with world.session_factory() as session:
+            assert await bridge_of(session, room_id) == world.bridge_id
+        assert bridges.changed == []
 
 
 class _NoBridges:

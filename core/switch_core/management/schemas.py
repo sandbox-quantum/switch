@@ -23,8 +23,10 @@ from pydantic import (
     ConfigDict,
     Field,
     ModelWrapValidatorHandler,
+    SerializerFunctionWrapHandler,
     StrictBool,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -42,6 +44,25 @@ from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey, key_id
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
+from switch_core.skill_validation import (
+    MAX_SKILL_BYTES as MAX_SKILL_BYTES,
+)
+from switch_core.skill_validation import (
+    MAX_SKILL_EXTRA_FILES as MAX_SKILL_EXTRA_FILES,
+)
+from switch_core.skill_validation import (
+    MAX_SKILL_TOTAL_BYTES as MAX_SKILL_TOTAL_BYTES,
+)
+from switch_core.skill_validation import (
+    MAX_SKILLS,
+    validate_skill_content,
+    validate_skill_files,
+    validate_skill_name,
+    validate_skill_total_bytes,
+)
+from switch_core.skill_validation import (
+    merge_assignment_skills as _merge_assignment_skills,
+)
 from switch_core.text_limits import bytes_refusal, json_bytes, length_refusal
 from switch_core.working_directory import check_directory
 
@@ -69,6 +90,7 @@ CONTROLLER_FEATURE_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
+ISOLATED_SKILLS_FEATURE = "skills.isolated"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -133,33 +155,43 @@ class Platform(_StatusBody):
     os_version: str
 
 
-_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-MAX_SKILLS = 16
-MAX_SKILL_BYTES = 64 * 1024
-
-
 class SkillV1(_GatewayBody):
-    """A template/agent skill installed as `<name>/SKILL.md`."""
+    """A Switch-managed skill (system or attached Library skill) installed as
+    `<name>/SKILL.md` (with optional companion files) inside the session's
+    isolated provider directory."""
 
     name: str
     content: str
+    files: dict[str, str] | None = None
 
     @field_validator("name")
     @classmethod
     def _name_is_safe(cls, value: str) -> str:
-        if not _SKILL_NAME_RE.match(value):
-            raise ValueError(
-                "skill name must start with a lowercase letter or digit and "
-                "contain only lowercase letters, digits, '-' or '_' (max 64 chars)"
-            )
-        return value
+        return validate_skill_name(value)
 
     @field_validator("content")
     @classmethod
     def _content_fits(cls, value: str) -> str:
-        if len(value.encode()) > MAX_SKILL_BYTES:
-            raise ValueError(f"skill content must be at most {MAX_SKILL_BYTES} bytes")
-        return value
+        return validate_skill_content(value)
+
+    @field_validator("files")
+    @classmethod
+    def _files_are_safe(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        return validate_skill_files(value)
+
+    @model_validator(mode="after")
+    def _total_size_fits(self) -> SkillV1:
+        validate_skill_total_bytes(self.content, self.files)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_files(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        dumped: dict[str, Any] = handler(self)
+        if not dumped.get("files"):
+            dumped.pop("files", None)
+        return dumped
 
 
 class DefinitionV1(_GatewayBody):
@@ -776,11 +808,20 @@ class CreateOperationRequest(_GatewayBody):
 def stored_definition(definition: dict[str, Any]) -> dict[str, Any]:
     """A stored v1 definition with the fields it may predate filled in as they
     read: a definition saved before `auto_mode` existed has it off."""
-    return {**definition, "auto_mode": definition.get("auto_mode", False)}
+    result = {**definition, "auto_mode": definition.get("auto_mode", False)}
+    if isinstance(result.get("skills"), list):
+        result["skills"] = _merge_assignment_skills(
+            [s for s in result["skills"] if isinstance(s, dict)], None
+        )
+    return result
 
 
 def assignment_entry(
-    row: AgentDefinitionRow, agent: Agent, *, workspace_archived: bool
+    row: AgentDefinitionRow,
+    agent: Agent,
+    *,
+    workspace_archived: bool,
+    attached_skills: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
@@ -795,6 +836,9 @@ def assignment_entry(
     suspended agent is assigned stopped the same way, until its suspension is
     lifted (`accounts/suspension.py`)."""
     definition = row.definition
+    effective_skills = _merge_assignment_skills(
+        list(definition.get("skills") or []), attached_skills
+    )
     stopped = workspace_archived or agent.suspended_at is not None
     return {
         "agent_id": row.agent_id,
@@ -809,7 +853,7 @@ def assignment_entry(
             "model": definition.get("model"),
             "advanced_config": definition.get("advanced_config", {}),
             "instructions": definition.get("instructions", ""),
-            **({"skills": definition["skills"]} if definition.get("skills") else {}),
+            **({"skills": effective_skills} if effective_skills else {}),
             "auto_mode": definition.get("auto_mode", False),
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),
@@ -970,6 +1014,14 @@ def can_sign_in_through_a_browser(controller: AgentController) -> bool:
     return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
 
 
+def supports_isolated_skills(controller: AgentController | None) -> bool:
+    """Whether the controller delivers isolated multi-file skills per session
+    rather than writing into `<cwd>/.switch/skills`."""
+    return controller is not None and ISOLATED_SKILLS_FEATURE in (
+        controller.features or []
+    )
+
+
 def public_key_view(controller: AgentController) -> dict[str, str] | None:
     """The key the owner's client seals this machine's provider logins to,
     with the id a sealed login names it by; null for one that has none."""
@@ -1023,6 +1075,7 @@ def managed_agent_view(
         "controller_name": controller.name if controller is not None else None,
         "controller_kind": controller.kind if controller is not None else None,
         "controller_state": controller_state,
+        "controller_supports_skills": supports_isolated_skills(controller),
         "desired_state": row.desired_state,
         "revision": row.revision,
         "definition": stored_definition(row.definition),

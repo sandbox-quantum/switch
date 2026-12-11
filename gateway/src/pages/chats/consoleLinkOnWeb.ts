@@ -44,6 +44,7 @@ const WEB_PAGES: Record<
 const AGENT_SECTIONS: Record<string, string> = {
   settings: "settings",
   connections: "connectors",
+  skills: "skills",
 };
 
 /** An agent's page in Chats, on the section a tab names, with the rule a link suggests. */

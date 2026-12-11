@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import {
   isSafeId,
   machineCap,
+  providerAgentEnvironment,
   providerLoginEnvironment,
   providerUnsupportedReason,
   runtimeModeFor,
@@ -495,7 +496,9 @@ export async function startAgent(
     await deps.ensureCredentials(agentId, provider);
     const login = await deps.givenLogin(provider);
     const cwd = await deps.runtime.workingDirectory(agentId, definition.name, definition.directory);
-    if (!deps.runtime.skillsAtLaunch) await syncDefinitionSkills(cwd, definition.skills ?? []);
+    // Skills now travel in `SharedHostConfig.execution.skills` and are delivered
+    // into each provider's session-isolated directory; prune any legacy `.switch/skills`.
+    if (!deps.runtime.skillsAtLaunch) await syncDefinitionSkills(cwd, []);
     const binaryPath = await deps.binaryPath(provider);
     if (!binaryPath)
       throw new ReasonedError(
@@ -511,6 +514,12 @@ export async function startAgent(
       credentialsPath: deps.runtime.credentialsPath(agentId, provider),
       binaryPath,
     });
+    // What the CLI keeps once per machine that must stay this agent's own
+    // (Qwen Code's saved memory): folders under the agent's state root.
+    template.start.input.env = {
+      ...template.start.input.env,
+      ...providerAgentEnvironment(provider, deps.runtime.agentStateRoot(agentId)),
+    };
     // A login Switch gave the machine: its environment goes in the agent's
     // configuration, and its files are written by the agent host, which then
     // runs in a process of its own.
@@ -545,7 +554,7 @@ export async function startAgent(
       replaceIdentity,
       clearTakenOver: action.clearTakenOver,
       ...(action.asked === false ? { asked: false } : {}),
-      ...(deps.runtime.skillsAtLaunch ? { skills: definition.skills ?? [] } : {}),
+      ...(deps.runtime.skillsAtLaunch ? { skills: [] } : {}),
     });
     deps.store.recordApplied(agentId, entry.revision, now);
     // Whatever (re)started its host (a reconcile, a wake, an owner's

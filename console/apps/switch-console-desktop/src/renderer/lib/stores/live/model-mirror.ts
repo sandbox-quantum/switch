@@ -1,5 +1,5 @@
 import type { LiveValue } from '@switch-console/core/lib';
-import { makeObservable, observable, runInAction } from 'mobx';
+import { makeObservable, observableRef, runInAction } from 'mobx';
 
 type Waiter = {
   sequence: number;
@@ -14,7 +14,7 @@ export class ModelMirror<T> {
 
   constructor() {
     makeObservable<this, 'current'>(this, {
-      current: observable.ref,
+      current: observableRef,
     });
   }
 
