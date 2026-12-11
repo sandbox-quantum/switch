@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from pydantic import ValidationError
 
@@ -80,8 +82,38 @@ def test_retired_flags_are_always_on() -> None:
 
 
 def test_an_unknown_flag_is_a_startup_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MANAGED_BY_CONSOLE", raising=False)
     monkeypatch.setenv("FEATURE_FLAGS_ENABLED", "ecosystem.show_ownres")
     with pytest.raises(ValidationError, match="ecosystem.show_ownres"):
+        SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
+
+
+def test_console_managed_server_warns_and_drops_unknown_flags(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("MANAGED_BY_CONSOLE", "true")
+    monkeypatch.setenv(
+        "FEATURE_FLAGS_ENABLED",
+        f"{ECOSYSTEM_SHOW_OWNERS},future_console_flag,another_unknown",
+    )
+    with caplog.at_level(logging.WARNING, logger="switch_core.config"):
+        config = SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
+
+    assert config.feature_flags[ECOSYSTEM_SHOW_OWNERS] is True
+    assert all(config.feature_flags[key] for key in ALWAYS_ON_FEATURE_FLAGS)
+    assert config.feature_flags_enabled == ECOSYSTEM_SHOW_OWNERS
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "future_console_flag" in warnings[0]
+    assert "another_unknown" in warnings[0]
+
+
+def test_switch_cloud_still_rejects_unknown_flags_even_if_managed_env_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MANAGED_BY_CONSOLE", "true")
+    monkeypatch.setenv("FEATURE_FLAGS_ENABLED", "switch_cloud,unknown_flag")
+    with pytest.raises(ValidationError, match="unknown_flag"):
         SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
 
 

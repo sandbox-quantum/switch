@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import ssl
@@ -39,6 +40,8 @@ from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
 
 DeploymentKind = Literal["switch_cloud", "managed_by_console", "self_hosted"]
+
+logger = logging.getLogger(__name__)
 
 # The modes DECISION_DEFAULT_ROUTING accepts (`decision/routing.DEFAULT_MODES`).
 DefaultRoutingSetting = Literal["auto_route", "follow_ups", "mentions_only"]
@@ -278,7 +281,9 @@ class SwitchConfig(BaseSettings):
     # `feature_flags.KNOWN_FEATURE_FLAGS`. Every other flag is off, except the
     # `ALWAYS_ON_FEATURE_FLAGS`, and each of the `FOLLOWING_FEATURE_FLAGS` is
     # whatever the flag it follows is. Fixed for the life of the process; an unknown
-    # key is a startup error rather than a silently ignored typo.
+    # key is a startup error on self-hosted and Switch Cloud deployments, whereas
+    # Console-managed servers (`MANAGED_BY_CONSOLE=true`) log a warning and drop
+    # unknown keys so a newer Console can never stop a pinned core from starting.
     feature_flags_enabled: str = ""
     # Set by Switch Console on a server it runs for someone (MANAGED_BY_CONSOLE),
     # so an agent can tell them apart from Switch Cloud and a self-hosted server.
@@ -2044,10 +2049,23 @@ class SwitchConfig(BaseSettings):
     def _validate_feature_flags_enabled(self) -> "SwitchConfig":
         unknown = sorted(self._enabled_feature_flags() - KNOWN_FEATURE_FLAGS)
         if unknown:
-            raise ValueError(
-                f"FEATURE_FLAGS_ENABLED names unknown feature flag(s): {unknown}. "
-                f"Known flags: {sorted(KNOWN_FEATURE_FLAGS)}."
-            )
+            if self.deployment_kind == "managed_by_console":
+                logger.warning(
+                    "Ignoring unknown feature flag(s) in FEATURE_FLAGS_ENABLED "
+                    "(MANAGED_BY_CONSOLE=true): %s",
+                    ", ".join(unknown),
+                )
+                known_only = [
+                    key.strip()
+                    for key in self.feature_flags_enabled.split(",")
+                    if key.strip() and key.strip() in KNOWN_FEATURE_FLAGS
+                ]
+                self.feature_flags_enabled = ",".join(known_only)
+            else:
+                raise ValueError(
+                    f"FEATURE_FLAGS_ENABLED names unknown feature flag(s): {unknown}. "
+                    f"Known flags: {sorted(KNOWN_FEATURE_FLAGS)}."
+                )
         for flag, needs in sorted(FLAG_REQUIRES.items()):
             missing = sorted(need for need in needs if not self.feature_flags[need])
             if self.feature_flags[flag] and missing:
