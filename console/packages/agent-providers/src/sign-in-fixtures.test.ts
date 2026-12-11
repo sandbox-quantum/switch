@@ -111,10 +111,11 @@ describe('Pi 1.8.0', () => {
 });
 
 describe('Copilot CLI 1.0.124', () => {
-  const reply = (name: string, stderr = true) =>
+  const reply = (name: string, stderr = true, givenToken = false) =>
     parseCopilotTestReply(
       fixture(`copilot/1.0.124/prompt-${name}.stdout`),
-      stderr ? fixture(`copilot/1.0.124/prompt-${name}.stderr`) : ''
+      stderr ? fixture(`copilot/1.0.124/prompt-${name}.stderr`) : '',
+      givenToken
     );
 
   it('reads a test prompt answered', () => {
@@ -129,6 +130,31 @@ describe('Copilot CLI 1.0.124', () => {
     const key = reply('byok-bad-key');
     expect(key.status).toBe('unauthenticated');
     expect(key.message).toContain('Authentication failed with provider');
+  });
+
+  it('says a token given through Switch was not accepted, and what a valid one is, with no terminal advice', () => {
+    // A token not shaped like a GitHub one is ignored, so it reads as no sign-in at all.
+    for (const name of ['signed-out', 'bad-token']) {
+      const refused = reply(name, true, true);
+      expect(refused).toMatchObject({
+        status: 'unauthenticated',
+        message:
+          "GitHub Copilot didn't accept the token it was given. Give it a fine-grained GitHub personal access token with the Copilot Requests permission.",
+      });
+      expect(refused.message).not.toMatch(/copilot login|COPILOT_|GH_TOKEN/);
+    }
+    // A machine's own login still gets the terminal's advice.
+    expect(reply('signed-out').message).toContain('Run copilot login on this device');
+  });
+
+  it('says a classic token given through Switch is not taken', () => {
+    const stderr =
+      'Error: Classic Personal Access Tokens (ghp_) are not supported by Copilot.\n\nThe COPILOT_GITHUB_TOKEN environment variable contains a classic PAT.\n';
+    expect(parseCopilotTestReply('', stderr, true)).toMatchObject({
+      status: 'unauthenticated',
+      message:
+        "GitHub Copilot doesn't take a classic personal access token (ghp_…). Give it a fine-grained GitHub personal access token with the Copilot Requests permission.",
+    });
   });
 
   it('reads the config.json a first launch writes as signed out', () => {
@@ -406,18 +432,34 @@ describe('Junie', () => {
 
   it('26.12.1: reads a task refused for no sign-in, a key it cannot read and a key Anthropic refuses', () => {
     for (const name of ['task-no-sign-in', 'task-malformed-key', 'task-bad-anthropic-key'])
-      expect(parseJunieTaskReply(fixture(`junie/26.12.1/${name}.stdout`), '')).toMatchObject({
+      expect(
+        parseJunieTaskReply(fixture(`junie/26.12.1/${name}.stdout`), '', 'junie')
+      ).toMatchObject({
         status: 'unauthenticated',
       });
-    expect(
-      parseJunieTaskReply(fixture('junie/26.12.1/task-bad-anthropic-key.stdout'), '').message
-    ).toContain('Anthropic: invalid x-api-key');
+    const provider = parseJunieTaskReply(
+      fixture('junie/26.12.1/task-bad-anthropic-key.stdout'),
+      '',
+      'model-provider'
+    ).message;
+    expect(provider).toContain('Anthropic: invalid x-api-key');
+    expect(provider).toMatch(/^Junie's model provider didn't accept the key it was given/);
+    const junie = parseJunieTaskReply(
+      fixture('junie/26.12.1/task-malformed-key.stdout'),
+      '',
+      'junie'
+    );
+    expect(junie.message).toMatch(/^Junie didn't accept the API key it was given/);
+    expect(junie.message).toContain('Give it a valid Junie API key.');
+    expect(junie.message).not.toMatch(/run junie|JUNIE_/);
   });
 
   it('26.12.1: reads a task answered as signed in', () => {
-    expect(parseJunieTaskReply(fixture('junie/26.12.1/task-ok.stdout'), '')).toMatchObject({
-      status: 'authenticated',
-    });
+    expect(parseJunieTaskReply(fixture('junie/26.12.1/task-ok.stdout'), '', 'junie')).toMatchObject(
+      {
+        status: 'authenticated',
+      }
+    );
   });
 
   it('26.12.1: reads the model a session on an Anthropic key of its own runs on', () => {
@@ -453,15 +495,27 @@ describe('Mistral Vibe 3.2.2', () => {
 
   it('reads a test prompt answered and one refused for its key', () => {
     expect(
-      parseVibeTestReply(true, fixture('mistral-vibe/3.2.2/prompt-ok.stdout'), '')
+      parseVibeTestReply(true, fixture('mistral-vibe/3.2.2/prompt-ok.stdout'), '', true)
     ).toMatchObject({ status: 'authenticated' });
     const refused = parseVibeTestReply(
       false,
       '',
-      fixture('mistral-vibe/3.2.2/prompt-bad-key.stderr')
+      fixture('mistral-vibe/3.2.2/prompt-bad-key.stderr'),
+      false
     );
     expect(refused.status).toBe('unauthenticated');
     expect(refused.message).toContain('Invalid API key (from env var MISTRAL_API_KEY)');
+    // A key given through Switch: not accepted, with no terminal advice or variable names.
+    const given = parseVibeTestReply(
+      false,
+      '',
+      fixture('mistral-vibe/3.2.2/prompt-bad-key.stderr'),
+      true
+    );
+    expect(given).toMatchObject({
+      status: 'unauthenticated',
+      message: "Mistral didn't accept the API key it was given. Give it a valid Mistral API key.",
+    });
   });
 });
 
@@ -547,7 +601,7 @@ describe('a capture a reader does not know', () => {
     {
       name: 'Copilot test prompt',
       own: 'copilot/',
-      read: (text) => parseCopilotTestReply(text, ''),
+      read: (text) => parseCopilotTestReply(text, '', false),
     },
     {
       name: 'Copilot config',
@@ -578,7 +632,7 @@ describe('a capture a reader does not know', () => {
       own: 'cline/3.0.76/providers',
       read: (text) => parseClineSignIn(text, 'providers.json'),
     },
-    { name: 'Junie task', own: 'junie/', read: (text) => parseJunieTaskReply(text, '') },
+    { name: 'Junie task', own: 'junie/', read: (text) => parseJunieTaskReply(text, '', 'junie') },
     {
       name: 'Vibe _auth/status',
       own: 'mistral-vibe/',
@@ -595,7 +649,7 @@ describe('a capture a reader does not know', () => {
     {
       name: 'Vibe test prompt',
       own: 'mistral-vibe/3.2.2/prompt',
-      read: (text) => parseVibeTestReply(true, text, ''),
+      read: (text) => parseVibeTestReply(true, text, '', true),
     },
     {
       name: 'DeepSeek Harness test prompt',

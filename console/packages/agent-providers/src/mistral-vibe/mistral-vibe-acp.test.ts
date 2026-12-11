@@ -211,16 +211,20 @@ describe('trying a login with one prompt', () => {
     expect(options.env).not.toHaveProperty('DBUS_SESSION_BUS_ADDRESS');
   });
 
-  it('reads a refused key as signed out, with what Vibe said', async () => {
+  it('reads a refused key as signed out: a key it was given as not accepted, its own with what Vibe said', async () => {
     vi.spyOn(providerProcess, 'execProvider').mockRejectedValue(
       Object.assign(new Error('exit 1'), {
         stdout: '',
         stderr: readFileSync(join(FIXTURES, 'prompt-bad-key.stderr'), 'utf8'),
       })
     );
-    const refused = await verifyVibeSignIn(input);
-    expect(refused.status).toBe('unauthenticated');
-    expect(refused.message).toContain('Invalid API key (from env var MISTRAL_API_KEY)');
+    expect(await verifyVibeSignIn(input)).toMatchObject({
+      status: 'unauthenticated',
+      message: "Mistral didn't accept the API key it was given. Give it a valid Mistral API key.",
+    });
+    const own = await verifyVibeSignIn({ ...input, env: {} });
+    expect(own.status).toBe('unauthenticated');
+    expect(own.message).toContain('Invalid API key (from env var MISTRAL_API_KEY)');
   });
 
   it('finds vibe beside vibe-acp, wherever it is', () => {

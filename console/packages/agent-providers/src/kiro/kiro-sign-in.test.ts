@@ -280,7 +280,11 @@ describe('reading Kiro', () => {
     );
     expect(
       kiroKeyTestReadiness({ ok: false, stdout: '', stderr: 'error: service error\n' })
-    ).toMatchObject({ status: 'unauthenticated' });
+    ).toMatchObject({
+      status: 'unauthenticated',
+      message:
+        "Kiro didn't accept the API key it was given (kiro-cli: error: service error). Give it a key from app.kiro.dev (paid Kiro plans only).",
+    });
     expect(
       kiroKeyTestReadiness({ ok: false, stdout: '', stderr: 'error: dispatch failure\n' })
     ).toMatchObject({ status: 'unknown' });

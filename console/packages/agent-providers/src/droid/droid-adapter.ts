@@ -127,7 +127,9 @@ function doctorReadiness(probe: DoctorAuth, env: Record<string, string>): Provid
     case 'rejected':
       return readiness(
         'unauthenticated',
-        `Factory Droid's sign-in does not work (${probe.detail}). Give it a new FACTORY_API_KEY, or run ${DROID_LOGIN} on this device to sign in.`
+        env.FACTORY_API_KEY?.trim()
+          ? "Factory didn't accept the API key it was given. Give it a valid Factory API key."
+          : `Factory Droid's sign-in does not work (${probe.detail}). Give it a new FACTORY_API_KEY, or run ${DROID_LOGIN} on this device to sign in.`
       );
     case 'key-untried':
       return readiness(
