@@ -135,6 +135,11 @@ version of their own to them without also giving them a release of their own.
   and their visit joins their account when they sign in.
 
 #### Added
+- **The Helm chart can set the creation quotas.** `switchCore.quotas` takes
+  the eight limits on what one person and one workspace may create (agents,
+  subagents, rooms, API keys, machines, enrollment codes), so a server
+  deployed from the chart can raise one without a new release. Empty keeps
+  switch-core's default.
 - **Dev box images on every merge.** A new workflow builds and signs the box
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
