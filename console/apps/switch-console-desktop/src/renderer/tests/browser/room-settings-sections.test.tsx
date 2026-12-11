@@ -136,6 +136,7 @@ const ROOM = {
   agentStatuses: { 'a-1': 'live' },
   agentRoomSettings: {},
   agentSettingsEditable: [],
+  agentSettingsFields: {},
   roles: [],
   joinEventListeners: [],
   externalChannelId: 'C123',

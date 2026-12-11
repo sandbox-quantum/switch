@@ -323,7 +323,7 @@ async def _build_room_detail(
             for uid, name in await room_store.people_in_room(session, room.id)
             if uid not in taken
         ]
-    agent_settings_editable = await _agent_settings_editable(
+    agent_settings_fields = await _agent_settings_fields(
         session,
         room,
         agent_ids,
@@ -380,7 +380,8 @@ async def _build_room_detail(
             aid: statuses[aid].value for aid in agent_ids if aid in statuses
         },
         agent_room_settings=agent_room_settings,
-        agent_settings_editable=agent_settings_editable,
+        agent_settings_editable=list(agent_settings_fields),
+        agent_settings_fields=agent_settings_fields,
         roles=roles,
         join_event_listeners=join_event_listeners,
         archived_at=str(room.archived_at) if room.archived_at else None,
@@ -406,32 +407,34 @@ async def _build_room_detail(
     )
 
 
-async def _agent_settings_editable(
+async def _agent_settings_fields(
     session: AsyncSession, room: Room, agent_ids: list[str], caller: RoomCaller
-) -> list[str]:
-    """The room's agents whose settings for the room `caller` may change:
-    those Switch runs on a machine, where the room policy lets the caller.
-    None while agent management is off."""
-    if management_port() is None:
-        return []
-    managed = await AgentDefinitionStore().managed_among(
+) -> dict[str, list[dict[str, Any]]]:
+    """The room's agents whose settings for the room `caller` may change
+    (those Switch runs on a machine, where the room policy lets the caller),
+    each with the advanced settings its provider takes for one room. Empty
+    while agent management is off."""
+    port = management_port()
+    if port is None:
+        return {}
+    providers = await AgentDefinitionStore().providers_of(
         session, require_tenant_id(), agent_ids
     )
     owner_ids = {
         agent.id: agent.owner_id
-        for agent in await AgentStore().get_many(session, managed)
+        for agent in await AgentStore().get_many(session, providers)
     }
-    return [
-        agent_id
+    return {
+        agent_id: port.room_settings_fields(providers[agent_id])
         for agent_id in agent_ids
-        if agent_id in managed
+        if agent_id in providers
         and room_policy.allows(
             caller,
             room,
             "agent_settings",
             owns_target=owns(caller.principal, owner_ids.get(agent_id)),
         )
-    ]
+    }
 
 
 def _room_flags(

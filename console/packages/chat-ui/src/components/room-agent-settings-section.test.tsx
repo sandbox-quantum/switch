@@ -13,10 +13,26 @@ function host(setAgentRoomSettings = vi.fn(() => Promise.resolve({} as never))) 
   return { setAgentRoomSettings, describe: (_cause: unknown, fallback: string) => fallback };
 }
 
+const fields = [
+  {
+    key: 'effort',
+    label: 'Effort',
+    type: 'select',
+    options: [
+      { value: '', label: 'Inherit' },
+      { value: 'low', label: 'low' },
+      { value: 'high', label: 'high' },
+    ],
+  },
+  { key: 'variant', label: 'Reasoning variant', type: 'text' },
+  { key: 'maxTurns', label: 'Max turns', type: 'number' },
+  { key: 'background', label: 'Always run in background', type: 'boolean' },
+];
+
 const buddySettings = {
   'a-1': {
     model: 'opus',
-    advanced_config: { effort: 'high', maxTurns: 3 },
+    advanced_config: { effort: 'high', maxTurns: 3, background: true },
     instructions: 'Review carefully.',
   },
 };
@@ -27,7 +43,7 @@ describe('RoomAgentSettingsSection', () => {
       <RoomAgentSettingsSection
         agents={agents}
         settings={buddySettings}
-        editable={[]}
+        fields={{}}
         host={host()}
       />
     );
@@ -41,17 +57,17 @@ describe('RoomAgentSettingsSection', () => {
   });
 
   it('says so when every agent runs in the room as it does everywhere', () => {
-    render(<RoomAgentSettingsSection agents={agents} settings={{}} editable={[]} host={host()} />);
+    render(<RoomAgentSettingsSection agents={agents} settings={{}} fields={{}} host={host()} />);
     expect(screen.getByText('Every agent runs here as it does everywhere.')).toBeInTheDocument();
   });
 
-  it('saves an edit whole, keeping the advanced settings the form does not show', async () => {
+  it('saves an edit whole: a choice kept, text set, a number cleared, the rest untouched', async () => {
     const set = vi.fn(() => Promise.resolve({} as never));
     render(
       <RoomAgentSettingsSection
         agents={agents}
         settings={buddySettings}
-        editable={['a-1']}
+        fields={{ 'a-1': fields }}
         host={host(set)}
       />
     );
@@ -60,7 +76,11 @@ describe('RoomAgentSettingsSection', () => {
     fireEvent.change(buddy.getByLabelText('Buddy’s model in this room'), {
       target: { value: 'haiku' },
     });
-    fireEvent.change(buddy.getByLabelText('Buddy’s effort in this room'), {
+    expect(buddy.getByLabelText('Buddy’s Effort in this room')).toHaveTextContent('high');
+    fireEvent.change(buddy.getByLabelText('Buddy’s Reasoning variant in this room'), {
+      target: { value: 'deep' },
+    });
+    fireEvent.change(buddy.getByLabelText('Buddy’s Max turns in this room'), {
       target: { value: '' },
     });
     fireEvent.click(buddy.getByRole('button', { name: 'Save' }));
@@ -68,7 +88,7 @@ describe('RoomAgentSettingsSection', () => {
     await waitFor(() =>
       expect(set).toHaveBeenCalledWith('a-1', {
         model: 'haiku',
-        advanced_config: { maxTurns: 3 },
+        advanced_config: { effort: 'high', background: true, variant: 'deep' },
         instructions: 'Review carefully.',
       })
     );
@@ -80,7 +100,7 @@ describe('RoomAgentSettingsSection', () => {
       <RoomAgentSettingsSection
         agents={agents}
         settings={buddySettings}
-        editable={['a-1', 'a-2']}
+        fields={{ 'a-1': fields, 'a-2': fields }}
         host={host(set)}
       />
     );
@@ -100,7 +120,12 @@ describe('RoomAgentSettingsSection', () => {
       describe: () => 'Nothing was changed: a room cannot change that.',
     };
     render(
-      <RoomAgentSettingsSection agents={agents} settings={{}} editable={['a-2']} host={refused} />
+      <RoomAgentSettingsSection
+        agents={agents}
+        settings={{}}
+        fields={{ 'a-2': fields }}
+        host={refused}
+      />
     );
     const triage = within(screen.getByRole('listitem', { name: 'Triage' }));
     fireEvent.click(triage.getByRole('button', { name: 'Set for this room' }));

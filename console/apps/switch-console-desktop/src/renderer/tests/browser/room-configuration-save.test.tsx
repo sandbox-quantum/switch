@@ -77,6 +77,7 @@ const ROOM = {
   agentStatuses: {},
   agentRoomSettings: {},
   agentSettingsEditable: [],
+  agentSettingsFields: {},
   roles: [],
   joinEventListeners: [],
   externalChannelId: null,

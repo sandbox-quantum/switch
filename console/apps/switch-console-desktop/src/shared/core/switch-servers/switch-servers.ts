@@ -22,7 +22,10 @@ import type {
   RoomRouting,
   RoomRoutingChange,
 } from '@switch-console/chat-ui/contracts/room-settings';
-import type { RoomAgentSettings } from '@switch-console/chat-ui/model/room-agent-settings';
+import type {
+  RoomAgentSettings,
+  RoomSettingField,
+} from '@switch-console/chat-ui/model/room-agent-settings';
 import { WORKSPACE_PARAM } from './dashboard-pages';
 
 /**
@@ -586,6 +589,8 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   agentRoomSettings: Record<string, RoomAgentSettings>;
   /** The member agents whose settings for this room the viewer may change. */
   agentSettingsEditable: string[];
+  /** For each of those agents, the advanced settings its provider takes for a room. */
+  agentSettingsFields: Record<string, RoomSettingField[]>;
   /** The room's assumable roles, with who holds each. */
   roles: RemoteRoomRole[];
   /** Ids of the member agents told when someone joins the room. */

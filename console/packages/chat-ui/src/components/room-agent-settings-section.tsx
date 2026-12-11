@@ -1,8 +1,21 @@
 import { type ReactNode, useState } from 'react';
 import type { RoomSettingsHost } from '../contracts/room-settings';
-import { type RoomAgentSettings, roomSettingsRows } from '../model/room-agent-settings';
+import {
+  advancedConfigFrom,
+  offeredFields,
+  type RoomAgentSettings,
+  type RoomSettingField,
+  roomSettingsRows,
+} from '../model/room-agent-settings';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../primitives/select';
 import { Textarea } from '../primitives/textarea';
 
 type RoomAgent = { id: string; name: string; mark: ReactNode };
@@ -15,20 +28,23 @@ type RoomAgent = { id: string; name: string; mark: ReactNode };
  */
 export function RoomAgentSettingsSection({
   settings,
-  editable,
+  fields,
   agents,
   host,
 }: {
   /** The settings by agent id; an agent that runs here as everywhere is missing. */
   settings: Record<string, RoomAgentSettings>;
-  /** The agents whose settings for this room the viewer may change. */
-  editable: string[];
+  /**
+   * The agents whose settings for this room the viewer may change, each with
+   * the advanced settings its provider takes for a room.
+   */
+  fields: Record<string, RoomSettingField[]>;
   /** The room's agents, named and drawn as this app names and draws them. */
   agents: RoomAgent[];
   host: Pick<RoomSettingsHost, 'setAgentRoomSettings' | 'describe'>;
 }) {
   const shown = agents.filter(
-    (agent) => roomSettingsRows(settings[agent.id]).length > 0 || editable.includes(agent.id)
+    (agent) => roomSettingsRows(settings[agent.id]).length > 0 || agent.id in fields
   );
   return (
     <section id="room-settings-agent-settings" className="flex flex-col gap-3">
@@ -52,7 +68,7 @@ export function RoomAgentSettingsSection({
               key={`${agent.id}:${JSON.stringify(settings[agent.id] ?? null)}`}
               agent={agent}
               settings={settings[agent.id]}
-              canEdit={editable.includes(agent.id)}
+              fields={fields[agent.id] ?? null}
               host={host}
             />
           ))}
@@ -65,19 +81,27 @@ export function RoomAgentSettingsSection({
 function AgentSettings({
   agent,
   settings,
-  canEdit,
+  fields,
   host,
 }: {
   agent: RoomAgent;
   settings: RoomAgentSettings | undefined;
-  canEdit: boolean;
+  /** What the viewer may set beside the model and instructions; null for someone who may not change it. */
+  fields: RoomSettingField[] | null;
   host: Pick<RoomSettingsHost, 'setAgentRoomSettings' | 'describe'>;
 }) {
   const rows = roomSettingsRows(settings);
-  const savedEffort = settings?.advanced_config?.effort;
+  const offered = offeredFields(fields ?? []);
   const [editing, setEditing] = useState(false);
   const [model, setModel] = useState(settings?.model ?? '');
-  const [effort, setEffort] = useState(typeof savedEffort === 'string' ? savedEffort : '');
+  const [advanced, setAdvanced] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      offered.map((field) => {
+        const saved = settings?.advanced_config?.[field.key];
+        return [field.key, saved === undefined || saved === null ? '' : String(saved)];
+      })
+    )
+  );
   const [instructions, setInstructions] = useState(settings?.instructions ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,14 +120,30 @@ function AgentSettings({
   }
 
   function save() {
-    // Advanced settings this form does not show stay as they are.
-    const { effort: _effort, ...otherAdvanced } = settings?.advanced_config ?? {};
     void store({
       model: model.trim() || null,
-      advanced_config: effort.trim() ? { ...otherAdvanced, effort: effort.trim() } : otherAdvanced,
+      advanced_config: advancedConfigFrom(settings?.advanced_config ?? {}, offered, advanced),
       instructions: instructions.trim() || null,
     });
   }
+
+  const advancedField = (field: RoomSettingField) => (
+    <Field
+      key={field.key}
+      label={field.label}
+      hint={field.help ?? 'Leave empty for the agent’s own.'}
+    >
+      <AdvancedInput
+        field={field}
+        label={`${agent.name}’s ${field.label} in this room`}
+        value={advanced[field.key] ?? ''}
+        onChange={(value) => setAdvanced({ ...advanced, [field.key]: value })}
+      />
+    </Field>
+  );
+  // How hard the agent thinks is asked for with the model; the rest is rarer.
+  const main = offered.filter((field) => MAIN_FIELDS.has(field.key));
+  const more = offered.filter((field) => !MAIN_FIELDS.has(field.key));
 
   return (
     <li
@@ -115,7 +155,7 @@ function AgentSettings({
           {agent.mark}
           <span className="truncate">{agent.name}</span>
         </span>
-        {canEdit && !editing && (
+        {fields !== null && !editing && (
           <Button type="button" variant="outline" size="xs" onClick={() => setEditing(true)}>
             {rows.length > 0 ? 'Edit' : 'Set for this room'}
           </Button>
@@ -132,15 +172,7 @@ function AgentSettings({
               onChange={(e) => setModel(e.target.value)}
             />
           </Field>
-          <Field label="Effort" hint="Leave empty for the agent’s own effort.">
-            <Input
-              className="h-8"
-              aria-label={`${agent.name}’s effort in this room`}
-              placeholder="e.g. high"
-              value={effort}
-              onChange={(e) => setEffort(e.target.value)}
-            />
-          </Field>
+          {main.map(advancedField)}
           <Field label="Instructions" hint="Added after the agent’s own, in this room only.">
             <Textarea
               rows={3}
@@ -149,6 +181,14 @@ function AgentSettings({
               onChange={(e) => setInstructions(e.target.value)}
             />
           </Field>
+          {more.length > 0 && (
+            <details className="flex flex-col gap-3">
+              <summary className="cursor-pointer text-xs text-foreground-muted">
+                More settings
+              </summary>
+              <div className="flex flex-col gap-3 pt-3">{more.map(advancedField)}</div>
+            </details>
+          )}
           <div className="flex items-center justify-end gap-2">
             {error !== null && (
               <span role="alert" className="mr-auto text-xs text-destructive">
@@ -196,6 +236,57 @@ function AgentSettings({
         <p className="text-xs text-foreground-muted">Runs here as it does everywhere.</p>
       )}
     </li>
+  );
+}
+
+/** The advanced settings offered beside the model: each provider's own name for effort. */
+const MAIN_FIELDS = new Set(['effort', 'variant']);
+
+/** The unset choice of a select: the agent's own value, as it runs everywhere. */
+const OWN = '__own__';
+
+function AdvancedInput({
+  field,
+  label,
+  value,
+  onChange,
+}: {
+  field: RoomSettingField;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  if (field.type !== 'select')
+    return (
+      <Input
+        className="h-8"
+        aria-label={label}
+        type={field.type === 'number' ? 'number' : 'text'}
+        placeholder={field.placeholder ?? undefined}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    );
+  const choices = (field.options ?? []).filter((option) => option.value !== '');
+  const chosen = choices.find((option) => option.value === value);
+  return (
+    <Select
+      value={value || OWN}
+      onValueChange={(next) => onChange(next === OWN ? '' : (next as string))}
+    >
+      <SelectTrigger className="w-full" aria-label={label}>
+        {/* A stored value the provider no longer lists still shows as itself. */}
+        <SelectValue>{chosen?.label ?? (value || 'The agent’s own')}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={OWN}>The agent’s own</SelectItem>
+        {choices.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 

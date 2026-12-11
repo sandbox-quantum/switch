@@ -99,19 +99,23 @@ class AgentDefinitionStore:
         )
         return result.scalar_one_or_none()
 
-    async def managed_among(
+    async def providers_of(
         self, session: AsyncSession, tenant_id: str, agent_ids: Collection[str]
-    ) -> set[str]:
-        """The agents among `agent_ids` that have a definition: the managed ones."""
+    ) -> dict[str, str]:
+        """The provider of each agent among `agent_ids` that has a definition
+        (the managed ones), by agent id."""
         if not agent_ids:
-            return set()
+            return {}
         result = await session.execute(
-            select(AgentDefinition.agent_id).where(
+            select(AgentDefinition.agent_id, AgentDefinition.definition).where(
                 AgentDefinition.tenant_id == tenant_id,
                 AgentDefinition.agent_id.in_(agent_ids),
             )
         )
-        return set(result.scalars().all())
+        return {
+            agent_id: str(definition.get("provider"))
+            for agent_id, definition in result.all()
+        }
 
     async def list_for_owner(
         self, session: AsyncSession, tenant_id: str, owner_id: str

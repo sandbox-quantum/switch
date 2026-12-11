@@ -129,6 +129,11 @@ class AgentManagementPort(Protocol):
         them. Refused for a provider Switch does not run."""
         ...
 
+    def room_settings_fields(self, provider: str) -> list[dict[str, Any]]:
+        """`advanced_config_fields`, less the settings a single room cannot
+        change: what a form offers for an agent's settings in one room."""
+        ...
+
     async def create_agent(
         self,
         tenant_id: str,

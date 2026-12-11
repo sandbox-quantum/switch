@@ -20,7 +20,7 @@ import type {
   RoomScheduleDraft,
   RoomSettingsDetail,
 } from '../contracts/room-settings';
-import type { RoomAgentSettings } from '../model/room-agent-settings';
+import type { RoomAgentSettings, RoomSettingField } from '../model/room-agent-settings';
 
 export type RoomSettingsRequest = { method?: string; body?: unknown };
 
@@ -59,6 +59,7 @@ type RoomJson = {
   agent_ids?: string[];
   agent_room_settings?: Record<string, RoomAgentSettings>;
   agent_settings_editable?: string[];
+  agent_settings_fields?: Record<string, RoomSettingField[]>;
   bridge_id?: string | null;
   bridge_type?: string | null;
   bridge_display_name: string | null;
@@ -181,6 +182,7 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
     agentIds: json.agent_ids ?? [],
     agentRoomSettings: json.agent_room_settings,
     agentSettingsEditable: json.agent_settings_editable,
+    agentSettingsFields: json.agent_settings_fields,
     bridgeId: json.bridge_id ?? null,
     bridgeType: json.bridge_type ?? null,
     bridgeDisplayName: json.bridge_display_name,

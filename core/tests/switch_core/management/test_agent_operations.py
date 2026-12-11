@@ -3717,6 +3717,13 @@ class TestAPersonSetsAnAgentsRoomSettingsFromTheDashboard:
         }
         assert response.json()["agent_room_settings"] == {builder_id: stored}
         assert response.json()["agent_settings_editable"] == [builder_id]
+        fields = {
+            field["key"]: field
+            for field in response.json()["agent_settings_fields"][builder_id]
+        }
+        assert "effort" in fields
+        assert "high" in [option["value"] for option in fields["effort"]["options"]]
+        assert "permissionMode" not in fields
         assert await _in_the_room(harness, desk, builder_id) == stored
 
         cleared = await client.put(path, json={}, cookies=cookies_for(owner))

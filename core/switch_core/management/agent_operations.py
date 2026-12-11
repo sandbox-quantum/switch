@@ -35,7 +35,11 @@ from switch_core.management import reason_codes
 from switch_core.management.advanced_config import provider_fields
 from switch_core.management.errors import ManagementError
 from switch_core.management.placement import is_revoked, provider_auth
-from switch_core.management.room_settings import RoomAgentSettings, merged_settings
+from switch_core.management.room_settings import (
+    ROOM_REFUSED_ADVANCED_KEYS,
+    RoomAgentSettings,
+    merged_settings,
+)
 from switch_core.management.schemas import (
     CreateManagedAgentRequest,
     DefinitionV1,
@@ -218,6 +222,13 @@ class ManagementAgentOperations:
             raise AgentManagementRefused(
                 reason_codes.VALIDATION_ERROR, str(exc)
             ) from exc
+
+    def room_settings_fields(self, provider: str) -> list[dict[str, Any]]:
+        return [
+            field
+            for field in self.advanced_config_fields(provider)
+            if field["key"] not in ROOM_REFUSED_ADVANCED_KEYS
+        ]
 
     async def _resolve_machine(
         self,

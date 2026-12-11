@@ -300,6 +300,10 @@ class RoomDetail(RoomSummary):
     # (`PUT /rooms/{id}/agents/{agent_id}/settings`): managed agents, for the
     # room's owner or a room admin, or the agent's own owner.
     agent_settings_editable: list[str] = []
+    # For each of those agents, its provider's advanced settings a room may
+    # set, as `GET /management/advanced-config` describes a field: what the
+    # form offers, with a select's choices.
+    agent_settings_fields: dict[str, list[dict[str, Any]]] = {}
     roles: list[RoomRoleDetail] = []
     # Agent ids configured to receive `room_join` and `room_leave` events in this room.
     join_event_listeners: list[str] = []
