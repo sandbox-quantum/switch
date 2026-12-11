@@ -71,8 +71,72 @@ export type OperationDeps = {
    * provider, and runs nothing. Absent: every registered provider.
    */
   offered?: (provider: Provider) => boolean;
+  /**
+   * Box mode: the box's model logins (`model:<model provider>`), which
+   * `provider.login`, `provider.recheck` and `provider.check_login` name in
+   * place of a provider. `takeUp`: one was given or replaced, so every
+   * provider that signs in with it takes up its new revision; `recheck`: one
+   * was removed (or is to be checked again), so the providers using it move
+   * off it at once; `check`: one sent only to be checked. Absent: refused as
+   * unsupported.
+   */
+  modelLogins?: {
+    takeUp: (id: string) => Promise<OperationResult>;
+    recheck: (id: string) => Promise<OperationResult>;
+    check: (
+      id: string,
+      sealed: unknown
+    ) => Promise<
+      | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable' }
+      | { problem: { code: string; message: string } }
+    >;
+  };
   log: Logger;
 };
+
+/** The provider operations that may name a box model login in place of a provider. */
+const MODEL_LOGIN_OPERATIONS: readonly string[] = [
+  'provider.login',
+  'provider.recheck',
+  'provider.check_login',
+];
+
+/** Whether `provider` names a box model login (`model:<model provider>`) rather than a provider. */
+function namesModelLogin(provider: unknown): provider is string {
+  return typeof provider === 'string' && provider.startsWith('model:');
+}
+
+/** A provider operation that names a box model login, run by the box (`OperationDeps.modelLogins`). */
+async function modelLoginOperation(
+  operation: Operation,
+  id: string,
+  deps: OperationDeps
+): Promise<OperationResult> {
+  const logins = deps.modelLogins;
+  if (!logins)
+    return failed(
+      'operation_unsupported',
+      'This controller takes no box model logins. Update it, or give the model key to a provider instead.'
+    );
+  if (operation.kind === 'provider.recheck') return logins.recheck(id);
+  if (operation.kind === 'provider.login') {
+    if (operation.params.method !== 'sealed')
+      return failed(
+        'operation_unsupported',
+        `A box model login is taken up only sealed to this controller (method "sealed"), not ${JSON.stringify(operation.params.method)}.`
+      );
+    return logins.takeUp(id);
+  }
+  const { sealed } = operation.params;
+  if (sealed === undefined)
+    return failed('validation_error', `provider.check_login names no sealed ${id} login.`);
+  const checked = await logins.check(id, sealed);
+  if ('problem' in checked) return failed(checked.problem.code, checked.problem.message);
+  if (checked.verdict === 'ok') return { outcome: 'succeeded', output: { verdict: 'ok' } };
+  if (checked.verdict === 'unreachable')
+    return failed('login_not_checked', `Couldn't reach the model provider to check this ${id} login.`);
+  return failed('login_rejected', `The model provider didn't accept this ${id} login.`);
+}
 
 /** Whether `provider` names a provider this controller runs and offers now. */
 function runs(provider: unknown, deps: OperationDeps): provider is Provider {
@@ -97,6 +161,11 @@ export async function executeOperation(
   operation: Operation,
   deps: OperationDeps
 ): Promise<OperationResult> {
+  if (
+    MODEL_LOGIN_OPERATIONS.includes(operation.kind) &&
+    namesModelLogin(operation.params.provider)
+  )
+    return modelLoginOperation(operation, operation.params.provider, deps);
   switch (operation.kind) {
     case 'agent.restart': {
       if (!operation.agent_id) return failed('validation_error', 'agent.restart names no agent.');

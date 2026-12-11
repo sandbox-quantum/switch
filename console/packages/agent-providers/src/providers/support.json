@@ -1,13 +1,14 @@
 {
   "claude": {
-    "login_kinds": ["setup-token", "api-key", "vertex"],
+    "login_kinds": ["setup-token", "api-key", "vertex", "bedrock"],
     "browser_sign_in": {
       "account": "Claude"
     },
     "cloud": {
       "login": "gateway",
+      "login_modes": {},
       "browser_sign_in": true,
-      "login_kinds": ["setup-token", "api-key", "vertex"],
+      "login_kinds": ["setup-token", "api-key", "vertex", "bedrock"],
       "model_providers": [],
       "sign_in_proxy_host": "platform.claude.com"
     },
@@ -24,6 +25,7 @@
     },
     "cloud": {
       "login": "gateway",
+      "login_modes": {},
       "browser_sign_in": true,
       "login_kinds": ["api-key"],
       "model_providers": [],
@@ -42,6 +44,7 @@
     },
     "cloud": {
       "login": "gateway",
+      "login_modes": {},
       "browser_sign_in": false,
       "login_kinds": ["api-key"],
       "model_providers": [],
@@ -60,6 +63,7 @@
     },
     "cloud": {
       "login": "kept",
+      "login_modes": {},
       "browser_sign_in": true,
       "login_kinds": [],
       "model_providers": [],
@@ -78,6 +82,7 @@
     },
     "cloud": {
       "login": "kept",
+      "login_modes": {},
       "browser_sign_in": true,
       "login_kinds": [],
       "model_providers": [],
@@ -108,9 +113,19 @@
     "browser_sign_in": null,
     "cloud": {
       "login": "gateway",
+      "login_modes": {},
       "browser_sign_in": false,
       "login_kinds": ["model-key"],
-      "model_providers": ["anthropic", "openai"],
+      "model_providers": [
+        "anthropic",
+        "openai",
+        "google",
+        "vertex",
+        "amazon-bedrock",
+        "xai",
+        "openrouter",
+        "groq"
+      ],
       "sign_in_proxy_host": null
     },
     "local_sign_in": false,
@@ -130,6 +145,7 @@
     },
     "cloud": {
       "login": "kept",
+      "login_modes": {},
       "browser_sign_in": false,
       "login_kinds": ["api-key"],
       "model_providers": [],
@@ -168,9 +184,18 @@
     "browser_sign_in": null,
     "cloud": {
       "login": "gateway",
+      "login_modes": {},
       "browser_sign_in": false,
       "login_kinds": ["model-key"],
-      "model_providers": ["anthropic", "openai"],
+      "model_providers": [
+        "anthropic",
+        "openai",
+        "google",
+        "amazon-bedrock",
+        "xai",
+        "openrouter",
+        "groq"
+      ],
       "sign_in_proxy_host": null
     },
     "local_sign_in": false,
@@ -188,9 +213,18 @@
     "browser_sign_in": null,
     "cloud": {
       "login": "gateway",
+      "login_modes": {},
       "browser_sign_in": false,
       "login_kinds": ["model-key"],
-      "model_providers": ["anthropic", "openai"],
+      "model_providers": [
+        "anthropic",
+        "openai",
+        "google",
+        "amazon-bedrock",
+        "xai",
+        "openrouter",
+        "groq"
+      ],
       "sign_in_proxy_host": null
     },
     "local_sign_in": false,
@@ -208,6 +242,7 @@
     "browser_sign_in": null,
     "cloud": {
       "login": "kept",
+      "login_modes": {},
       "browser_sign_in": false,
       "login_kinds": ["api-key"],
       "model_providers": [],
@@ -224,9 +259,20 @@
     "browser_sign_in": null,
     "cloud": {
       "login": "kept",
+      "login_modes": {
+        "model-key": "gateway"
+      },
       "browser_sign_in": false,
-      "login_kinds": ["api-key"],
-      "model_providers": [],
+      "login_kinds": ["api-key", "model-key"],
+      "model_providers": [
+        "anthropic",
+        "openai",
+        "google",
+        "amazon-bedrock",
+        "xai",
+        "openrouter",
+        "groq"
+      ],
       "sign_in_proxy_host": null
     },
     "local_sign_in": false,
@@ -244,9 +290,21 @@
     "browser_sign_in": null,
     "cloud": {
       "login": "kept",
+      "login_modes": {
+        "model-key": "gateway"
+      },
       "browser_sign_in": false,
-      "login_kinds": ["api-key"],
-      "model_providers": [],
+      "login_kinds": ["api-key", "model-key"],
+      "model_providers": [
+        "anthropic",
+        "openai",
+        "google",
+        "vertex",
+        "amazon-bedrock",
+        "xai",
+        "openrouter",
+        "groq"
+      ],
       "sign_in_proxy_host": null
     },
     "local_sign_in": false,

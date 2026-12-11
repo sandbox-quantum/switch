@@ -5,12 +5,25 @@ import {
   DSH_ROUTE_KEYS,
   isDshModelProvider,
 } from '../deepseek-harness/login-route';
+import { parseBedrockLogin } from '../bedrock-login';
+import { defaultModel } from './default-models';
 import {
   type ModelKeyLogin,
   type ModelKeySupport,
   type ModelProvider,
+  modelProviderLabel,
   parseModelKeyLogin,
 } from '../model-key-login';
+import {
+  CLINE_GATEWAY_SETTINGS,
+  CLINE_PROVIDERS,
+  clineGatewaySettings,
+} from '../cline/gateway-settings';
+import {
+  JUNIE_GATEWAY_PROFILE,
+  JUNIE_GATEWAY_PROXY,
+  junieGatewayEnvironment,
+} from '../junie/gateway-profile';
 import { PI_BASE_URL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
@@ -40,6 +53,7 @@ export const GIVEN_LOGIN_KINDS = [
   'auth-json',
   'vertex',
   'model-key',
+  'bedrock',
 ] as const;
 export type GivenLoginKind = (typeof GIVEN_LOGIN_KINDS)[number];
 
@@ -59,6 +73,13 @@ export type ProviderBox = {
    * `loginEnvironment`.
    */
   login: 'gateway' | 'kept';
+  /**
+   * Where a kind of login is held when it isn't where `login` says: Cline's
+   * and Junie's model provider key is fronted by the gateway (`gateway`),
+   * while their vendor's own key is kept in their agents' environment. Read
+   * it through `boxLoginMode`. Absent: every kind is held as `login` says.
+   */
+  loginModes?: Partial<Record<GivenLoginKind, 'gateway' | 'kept'>>;
   /** Whether a box signs it in through a browser. Needs `browserSignIn`. */
   browserSignIn: boolean;
   /** The logins a box may be given for it, in the order offered: for `gateway`, those the gateway fronts. */
@@ -73,8 +94,42 @@ export type ProviderBox = {
    * For a `model-key` login on a box, the model providers whose key it takes:
    * for `gateway`, those the gateway fronts (`gatewayPlanFor`), and never with
    * an endpoint of the person's own. Empty where a box takes no model key.
+   * Each is one the provider's pinned CLI can be pointed at the gateway for
+   * (the "Verified matrix" of the cloud-model-providers change), which may
+   * be more than the CLI takes on a machine of the person's own
+   * (`modelKey.providers`): the gateway path is its own.
    */
   modelProviders: readonly ModelProvider[];
+};
+
+/** Where `box` holds a login of `kind`: its own mode for that kind (`loginModes`), else `login`. */
+export function boxLoginMode(box: ProviderBox, kind: GivenLoginKind): 'gateway' | 'kept' {
+  return box.loginModes?.[kind] ?? box.login;
+}
+
+/**
+ * A model provider's key on a Switch Cloud box, as the provider gateway hands
+ * it to a CLI: the gateway's address to point the CLI at for that model
+ * provider, and the agent's opaque gateway token where the key would go. The
+ * key itself stays with the gateway.
+ */
+export type GatewayModelKey = {
+  provider: ModelProvider;
+  /** The gateway's address, e.g. `http://127.0.0.1:41000`. */
+  endpoint: string;
+  /** The agent's gateway token (`swpg_…`). */
+  token: string;
+  model?: string | undefined;
+  /** Amazon Bedrock's AWS region; Vertex AI's Google Cloud region. */
+  region?: string | undefined;
+  /** Vertex AI only: the Google Cloud project. */
+  project?: string | undefined;
+  /**
+   * A folder of the agent's own, where a CLI that needs a file beside its
+   * login keeps it (Junie's home). Absent for a one-off sign-in check, whose
+   * CLI keeps it in a folder of its own for the check.
+   */
+  root?: string | undefined;
 };
 
 /**
@@ -100,18 +155,37 @@ const KEPT_KEY_BOX: ProviderBox = {
 };
 
 /**
- * How a box runs a provider whose endpoint can be set (`modelKey.baseUrl`):
- * the gateway holds the person's Anthropic or OpenAI key, and the CLI gets
- * the gateway as that endpoint and an opaque token, through its own
- * `loginEnvironment` (`gatewayPlanFor`).
+ * How a box runs a provider whose own API key its agents hold (`kept`, as
+ * `KEPT_KEY_BOX`), and whose CLI can also run on a model provider's key the
+ * gateway fronts (`model-key`, `gateway`): Cline, Junie. Its CLI is pointed
+ * at the gateway through a settings file or a model profile, which hold the
+ * gateway's address and token, never the key.
  */
-const MODEL_KEY_GATEWAY_BOX: ProviderBox = {
-  login: 'gateway',
-  browserSignIn: false,
-  loginKinds: ['model-key'],
-  signInProxyHost: null,
-  modelProviders: ['anthropic', 'openai'],
-};
+function keptKeyAndGatewayModelKeyBox(modelProviders: readonly ModelProvider[]): ProviderBox {
+  return {
+    ...KEPT_KEY_BOX,
+    loginKinds: ['api-key', 'model-key'],
+    loginModes: { 'model-key': 'gateway' },
+    modelProviders,
+  };
+}
+
+/**
+ * How a box runs a provider that signs in only with a model provider's key
+ * (Goose, Pi, Qwen Code): the gateway holds the key of each of
+ * `modelProviders`, and the CLI gets the gateway as that model provider's
+ * endpoint and an opaque token (`gatewayModelKeyEnvironment`,
+ * `gatewayPlanFor`).
+ */
+function modelKeyGatewayBox(modelProviders: readonly ModelProvider[]): ProviderBox {
+  return {
+    login: 'gateway',
+    browserSignIn: false,
+    loginKinds: ['model-key'],
+    signInProxyHost: null,
+    modelProviders,
+  };
+}
 
 /**
  * The variables `support`'s given logins put the login itself in: those a
@@ -167,6 +241,13 @@ export interface ProviderSupport {
   browserSignIn: { account: string } | null;
   /** How it runs on a Switch Cloud box, or null where a box neither installs nor runs it. */
   box: ProviderBox | null;
+  /**
+   * On a Switch Cloud box, the environment its CLI gets for a `model-key`
+   * login the provider gateway fronts (`box.modelProviders`): pointed at the
+   * gateway for that model provider, with the agent's gateway token where the
+   * key would go, never the key. Absent where a box fronts no model key for it.
+   */
+  gatewayModelKeyEnvironment?: (login: GatewayModelKey) => Record<string, string>;
 }
 
 /** A provider Switch only runs: every login is its owner's, made on the machine itself. */
@@ -179,12 +260,34 @@ export const NO_SUPPORT: ProviderSupport = {
   box: null,
 };
 
+/**
+ * Claude Code on Amazon Bedrock with a Bedrock API key (a `bedrock` login),
+ * on a machine of the person's own or a device: its Bedrock mode, which
+ * sends `AWS_BEARER_TOKEN_BEDROCK` as a bearer token to the region's runtime
+ * host. On a Switch Cloud box the provider gateway holds the key instead
+ * (`gatewayPlanFor`).
+ */
+export function claudeBedrockEnvironment(credential: string): Record<string, string> {
+  const login = parseBedrockLogin(credential);
+  return {
+    CLAUDE_CODE_USE_VERTEX: '',
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    AWS_BEARER_TOKEN_BEDROCK: login.key,
+    AWS_REGION: login.region,
+    ...(login.model ? { ANTHROPIC_MODEL: login.model } : {}),
+  };
+}
+
 export const CLAUDE_SUPPORT: ProviderSupport = {
-  loginKinds: ['setup-token', 'api-key', 'vertex'],
+  // `bedrock` is offered only where `additional_agent_providers` is on
+  // (switch-core's `login_kind_flags`, and the box controller).
+  loginKinds: ['setup-token', 'api-key', 'vertex', 'bedrock'],
   loginEnvironment: (root, login) => {
     // Blank is unset to Claude Code: a variable the sessions inherit for
     // another way of signing in would otherwise be used instead of this one.
     const cleared = { ANTHROPIC_API_KEY: '', CLAUDE_CODE_OAUTH_TOKEN: '' };
+    if (login.kind === 'bedrock')
+      return { ...cleared, ...claudeBedrockEnvironment(login.credential) };
     if (login.kind === 'vertex')
       return {
         ...cleared,
@@ -208,7 +311,7 @@ export const CLAUDE_SUPPORT: ProviderSupport = {
   box: {
     login: 'gateway',
     browserSignIn: true,
-    loginKinds: ['setup-token', 'api-key', 'vertex'],
+    loginKinds: ['setup-token', 'api-key', 'vertex', 'bedrock'],
     signInProxyHost: 'platform.claude.com',
     modelProviders: [],
   },
@@ -326,8 +429,38 @@ function only(
   };
 }
 
+/** Why `cli` refuses a model provider's login on a machine of the person's own. */
+function cloudOnly(cli: string, provider: ModelProvider): string {
+  return `${cli} takes a ${modelProviderLabel(provider)} login only on a Switch Cloud box, through its provider gateway.`;
+}
+
+/**
+ * `login`'s environment as `support`'s own `loginEnvironment` makes it for an
+ * Anthropic or OpenAI key at another endpoint: the gateway, as each SDK takes
+ * its base URL, with the agent's token as the key.
+ */
+function throughLoginEnvironment(
+  support: ProviderSupport,
+  login: GatewayModelKey
+): Record<string, string> {
+  if (login.provider !== 'anthropic' && login.provider !== 'openai')
+    throw new Error(`Only an Anthropic or OpenAI key takes an endpoint, not ${login.provider}.`);
+  if (!support.loginEnvironment) throw new Error('This provider takes no given login.');
+  return support.loginEnvironment('', {
+    provider: '',
+    kind: 'model-key',
+    credential: JSON.stringify({
+      v: 1,
+      provider: login.provider,
+      key: login.token,
+      ...(login.model ? { model: login.model } : {}),
+      baseUrl: login.provider === 'anthropic' ? login.endpoint : `${login.endpoint}/v1`,
+    }),
+  });
+}
+
 /** The Amazon Bedrock API key and its region, as the AWS SDKs read them. */
-function bedrock(login: ModelKeyLogin): Record<string, string> {
+function bedrock(login: { key: string; region?: string | undefined }): Record<string, string> {
   return { AWS_BEARER_TOKEN_BEDROCK: login.key, AWS_REGION: login.region ?? '' };
 }
 
@@ -337,6 +470,35 @@ const PI_KEYS: Readonly<Record<ModelProvider, string>> = {
   google: 'GEMINI_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
   'amazon-bedrock': 'AWS_BEARER_TOKEN_BEDROCK',
+  xai: 'XAI_API_KEY',
+  groq: 'GROQ_API_KEY',
+  // Vertex AI's express mode, which the gateway turns into the login's own
+  // project and region (`vertex_express_generate_content`).
+  vertex: 'GOOGLE_CLOUD_API_KEY',
+};
+
+/** Pi's id for each model provider, as its models are named (`<id>/<model>`). */
+const PI_PROVIDERS: Readonly<Record<ModelProvider, keyof typeof PI_BASE_URL_ENV>> = {
+  anthropic: 'anthropic',
+  openai: 'openai',
+  google: 'google',
+  openrouter: 'openrouter',
+  'amazon-bedrock': 'amazon-bedrock',
+  xai: 'xai',
+  groq: 'groq',
+  vertex: 'google-vertex',
+};
+
+/** What each model provider's SDK in Pi adds to its base URL, so the gateway is given as Pi takes it. */
+const PI_GATEWAY_PATHS: Readonly<Record<ModelProvider, string>> = {
+  anthropic: '',
+  openai: '/v1',
+  google: '/v1beta',
+  openrouter: '/api/v1',
+  'amazon-bedrock': '',
+  xai: '/v1',
+  groq: '/openai/v1',
+  vertex: '',
 };
 
 /**
@@ -345,7 +507,8 @@ const PI_KEYS: Readonly<Record<ModelProvider, string>> = {
  * endpoint from its environment, so an Anthropic or OpenAI endpoint goes to
  * the Switch extension every session loads (`PI_BASE_URL_ENV`), which
  * registers it as that provider's base URL. On a Switch Cloud box that is how
- * the provider gateway fronts an Anthropic or OpenAI key.
+ * the provider gateway fronts every model provider's key
+ * (`gatewayModelKeyEnvironment`), each through Pi's own provider of it.
  */
 export const PI_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
@@ -355,9 +518,19 @@ export const PI_SUPPORT: ProviderSupport = {
     model: 'optional',
     baseUrl: true,
   },
-  box: MODEL_KEY_GATEWAY_BOX,
+  box: modelKeyGatewayBox([
+    'anthropic',
+    'openai',
+    'google',
+    'vertex',
+    'amazon-bedrock',
+    'xai',
+    'openrouter',
+    'groq',
+  ]),
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
+    if (login.provider === 'vertex') throw new Error(cloudOnly('Pi', login.provider));
     const endpoint =
       login.baseUrl && (login.provider === 'anthropic' || login.provider === 'openai')
         ? { [PI_BASE_URL_ENV[login.provider]]: login.baseUrl }
@@ -370,21 +543,48 @@ export const PI_SUPPORT: ProviderSupport = {
       [PI_LOGIN_MODEL]: login.model ? `${login.provider}/${login.model}` : '',
     });
   },
+  gatewayModelKeyEnvironment: (login) => {
+    const pi = PI_PROVIDERS[login.provider];
+    const where: Record<string, string> =
+      login.provider === 'amazon-bedrock'
+        ? // Pi's Bedrock client speaks HTTP/2 unless told not to; the gateway speaks HTTP/1.1.
+          { AWS_REGION: login.region ?? '', AWS_BEDROCK_FORCE_HTTP1: '1' }
+        : login.provider === 'vertex'
+          ? { GOOGLE_CLOUD_PROJECT: login.project ?? '', GOOGLE_CLOUD_LOCATION: login.region ?? '' }
+          : {};
+    return only(PI_KEYS, {
+      ...only(PI_BASE_URL_ENV, {
+        [PI_BASE_URL_ENV[pi]]: `${login.endpoint}${PI_GATEWAY_PATHS[login.provider]}`,
+      }),
+      [PI_KEYS[login.provider]]: login.token,
+      ...where,
+      [PI_LOGIN_MODEL]: login.model ? `${pi}/${login.model}` : '',
+    });
+  },
 };
 
-const GOOSE_KEYS: Readonly<Record<Exclude<ModelProvider, 'amazon-bedrock'>, string>> = {
+const GOOSE_KEYS: Readonly<Partial<Record<ModelProvider, string>>> = {
   anthropic: 'ANTHROPIC_API_KEY',
   openai: 'OPENAI_API_KEY',
   google: 'GOOGLE_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
+  xai: 'XAI_API_KEY',
 };
 
-const GOOSE_PROVIDERS: Readonly<Record<ModelProvider, string>> = {
+/**
+ * Goose's provider for each model provider. Its Gemini API provider is
+ * `google` (Goose 1.62 refuses `gemini`). Groq goes through Goose's `openai`
+ * provider at Groq's OpenAI-compatible path: Goose's own `groq` has no host
+ * setting, so it can't be pointed at the gateway.
+ */
+const GOOSE_PROVIDERS: Readonly<Partial<Record<ModelProvider, string>>> = {
   anthropic: 'anthropic',
   openai: 'openai',
-  google: 'gemini',
+  google: 'google',
   openrouter: 'openrouter',
   'amazon-bedrock': 'aws_bedrock',
+  xai: 'xai',
+  groq: 'openai',
 };
 
 /**
@@ -402,9 +602,21 @@ export const GOOSE_SUPPORT: ProviderSupport = {
     model: 'required',
     baseUrl: true,
   },
-  box: MODEL_KEY_GATEWAY_BOX,
+  // Not Vertex AI: Goose calls the region's host itself, and mints its own
+  // token from a service account.
+  box: modelKeyGatewayBox([
+    'anthropic',
+    'openai',
+    'google',
+    'amazon-bedrock',
+    'xai',
+    'openrouter',
+    'groq',
+  ]),
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
+    if (login.provider === 'vertex' || login.provider === 'groq')
+      throw new Error(cloudOnly('Goose', login.provider));
     const endpoint: Record<string, string> = {};
     if (login.baseUrl && login.provider === 'anthropic') endpoint.ANTHROPIC_HOST = login.baseUrl;
     if (login.baseUrl && login.provider === 'openai') {
@@ -416,14 +628,50 @@ export const GOOSE_SUPPORT: ProviderSupport = {
     const key =
       login.provider === 'amazon-bedrock'
         ? bedrock(login)
-        : { [GOOSE_KEYS[login.provider]]: login.key };
+        : { [GOOSE_KEYS[login.provider]!]: login.key };
     return {
-      GOOSE_PROVIDER: GOOSE_PROVIDERS[login.provider],
+      GOOSE_PROVIDER: GOOSE_PROVIDERS[login.provider]!,
       GOOSE_MODEL: login.model ?? '',
       GOOSE_DISABLE_KEYRING: '1',
       ...key,
       ...endpoint,
     };
+  },
+  gatewayModelKeyEnvironment: (login) => {
+    const { endpoint, token } = login;
+    if (login.provider === 'anthropic' || login.provider === 'openai')
+      return throughLoginEnvironment(GOOSE_SUPPORT, login);
+    const goose = {
+      GOOSE_PROVIDER: GOOSE_PROVIDERS[login.provider] ?? '',
+      GOOSE_MODEL: login.model ?? '',
+      GOOSE_DISABLE_KEYRING: '1',
+    };
+    switch (login.provider) {
+      case 'google':
+        return { ...goose, GOOGLE_API_KEY: token, GOOGLE_HOST: endpoint };
+      case 'xai':
+        return { ...goose, XAI_API_KEY: token, XAI_HOST: `${endpoint}/v1` };
+      case 'openrouter':
+        return { ...goose, OPENROUTER_API_KEY: token, OPENROUTER_HOST: endpoint };
+      case 'groq':
+        return {
+          ...goose,
+          OPENAI_API_KEY: token,
+          OPENAI_HOST: endpoint,
+          OPENAI_BASE_PATH: 'openai/v1/chat/completions',
+        };
+      case 'amazon-bedrock':
+        return {
+          ...goose,
+          AWS_BEARER_TOKEN_BEDROCK: token,
+          AWS_REGION: login.region ?? '',
+          AWS_ENDPOINT_URL_BEDROCK_RUNTIME: endpoint,
+          // Never the box's own instance role.
+          AWS_EC2_METADATA_DISABLED: 'true',
+        };
+      default:
+        throw new Error(cloudOnly('Goose', login.provider));
+    }
   },
 };
 
@@ -432,17 +680,43 @@ const QWEN_KEYS = {
   openai: { key: 'OPENAI_API_KEY', url: 'OPENAI_BASE_URL', model: 'OPENAI_MODEL' },
 } as const;
 
+/** Where Qwen Code reaches each OpenAI-compatible model provider on the gateway: Qwen's OpenAI client, at its path. */
+const QWEN_OPENAI_PATHS: Readonly<Partial<Record<ModelProvider, string>>> = {
+  openai: '/v1',
+  xai: '/v1',
+  openrouter: '/api/v1',
+  groq: '/openai/v1',
+};
+
+/** A Bedrock model or inference profile id without its geography (`eu.anthropic.…` → `anthropic.…`): Mantle's ids have none. */
+export function mantleModelId(model: string): string {
+  return model.replace(/^(?:us|eu|apac|au|ca|jp|global|us-gov)\./, '');
+}
+
 /**
  * Qwen Code picks its provider from the key it finds when its settings name
  * none: Anthropic's or OpenAI's, each with its own endpoint and model
  * variables (checked with Qwen Code 0.29.7 without `~/.qwen/settings.json`).
- * An OpenAI-compatible service is OpenAI with its endpoint.
+ * An OpenAI-compatible service is OpenAI with its endpoint. On a Switch
+ * Cloud box it reaches xAI, OpenRouter and Groq as OpenAI at their paths on
+ * the gateway, the Gemini API through its Gemini client, and Amazon Bedrock
+ * only through Bedrock's Anthropic-shaped Mantle API (it has no Bedrock
+ * client of its own), so only in a region Mantle runs in. Not Vertex AI:
+ * that would need the gateway to answer a token exchange.
  */
 export const QWEN_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['model-key'],
   modelKey: { providers: ['openai', 'anthropic'], model: 'optional', baseUrl: true },
-  box: MODEL_KEY_GATEWAY_BOX,
+  box: modelKeyGatewayBox([
+    'anthropic',
+    'openai',
+    'google',
+    'amazon-bedrock',
+    'xai',
+    'openrouter',
+    'groq',
+  ]),
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
     if (login.provider !== 'anthropic' && login.provider !== 'openai')
@@ -454,6 +728,41 @@ export const QWEN_SUPPORT: ProviderSupport = {
       [names.key]: login.key,
       ...(login.baseUrl ? { [names.url]: login.baseUrl } : {}),
       ...(login.model ? { [names.model]: login.model } : {}),
+    };
+  },
+  gatewayModelKeyEnvironment: (login) => {
+    const { endpoint, token } = login;
+    // Only the one model provider's key: Qwen picks its provider by the key it finds.
+    const cleared = { ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '', GEMINI_API_KEY: '' };
+    if (login.provider === 'openai')
+      return { ...cleared, ...throughLoginEnvironment(QWEN_SUPPORT, login) };
+    // Qwen takes Anthropic or Gemini from its environment only with the model
+    // too, and another OpenAI-compatible service's models aren't OpenAI's, so
+    // a login that names none gets the model provider's usual one.
+    const model = login.model ?? defaultModel(login.provider, login.region);
+    if (login.provider === 'anthropic')
+      return { ...cleared, ...throughLoginEnvironment(QWEN_SUPPORT, { ...login, model }) };
+    if (login.provider === 'google')
+      return {
+        ...cleared,
+        GEMINI_API_KEY: token,
+        GEMINI_MODEL: model,
+        GOOGLE_GEMINI_BASE_URL: endpoint,
+      };
+    if (login.provider === 'amazon-bedrock')
+      return {
+        ...cleared,
+        ANTHROPIC_API_KEY: token,
+        ANTHROPIC_BASE_URL: `${endpoint}/anthropic`,
+        ANTHROPIC_MODEL: mantleModelId(model),
+      };
+    const path = QWEN_OPENAI_PATHS[login.provider];
+    if (path === undefined) throw new Error(cloudOnly('Qwen Code', login.provider));
+    return {
+      ...cleared,
+      OPENAI_API_KEY: token,
+      OPENAI_BASE_URL: `${endpoint}${path}`,
+      OPENAI_MODEL: model,
     };
   },
 };
@@ -482,14 +791,25 @@ export const JUNIE_SUPPORT: ProviderSupport = {
     model: 'optional',
     baseUrl: false,
   },
-  // On a box, only a Junie API key, kept in its agents' environment: a model
-  // provider's key would need hosts only the box's gateway may reach.
-  box: KEPT_KEY_BOX,
+  // On a box, a Junie API key is kept in its agents' environment; a model
+  // provider's key is fronted by the gateway, Junie running on a model
+  // profile (or a Bedrock proxy) at the gateway (`junieGatewayEnvironment`).
+  box: keptKeyAndGatewayModelKeyBox([
+    'anthropic',
+    'openai',
+    'google',
+    'vertex',
+    'amazon-bedrock',
+    'xai',
+    'openrouter',
+    'groq',
+  ]),
   loginEnvironment: (_root, given) => {
     if (given.kind === 'api-key') return { JUNIE_API_KEY: given.credential };
     const login = modelKeyOf(given);
     const names = JUNIE_KEYS[login.provider];
-    if (!names) throw new Error(`Junie takes no ${login.provider} key.`);
+    if (!names || login.provider === 'vertex')
+      throw new Error(`Junie takes no ${login.provider} key.`);
     return {
       JUNIE_API_KEY: '',
       [names.key]: login.key,
@@ -497,6 +817,7 @@ export const JUNIE_SUPPORT: ProviderSupport = {
       ...(login.model ? { JUNIE_MODEL: login.model } : {}),
     };
   },
+  gatewayModelKeyEnvironment: junieGatewayEnvironment,
 };
 
 /**
@@ -527,15 +848,6 @@ export const COPILOT_SUPPORT: ProviderSupport = {
   box: KEPT_KEY_BOX,
 };
 
-/** Cline's ids for the model providers a `model-key` login can be for. */
-const CLINE_PROVIDERS: Readonly<Record<ModelProvider, string>> = {
-  anthropic: 'anthropic',
-  openai: 'openai-native',
-  google: 'gemini',
-  openrouter: 'openrouter',
-  'amazon-bedrock': 'bedrock',
-};
-
 /**
  * Cline signs in with a Cline API key (`CLINE_API_KEY`), or runs on a model
  * provider's key of one's own: Cline's ACP mode then takes `CLINE_API_KEY` as
@@ -555,11 +867,25 @@ export const CLINE_SUPPORT: ProviderSupport = {
     model: 'optional',
     baseUrl: false,
   },
-  box: KEPT_KEY_BOX,
+  // On a box, a Cline API key is kept in its agents' environment; a model
+  // provider's key is fronted by the gateway, the endpoint in a provider
+  // settings file each launch writes (`cline/gateway-settings.ts`). Not
+  // Vertex AI: Cline's Claude on Vertex needs the gateway to answer a token
+  // exchange.
+  box: keptKeyAndGatewayModelKeyBox([
+    'anthropic',
+    'openai',
+    'google',
+    'amazon-bedrock',
+    'xai',
+    'openrouter',
+    'groq',
+  ]),
   loginEnvironment: (_root, given) => {
     if (given.kind === 'api-key')
       return { CLINE_API_KEY: given.credential, CLINE_PROVIDER: 'cline', CLINE_MODEL: '' };
     const login = modelKeyOf(given);
+    if (login.provider === 'vertex') throw new Error(cloudOnly('Cline', login.provider));
     return {
       CLINE_API_KEY: login.key,
       CLINE_PROVIDER: CLINE_PROVIDERS[login.provider],
@@ -567,6 +893,13 @@ export const CLINE_SUPPORT: ProviderSupport = {
       ...(login.provider === 'amazon-bedrock' ? { AWS_REGION: login.region ?? '' } : {}),
     };
   },
+  gatewayModelKeyEnvironment: (login) => ({
+    CLINE_API_KEY: login.token,
+    CLINE_PROVIDER: CLINE_PROVIDERS[login.provider],
+    CLINE_MODEL: login.model ?? '',
+    [CLINE_GATEWAY_SETTINGS]: JSON.stringify(clineGatewaySettings(login)),
+    ...(login.provider === 'amazon-bedrock' ? { AWS_REGION: login.region ?? '' } : {}),
+  }),
 };
 
 /** Mistral Vibe signs in with a Mistral API key. */
@@ -611,7 +944,7 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
     if (given.kind === 'api-key')
       return { DEEPSEEK_API_KEY: given.credential, [DSH_LOGIN_ROUTE]: '' };
     const login = modelKeyOf(given);
-    if (!isDshModelProvider(login.provider) || !login.model)
+    if (login.provider === 'vertex' || !isDshModelProvider(login.provider) || !login.model)
       throw new Error(`DeepSeek Harness cannot run on this ${login.provider} login.`);
     return only(DSH_ROUTE_KEYS, {
       ...(login.provider === 'amazon-bedrock'
@@ -636,6 +969,27 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'ANTHROPIC_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+  'ANTHROPIC_BEDROCK_BASE_URL',
+  'AWS_ENDPOINT_URL_BEDROCK_RUNTIME',
+  'AWS_EC2_METADATA_DISABLED',
+  'AWS_BEDROCK_FORCE_HTTP1',
+  CLINE_GATEWAY_SETTINGS,
+  'GEMINI_MODEL',
+  'GOOGLE_CLOUD_API_KEY',
+  'GOOGLE_CLOUD_LOCATION',
+  'GOOGLE_CLOUD_PROJECT',
+  'GOOGLE_GEMINI_BASE_URL',
+  'GOOGLE_HOST',
+  'GROQ_API_KEY',
+  'JUNIE_HOME',
+  'JUNIE_LITELLM_API_KEY',
+  JUNIE_GATEWAY_PROFILE,
+  JUNIE_GATEWAY_PROXY,
+  'OPENROUTER_HOST',
+  'XAI_API_KEY',
+  'XAI_HOST',
   'CURSOR_API_KEY',
   'CLINE_API_KEY',
   'DEEPSEEK_API_KEY',
@@ -685,6 +1039,7 @@ export function supportWire(capabilities: ProviderSupport) {
     browser_sign_in: capabilities.browserSignIn && { account: capabilities.browserSignIn.account },
     cloud: box && {
       login: box.login,
+      login_modes: { ...box.loginModes },
       browser_sign_in: box.browserSignIn,
       login_kinds: [...box.loginKinds],
       model_providers: [...box.modelProviders],

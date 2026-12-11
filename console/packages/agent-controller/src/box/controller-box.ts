@@ -684,7 +684,12 @@ export class BoxController {
                 const env = keptLoginEnvironment(runtime.agentStateRoot(agentId), login);
                 if (env) return { env, codexConfig: null };
               }
-              return gatewayEnvironment(login, credentials?.gateway, gateway);
+              return gatewayEnvironment(
+                login,
+                credentials?.gateway,
+                gateway,
+                runtime.agentStateRoot(agentId)
+              );
             },
           }
         : {}),

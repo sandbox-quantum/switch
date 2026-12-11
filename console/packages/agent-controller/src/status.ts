@@ -14,7 +14,8 @@ import {
   worthTrying,
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
-import type { LoginCheck, LoginVerdict } from './box/login-check';
+import type { BoxModelLogins } from './box/box-model-logins';
+import { type LoginCheck, loginChecker, type LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
@@ -24,6 +25,7 @@ import {
   type AgentAssignment,
   type AgentStatus,
   type Assignment,
+  BOX_CONTROLLER_FEATURES,
   CONTROLLER_FEATURES,
   type Platform,
   type ProcessState,
@@ -338,27 +340,38 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   if (login.kind === 'model-key')
-    return `Switch Cloud runs ${login.provider} only on an Anthropic or OpenAI API key, with no endpoint of its own. Give it one of those instead.`;
+    return `Switch Cloud can't run ${login.provider} on this model provider login: on Switch Cloud it takes only the model providers its Sign in lists, with no endpoint of its own, and Bedrock only in a region the gateway calls. Give it one of those instead.`;
+  if (login.provider === 'claude' && login.kind === 'bedrock')
+    return "Switch Cloud can't use Amazon Bedrock for Claude Code here: its region isn't one the box's gateway calls, or this server doesn't offer it. Give it a Claude setup token or API key instead.";
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 
-/** Fixed words, by who checked the key: nothing the provider said, and nothing of the key. */
-export function loginRejected(provider: Provider, verdict: 'rejected' | 'unsubscribed'): string {
+/**
+ * Fixed words, by who checked the key (`checker`, as `loginChecker` names
+ * them; Google for a Vertex AI login): nothing the provider said, and nothing
+ * of the key.
+ */
+export function loginRejected(
+  provider: Provider,
+  verdict: 'rejected' | 'unsubscribed',
+  checker: string | null = null
+): string {
   if (provider === 'opencode')
     return verdict === 'unsubscribed'
       ? 'This key works, but its OpenCode account has no OpenCode Go subscription. Subscribe at opencode.ai, or use a key from an account that has one.'
       : "OpenCode Go didn't accept this key. Check it's copied in full and still active.";
-  return provider === 'codex'
-    ? "OpenAI didn't accept this key. Check it's copied in full and still active."
-    : "Google didn't accept this key.";
+  if (provider === 'codex')
+    return "OpenAI didn't accept this key. Check it's copied in full and still active.";
+  if (checker && checker !== 'Google')
+    return `${checker} didn't accept this key. Check it's copied in full, still active, and can use the model it names.`;
+  return "Google didn't accept this key.";
 }
 
-function loginNotChecked(provider: Provider): string {
+function loginNotChecked(provider: Provider, checker: string | null): string {
   if (provider === 'opencode')
     return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
-  return provider === 'codex'
-    ? "Couldn't reach OpenAI to check this key. It will be checked again."
-    : "Couldn't reach Google to check this key. It will be checked again.";
+  if (provider === 'codex') return "Couldn't reach OpenAI to check this key. It will be checked again.";
+  return `Couldn't reach ${checker ?? 'Google'} to check this key. It will be checked again.`;
 }
 
 /** The least time between two checks of one provider prompted by refused turns. */
@@ -386,6 +399,8 @@ export class ProviderStatuses {
     Provider,
     { revision: string; verdict: Exclude<LoginVerdict, 'unreachable'> }
   >();
+  /** The verdict on each box model login an agent picked over its provider's (`chosenBoxLogin`), by provider and revision. */
+  private readonly chosenVerdicts = new Map<string, LoginVerdict>();
   private givenDisabled = false;
   private checks = 0;
   /** The last refusal each agent reported (`signInRefused`), so each is acted on once. */
@@ -431,6 +446,11 @@ export class ProviderStatuses {
        * check is the whole check.
        */
       checkLogin?: LoginCheck;
+      /**
+       * Box mode: the box's model logins, which a provider with no login of
+       * its own signs in with (`box-model-logins.ts`). Absent: none.
+       */
+      boxModelLogins?: Pick<BoxModelLogins, 'resolve'>;
       probeCwd: string;
       now: () => number;
       log: Logger;
@@ -569,7 +589,7 @@ export class ProviderStatuses {
       this.deps.sealed &&
       !this.givenDisabled
     ) {
-      const given = await this.fetchGiven(provider);
+      const given = await this.givenOrBoxLogin(provider);
       if (
         this.deps.box &&
         given &&
@@ -615,13 +635,14 @@ export class ProviderStatuses {
             signedIn = { status: 'unknown', message: '', models: [] };
         }
         if (verdict === 'rejected' || verdict === 'unsubscribed') {
-          problem = { code: 'login_rejected', message: loginRejected(provider, verdict) };
+          const rejected = loginRejected(provider, verdict, loginChecker(given.login));
+          problem = { code: 'login_rejected', message: rejected };
           status = {
             ...status,
             auth: 'expired',
             auth_source: 'sealed',
             reason: 'provider_login_expired',
-            auth_problem: loginRejected(provider, verdict),
+            auth_problem: rejected,
           };
         } else if (signedIn?.status === 'authenticated') {
           login = given.login;
@@ -653,8 +674,9 @@ export class ProviderStatuses {
               : null;
           login = kept;
           // A revision Google already accepted stays in use meanwhile.
+          const notChecked = loginNotChecked(provider, loginChecker(given.login));
           if (verdict === 'unreachable' && !kept)
-            problem = { code: 'login_not_checked', message: loginNotChecked(provider) };
+            problem = { code: 'login_not_checked', message: notChecked };
           status = kept
             ? {
                 ...status,
@@ -670,7 +692,7 @@ export class ProviderStatuses {
                 reason: undefined,
                 auth_problem:
                   verdict === 'unreachable'
-                    ? loginNotChecked(provider)
+                    ? notChecked
                     : `The sign-in check of the ${provider} login given to this machine did not run.`,
               };
         } else {
@@ -710,8 +732,14 @@ export class ProviderStatuses {
             auth_source: 'sealed',
             reason: held.status.reason,
             ...(held.status.auth_problem ? { auth_problem: held.status.auth_problem } : {}),
+            ...(held.status.box_model_login
+              ? { box_model_login: held.status.box_model_login }
+              : {}),
           };
       }
+      // Signed in (or not) through the box's model login, not one of its own.
+      const fromBox = given && 'login' in given ? given.login.boxModelLogin : undefined;
+      if (fromBox && status.auth_source === 'sealed') status = { ...status, box_model_login: fromBox };
     }
     // On Switch Cloud nobody can run the CLI's login command, which is what
     // its own check advises: the person signs in from Switch Console.
@@ -753,10 +781,73 @@ export class ProviderStatuses {
    * agents use: null when they use the machine's own, or there is none.
    * Checks first when the provider never was, or the check is stale.
    */
-  async givenLogin(provider: Provider): Promise<GivenLogin | null> {
+  async givenLogin(provider: Provider, modelLogin?: string): Promise<GivenLogin | null> {
     const entry = this.entries.get(provider);
     if (!entry || this.deps.now() - entry.at >= PROVIDER_TTL_MS) await this.check(provider);
-    return this.entries.get(provider)?.login ?? null;
+    const checked = this.entries.get(provider);
+    const login = checked?.login ?? null;
+    // An agent's own pick among the box's model logins (`modelLogin`), where
+    // the provider signs in with one of those: never over its own login.
+    const fromBox = login ? login.boxModelLogin : checked?.status.box_model_login;
+    if (modelLogin === undefined || !fromBox || fromBox === modelLogin) return login;
+    return (await this.chosenBoxLogin(provider, modelLogin)) ?? login;
+  }
+
+  /**
+   * The provider's login, or else the box's model login it signs in with
+   * (`boxModelLogins`); null when Switch could not be asked, keeping what was held.
+   */
+  private async givenOrBoxLogin(
+    provider: Provider
+  ): Promise<{ login: GivenLogin } | { problem: LoginProblem } | null> {
+    const own = await this.fetchGiven(provider);
+    const box = this.deps.boxModelLogins;
+    if (!box || !own || !('problem' in own) || own.problem.code !== 'provider_login_missing')
+      return own;
+    try {
+      const resolved = await box.resolve(provider);
+      for (const problem of resolved?.problems ?? [])
+        this.deps.log.error('A box model login cannot be opened', {
+          provider,
+          error: problem.message,
+        });
+      return resolved ? { login: resolved.login } : own;
+    } catch (error) {
+      this.deps.log.warn('Could not fetch the box’s model logins; keeping the login held', {
+        provider,
+        error: errorMessage(error),
+      });
+      return null;
+    }
+  }
+
+  /**
+   * The box's model login for `modelProvider` as `provider` signs in with it,
+   * once the gateway can front it and its own check passes (each revision
+   * checked once); null when the box has none, or it doesn't pass.
+   */
+  private async chosenBoxLogin(provider: Provider, modelProvider: string): Promise<GivenLogin | null> {
+    const box = this.deps.boxModelLogins;
+    if (!box) return null;
+    let login: GivenLogin | undefined;
+    try {
+      login = (await box.resolve(provider, modelProvider))?.login;
+    } catch {
+      return null;
+    }
+    if (!login || login.boxModelLogin !== modelProvider) return null;
+    if (this.deps.usable && !this.deps.usable(login)) return null;
+    const key = `${provider}\n${login.revision}`;
+    let verdict = this.chosenVerdicts.get(key);
+    if (verdict === undefined) {
+      try {
+        verdict = this.deps.checkLogin ? await this.deps.checkLogin(login) : 'ok';
+      } catch {
+        verdict = 'unreachable';
+      }
+      if (verdict !== 'unreachable') this.chosenVerdicts.set(key, verdict);
+    }
+    return verdict === 'ok' ? login : null;
   }
 
   /**
@@ -1002,6 +1093,7 @@ function fingerprintProvider(status: ProviderStatus): string {
     status.reason ?? null,
     status.auth_problem ?? null,
     status.login_helps ?? null,
+    status.box_model_login ?? null,
   ]);
 }
 
@@ -1329,7 +1421,7 @@ export class StatusCollector {
         assignment_revision: assignment?.revision ?? 0,
         updated_by: this.deps.updatedBy,
         started_at: this.startedAt,
-        features: [...CONTROLLER_FEATURES],
+        features: [...CONTROLLER_FEATURES, ...(box ? BOX_CONTROLLER_FEATURES : [])],
       },
       machine: {
         platform: contractPlatform(),

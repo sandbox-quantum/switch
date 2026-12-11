@@ -231,6 +231,12 @@ export {
   vertexLoginSchema,
 } from './vertex-login';
 export {
+  type BedrockLogin,
+  bedrockLoginCredential,
+  bedrockLoginSchema,
+  parseBedrockLogin,
+} from './bedrock-login';
+export {
   MODEL_PROVIDERS,
   type ModelKeyLogin,
   modelKeyLoginCredential,
@@ -301,15 +307,20 @@ export {
 } from './providers/registry';
 export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/registry';
 export {
+  boxLoginMode,
+  claudeBedrockEnvironment,
   keepsSignInFiles,
   loginVariables,
+  mantleModelId,
   supportWire,
   GIVEN_LOGIN_KINDS,
   GIVEN_LOGIN_VARIABLES,
+  type GatewayModelKey,
   type GivenLoginKind,
   type ProviderBox,
   type ProviderSupport,
 } from './providers/support';
+export { defaultModel } from './providers/default-models';
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';
 export { hostSessions, hostSessionsByAgent, LIST_SCRIPT } from './host/session-list';
 export { JournalUnavailableError, replayJournal } from './host/journal-snapshot';

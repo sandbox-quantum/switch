@@ -21,6 +21,7 @@ import {
   type SignInCheckInput,
 } from '../readiness';
 import { JsonRpcError } from '../transport/stdio-json-rpc';
+import { junieOnGateway, prepareJunieGatewayHome } from './gateway-profile';
 
 /**
  * Junie has no sign-in subcommand: the CLI's own Account screen signs it in,
@@ -431,11 +432,17 @@ export const junieAcp: AcpProviderHooks = {
   },
   // The managed launcher would otherwise check for and download an update on
   // every session start.
-  launch: ({ binaryPath, env }) => ({
-    command: binaryPath,
-    args: ['--acp=true', '--skip-update-check'],
-    env: withJunieHome(env, process.platform),
-  }),
+  // On a Switch Cloud box's gateway, the model profile it runs on is written
+  // into its home first (`prepareJunieGatewayHome`).
+  launch: async ({ binaryPath, env }) => {
+    const prepared = await prepareJunieGatewayHome(env);
+    return {
+      command: binaryPath,
+      args: ['--acp=true', '--skip-update-check'],
+      env: withJunieHome(prepared.env, process.platform),
+      ...(prepared.cleanup ? { cleanup: prepared.cleanup } : {}),
+    };
+  },
   loginCommand: JUNIE_LOGIN,
   terminalLogin: true,
   // The same as `--skip-update-check`: Junie otherwise downloads a newer build
@@ -456,6 +463,12 @@ export const junieAcp: AcpProviderHooks = {
     // Junie reads the key itself; a bad one fails the first turn.
     if (env.JUNIE_API_KEY?.trim())
       return readiness('authenticated', 'Signs in with the Junie API key it was given.');
+    // The box checks the model provider's key itself, through its gateway.
+    if (junieOnGateway(env))
+      return readiness(
+        'authenticated',
+        "Runs on a model provider's key through the provider gateway, on a model profile it writes."
+      );
     const agent = await handshake();
     if (!agent.authMethods?.length) return readiness('authenticated', 'Signed in to Junie.');
     // Junie lists its sign-in methods (a JetBrains account in a browser, the
