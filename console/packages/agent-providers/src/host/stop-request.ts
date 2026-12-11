@@ -49,6 +49,7 @@ export async function requestChildStop(
 
 /** Ask the process `pid`, running for `root`, to stop: SIGTERM, or its stop file on Windows. */
 export async function requestStop(root: string, pid: number): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid process to stop.');
   if (process.platform !== 'win32') {
     process.kill(pid, 'SIGTERM');
     return;

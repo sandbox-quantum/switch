@@ -189,6 +189,7 @@ export class Launcher {
     const operatorNow = new Set<string>();
     const strangersNow = new Set<string>();
     const toEnd: SeenProcess[] = [];
+    const self = this.deps.proc?.self ?? process.pid;
     const byPid = new Map(scan.map((entry) => [entry.pid, entry]));
     for (const entry of scan) {
       const { agentId, disputed } = this.sight.attribute(entry);
@@ -196,7 +197,7 @@ export class Launcher {
         // No first sight and no current marker: no agent's. Counted to the box,
         // and ended once it has been seen two scans in a row, unless it is this
         // launcher's own (a provider's sign-in check it is running).
-        if (entry.pid === 1) continue; // tini
+        if (entry.pid === 1 || entry.pid === self) continue; // tini, or this launcher
         const k = `${entry.pid}:${entry.startTicks}`;
         strangers.processes++;
         strangers.bytes += await this.bytesOf(entry);
@@ -491,6 +492,7 @@ export class Launcher {
    */
   private launchersOwn(entry: SeenProcess, byPid: ReadonlyMap<number, SeenProcess>): boolean {
     const self = this.deps.proc?.self ?? process.pid;
+    if (entry.pid === self) return true;
     let current: SeenProcess | undefined = entry;
     for (let depth = 0; current && depth < FIRST_SIGHT_DEPTH; depth++) {
       if (current.ppid === self) return true;

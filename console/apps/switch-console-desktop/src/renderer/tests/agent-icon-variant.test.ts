@@ -100,4 +100,14 @@ describe('AgentIcon SVG sanitization', () => {
     expect(sanitized).toContain('<feGaussianBlur stdDeviation="2"/>');
     expect(sanitized).not.toContain('evil.example');
   });
+
+  it('blocks CSS-escaped url() and @import values in SVG attributes', () => {
+    const escapedUrlSvg =
+      '<svg viewBox="0 0 24 24"><path d="M0 0" style="background: \\75\\72\\6c(\'https://evil.example/leak\')" filter="\\u\\r\\l(https://evil.example/f)"/></svg>';
+    const sanitized = sanitizeAgentIconSvg(escapedUrlSvg);
+    expect(sanitized).toContain('<path d="M0 0"/>');
+    expect(sanitized).not.toContain('evil.example');
+    expect(sanitized).not.toContain('style=');
+    expect(sanitized).not.toContain('filter=');
+  });
 });

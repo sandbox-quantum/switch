@@ -1200,7 +1200,7 @@ async def ready_if_both_signals(
         # report can read a hair negative.
         asked_for = await _provisioning_started(session, machine)
         provisioning_seconds = max((now - asked_for).total_seconds(), 0.0)
-    with as_person(machine.owner_id):
+    with as_person(machine.owner_id, on_behalf=True):
         emit_after_commit(
             session,
             current_telemetry(),
@@ -1277,7 +1277,7 @@ async def wake_controller_machine(
         # are powers over boxes.
         if idle_sleeping(machine):
             store.start(machine, now)
-            with as_person(machine.owner_id):
+            with as_person(machine.owner_id, on_behalf=True):
                 emit_after_commit(
                     session,
                     current_telemetry(),
@@ -1312,7 +1312,7 @@ async def wake_controller_machine(
     if idle_sleeping(machine) or machine.stop_reason == "turned_off":
         store.start(machine, now)
         note_start_click(machine, now)
-        with as_person(machine.owner_id):
+        with as_person(machine.owner_id, on_behalf=True):
             emit_after_commit(
                 session,
                 current_telemetry(),

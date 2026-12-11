@@ -1796,6 +1796,7 @@ class RoomService:
             "room_created",
             as_owners(buddy.owner) if buddy is not None else current_attribution(),
             {
+                "room_ref": room.id,
                 "template": template_of_room(
                     config.from_template, config.template_name
                 ),
@@ -2052,6 +2053,7 @@ class RoomService:
             self._telemetry,
             "room_deleted",
             {
+                "room_ref": room.id,
                 "bridge_platform": await self._bridge_platform(bridge_id),
                 "channel_type": normalise_channel_type(room.channel_type),
                 "created_by_kind": normalise_actor_kind(
@@ -2489,6 +2491,7 @@ class RoomService:
             self._telemetry,
             "room_archived",
             {
+                "room_ref": room.id,
                 "bridge_platform": await self._bridge_platform(room.bridge_id),
                 "age_days": age_days(room.created_at),
                 "was_ever_active": await self._was_ever_active(room.tenant_id, room_id),
@@ -2537,6 +2540,7 @@ class RoomService:
                 self._telemetry,
                 "room_archived",
                 {
+                    "room_ref": room.id,
                     "bridge_platform": platforms[room.bridge_id],
                     "age_days": age_days(room.created_at),
                     "was_ever_active": await self._was_ever_active(tenant_id, room.id),
