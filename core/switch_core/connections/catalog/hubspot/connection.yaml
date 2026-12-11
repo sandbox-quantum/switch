@@ -23,6 +23,14 @@ auth:
     registration: static
     client_settings: HUBSPOT
     redirect: [core]
+    # Live-probed 2026-12-11: HubSpot's /oauth/v3/token answers a probe code
+    # with `invalid_request` (BAD_AUTH_CODE) rather than `invalid_grant`, while
+    # its advertised introspection endpoint answers 200 `{"active": false}`.
+    introspection_url: https://mcp.hubspot.com/oauth/v3/token/introspect
+    unchecked: >-
+      Switch can't pre-check the HubSpot client ID, client secret, or redirect
+      URL because HubSpot's token and introspection endpoints answer a probe
+      without validating the client. Connect once to confirm.
     # HubSpot AS metadata does not advertise a revocation endpoint; revoke via
     # HubSpot's explicit OAuth revocation endpoint on disconnect.
     revocation_url: https://api.hubapi.com/oauth/2026-09/token/revoke
