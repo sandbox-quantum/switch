@@ -10,15 +10,20 @@ sidebar did it by accident, reading every agent at once (switch #1983); a
 client could do it on purpose.
 
 This middleware lets at most `limit` gateway requests run at once in this
-process, which leaves the rest of the pool to the process's own work, and at
-most `per_caller` of them for any one caller, so a few callers cannot take the
-share everyone's requests run in. Requests without a valid session or a cloud
-controller's bearer run in a smaller budget of their own (`anonymous`), so
-however many addresses send them, signed-in people still find turns. A
-request past any of these waits its turn, in order, for up to `WAIT_S`. Past
-that it is answered at once: 429 when its caller has too many running, 503
-when the anonymous budget or the process is full. Long-lived streams are not
-counted: they hold no connection while they wait for news.
+process, which leaves the rest of the pool to the process's own work. Each
+caller may always run `per_caller` of them. While no other caller is waiting,
+one may run more, up to `caller_burst`, so a caller alone on the process isn't
+slowed for nothing; `caller_burst` stays well under `limit`, so a caller that
+arrives finds a turn free rather than waiting behind requests already
+running. Requests without a valid session or a cloud controller's bearer run
+in a smaller budget of their own as well (`anonymous`), so however many
+addresses send them, signed-in people still find turns. A turn that comes
+free goes to the waiting caller with the fewest running, the earliest of them
+first, so a caller that just arrived goes ahead of one already running many.
+A request waits for up to `WAIT_S`. Past that it is answered at once: 429
+when its caller had its share running, 503 when the anonymous budget or the
+process was full. Long-lived streams are not counted: they hold no connection
+while they wait for news.
 
 A request holds its turns while its body arrives, so its body has to arrive
 within `body_timeout_s` of the turn being taken. One that does not is answered
@@ -159,6 +164,121 @@ class _Line:
         return self.running == 0 and not self.waiting
 
 
+@dataclass(eq=False)
+class _Waiter:
+    caller: str
+    turn: asyncio.Future[None]
+
+
+class _Turns:
+    """The process's `limit` gateway turns, shared between callers as the
+    module says: each caller's share, its burst while nobody else waits, and
+    the smaller budget of callers known only by their address."""
+
+    def __init__(self, limit: int, share: int, burst: int, anonymous: int) -> None:
+        self.limit = limit
+        self.share = share
+        self.burst = max(share, burst)
+        self.anonymous = anonymous
+        self.running_total = 0
+        self.running_anonymous = 0
+        self.running: dict[str, int] = {}
+        # In the order they arrived.
+        self.waiting: list[_Waiter] = []
+
+    def _may_run(self, caller: str) -> bool:
+        if self.running_total >= self.limit:
+            return False
+        if self.anonymous_full(caller):
+            return False
+        running = self.running.get(caller, 0)
+        if running < self.share:
+            return True
+        if running >= self.burst:
+            return False
+        return all(w.caller == caller for w in self.waiting)
+
+    def _start(self, caller: str) -> None:
+        self.running_total += 1
+        if caller.startswith(ADDRESS):
+            self.running_anonymous += 1
+        self.running[caller] = self.running.get(caller, 0) + 1
+
+    def _hand_out(self) -> None:
+        """Give free turns to waiters: fewest running first, then earliest."""
+        self.waiting = [w for w in self.waiting if not w.turn.done()]
+        while self.waiting:
+            ready = [
+                (self.running.get(w.caller, 0), n, w)
+                for n, w in enumerate(self.waiting)
+                if self._may_run(w.caller)
+            ]
+            if not ready:
+                return
+            _, _, chosen = min(ready, key=lambda r: (r[0], r[1]))
+            self.waiting.remove(chosen)
+            self._start(chosen.caller)
+            chosen.turn.set_result(None)
+
+    async def take(self, caller: str, wait_s: float) -> bool:
+        """Take a turn, waiting up to `wait_s` for one. False when none came."""
+        if not self.waiting and self._may_run(caller):
+            self._start(caller)
+            return True
+        waiter = _Waiter(caller, asyncio.get_running_loop().create_future())
+        self.waiting.append(waiter)
+        self._hand_out()
+        if waiter.turn.done():
+            return True
+        if wait_s <= 0:
+            self._withdraw(waiter)
+            return False
+        try:
+            async with asyncio.timeout(wait_s):
+                await waiter.turn
+        except TimeoutError:
+            if waiter.turn.done() and not waiter.turn.cancelled():
+                # Handed a turn as the wait ran out: it is this request's.
+                return True
+            self._withdraw(waiter)
+            return False
+        except asyncio.CancelledError:
+            if waiter.turn.done() and not waiter.turn.cancelled():
+                # Handed a turn as the request went away: the next one has it.
+                self.give_back(caller)
+            else:
+                self._withdraw(waiter)
+            raise
+        return True
+
+    def _withdraw(self, waiter: _Waiter) -> None:
+        with contextlib.suppress(ValueError):
+            self.waiting.remove(waiter)
+        # One caller fewer waiting can let another run past its share.
+        self._hand_out()
+
+    def give_back(self, caller: str) -> None:
+        self.running_total -= 1
+        if caller.startswith(ADDRESS):
+            self.running_anonymous -= 1
+        left = self.running[caller] - 1
+        if left:
+            self.running[caller] = left
+        else:
+            del self.running[caller]
+        self._hand_out()
+
+    def at_share(self, caller: str) -> bool:
+        return self.running.get(caller, 0) >= self.share
+
+    def anonymous_full(self, caller: str) -> bool:
+        return caller.startswith(ADDRESS) and self.running_anonymous >= self.anonymous
+
+    @property
+    def idle(self) -> bool:
+        return self.running_total == 0 and not self.waiting
+
+
 def caller_key(
     scope: Scope,
     keyring: Keyring,
@@ -238,6 +358,7 @@ class GatewayAdmission:
         *,
         limit: int,
         per_caller: int,
+        caller_burst: int | None = None,
         anonymous: int,
         body_timeout_s: float,
         read_timeout: str,
@@ -258,9 +379,7 @@ class GatewayAdmission:
         self._controller_auth = {
             caller: f"Bearer {value}".encode() for caller, value in tokens.items()
         }
-        self._process = _Line(limit)
-        self._anonymous = _Line(anonymous)
-        self._callers: dict[str, _Line] = {}
+        self._turns = _Turns(limit, per_caller, caller_burst or per_caller, anonymous)
         self._named: dict[str, float] = {}
 
     def caller(self, scope: Scope) -> str:
@@ -272,28 +391,19 @@ class GatewayAdmission:
             await self.app(scope, receive, send)
             return
         caller = self.caller(scope)
-        started = time.monotonic()
-        line = self._callers.get(caller)
-        if line is None:
-            line = self._callers[caller] = _Line(self.per_caller)
-        lines = [(line, "caller")]
-        if caller.startswith(ADDRESS):
-            lines.append((self._anonymous, "anonymous"))
-        lines.append((self._process, "process"))
-        taken: list[_Line] = []
+        if not await self._turns.take(caller, WAIT_S):
+            if self._turns.at_share(caller):
+                reason = "caller"
+            elif self._turns.anonymous_full(caller):
+                reason = "anonymous"
+            else:
+                reason = "process"
+            await self._turn_away(scope, send, caller, reason)
+            return
         try:
-            for each, reason in lines:
-                left = WAIT_S - (time.monotonic() - started)
-                if not await each.take(left if taken else WAIT_S):
-                    await self._turn_away(scope, send, caller, reason)
-                    return
-                taken.append(each)
             await self._serve(scope, receive, send, caller)
         finally:
-            for each in reversed(taken):
-                each.give_back()
-            if line.idle and self._callers.get(caller) is line:
-                del self._callers[caller]
+            self._turns.give_back(caller)
 
     async def _serve(
         self, scope: Scope, receive: Receive, send: Send, caller: str
@@ -356,7 +466,10 @@ class GatewayAdmission:
         # Bounded by the callers turned away in the last minute.
         self._named = {c: t for c, t in self._named.items() if now - t < _LOG_EVERY_S}
         why = {
-            "caller": f"it already had {self.per_caller} running",
+            "caller": (
+                f"it already had as many running as it may ({self.per_caller}, "
+                f"or {self._turns.burst} while nobody else waits)"
+            ),
             "anonymous": (
                 f"this process already had {self.anonymous} gateway requests "
                 "without a session running"

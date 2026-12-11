@@ -100,6 +100,8 @@ def _core(
     adapter = adapter or _Adapter()
     core._active = active  # type: ignore[attr-defined]
     core._bridge_type = "slack"  # type: ignore[attr-defined]
+    core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
     core._bridge_tenant_id = _TENANT  # type: ignore[attr-defined]
     core._session_factory = _session  # type: ignore[attr-defined]
     core._agent_store = store  # type: ignore[attr-defined]

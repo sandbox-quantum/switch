@@ -8,6 +8,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type {
@@ -246,6 +247,12 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
     webhookUrl: string | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A long form scrolls, and the error sits at its end, below what is on
+  // screen when Connect is pressed: bring it into view, or nothing seems to happen.
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, [error]);
 
   const typesQuery = host.types;
   const installableQuery = host.offers;
@@ -731,7 +738,11 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                 <p className="text-xs text-foreground-muted">{missingMessage}</p>
               )}
 
-              {error && <p className="text-xs text-destructive">{error}</p>}
+              {error && (
+                <p ref={errorRef} role="alert" className="text-xs text-destructive">
+                  {error}
+                </p>
+              )}
             </div>
           </DialogContentArea>
           <DialogFooter>

@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { GETTING_READY_LABEL } from '@renderer/features/cloud-agents/cloud-machine-state';
+import {
+  FirstSeenStarts,
+  GETTING_READY_LABEL,
+} from '@renderer/features/cloud-agents/cloud-machine-state';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import { RpcError, serializeRpcError } from '@shared/lib/ipc/rpc-error';
 import {
+  cloudBoxWait,
   cloudFailureLine,
   cloudWaitLine,
   ENSURE_MAX_BACKOFF_MS,
@@ -142,6 +146,35 @@ describe('cloudWaitLine', () => {
   it('keeps a v1 machine’s words', () => {
     const v1 = { ...box, backend: 'vm', controller_id: null, start: undefined } as CloudMachine;
     expect(cloudWaitLine(v1, NOW)).toMatch(/^Starting your cloud machine for this workspace\./);
+  });
+});
+
+describe('cloudBoxWait: the wait under Switch Cloud in the new agent form', () => {
+  it('counts from the start the server reports, as the machine card does', () => {
+    const since = new Date(NOW - 12_000).toISOString();
+    const started = { ...box, start: { ...box.start!, since } };
+    expect(cloudBoxWait(started, NOW, new FirstSeenStarts())).toEqual({
+      line: `${GETTING_READY_LABEL} · 12s`,
+      helper: 'Usually about 15 seconds.',
+      attention: false,
+    });
+  });
+
+  it('keeps counting from when it was first seen when the server keeps no clock', () => {
+    const seen = new FirstSeenStarts();
+    cloudBoxWait(box, NOW, seen);
+    expect(cloudBoxWait(box, NOW + 25_000, seen)).toEqual({
+      line: `${GETTING_READY_LABEL} · 25s`,
+      helper: 'Just a bit longer…',
+      attention: true,
+    });
+  });
+
+  it('has no clock while waiting for room, or for a box that is not getting ready', () => {
+    const waiting = { ...box, start: { ...box.start!, waiting_for_room: true } };
+    expect(cloudBoxWait(waiting, NOW, new FirstSeenStarts())).toBeNull();
+    const stopped = { ...box, state: 'stopped', desired_state: 'stopped' } as CloudMachine;
+    expect(cloudBoxWait(stopped, NOW, new FirstSeenStarts())).toBeNull();
   });
 });
 

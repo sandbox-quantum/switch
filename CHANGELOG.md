@@ -53,6 +53,56 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Switch can create Google Chat spaces and add people, signed in as a
+  person.** A Chat app can do neither with its own credentials. A connection
+  that holds a person's sign-in (the optional OAuth step, with three more
+  scopes) now creates a room's space as that person, private or discoverable,
+  adds the Switch app to it and adds people. Without the sign-in, Switch
+  says the step is needed. Follows Google's API reference; not yet run
+  against a real Google Workspace.
+- **Google Chat events in the Workspace add-on format are read.** New Chat
+  apps are created as add-ons unless a box is cleared, and Google sends those
+  the same events in a different wrapping, which Switch did not read: nothing
+  typed in Chat arrived. Switch now reads both formats, and the setup guide
+  no longer asks for the box to be cleared.
+- **An agent's files on Google Chat come with a way to open them.** Google
+  Chat takes no upload from an app, and the notice only said the files were
+  in the Switch room. It is now a card listing each file and its size with an
+  "Open in Switch" button, on a server with `GATEWAY_PUBLIC_URL` set. The
+  button opens the room, where a Switch sign-in is asked for as usual.
+- **Find yourself by name when linking a Google Chat account.** The account
+  search now lists the members of the spaces the Switch app is in, by the
+  name Google Chat shows. It used to list only people who had already written
+  in a connected space.
+- **Questions are answered on the Google Chat card.** A question that takes
+  several options, a written answer, or a card asking several questions now
+  has checkboxes, radio buttons and text boxes on the card, with a Submit
+  button. It used to ask for a reply typed in the thread, which still works.
+  A submitted written answer shows in the Switch room as that person's typed
+  answer.
+- **Google Chat tells one person what only they need to know.** A notice
+  about your own message (it was blocked or redacted, the answer to an
+  account command, an answer to a card that did not land) is shown in the
+  space to you alone,
+  instead of to everyone in it. If Google Chat will not take it privately, it
+  is posted in the space as before.
+- **Whoever adds the Switch app to a Google Chat space owns its room,** when
+  their Google Chat account is linked to a Switch user. The room used to be
+  left without an owner.
+- **Tap-to-link on Google Chat.** Linking a Google Chat account can be
+  confirmed by tapping a number in the chat the person already has with the
+  Switch app, as on Slack, Discord and Teams. Google Chat lets an app write
+  only to someone who has opened a chat with it, so anyone else is told to
+  open one first, and the code still works.
+- **Edits, deletions and departures on Google Chat reach the room.** When
+  someone edits or deletes their message in Google Chat the room's copy
+  follows, a person who leaves a space leaves the room, and a deleted space
+  unlinks its room. This needs the connection's Workspace Events settings;
+  subscriptions made by an earlier version are asked for the new events when
+  the bridge next starts.
+- **Google Chat rooms link to their space.** A room carries the address of
+  its space or direct chat, the connection the address of Google Chat, and
+  the no-agents notice offers `/invite-agent`.
 - **Everything new for the experimental providers stays behind
   `additional_agent_providers`.** With the flag off, a machine can't be given a
   login for one or asked to check one, and GitHub Copilot's and Kiro's browser
@@ -76,6 +126,66 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **Google Chat threads stay threads.** A reply in a Google Chat thread
+  reaches the room as a reply to the message that started it, and an agent's
+  answer is posted in the same thread instead of starting a new one.
+- **Google Chat slash commands run the command.** `/invite-agent` and the
+  other commands registered for the Switch app were relayed to agents as
+  text. They now run, named by what was typed, so the connection's slash
+  command map is only needed for a command registered under another name.
+  The map can be typed in the connection form as `1=invite-agent, 2=help`;
+  a filled-in map used to be refused there. Google Chat shows a slash
+  command only to the person who ran it, so what Switch says to them about
+  it (it was refused, an account was linked) is a private message at the top
+  of the space, or in the thread it was typed in. What the command does in
+  the room, such as an agent joining, is posted for everyone.
+- **A Google Chat space that only delivers mentions says so.** Without its
+  Workspace Events subscription a space hands Switch only messages that
+  mention the Switch app. An agent's greeting and the no-agents notice now
+  say to mention the app, and the connection's status says how many spaces
+  Google refused and why.
+- **When Google Chat refuses a message, the room is told.** A refused post
+  gets a notice in the Switch room saying why, and a rate-limited one is
+  retried and then posted later instead of dropped. Several files sent at
+  once are one notice naming each file.
+- **People on Google Chat appear under their names.** Google often sends
+  only an ID with a message, and the sender was then called "User". Switch
+  now reads the name from the space's members, and corrects the people
+  already recorded as "User" the next time they write.
+- **The working card on Google Chat counts the seconds and goes away when
+  the turn is done.** A running turn's card showed "Working…" until its first
+  full minute and stayed in the thread afterwards. It is now redrawn every
+  five seconds, gives way to anything posted in the space in the last second,
+  and is deleted when the turn finishes. A turn that failed or was stopped
+  keeps its card.
+- **A Google Chat card names who answered it.** An answered approval said
+  "Decided: Allow once by users/1085…". It now gives the person's name, read
+  from the space's members, and names nobody when Google will not say.
+- **Private Google Chat spaces and group chats are no longer filed as
+  public.** A named space is public only when anyone in the organization can
+  find it, a group chat is a group, and a space Google does not describe is
+  private. Rooms saved as public for a private space are corrected when the
+  server starts. A group chat already saved as a public space stays one.
+- **Markdown reads right in Google Chat.** `*italic*` showed as bold,
+  headings showed their `#` and tables their pipes. Switch now sends an
+  agent's Markdown as written and tells Google Chat, on every message and
+  every edit, that the text is Markdown. Google Chat draws headings, bold,
+  italic, strikethrough, links, lists, code and tables itself, whichever
+  markup syntax the Chat app is configured with.
+- **A Google Cloud project with no Chat app says what to finish.** Checking
+  a connection whose Chat API Configuration page was never saved now says to
+  fill that page in and save it, instead of only "Google Chat app not
+  found". The setup guide covers the settings Google has changed, the
+  organization policies that block setup, and the same steps with `gcloud`.
+- **One Google Chat connection per Pub/Sub subscription.** A second
+  connection naming a subscription another one pulls is refused, since each
+  would get only some of its events.
+- **A caller alone on the server is no longer held to its share of the
+  gateway.** While nobody else is waiting, one signed-in person (else one
+  address) may run up to `GATEWAY_CALLER_BURST_SHARE` (0.5) of a process's
+  gateway requests at once, rather than `GATEWAY_REQUESTS_PER_CALLER` (4).
+  A turn that comes free goes to the waiting caller with the fewest running,
+  so someone who just arrived goes ahead of a caller already running many.
 - **The dashboard runs on current versions of its libraries**, the same as
   Switch Trust's: MUI 9 and Data Grid 9, TypeScript 6, React 19.3, React
   Router 8, Vite 8 and lucide icons 1.x. A few icons are drawn slightly
@@ -201,6 +311,37 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **A Google Chat topic given by its name works.** The Workspace Events
+  topic was sent to Google as typed, though Google expects the full
+  `projects/…/topics/…` path. A short name, as the setup guide shows it, is
+  now completed with the project ID.
+- **A Google Chat app in many spaces reads all of them.** Listing spaces and
+  subscriptions stopped at the first page, so spaces past it were not
+  subscribed after a restart. A listing Google refuses is now a warning in
+  the server log.
+- **Adding the Switch app to a Google Chat space is handled once** when
+  Google delivers the event twice, and a person joining a direct chat is no
+  longer recorded as joining a public space.
+- **A Google Chat event that fails is tried again.** An event Switch could
+  not handle, or was handling when the server stopped, was recorded as taken
+  and never handled. It is now delivered and handled again, and dropped with
+  an error in the server log after five failures in a row.
+- **Google Chat subscriptions survive their first renewal.** Google answers a
+  request to create or renew a Workspace Events subscription with an
+  operation, and Switch kept the operation's name as the subscription's, so
+  the renewal four hours later failed. Switch now waits for the operation and
+  reports one that failed.
+- **A subscription that delivers elsewhere is not taken for this
+  connection's.** A Workspace Events subscription for another Pub/Sub topic,
+  or one Google has suspended, was adopted as if it delivered here, and the
+  space went quiet. The connection's status now names it.
+- **Text on a Google Chat card is shown as written.** Google Chat reads card
+  text as HTML, so `<directory>` in a command disappeared and a link in an
+  approval could show one address and open another.
+- **A Google Chat card is not posted twice after a timeout.** A card whose
+  post got no answer was treated as refused and could be posted again. A
+  rate-limited card is now posted after the wait Google asks for, and a card
+  whose thread is gone is no longer moved to a new thread.
 - **A chat account can no longer be reported as someone who never confirmed
   it.** A command or an answer to a request from a chat app named the person
   from a link nobody had confirmed, which Amplitude would have merged into that
@@ -7035,6 +7176,17 @@ version of their own to them without also giving them a release of their own.
   slightly differently.
 
 #### Fixed
+- **A refused connection is shown where you are looking.** When the server
+  turns down the details in Connect a messaging app, the dialog scrolls to
+  its reason. On a long form the reason sat below the last field, so pressing
+  Connect looked like it did nothing.
+- **Google Chat's connection fields have plain names**, such as "Service
+  account key (JSON)" and "Pub/Sub subscription", in place of "Service
+  Account Json" and "Subscription Id".
+- **The note on an app with no directory to search fits every such app.** It
+  told Google Chat users to say hello to "the bot" in a "private chat" or a
+  "group", which are Telegram's words. It now says to send Switch a direct
+  message or write in a chat connected to Switch.
 - **More of the app's reports about a server count as the person using it.**
   Ending a session, removing an agent, adding agents to a room, connecting or
   disconnecting a messaging app, and linking a chat account now say which kind

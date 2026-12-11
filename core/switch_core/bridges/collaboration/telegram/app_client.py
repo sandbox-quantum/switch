@@ -23,7 +23,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 
 import telegram
-from telegram.error import InvalidToken
+from telegram.error import BadRequest, InvalidToken, NetworkError, RetryAfter
 
 from switch_core.bridges.collaboration.cooldown import Cooldown
 from switch_core.bridges.collaboration.install import MessagingInstallError
@@ -52,6 +52,8 @@ _MAX_RETRY_DELAY = 300.0
 _DELIVERY_CHECK_INTERVAL = 300.0
 #: Updates Telegram may hold for us before a growing queue is worth saying.
 _PENDING_WORTH_REPORTING = 50
+#: Delivery checks in a row Telegram may fail to answer before it is an error.
+_UNANSWERED_CHECKS_WORTH_AN_ERROR = 5
 
 
 class TelegramAppNotReady(MessagingInstallError):
@@ -106,6 +108,13 @@ def bot_resource(bot_id: str) -> str:
     return f"Telegram bot {bot_id}"
 
 
+def _unanswered(error: Exception) -> bool:
+    # `BadRequest` is a `NetworkError` in python-telegram-bot, but Telegram answered.
+    return isinstance(error, (NetworkError, RetryAfter)) and not isinstance(
+        error, BadRequest
+    )
+
+
 class TelegramAppClient:
     def __init__(
         self,
@@ -123,6 +132,8 @@ class TelegramAppClient:
         self._webhook_url = webhook_url
         self._webhook_secret = webhook_secret
         self._username: str | None = None
+        self._delivery_seen: telegram.WebhookInfo | None = None
+        self._unanswered_checks = 0
         self.bot_id = bot_id_of(bot.token)
         self.privacy_mode_disabled = False
         self.can_join_groups = True
@@ -273,16 +284,33 @@ class TelegramAppClient:
         return info
 
     async def watch_delivery(self) -> None:
-        """`check_delivery` for the life of the process, after a start."""
-        previous: telegram.WebhookInfo | None = None
+        """`poll_delivery` for the life of the process, after a start."""
         while True:
             await asyncio.sleep(_DELIVERY_CHECK_INTERVAL)
-            try:
-                previous = await self.check_delivery(previous)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
+            await self.poll_delivery()
+
+    async def poll_delivery(self) -> None:
+        """One `check_delivery`, an error only once Telegram keeps not answering."""
+        try:
+            self._delivery_seen = await self.check_delivery(self._delivery_seen)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            if not _unanswered(error):
                 logger.exception("Could not ask Telegram how webhook delivery is going")
+                return
+            self._unanswered_checks += 1
+            logger.log(
+                logging.ERROR
+                if self._unanswered_checks >= _UNANSWERED_CHECKS_WORTH_AN_ERROR
+                else logging.WARNING,
+                "Could not ask Telegram how webhook delivery is going "
+                "(%d times in a row): %s",
+                self._unanswered_checks,
+                error,
+            )
+        else:
+            self._unanswered_checks = 0
 
     async def stop(self) -> None:
         """Release the HTTP client. The webhook stays set on purpose.

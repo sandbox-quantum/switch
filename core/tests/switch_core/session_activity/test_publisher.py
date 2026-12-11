@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -34,7 +35,9 @@ from switch_core.db.models import (
     SteeredMessageMark,
     TurnStatusPost,
 )
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.delivery.addressing import AddressingDecision
+from switch_core.logging_context import LogContextFilter
 from switch_core.session_activity import publisher as publisher_module
 from switch_core.session_activity.bridge_turns import status_state
 from switch_core.session_activity.listener import AgentSessionActivityListener
@@ -48,7 +51,7 @@ from switch_core.session_activity.service import (
     QuestionOption,
 )
 from switch_core.sessions.contract import Answer, QuestionsResult
-from switch_core.tenant_context import current_tenant_id
+from switch_core.tenant_context import current_tenant_id, no_tenant
 
 from .bridge_fixtures import (
     BridgedRoom,
@@ -115,6 +118,10 @@ def online() -> Online:
     return Online()
 
 
+async def _never_gone(channel_id: str, error: BaseException) -> bool:
+    return False
+
+
 def _publisher(session_factory, bridged, listener, platform, online):
     tenant = current_tenant_id()
     assert tenant is not None
@@ -122,10 +129,12 @@ def _publisher(session_factory, bridged, listener, platform, online):
         adapter=platform,  # type: ignore[arg-type]
         bridge_id=bridged.bridge_id,
         bridge_type="slack",
+        bridge_name="Test workspace",
         tenant_id=tenant,
         listener=listener,
         session_factory=session_factory,
         agent_online=online,
+        channel_gone=_never_gone,
     )
 
 
@@ -459,10 +468,12 @@ def _bare_publisher() -> AgentSessionActivityPublisher:
         adapter=RecordingPlatform(),  # type: ignore[arg-type]
         bridge_id="bridge",
         bridge_type="slack",
+        bridge_name="Test workspace",
         tenant_id="tenant",
         listener=MagicMock(),
         session_factory=MagicMock(),
         agent_online=Online(),
+        channel_gone=_never_gone,
     )
 
 
@@ -1415,6 +1426,76 @@ async def test_an_ended_turn_refused_a_bounded_number_of_times_is_then_dropped(
     assert "refused it 5 times in a row; dropping it." in caplog.text
 
 
+class _GoneRefusal(RichContentFailed):
+    """What `_GonePlatform` reads as a channel gone for good."""
+
+
+class _GonePlatform(RecordingPlatform):
+    @classmethod
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _GoneRefusal)
+
+
+async def test_a_turn_refused_because_its_channel_is_gone_unlinks_the_room(
+    service, session_factory, bridged, listener, online, monkeypatch, caplog
+):
+    """The bridge unlinks the room, and the publisher stops sending there
+    rather than retrying the turn for as long as it runs."""
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    platform = _GonePlatform()
+    platform.turn_post_errors["turn-1"] = _GoneRefusal("channel_not_found", text="")
+    gone: list[str] = []
+
+    async def channel_gone(channel_id: str, error: BaseException) -> bool:
+        gone.append(channel_id)
+        async with session_factory() as db, db.begin():
+            await RoomStore().clear_bridge(db, bridged.room_id)
+        return True
+
+    tenant = current_tenant_id()
+    assert tenant is not None
+    publisher = AgentSessionActivityPublisher(
+        adapter=platform,  # type: ignore[arg-type]
+        bridge_id=bridged.bridge_id,
+        bridge_type="slack",
+        bridge_name="Test workspace",
+        tenant_id=tenant,
+        listener=listener,
+        session_factory=session_factory,
+        agent_online=online,
+        channel_gone=channel_gone,
+    )
+    publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "running", 1)
+        await platform.wait_until(lambda: bool(gone))
+        await _turn(service, bridged.room_id, "completed", 2)
+        await asyncio.sleep(0.5)
+    finally:
+        await publisher.stop()
+
+    assert gone == [bridged.channel_id]
+    assert platform.post_attempts == 1
+    assert publisher._retries.waits == {}
+    assert "Could not post the activity" not in caplog.text
+
+
+async def test_a_turn_refused_as_gone_but_not_unlinked_is_reported_as_before(
+    service, session_factory, bridged, listener, online, caplog
+):
+    platform = _GonePlatform()
+    platform.turn_post_errors["turn-1"] = _GoneRefusal("channel_not_found", text="")
+    publisher = _publisher(session_factory, bridged, listener, platform, online)
+    publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "running", 1)
+        await platform.wait_until(lambda: platform.post_attempts >= 1)
+    finally:
+        await publisher.stop()
+
+    assert "Could not post the activity" in caplog.text
+
+
 async def test_the_asking_message_is_marked_once_on_a_turns_first_draw(
     service, publisher, platform, bridged
 ):
@@ -1957,3 +2038,50 @@ async def test_a_task_that_died_is_logged_on_stopping_and_not_raised(
     died = [r for r in caplog.records if "stopped on an error" in r.getMessage()]
     assert len(died) == 1
     assert "tick" in died[0].getMessage()
+
+
+class _Captured(logging.Handler):
+    """Records with the context filter applied, as the real handler has it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.addFilter(LogContextFilter(default_tenant_id="default"))
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+async def test_a_failed_post_names_its_session_room_channel_bridge_and_tenant(
+    service, session_factory, bridged, listener, platform, online
+):
+    """Started with no tenant bound, as a bridge restarted from elsewhere is:
+    the line names what it is about as fields, not only in its text."""
+    tenant = current_tenant_id()
+    captured = _Captured()
+    logging.getLogger(publisher_module.__name__).addHandler(captured)
+    platform.turn_post_errors["turn-1"] = RefusedForGood("Content too large", text="")
+    publisher = _publisher(session_factory, bridged, listener, platform, online)
+    with no_tenant():
+        publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "completed", 1)
+        await platform.wait_until(lambda: platform.post_attempts >= 1)
+        await asyncio.sleep(0.1)
+    finally:
+        await publisher.stop()
+        logging.getLogger(publisher_module.__name__).removeHandler(captured)
+
+    [failed] = [
+        r
+        for r in captured.records
+        if r.getMessage().startswith("Could not post the activity")
+    ]
+    assert failed.tenant_id == tenant  # type: ignore[attr-defined]
+    assert failed.session_id == SESSION  # type: ignore[attr-defined]
+    assert failed.agent_id == AGENT  # type: ignore[attr-defined]
+    assert failed.room_id == bridged.room_id  # type: ignore[attr-defined]
+    assert failed.channel_id == bridged.channel_id  # type: ignore[attr-defined]
+    assert failed.bridge_id == bridged.bridge_id  # type: ignore[attr-defined]
+    assert failed.bridge_name == "Test workspace"  # type: ignore[attr-defined]
+    assert failed.bridge == "collaboration"  # type: ignore[attr-defined]
