@@ -136,12 +136,18 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/chats/{room_id}/cards/{card_id}/press"),
     ("gateway", "GET", "/skills"),
     ("gateway", "POST", "/skills"),
+    ("gateway", "POST", "/skills/import"),
+    ("gateway", "GET", "/workspace/skills-settings"),
+    ("gateway", "PATCH", "/workspace/skills-settings"),
     ("gateway", "GET", "/skills/{skill_id}"),
     ("gateway", "PATCH", "/skills/{skill_id}"),
+    ("gateway", "POST", "/skills/{skill_id}/reimport"),
     ("gateway", "DELETE", "/skills/{skill_id}"),
     ("gateway", "GET", "/agents/{agent_id}/skills"),
     ("gateway", "POST", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),
+    ("gateway", "GET", "/organizations/current/skills-settings"),
+    ("gateway", "PATCH", "/organizations/current/skills-settings"),
 }
 
 

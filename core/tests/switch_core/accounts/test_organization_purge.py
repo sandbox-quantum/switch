@@ -917,7 +917,8 @@ async def test_switch_trust_and_workos_are_cleaned_around_the_purge_and_recorded
         "user_alice": alice,
         "user_bob": plan.workos_users["user_bob"],
     }
-    assert plan.trust_sessions == rooms
+    expected_sessions = sorted([*rooms, f"skills:{first}", f"skills:{second}"])
+    assert plan.trust_sessions == expected_sessions
     preview = await elsewhere.plan_workos(plan)
     assert preview is not None and preview.users_deleted == ["user_alice"]
     assert workos.deleted == []
@@ -928,7 +929,7 @@ async def test_switch_trust_and_workos_are_cleaned_around_the_purge_and_recorded
     # account, so only his membership goes.
     assert "user_alice" not in workos.users
     assert "user_bob" in workos.users and workos.memberships == {}
-    assert sorted(trust.deleted) == rooms
+    assert sorted(trust.deleted) == expected_sessions
     assert (
         await _count(session_factory, Organization, Organization.id == organization_id)
         == 0
@@ -939,9 +940,11 @@ async def test_switch_trust_and_workos_are_cleaned_around_the_purge_and_recorded
     }
     assert records["organization.purge_workos"]["users_deleted"] == ["user_alice"]
     assert records["organization.purge_workos"]["organization_deleted"] is True
-    assert records["organization.purge_trust"]["sessions_deleted"] == len(rooms)
+    assert records["organization.purge_trust"]["sessions_deleted"] == len(
+        expected_sessions
+    )
     assert records["organization.purge_trust"]["request"] == "TICKET-8"
-    assert records["organization.purge_started"]["trust_sessions"] == rooms
+    assert records["organization.purge_started"]["trust_sessions"] == expected_sessions
 
 
 async def test_a_switch_trust_failure_stops_the_purge_before_anything_is_deleted(
@@ -981,7 +984,7 @@ async def test_a_switch_trust_failure_stops_the_purge_before_anything_is_deleted
     )
 
     assert code == 0
-    assert trust.deleted == rooms
+    assert sorted(set(trust.deleted)) == sorted([*rooms, f"skills:{workspace}"])
     assert (
         await _count(session_factory, Organization, Organization.id == organization_id)
         == 0
@@ -1019,13 +1022,14 @@ async def test_a_resumed_purge_erases_at_trust_what_deleted_workspaces_left(
         await purge.run(await purge.plan(organization_id), "TICKET-9")
     monkeypatch.setattr(organization_purge, "purge_workspace", real)
 
+    expected_sessions = sorted([*rooms, f"skills:{first}", f"skills:{second}"])
     plan = await purge.plan(organization_id)
     assert not plan.resuming
-    assert plan.trust_sessions == rooms
+    assert plan.trust_sessions == expected_sessions
     assert plan.workos_users == {"user_carol": carol}
 
     assert await execute(purge, elsewhere, plan, "TICKET-9") == 0
-    assert trust.deleted == rooms
+    assert sorted(trust.deleted) == expected_sessions
     assert "user_carol" not in workos.users
 
 
@@ -1043,8 +1047,9 @@ async def test_a_run_resumed_after_the_organization_went_lists_trust_sessions_by
     purge, _, _ = _purge(session_factory)
     assert (await purge.run(await purge.plan(organization_id), "TICKET-11")).finished
 
+    expected_sessions = sorted([*rooms, f"skills:{workspace}"])
     plan = await purge.plan(organization_id)
-    assert plan.resuming and plan.trust_sessions == rooms
+    assert plan.resuming and plan.trust_sessions == expected_sessions
     code = await execute(
         purge, _elsewhere(session_factory, FakeWorkOS(), None), plan, "TICKET-11"
     )
@@ -1052,8 +1057,8 @@ async def test_a_run_resumed_after_the_organization_went_lists_trust_sessions_by
     assert code == 4
     out = capsys.readouterr().out
     assert "this tool can no longer clean it" in out
-    for room_id in rooms:
-        assert f"    - {room_id}" in out
+    for session_id in expected_sessions:
+        assert f"    - {session_id}" in out
     trust_section = out.split("Switch Trust: NOT CLEANED")[1].split(BACKUPS_NOTE)[0]
     assert "again" not in trust_section and "retry" not in trust_section
     records = [
@@ -1087,12 +1092,13 @@ async def test_a_run_resumed_after_trust_was_erased_and_the_organization_went_is
         purge, _elsewhere(session_factory, FakeWorkOS(), None), plan, "T-13"
     )
 
+    expected_sessions = sorted([*rooms, f"skills:{workspace}"])
     assert code == 0
     out = capsys.readouterr().out
     assert "NOT CLEANED" not in out
     assert (
-        f"Switch Trust: {len(rooms)} of {len(rooms)} room session(s) deleted "
-        f"({len(rooms)} by an earlier run)."
+        f"Switch Trust: {len(expected_sessions)} of {len(expected_sessions)} session(s) deleted "
+        f"({len(expected_sessions)} by an earlier run)."
     ) in out
 
 

@@ -8,6 +8,7 @@ import DeleteWorkspaceSection from "./DeleteWorkspaceSection";
 import PeopleSection from "./PeopleSection";
 import PrivateChannelRoomsSection from "./PrivateChannelRoomsSection";
 import RetentionSection from "./RetentionSection";
+import WorkspaceSkillsSection from "./WorkspaceSkillsSection";
 
 /** Retention, for any admin, and erasing people's data, which like setting a
  * retention window takes an admin's own membership. */
@@ -86,6 +87,7 @@ export default function WorkspaceGeneralPage() {
       </Typography>
       <Stack spacing={4}>
         <WorkspaceNameField tenant={tenant} />
+        <WorkspaceSkillsSection />
         <DataProtectionSections tenant={tenant} />
         <RoomsSections tenant={tenant} />
         <DeleteSection tenant={tenant} />

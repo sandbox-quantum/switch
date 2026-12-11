@@ -14,23 +14,52 @@ from switch_core.gateway.skills import (
     SkillCreateRequest,
     SkillUpdateRequest,
     attach_skill_to_agent,
-    create_skill,
     delete_skill,
     detach_skill_from_agent,
     get_skill,
     list_agent_skills,
     list_skills,
-    update_skill,
+)
+from switch_core.gateway.skills import (
+    create_skill as _route_create_skill,
+)
+from switch_core.gateway.skills import (
+    update_skill as _route_update_skill,
 )
 from switch_core.management.schemas import (
     MAX_SKILL_EXTRA_FILES,
     MAX_SKILL_TOTAL_BYTES,
 )
+from switch_core.trust.client import NullTrustClient
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 _SKILL_STORE = SkillStore()
 _AGENT_STORE = AgentStore()
 _USER_STORE = UserStore()
+_NULL_TRUST = NullTrustClient()
+
+
+async def create_skill(body, user, session, store):
+    return await _route_create_skill(
+        body,
+        user,
+        session,
+        store,
+        _NULL_TRUST,
+        None,  # type: ignore[arg-type]
+    )
+
+
+async def update_skill(skill_id, body, user, session, store):
+    return await _route_update_skill(
+        skill_id,
+        body,
+        user,
+        session,
+        store,
+        _NULL_TRUST,
+        None,  # type: ignore[arg-type]
+    )
 
 
 class TestSkillValidation:
@@ -761,3 +790,118 @@ class TestSkillsCRUDAndAttachments:
             assert all("files" not in s for s in cleaned["skills"])
             entry = assignment_entry(row, agent, workspace_archived=False)
             assert all("files" not in s for s in entry["definition"]["skills"])
+
+    async def test_unrenderable_skill_frontmatter_is_skipped_in_assignment(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        from sqlalchemy import select, update
+
+        from switch_core.bridges.agent.auth import ControllerPrincipal
+        from switch_core.db.models import (
+            AgentController,
+            AgentDefinition,
+            SkillBlob,
+            SkillFile,
+            require_tenant_id,
+        )
+        from switch_core.management.schemas import ISOLATED_SKILLS_FEATURE
+        from switch_core.management.service import ManagementService
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice10")
+            tenant_id = require_tenant_id()
+            controller = AgentController(
+                id="ctrl-bad-fm",
+                tenant_id=tenant_id,
+                owner_id=alice.id,
+                name="ctrl-bad-fm",
+                kind="console",
+                features=[ISOLATED_SKILLS_FEATURE],
+            )
+            session.add(controller)
+            agent = await add_agent(session, name="assign-agent", owner_id=alice.id)
+            defn_row = AgentDefinition(
+                tenant_id=tenant_id,
+                agent_id=agent.id,
+                owner_id=alice.id,
+                controller_id=controller.id,
+                desired_state="running",
+                revision=1,
+                definition={
+                    "provider": "claude",
+                    "model": None,
+                    "instructions": "",
+                    "auto_approve": False,
+                    "directory": None,
+                    "isolation": "shared",
+                    "skills": [],
+                },
+            )
+            session.add(defn_row)
+            bad_skill = await create_skill(
+                SkillCreateRequest(slug="broken-fm", content="# Will be corrupted"),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            good_skill = await create_skill(
+                SkillCreateRequest(slug="healthy-skill", content="# Healthy"),
+                alice,
+                session,
+                _SKILL_STORE,
+            )
+            await attach_skill_to_agent(
+                agent.id, bad_skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+            await attach_skill_to_agent(
+                agent.id, good_skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+            # Directly overwrite bad_skill's stored SKILL.md blob with flow-style frontmatter
+            # that cannot be rendered safely.
+            sha = (
+                await session.execute(
+                    select(SkillFile.content_sha256).where(
+                        SkillFile.skill_id == bad_skill.id
+                    )
+                )
+            ).scalar_one()
+            await session.execute(
+                update(SkillBlob)
+                .where(SkillBlob.content_sha256 == sha)
+                .values(
+                    data=b"---\n{name: broken-fm, description: bad}\n---\n# Broken\n"
+                )
+            )
+            await session.flush()
+
+            from switch_core.db.stores.agent_controller_store import (
+                AgentControllerStore,
+            )
+            from switch_core.db.stores.agent_definition_store import (
+                AgentDefinitionStore,
+            )
+
+            svc = ManagementService.__new__(ManagementService)
+            svc.controllers = AgentControllerStore()
+            svc.definitions = AgentDefinitionStore()
+            principal = ControllerPrincipal(
+                controller_id=controller.id,
+                owner_id=alice.id,
+                tenant_id=tenant_id,
+                key_id=None,
+            )
+            with caplog.at_level(logging.WARNING):
+                result = await svc.assignment(session, principal)
+
+            assert len(result["agents"]) == 1
+            delivered_names = [
+                s["name"] for s in result["agents"][0]["definition"]["skills"]
+            ]
+            assert delivered_names == ["healthy-skill"]
+            assert any(
+                "Skipping unrenderable skill" in r.message for r in caplog.records
+            )

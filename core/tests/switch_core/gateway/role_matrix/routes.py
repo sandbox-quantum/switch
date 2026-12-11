@@ -194,6 +194,16 @@ ROUTES: dict[str, Case] = {
     ),
     # ── Skills ───────────────────────────────────────────────────────────
     "GET /gateway/skills": get(f"{G}/skills", SELF),
+    "GET /gateway/workspace/skills-settings": get(
+        f"{G}/workspace/skills-settings",
+        anyone(),
+        why="Every workspace member reads effective skill import settings; only admins change them.",
+    ),
+    "PATCH /gateway/workspace/skills-settings": patch(
+        f"{G}/workspace/skills-settings",
+        admins(),
+        json={"github_import_enabled": True},
+    ),
     "POST /gateway/skills": post(
         f"{G}/skills",
         SELF,
@@ -201,6 +211,15 @@ ROUTES: dict[str, Case] = {
             "slug": "{skill_slug}",
             "description": "Matrix created skill.",
             "content": "# Matrix",
+        },
+    ),
+    "POST /gateway/skills/import": post(
+        f"{G}/skills/import",
+        SELF,
+        json={
+            "source": "folder",
+            "files": {"SKILL.md": "---\nname: {skill_slug}\n---\n# Imported\n"},
+            "confirm": False,
         },
     ),
     "GET /gateway/skills/{skill_id}": get(
@@ -212,6 +231,16 @@ ROUTES: dict[str, Case] = {
         f"{G}/skills/{{skill}}",
         owner(),
         json={"description": "Updated matrix skill."},
+        why="Skills are private to their owner; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/reimport": post(
+        f"{G}/skills/{{skill}}/reimport",
+        owner(),
+        json={
+            "source": "folder",
+            "files": {"SKILL.md": "---\nname: matrix-skill\n---\n# Updated\n"},
+            "confirm": False,
+        },
         why="Skills are private to their owner; others are told 404.",
     ),
     "DELETE /gateway/skills/{skill_id}": delete(
@@ -663,6 +692,14 @@ ROUTES: dict[str, Case] = {
     ),
     "DELETE /gateway/organizations/current/services/{service}": delete(
         f"{G}/organizations/current/services/{{organization_service}}", org_admin()
+    ),
+    "GET /gateway/organizations/current/skills-settings": get(
+        f"{G}/organizations/current/skills-settings", org_admin()
+    ),
+    "PATCH /gateway/organizations/current/skills-settings": patch(
+        f"{G}/organizations/current/skills-settings",
+        org_admin(),
+        json={"github_import_enabled": True},
     ),
     "GET /gateway/organizations/current/guardrails": get(
         f"{G}/organizations/current/guardrails", org_admin()

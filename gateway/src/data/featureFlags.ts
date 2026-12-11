@@ -8,6 +8,9 @@ export const AGENT_MANAGEMENT = "agent_management";
 export const HOSTED_AGENTS = "hosted_agents";
 /** The server is Switch Cloud, rather than one someone hosts themselves. */
 export const SWITCH_CLOUD = "switch_cloud";
+/** Importing skills from public GitHub URLs is enabled on this server. */
+export const SKILLS_GITHUB_IMPORT = "skills_github_import";
+
 /** The experimental agent providers (DeepSeek Harness, Pi, GitHub Copilot…):
  *  the served providers list already leaves them out without it; this is for
  *  what the dashboard shows of a provider a device reports. */
@@ -17,6 +20,7 @@ const KNOWN = [
   AGENT_MANAGEMENT,
   HOSTED_AGENTS,
   SWITCH_CLOUD,
+  SKILLS_GITHUB_IMPORT,
   ADDITIONAL_AGENT_PROVIDERS,
 ] as const;
 

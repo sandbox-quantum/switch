@@ -106,6 +106,7 @@ from switch_core.gateway.service_connections import (
 )
 from switch_core.gateway.service_flows import router as service_flows_router
 from switch_core.gateway.skills import router as skills_router
+from switch_core.gateway.skills_settings import router as skills_settings_router
 from switch_core.gateway.stream_caps import GatewayStreamCaps
 from switch_core.gateway.support import router as support_router
 from switch_core.gateway.suspension import router as suspension_router
@@ -134,6 +135,7 @@ from switch_core.request_validation import validation_error_response
 from switch_core.room_service import RoomService
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
+from switch_core.trust.client import TrustClient
 from switch_core.trust.connection_check import TrustConnectionCheck
 from switch_core.user_changes import LocalUserChanges
 from switch_core.visibility.audit_routes import router as operator_audit_router
@@ -183,6 +185,7 @@ def create_gateway_app(
     config: SwitchConfig,
     trust_connection_check: TrustConnectionCheck,
     trust_settings_changed: Callable[[str], None] | None = None,
+    trust_client: TrustClient | None = None,
 ) -> FastAPI:
     init_dependencies(
         agent_store=agent_store,
@@ -212,6 +215,7 @@ def create_gateway_app(
         config=config,
         trust_connection_check=trust_connection_check,
         trust_settings_changed=trust_settings_changed,
+        trust_client=trust_client,
     )
 
     app = FastAPI(title="Switch Gateway API")
@@ -377,6 +381,7 @@ def create_gateway_app(
     app.include_router(room_links_router, tags=["linked-rooms"])
     app.include_router(documents_router, tags=["documents"])
     app.include_router(skills_router, tags=["skills"])
+    app.include_router(skills_settings_router, tags=["skills"])
     app.include_router(packages_router, tags=["packages"])
     app.include_router(templates_router, tags=["templates"])
     app.include_router(ownership_router, tags=["ownership"])

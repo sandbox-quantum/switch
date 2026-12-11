@@ -1,3 +1,5 @@
+import { dialog } from 'electron';
+import { getMainWindow } from '@main/app/window';
 import { managedAgentLocator } from '@main/core/agent-migration/managed-agent-location';
 import { appService } from '@main/core/app/service';
 import { backfillAgentIcons } from '@main/core/switch-servers/backfill-agent-icons';
@@ -144,6 +146,12 @@ import {
   startServiceBrowserFlow,
 } from '@main/core/switch-servers/service-browser-flow';
 import {
+  readCompanionFilesSafe,
+  readDroppedSkillPath,
+  readPickedSkillZipSafe,
+  readSkillFolderSafe,
+} from '@main/core/switch-servers/skill-fs-picker';
+import {
   attachSkillToAgent,
   createSkill,
   deleteSkill,
@@ -151,6 +159,9 @@ import {
   fetchAgentSkills,
   fetchSkill,
   fetchSkills,
+  fetchWorkspaceSkillsSettings,
+  importSkill,
+  reimportSkill,
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
@@ -202,6 +213,14 @@ import type {
   LibrarySkillDetail,
   LibrarySkillInput,
   LibrarySkillSummary,
+  PickedCompanionFiles,
+  PickedSkillFolder,
+  PickedSkillZip,
+  SkillImportInput,
+  SkillImportResult,
+  SkillReimportInput,
+  SkillReimportResult,
+  WorkspaceSkillsSettings,
 } from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
@@ -1360,6 +1379,66 @@ export const workspacesController = createRPCController({
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       deleteSkill(server, params.skillId)
     ),
+
+  getWorkspaceSkillsSettings: (params: { workspaceId: string }): Promise<WorkspaceSkillsSettings> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchWorkspaceSkillsSettings(server)),
+
+  importSkill: (params: {
+    workspaceId: string;
+    input: SkillImportInput;
+  }): Promise<SkillImportResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      importSkill(server, params.input)
+    ),
+
+  reimportSkill: (params: {
+    workspaceId: string;
+    skillId: string;
+    input: SkillReimportInput;
+  }): Promise<SkillReimportResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      reimportSkill(server, params.skillId, params.input)
+    ),
+
+  pickSkillFolder: async (): Promise<PickedSkillFolder | null> => {
+    const win = getMainWindow();
+    const opts = {
+      properties: ['openDirectory'] as 'openDirectory'[],
+      title: 'Choose a skill folder',
+    };
+    const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (picked.canceled || picked.filePaths.length === 0) return null;
+    return readSkillFolderSafe(picked.filePaths[0]);
+  },
+
+  pickSkillZip: async (): Promise<PickedSkillZip | null> => {
+    const win = getMainWindow();
+    const opts = {
+      properties: ['openFile'] as 'openFile'[],
+      title: 'Choose a skill .zip archive',
+      filters: [{ name: 'Zip archives', extensions: ['zip'] }],
+    };
+    const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (picked.canceled || picked.filePaths.length === 0) return null;
+    return readPickedSkillZipSafe(picked.filePaths[0]);
+  },
+
+  readDroppedSkillPath: async (params: {
+    filePath: string;
+  }): Promise<
+    { kind: 'folder'; picked: PickedSkillFolder } | { kind: 'zip'; picked: PickedSkillZip }
+  > => readDroppedSkillPath(params.filePath),
+
+  pickSkillCompanionFiles: async (): Promise<PickedCompanionFiles | null> => {
+    const win = getMainWindow();
+    const opts = {
+      properties: ['openFile', 'multiSelections'] as ('openFile' | 'multiSelections')[],
+      title: 'Add files to skill',
+    };
+    const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (picked.canceled || picked.filePaths.length === 0) return null;
+    return readCompanionFilesSafe(picked.filePaths);
+  },
 
   listAgentSkills: (params: {
     workspaceId: string;

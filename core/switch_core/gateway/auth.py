@@ -65,6 +65,7 @@ from switch_core.gateway.dependencies import (
 from switch_core.gateway.identity_sessions import identity_sessions_of
 from switch_core.gateway.schemas import (
     OrganizationSummary,
+    ServerDeclaration,
     SessionStateResponse,
     SessionStateUser,
     TenantMembershipResponse,
@@ -75,6 +76,7 @@ from switch_core.organization_directory import OrganizationDirectory
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
 from switch_core.telemetry.attribution import attributed_to_person, bind_person
 from switch_core.tenant_context import tenant_scope
+from switch_core.version import server_declaration
 
 logger = logging.getLogger(__name__)
 
@@ -1833,6 +1835,7 @@ def describe_session_state(
         support_email=config.gateway_support_email
         if config.deployment_kind == "switch_cloud"
         else None,
+        server=ServerDeclaration.model_validate(server_declaration("gateway-api")),
     )
 
 

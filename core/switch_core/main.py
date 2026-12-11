@@ -1578,6 +1578,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         connector_apps=connector_apps,
         config=config,
         trust_settings_changed=trust_signals.changed,
+        trust_client=trust_client,
         trust_connection_check=TrustConnectionCheck(
             client=trust_http, timeout_seconds=config.switch_trust_timeout_seconds
         ),

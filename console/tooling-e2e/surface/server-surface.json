@@ -813,6 +813,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/organizations/current/skills-settings",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/organizations/current/workspaces",
       "auth": "session",
       "flags": []
@@ -1179,6 +1184,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/workspace/skills-settings",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "PATCH /gateway/agents/{agent_id}/options",
       "auth": "session",
       "flags": []
@@ -1215,6 +1225,11 @@
     },
     {
       "route": "PATCH /gateway/organizations/current/members/{user_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PATCH /gateway/organizations/current/skills-settings",
       "auth": "session",
       "flags": []
     },
@@ -1280,6 +1295,11 @@
     },
     {
       "route": "PATCH /gateway/tenants/{tenant_id}/members/{user_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PATCH /gateway/workspace/skills-settings",
       "auth": "session",
       "flags": []
     },
@@ -1984,6 +2004,16 @@
     },
     {
       "route": "POST /gateway/skills",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/skills/import",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/reimport",
       "auth": "session",
       "flags": []
     },

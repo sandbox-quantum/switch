@@ -623,6 +623,9 @@ async def check_message(
     role: Role,
     content: str,
     room_id: str,
+    target_type: str = "room",
+    target_id: str | None = None,
+    record_audit: bool = True,
 ) -> TrustCheckResult:
     """`client.check`, failing open: a Switch Trust outage degrades to
     unchecked messages rather than to no messaging at all. Logged loudly
@@ -647,35 +650,59 @@ async def check_message(
         )
     except GuardrailsTimeoutError:
         metrics().increment(TRUST_CHECK_FAILURES, {"reason": "timeout"})
-        logger.warning(
-            "Switch Trust did not answer in time; message allowed through "
-            "unchecked in room %s",
-            room_id,
-            exc_info=True,
-        )
+        if target_type == "skill":
+            logger.warning(
+                "Switch Trust did not answer in time; skill %s saved unchecked",
+                target_id or room_id,
+                exc_info=True,
+            )
+        else:
+            logger.warning(
+                "Switch Trust did not answer in time; message allowed through "
+                "unchecked in room %s",
+                room_id,
+                exc_info=True,
+            )
         unanswered = True
         result = TrustCheckResult(outcome="errored", policy_id=None, policy_name=None)
     except GuardrailsCheckError as error:
         reason = "refused" if isinstance(error, GuardrailsRefusedError) else "error"
         metrics().increment(TRUST_CHECK_FAILURES, {"reason": reason})
-        logger.warning(
-            "Switch Trust check failed (%s); message allowed through unchecked "
-            "in room %s",
-            reason,
-            room_id,
-            exc_info=True,
-        )
+        if target_type == "skill":
+            logger.warning(
+                "Switch Trust check failed (%s); skill %s saved unchecked",
+                reason,
+                target_id or room_id,
+                exc_info=True,
+            )
+        else:
+            logger.warning(
+                "Switch Trust check failed (%s); message allowed through unchecked "
+                "in room %s",
+                reason,
+                room_id,
+                exc_info=True,
+            )
         unanswered = True
         result = TrustCheckResult(outcome="errored", policy_id=None, policy_name=None)
     if len(checked) < len(content) and not unanswered:
         checked_part = f"the first {TRUST_MESSAGE_TEXT_LIMIT:,} characters"
-        logger.warning(
-            "Switch Trust checked only %s of a %d-character message in room %s; "
-            "the rest reaches the room unchecked",
-            checked_part,
-            len(content),
-            room_id,
-        )
+        if target_type == "skill":
+            logger.warning(
+                "Switch Trust checked only %s of a %d-character skill %s; "
+                "the rest is saved unchecked",
+                checked_part,
+                len(content),
+                target_id or room_id,
+            )
+        else:
+            logger.warning(
+                "Switch Trust checked only %s of a %d-character message in room %s; "
+                "the rest reaches the room unchecked",
+                checked_part,
+                len(content),
+                room_id,
+            )
         result = replace(
             result,
             checked_part=checked_part,
@@ -685,9 +712,15 @@ async def check_message(
                 else result.redacted_content + content[len(checked) :]
             ),
         )
-    if result.outcome != "ok":
+    if result.outcome != "ok" and record_audit:
         await record_verdict(
-            sessions, result, tenant_id=tenant_id, role=role, room_id=room_id
+            sessions,
+            result,
+            tenant_id=tenant_id,
+            role=role,
+            room_id=room_id,
+            target_type=target_type,
+            target_id=target_id,
         )
     return result
 
@@ -708,6 +741,8 @@ async def record_verdict(
     tenant_id: str,
     role: Role,
     room_id: str,
+    target_type: str = "room",
+    target_id: str | None = None,
 ) -> None:
     """A verdict other than `ok` as a security event: the policy, the room,
     the outcome, the sender's role and what each finding was, never the text
@@ -733,14 +768,15 @@ async def record_verdict(
             for finding in result.findings
         ],
     }
+    resolved_target_id = target_id if target_id is not None else room_id
     action = _AUDITED_VERDICTS.get(result.outcome)
     if action is None:
         log_security_event(
             SecuritySignal.TRUST_VERDICT,
             tenant_id=tenant_id,
             actor_user_id=context.user_id,
-            target_type="room",
-            target_id=room_id,
+            target_type=target_type,
+            target_id=resolved_target_id,
             agent_id=context.agent_id,
             room_id=room_id,
             details=details,
@@ -752,8 +788,8 @@ async def record_verdict(
             tenant_id=tenant_id,
             actor_user_id=context.user_id,
             action=action,
-            target_type="room",
-            target_id=room_id,
+            target_type=target_type,
+            target_id=resolved_target_id,
             details={**details, "agent_id": context.agent_id},
         )
         await session.commit()

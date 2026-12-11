@@ -104,6 +104,7 @@ export function describeFailure(error: unknown, fallback: string): FailureDescri
       case 'RedirectedAddressError':
       case 'PasswordChangedSessionNotSavedError':
       case 'DirectorySignInRequiredError':
+      case 'SkillPickerError':
         // Already a modeled, actionable sentence: the server and the page to
         // fix it on, who is changing the server and when to try again, which
         // agents to bring back first, which address to enter instead (a

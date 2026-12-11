@@ -113,6 +113,10 @@ ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 # can name one; an agent already defined on one keeps running.
 ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 
+# Importing skills from public GitHub URLs. Off unless listed in
+# FEATURE_FLAGS_ENABLED; zip and folder uploads stay on regardless.
+SKILLS_GITHUB_IMPORT = "skills_github_import"
+
 # Grok Build, which Cursor became: the `cursor` provider (its id and its
 # agents unchanged) is labelled Grok Build, names `grok login` as its sign-in,
 # and its machines look for Grok Build's `grok` before Cursor's `agent`,
@@ -194,6 +198,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
+        SKILLS_GITHUB_IMPORT,
         GROK_BUILD,
     }
 )

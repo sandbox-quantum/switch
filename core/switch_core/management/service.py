@@ -908,11 +908,22 @@ class ManagementService:
         def _wire_skills(agent_id: str) -> list[dict[str, Any]]:
             wire: list[dict[str, Any]] = []
             for bundle in attached_by_agent.get(agent_id, ()):
+                try:
+                    rendered = render_skill_markdown(
+                        bundle.skill.slug, bundle.skill.description, bundle.content
+                    )
+                except ValueError:
+                    logger.warning(
+                        "Skipping unrenderable skill %s (%r) for agent %s",
+                        bundle.skill.id,
+                        bundle.skill.slug,
+                        agent_id,
+                        exc_info=True,
+                    )
+                    continue
                 entry: dict[str, Any] = {
                     "name": bundle.skill.slug,
-                    "content": render_skill_markdown(
-                        bundle.skill.slug, bundle.skill.description, bundle.content
-                    ),
+                    "content": rendered,
                 }
                 if bundle.files:
                     entry["files"] = dict(bundle.files)

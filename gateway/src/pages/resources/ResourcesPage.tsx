@@ -1,5 +1,5 @@
-import { Plus } from "lucide-react";
-import { Box, Button, Tab, Tabs, Typography } from "@mui/material";
+import { Plus, Upload } from "lucide-react";
+import { Box, Button, Stack, Tab, Tabs, Typography } from "@mui/material";
 import { useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router";
 import PageHeader from "../../components/PageHeader";
@@ -8,10 +8,13 @@ import CreatePackageDialog from "./CreatePackageDialog";
 import CreateReferenceDialog from "./CreateReferenceDialog";
 import CreateReferenceTypeDialog from "./CreateReferenceTypeDialog";
 import CreateSkillDialog from "./CreateSkillDialog";
+import { useAuth } from "../../data/AuthContext";
+import { serverSupportsSkillImport } from "./skillFiles";
 import DocumentsTab from "./DocumentsTab";
 import PackagesTab from "./PackagesTab";
 import ReferencesTab from "./ReferencesTab";
 import ReferenceTypesTab from "./ReferenceTypesTab";
+import SkillImportDialog from "./SkillImportDialog";
 import SkillsTab from "./SkillsTab";
 
 // One list drives the tab bar, the URL parameter, the type and the create
@@ -38,7 +41,10 @@ export default function ResourcesPage() {
   const active = TABS.find((t) => t.value === tabParam) ?? TABS[0];
   const tab: ResourceTab = active.value;
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const { session } = useAuth();
+  const canImportSkills = serverSupportsSkillImport(session);
 
   const setTab = (next: ResourceTab) => {
     const sp = new URLSearchParams(searchParams);
@@ -93,9 +99,20 @@ export default function ResourcesPage() {
         sx={{ mb: 2 }}
         title={<Typography variant="h5">Resources</Typography>}
         actions={
-          <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setCreateOpen(true)}>
-            {active.newLabel}
-          </Button>
+          <Stack direction="row" spacing={1}>
+            {tab === "skills" && canImportSkills && (
+              <Button
+                variant="outlined"
+                startIcon={<Upload size="1em" />}
+                onClick={() => setImportOpen(true)}
+              >
+                Import skill
+              </Button>
+            )}
+            <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setCreateOpen(true)}>
+              {active.newLabel}
+            </Button>
+          </Stack>
         }
       />
 
@@ -148,6 +165,16 @@ export default function ResourcesPage() {
           open
           onClose={() => setCreateOpen(false)}
           onCreated={handleSkillCreated}
+        />
+      )}
+      {importOpen && tab === "skills" && (
+        <SkillImportDialog
+          open
+          onClose={() => setImportOpen(false)}
+          onImported={(imported) => {
+            setImportOpen(false);
+            handleSkillCreated(imported.id);
+          }}
         />
       )}
       {createOpen && tab === "packages" && (

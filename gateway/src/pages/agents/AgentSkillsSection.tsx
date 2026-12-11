@@ -46,12 +46,12 @@ function outdatedControllerNotice(
     : "Skills attached here won't reach this agent yet";
   const machine = managedAgent.controller_name ? ` on ${managedAgent.controller_name}` : "";
   if (managedAgent.controller_kind === "console") {
-    return `${lead}: Switch Console${machine} is too old to deliver them. Update Switch Console there, and they'll load from the agent's next session.`;
+    return `${lead}: Switch Console${machine} is too old to deliver them. Update Switch Console there, and they'll load from the agent's next message.`;
   }
   if (managedAgent.controller_kind === "ec2") {
-    return `${lead}: your Switch Cloud device is still on an older version. It updates by itself, and skills will load from the agent's next session once it has. There's nothing you need to do.`;
+    return `${lead}: your Switch Cloud device is still on an older version. It updates by itself, and skills will load from the agent's next message once it has. There's nothing you need to do.`;
   }
-  return `${lead}: the agent controller${machine} is too old to deliver them. Update it, and they'll load from the agent's next session.`;
+  return `${lead}: the agent controller${machine} is too old to deliver them. Update it, and they'll load from the agent's next message.`;
 }
 
 /**
@@ -132,8 +132,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
   return (
     <Stack spacing={2} id="skills">
       <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        Skills attached here are installed only for Switch sessions and take effect from the next
-        session.
+        Skills attached here reach the agent from its next message.
       </Typography>
 
       {error && <Alert severity="error">{error}</Alert>}
@@ -150,7 +149,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
         managedAgent?.controller_state === "offline" && (
           <Alert severity="info">
             Waiting for {managedAgent.controller_name || "this agent's device"} to come online.
-            Attached skills will load from the agent&apos;s next session once it reconnects.
+            Attached skills will load from the agent&apos;s next message once it reconnects.
           </Alert>
         )
       )}

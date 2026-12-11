@@ -19,12 +19,12 @@ function outdatedControllerNotice(
     : "Skills attached here won't reach this agent yet";
   const label = machine?.name ? ` on ${machine.name}` : '';
   if (machine && isCloudMachine(machine)) {
-    return `${lead}: your cloud machine is still on an older version. It updates by itself, and skills will load from the agent's next session once it has. There's nothing you need to do.`;
+    return `${lead}: your cloud machine is still on an older version. It updates by itself, and skills will load from the agent's next message once it has. There's nothing you need to do.`;
   }
   if (machine?.kind === 'console') {
-    return `${lead}: Switch Console${label} is too old to deliver them. Update Switch Console there, and they'll load from the agent's next session.`;
+    return `${lead}: Switch Console${label} is too old to deliver them. Update Switch Console there, and they'll load from the agent's next message.`;
   }
-  return `${lead}: the agent controller${label} is too old to deliver them. Update it, and they'll load from the agent's next session.`;
+  return `${lead}: the agent controller${label} is too old to deliver them. Update it, and they'll load from the agent's next message.`;
 }
 
 export const agentSkillsKey = (workspaceId: string, agentId: string) =>
@@ -102,7 +102,7 @@ export function AgentSkillsTab({
     <ServerPage
       width={LIST_PAGE_WIDTH}
       title="Skills"
-      description={`Skills attached to ${agentName}. Installed only for Switch sessions; changes take effect from the next session.`}
+      description={`Skills attached to ${agentName}. Changes reach the agent from its next message.`}
     >
       <div className="flex flex-col gap-4">
         {error && (
@@ -120,7 +120,7 @@ export function AgentSkillsTab({
           machine?.state === 'offline' && (
             <div className="bg-muted/40 text-muted-foreground rounded-md border border-border px-3 py-2 text-sm">
               Waiting for {machine.name || "this agent's machine"} to come online. Attached skills
-              will load from the agent&apos;s next session once it reconnects.
+              will load from the agent&apos;s next message once it reconnects.
             </div>
           )
         )}
