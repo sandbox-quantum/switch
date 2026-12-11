@@ -418,6 +418,11 @@ def room_document(
             room["agents"] = [rename(a) for a in room["agents"]]
         if isinstance(room.get("aliases"), dict):
             room["aliases"] = {rename(k): v for k, v in room["aliases"].items()}
+        for schedule in room.get("schedules") or []:
+            if isinstance(schedule, dict) and isinstance(schedule.get("agents"), list):
+                schedule["agents"] = [rename(a) for a in schedule["agents"]]
+            if isinstance(schedule, dict) and "text" in schedule:
+                schedule["text"] = in_text(schedule["text"])
         if "kickoff" in room:
             room["kickoff"] = in_text(room["kickoff"])
     if "kickoff" in room_part:

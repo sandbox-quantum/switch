@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.clients.admin_messages import (
     PLATFORM_MARKER,
+    ROOM_ONLY_FLAG,
     AdminMessageType,
     OnBehalfOf,
     admin_extra_content,
@@ -450,6 +451,8 @@ class SystemActor(Actor[ClientConfig]):
         thread_root_id: str | None = None,
         on_behalf_of: OnBehalfOf | None = None,
         reply_in_channel: bool = False,
+        schedule_id: str | None = None,
+        room_only: bool = False,
     ) -> str | None:
         """Send an addressed message as the Switch platform.
 
@@ -459,6 +462,10 @@ class SystemActor(Actor[ClientConfig]):
         platform can say what they could have said and nothing more. Without
         it the message is the platform's own, which agents deny unless a rule
         opts them in.
+
+        ``schedule_id`` marks a room schedule's post, so the agents it wakes
+        know nobody is waiting on an answer. ``room_only`` keeps the message
+        in Switch: the bridge does not send it to the messaging app.
         """
         marker_value: dict[str, object] = {}
         if on_behalf_of is not None:
@@ -475,12 +482,17 @@ class SystemActor(Actor[ClientConfig]):
             # Only meaningful for a threaded message: the agents it addresses
             # answer at the top level instead of under it.
             marker_value["reply_in_channel"] = True
+        if schedule_id is not None:
+            marker_value["schedule_id"] = schedule_id
+        extra_content: dict[str, object] = {PLATFORM_MARKER: marker_value}
+        if room_only:
+            extra_content[ROOM_ONLY_FLAG] = True
         return await self.send_message(
             room_id,
             body,
             format="markdown",
             thread_root_id=thread_root_id,
-            extra_content={PLATFORM_MARKER: marker_value},
+            extra_content=extra_content,
             metered=False,
         )
 

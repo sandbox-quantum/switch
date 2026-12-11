@@ -4062,6 +4062,7 @@ class AgentCore:
             console_rooms=console_rooms,
             client_lifecycle=self.client_lifecycle,
             telemetry=self.telemetry,
+            schedule_limits=ScheduleLimits.from_config(self.config),
         )
 
     async def _resolve_acting_identity(
@@ -4803,6 +4804,7 @@ class AgentCore:
         cron: str | None,
         run_at: datetime | None,
         timezone: str,
+        quiet: bool,
     ) -> dict[str, Any]:
         """Set up a schedule in a room, speaking as the calling agent.
 
@@ -4838,6 +4840,7 @@ class AgentCore:
                     run_at=run_at,
                     timezone=timezone,
                     paused=False,
+                    quiet=quiet,
                     next_run_at=next_run_at,
                 ),
             )
@@ -4857,6 +4860,7 @@ class AgentCore:
         cron: str | None,
         run_at: datetime | None,
         timezone: str,
+        quiet: bool,
     ) -> dict[str, Any]:
         """Replace what one of the calling agent's own schedules says, to whom and when."""
         async with self.session_factory() as session:
@@ -4880,6 +4884,7 @@ class AgentCore:
             schedule.cron = cron
             schedule.run_at = run_at
             schedule.timezone = timezone
+            schedule.quiet = quiet
             await session.flush()
             view = await self._schedule_view(session, schedule, agent_id)
             await session.commit()
@@ -5017,6 +5022,7 @@ class AgentCore:
             "run_at": schedule.run_at.isoformat() if schedule.run_at else None,
             "timezone": schedule.timezone,
             "paused": schedule.paused,
+            "quiet": schedule.quiet,
             "next_run_at": schedule.next_run_at.isoformat()
             if schedule.next_run_at
             else None,

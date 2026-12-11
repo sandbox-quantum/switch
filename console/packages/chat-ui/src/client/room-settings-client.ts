@@ -96,6 +96,7 @@ type ScheduleJson = {
   run_at: string | null;
   timezone: string;
   paused: boolean;
+  quiet?: boolean;
   next_run_at: string | null;
   last_run_at: string | null;
 };
@@ -221,6 +222,7 @@ function schedule(json: ScheduleJson): RoomSchedule {
     runAt: json.run_at,
     timezone: json.timezone,
     paused: json.paused,
+    quiet: json.quiet ?? false,
     nextRunAt: json.next_run_at,
     lastRunAt: json.last_run_at,
   };
@@ -269,6 +271,7 @@ export function createRoomSettingsClient({ call }: RoomSettingsClientDeps) {
     cron: draft.cron,
     run_at: draft.runAt,
     timezone: draft.timezone,
+    quiet: draft.quiet,
   });
   const schedulePath = (roomId: string, scheduleId: string) =>
     `${roomPath(roomId)}/schedules/${segment(scheduleId)}`;

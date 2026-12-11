@@ -850,7 +850,8 @@ async def _others_can_address(session: AsyncSession, agent: Agent, owner: User) 
         return True
     identities = await ExternalUserStore().get_by_user(session, owner.id)
     return policy.admits_others(
-        owner_identity_ids={identity.id for identity in identities}
+        owner_identity_ids={identity.id for identity in identities},
+        agent_id=agent.id,
     )
 
 

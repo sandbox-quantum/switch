@@ -175,7 +175,11 @@ async def test_an_unmapped_root_posts_in_the_channel_without_asking() -> None:
     async def nothing_mapped(_event_id: str) -> None:
         return None
 
+    async def sent_to_the_platform(_channel_id: str, _event_id: str) -> bool:
+        return False
+
     core._external_post_for_event = nothing_mapped  # type: ignore[method-assign]
+    core._root_stayed_in_room = sent_to_the_platform  # type: ignore[method-assign]
 
     await core.handle_outbound_message(
         RoomRef("!r:switch.local"), _reply({AUTO_REPLY_FLAG: True})

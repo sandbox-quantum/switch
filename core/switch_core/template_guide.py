@@ -130,6 +130,8 @@ existing agent may stand in for it.
   references: [{id} | {name} | {type, name, description, instructions,
                value: {urls: [...]}}]
   docs: [{name, description, instructions, content}]
+  schedules: [{agents: [agent keys or names], text, cron, timezone,
+               quiet: true | false}]
   aliases: {agent key or name: alias}   # @alias addresses it in this room
   packages: [{id: package id} or {name: package name}]   # packages that
                                  # exist, attached as they are
@@ -146,8 +148,13 @@ confluence, github, jira, or one the server defines), private unless
 read_visibility / write_visibility say otherwise. docs are documents created
 in the room; its agents see each one's description, load the content
 when they need it, and one whose owner can edit the room may update or
-delete it. Capturing a room writes roles and docs in full and
-references by id:
+delete it. schedules are the room's Schedules, set up as it is made: text
+is posted to the agents named, on behalf of whoever ran the template, on a
+five-field cron rule read in an IANA timezone; quiet: true keeps the posts
+off the messaging app, for a frequent check nobody needs to read. A rule
+that runs too often, or a room or workspace with no room for another, is
+reported with the run's failures and the room is made without it.
+Capturing a room writes roles and docs in full and references by id:
 
     roles:
       - {name: reviewer, exclusive: true, instructions: Review each change.}

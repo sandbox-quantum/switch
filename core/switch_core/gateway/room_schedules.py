@@ -55,6 +55,10 @@ class RoomScheduleWrite(BaseModel):
     cron: str | None
     run_at: datetime | None
     timezone: str
+    # Keep its posts in Switch, off the room's messaging app. None, from a
+    # client that predates the setting, leaves an existing schedule as it is
+    # and makes a new one post on the app.
+    quiet: bool | None = None
 
 
 class RoomSchedulePause(BaseModel):
@@ -73,6 +77,8 @@ class RoomScheduleDetail(BaseModel):
     run_at: datetime | None
     timezone: str
     paused: bool
+    # Its posts stay in Switch and are not sent to the room's messaging app.
+    quiet: bool
     # None once a one-off has been sent.
     next_run_at: datetime | None
     last_run_at: datetime | None
@@ -94,6 +100,7 @@ def _detail(schedule: RoomSchedule) -> RoomScheduleDetail:
         run_at=schedule.run_at,
         timezone=schedule.timezone,
         paused=schedule.paused,
+        quiet=schedule.quiet,
         next_run_at=schedule.next_run_at,
         last_run_at=schedule.last_run_at,
         last_skipped_at=schedule.last_skipped_at,
@@ -175,6 +182,7 @@ async def create_room_schedule(
             run_at=body.run_at,
             timezone=body.timezone,
             paused=False,
+            quiet=bool(body.quiet),
             next_run_at=next_run_at,
         ),
     )
@@ -207,6 +215,8 @@ async def update_room_schedule(
     schedule.cron = body.cron
     schedule.run_at = body.run_at
     schedule.timezone = body.timezone
+    if body.quiet is not None:
+        schedule.quiet = body.quiet
     await session.flush()
     detail = _detail(schedule)
     await session.commit()

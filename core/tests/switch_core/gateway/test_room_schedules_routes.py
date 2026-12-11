@@ -109,6 +109,43 @@ async def test_the_room_owner_creates_and_lists_a_schedule(
     assert created.author_id == owner.id
     assert created.next_run_at is not None
     assert created.next_run_at > datetime.now(UTC)
+    assert created.quiet is False
+
+
+async def test_a_schedule_kept_quiet_stays_so_when_an_older_client_edits_it(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        owner = await _user(session, "owner")
+        room = await _room(session, owner, write="private")
+        agent = await _agent_in(session, room, owner)
+        created = await create_room_schedule(
+            room.id, _weekdays(agent, quiet=True), session, ROOMS, owner, False, CONFIG
+        )
+
+        # A client from before the setting sends no `quiet` at all.
+        unchanged = await update_room_schedule(
+            room.id,
+            created.id,
+            _weekdays(agent, text="Sweep again."),
+            session,
+            ROOMS,
+            owner,
+            False,
+            CONFIG,
+        )
+        loud = await update_room_schedule(
+            room.id,
+            created.id,
+            _weekdays(agent, quiet=False),
+            session,
+            ROOMS,
+            owner,
+            False,
+            CONFIG,
+        )
+
+    assert (created.quiet, unchanged.quiet, loud.quiet) == (True, True, False)
 
 
 async def test_someone_who_may_read_the_room_but_not_change_it_sees_and_cannot_add(

@@ -31,6 +31,7 @@ from switch_core.authz import Principal
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     Agent,
     ApiKey,
@@ -45,6 +46,7 @@ from switch_core.db.models import (
     RoomGroup,
     RoomLink,
     RoomRole,
+    RoomSchedule,
     User,
     room_agents,
     room_packages,
@@ -60,10 +62,12 @@ from switch_core.db.stores.reference_type_store import ReferenceTypeStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
+from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.rooms import create_room_from_yaml
 from switch_core.room_invites import InviteRefused, not_addressable_refusal
 from switch_core.room_policy import visibility_for_channel
+from switch_core.room_schedules import ScheduleLimits
 from switch_core.room_service import RoomCreateConfig, RoomCreateResult
 from switch_core.rooms_yaml import (
     CONSOLE_ROOM,
@@ -266,6 +270,7 @@ async def env(session_factory: async_sessionmaker[AsyncSession]):
         room_group_store=RoomGroupStore(),
         telemetry=None,
         console_rooms=console.wiring(),
+        schedule_limits=ScheduleLimits.from_config(SwitchConfig.model_construct()),
     )
 
     async with session_factory() as session:
@@ -3304,3 +3309,133 @@ async def test_a_switch_console_room_its_runner_cannot_join_is_deleted(env):
 
     assert len(env["rooms"].configs) == 1
     assert len(env["rooms"].deleted) == 1
+
+
+# ── schedules ────────────────────────────────────────────────────────────────
+
+
+def _scheduled(*schedules: str) -> str:
+    return (
+        "room:\n"
+        "  name: Mods\n"
+        "  description: The mods' room\n"
+        "  agents: [claude-code.alice, claude-code.bob]\n"
+        "  schedules:\n" + "".join(schedules)
+    )
+
+
+SWEEP = (
+    "    - agents: [claude-code.alice]\n"
+    "      text: Sweep the community room.\n"
+    "      cron: '*/10 * * * *'\n"
+    "      timezone: UTC\n"
+    "      quiet: true\n"
+)
+
+
+async def _schedules_in(env, room_id: str) -> list[RoomSchedule]:
+    async with env["session_factory"]() as session:
+        return await RoomScheduleStore().for_room(session, room_id)
+
+
+async def test_a_templates_schedules_are_set_up_on_behalf_of_whoever_ran_it(env):
+    spec, _ = _svc(env).parse(_scheduled(SWEEP))
+
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
+
+    assert result.failed_attachments == []
+    [schedule] = await _schedules_in(env, result.room_id)
+    assert result.created_schedule_ids == [schedule.id]
+    assert (schedule.author_id, schedule.author_agent_id) == (env["user_id"], None)
+    assert (schedule.cron, schedule.timezone, schedule.quiet) == (
+        "*/10 * * * *",
+        "UTC",
+        True,
+    )
+    assert schedule.text == "Sweep the community room."
+    assert schedule.next_run_at is not None and not schedule.paused
+
+
+async def test_an_agents_template_schedule_speaks_as_it_only_from_inside_the_room(env):
+    async with env["session_factory"]() as session:
+        alice = await AgentStore().get_by_name(session, "claude-code.alice")
+        carol = await _make_agent(session, "claude-code.carol", env["user_id"])
+        await session.commit()
+    assert alice is not None
+
+    def origin(agent_id: str, name: str) -> AgentOrigin:
+        return AgentOrigin(
+            agent_id=agent_id,
+            agent_name=name,
+            owner_id=env["user_id"],
+            owner_name="alice",
+            parent_room_id=None,
+            run_id=None,
+        )
+
+    spec, _ = _svc(env).parse(_scheduled(SWEEP))
+    inside = await _svc(env).provision(
+        spec,
+        user_id=env["user_id"],
+        is_admin=False,
+        is_operator=False,
+        origin=origin(alice.id, alice.name),
+    )
+    outside = await _svc(env).provision(
+        spec,
+        user_id=env["user_id"],
+        is_admin=False,
+        is_operator=False,
+        origin=origin(carol.id, carol.name),
+    )
+
+    [schedule] = await _schedules_in(env, inside.room_id)
+    assert schedule.author_agent_id == alice.id
+    assert await _schedules_in(env, outside.room_id) == []
+    [failure] = outside.failed_attachments
+    assert failure["kind"] == "schedule"
+    assert "claude-code.carol, which is not in the room" in failure["error"]
+
+
+async def test_a_schedule_that_cannot_be_set_up_is_reported_and_the_rest_go_ahead(env):
+    too_often = (
+        "    - agents: [claude-code.bob]\n"
+        "      text: Every minute.\n"
+        "      cron: '* * * * *'\n"
+        "      timezone: UTC\n"
+    )
+    stranger = (
+        "    - agents: [claude-code.zed]\n"
+        "      text: Nobody here.\n"
+        "      cron: '0 9 * * *'\n"
+        "      timezone: UTC\n"
+    )
+    spec, _ = _svc(env).parse(_scheduled(too_often, stranger, SWEEP))
+
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
+
+    [kept] = await _schedules_in(env, result.room_id)
+    assert kept.text == "Sweep the community room." and not kept.paused
+    assert [f["id"] for f in result.failed_attachments] == ["schedule 1", "schedule 2"]
+    assert "Not here: claude-code.zed" in result.failed_attachments[1]["error"]
+
+
+@pytest.mark.parametrize(
+    ("cron", "timezone"),
+    [("every ten minutes", "UTC"), ("*/10 * * * *", "Mars/Olympus_Mons")],
+)
+def test_a_schedule_whose_rule_or_zone_cannot_work_stops_the_template(
+    env, cron: str, timezone: str
+):
+    broken = (
+        "    - agents: [claude-code.alice]\n"
+        "      text: Sweep.\n"
+        f"      cron: '{cron}'\n"
+        f"      timezone: {timezone}\n"
+    )
+    with pytest.raises(ValueError):
+        _svc(env).parse(_scheduled(broken))

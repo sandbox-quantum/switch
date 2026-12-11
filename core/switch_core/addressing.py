@@ -226,15 +226,17 @@ class AddressingPolicy(BaseModel):
             for rule in self.rules
         )
 
-    def admits_others(self, *, owner_identity_ids: set[str]) -> bool:
+    def admits_others(self, *, owner_identity_ids: set[str], agent_id: str) -> bool:
         """Whether anyone but the owner may address the agent, and so have it
         act on what its owner granted it.
 
         An open policy does; so does any rule that admits every human
         (``"*"``, whatever its rooms), a human by an identity the owner has
-        not claimed, or any agent named by id or ``"*"``. The owner's own
-        agents (``owner_agents``) do not count: they already act for the
-        owner, so the default policy raises no warning. `owner_identity_ids`
+        not claimed, or any other agent named by id or ``"*"``. The owner's
+        own agents (``owner_agents``) do not count: they already act for the
+        owner, so the default policy raises no warning. Nor does the agent
+        itself (`agent_id`) named in a rule: what it asks of itself, such as
+        its own schedule, carries nobody else's request. `owner_identity_ids`
         are the platform identities the owner has claimed. A platform rule is
         not counted: the platform acting for a person is judged as that person
         (`allows_on_behalf_of`).
@@ -244,7 +246,8 @@ class AddressingPolicy(BaseModel):
         if self.is_open():
             return True
         return any(
-            _admits_beyond(rule.users, owner_identity_ids) or rule.agents != []
+            _admits_beyond(rule.users, owner_identity_ids)
+            or _admits_beyond(rule.agents, {agent_id})
             for rule in self.rules
         )
 

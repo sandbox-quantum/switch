@@ -675,6 +675,8 @@ class RoomScheduler:
                 if setter is not None
                 else OnBehalfOf(creator.id, creator.name)
             ),
+            schedule_id=schedule.id,
+            room_only=schedule.quiet,
         )
         self._report_fired(schedule, by_buddy, "posted", "none", due_at, now)
 

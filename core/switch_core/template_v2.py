@@ -344,6 +344,13 @@ def compile_v2(text: str, inputs: dict[str, Any], builtins: dict[str, str]) -> C
             room["aliases"] = {
                 agent_name(k, key): v for k, v in room["aliases"].items()
             }
+        if isinstance(room.get("schedules"), list):
+            room["schedules"] = [
+                {**s, "agents": [agent_name(a, key) for a in s["agents"]]}
+                if isinstance(s, dict) and isinstance(s.get("agents"), list)
+                else s
+                for s in room["schedules"]
+            ]
         return room
 
     out: dict[str, Any] = {"version": 1}

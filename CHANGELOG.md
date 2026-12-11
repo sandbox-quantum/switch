@@ -53,6 +53,21 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Quiet schedules.** A schedule can keep its posts in Switch: the agents it
+  names still get each one, but the room's messaging app doesn't, so a check
+  every few minutes doesn't fill the channel people read. Set it in the
+  room's Schedules or with `quiet` on `create_room_schedule` and
+  `update_room_schedule`. What Switch says for an agent in answer to one
+  ("Starting a session…") stays in Switch too; the agent's own reply goes to
+  the top of the channel on the messaging app.
+- **Room templates can set up schedules.** A room's `schedules:` (agents,
+  text, cron, timezone, quiet) are created as the room is made, on behalf of
+  whoever ran the template. One that can't be set up (an agent not in the
+  room, a rule that runs too often, a full room) is reported with the run's
+  other failures, and the room is made without it.
+- **Agents know when a schedule woke them.** A schedule's post reaches each
+  agent marked `scheduled`, so its session doesn't post "I finished without
+  replying" after a turn that had nothing to say.
 - **Everything new for the experimental providers stays behind
   `additional_agent_providers`.** With the flag off, a machine can't be given a
   login for one or asked to check one, and GitHub Copilot's and Kiro's browser
@@ -201,6 +216,13 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **An agent's own schedule reaches it under any addressing policy.** An
+  agent that only its owner may address had its own schedule refused, as if
+  someone else were asking.
+- **A rule naming an agent itself no longer costs it its owner's room
+  rights.** An agent that could be addressed by its owner and itself was
+  treated as open to others, so it lost its owner's room-owner and room-admin
+  rights (setting up schedules, editing the room's template documents).
 - **A chat account can no longer be reported as someone who never confirmed
   it.** A command or an answer to a request from a chat app named the person
   from a link nobody had confirmed, which Amplitude would have merged into that
@@ -7000,6 +7022,11 @@ version of their own to them without also giving them a release of their own.
   labelled WhatsApp in the rooms list.
 
 #### Added
+- **A schedule can be kept to Switch.** "Only in Switch" on a room's
+  schedule sends its posts to the agents and not to the room's messaging app,
+  for a frequent check nobody needs to read.
+- **No "I finished without replying" after a schedule wakes an agent** and it
+  has nothing to say; a turn that fails still says so.
 - **Everything new for the experimental providers shows only where a server
   turns on `additional_agent_providers`:** the key form on This computer and
   Meet switch-buddy, a login given to This computer (its controller is given
@@ -10339,6 +10366,8 @@ tags; see RELEASING.md.
 ### [Unreleased]
 
 #### Added
+- **No "I finished without replying" after a schedule wakes an agent** and
+  it has nothing to say, as in Switch Console.
 - **A Switch Cloud box offers the experimental providers only where its server
   turns on `additional_agent_providers`.** The box image carries GitHub
   Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi, but the box
@@ -10893,6 +10922,8 @@ published on its own.
 ### [Unreleased]
 
 #### Added
+- **No "I finished without replying" after a schedule wakes an agent** and
+  it has nothing to say, as in Switch Console.
 - **A session says when a granted GitHub repository can't be reached.**
   When git or gh reaches for a repository that is in the agent's GitHub grant
   but that Switch can't reach now, the session tells the agent so, and that

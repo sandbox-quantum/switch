@@ -208,7 +208,7 @@ export class HostedSession {
   private readonly actedTurns = new Set<string>();
   /**
    * Turns started by a room message nobody tagged, which Switch routed here
-   * or following the conversation brought here.
+   * or following the conversation brought here, or by a room schedule's post.
    */
   private readonly unaskedTurns = new Set<string>();
   /** Turns whose posts to the room were refused, with the last refusal. */
@@ -936,9 +936,9 @@ export class HostedSession {
 
   /**
    * `commandId` carries a room message nobody tagged, which Switch routed to
-   * this agent or following the conversation brought to it: the agent may
-   * rightly stay silent on it, so a turn it finishes without posting tells
-   * the room nothing.
+   * this agent or following the conversation brought to it, or one a room
+   * schedule posted: the agent may rightly stay silent on it, so a turn it
+   * finishes without posting tells the room nothing.
    */
   unaskedRoomTurn(commandId: string): void {
     this.unaskedTurns.add(commandId);

@@ -9,6 +9,7 @@ from switch_core.budgets import BudgetGuard
 from switch_core.clients.admin_messages import (
     AUTO_REPLY_FLAG,
     RELAY_FAILED_ABOUT_KEY,
+    ROOM_ONLY_FLAG,
     AdminMessageType,
     admin_extra_content,
 )
@@ -405,6 +406,28 @@ class TestPlatformAddressing:
         )
         assert (await _decide(client, content=PLATFORM_CONTENT)).allowed is False
 
+    async def test_an_agents_own_schedule_reaches_it_under_owner_only(self) -> None:
+        # A schedule an agent set speaks as that agent. Owner-only admits no
+        # agent, but the agent asking itself carries nobody else's request.
+        policy = {"rules": [{"users": [], "agents": [], "owner": True}]}
+        client = _allowed_client(
+            policy=policy,
+            principal=("agent", "a-fixer", []),
+            sender_owner_id="user-9",
+            owner_id="user-9",
+        )
+        assert (await _decide(client, content=PLATFORM_CONTENT)).allowed is True
+
+    async def test_another_agents_schedule_is_still_judged(self) -> None:
+        policy = {"rules": [{"users": [], "agents": [], "owner": True}]}
+        client = _allowed_client(
+            policy=policy,
+            principal=("agent", "a-other", []),
+            sender_owner_id="user-9",
+            owner_id="user-9",
+        )
+        assert (await _decide(client, content=PLATFORM_CONTENT)).allowed is False
+
     async def test_marked_event_from_a_human_keeps_the_open_fast_path(self) -> None:
         # The marker on a non-platform sender is noise: an open policy still
         # admits them, and a restricted one judges them as themselves.
@@ -704,6 +727,16 @@ class TestGateAddressed:
         # Guarded so a denied auto-reply can't re-trigger another one.
         assert reply["extra_content"] == {AUTO_REPLY_FLAG: True}
         assert reply["thread_root_id"] == "$root"
+
+    async def test_a_reply_to_a_message_kept_in_switch_is_kept_there(self) -> None:
+        client = _gate_client(allowed=False)
+        event = _event()
+        event.content[ROOM_ONLY_FLAG] = True
+        await _gate(client, event)
+        assert client.sent[0]["extra_content"] == {
+            AUTO_REPLY_FLAG: True,
+            ROOM_ONLY_FLAG: True,
+        }
 
     async def test_an_owner_who_can_be_named_is_asked_in_the_same_reply(self) -> None:
         client = _gate_client(allowed=False, owner="ada")

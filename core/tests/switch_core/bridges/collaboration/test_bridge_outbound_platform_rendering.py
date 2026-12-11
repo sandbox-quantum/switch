@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
-from switch_core.clients.admin_messages import PLATFORM_MARKER
+from switch_core.clients.admin_messages import PLATFORM_MARKER, ROOM_ONLY_FLAG
 from switch_core.transport import InboundMessage, RoomRef
 from tests.switch_core.bridges.collaboration.outbound_fakes import (
     posting_without_a_database,
@@ -118,6 +118,19 @@ async def test_a_bare_platform_message_renders_as_the_app() -> None:
         RoomRef("!r:switch.local"), _event({})
     )
     assert adapter.admin_calls == [BODY]
+    assert adapter.message_calls == []
+
+
+async def test_a_quiet_schedules_post_stays_in_the_room() -> None:
+    adapter = _RecordingAdapter()
+    marker = {
+        "on_behalf_of": {"user_id": "user-9", "name": "Abel Smith"},
+        "schedule_id": "schedule-1",
+    }
+    event = _event(marker)
+    event.content[ROOM_ONLY_FLAG] = True
+    await _bridge(adapter).handle_outbound_message(RoomRef("!r:switch.local"), event)
+    assert adapter.admin_calls == []
     assert adapter.message_calls == []
 
 

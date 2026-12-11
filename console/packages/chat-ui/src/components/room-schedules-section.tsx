@@ -182,6 +182,7 @@ function ScheduleRow({
               <AbsoluteTime value={schedule.runAt} includeYear />
             </>
           )}
+          {schedule.quiet && ' · Only in Switch'}
         </p>
         <p className="text-xs text-foreground-muted">
           {state === 'paused' ? (
@@ -244,6 +245,7 @@ function ScheduleForm({
     schedule?.runAt ? wallTimeIn(schedule.runAt, schedule.timezone) : ''
   );
   const [timezone, setTimezone] = useState(schedule?.timezone ?? LOCAL_TIMEZONE);
+  const [quiet, setQuiet] = useState(schedule?.quiet ?? false);
   const [saving, setSaving] = useState(false);
 
   const ready =
@@ -262,6 +264,7 @@ function ScheduleForm({
         cron: timing === 'repeat' ? cron : null,
         runAt: timing === 'once' ? momentIn(runAt, timezone) : null,
         timezone,
+        quiet,
       });
     } finally {
       setSaving(false);
@@ -314,6 +317,16 @@ function ScheduleForm({
         aria-label="Timezone"
         placeholder="Timezone, e.g. Europe/London"
       />
+      <label className="flex items-start gap-2 text-sm text-foreground">
+        <Checkbox checked={quiet} onCheckedChange={(on) => setQuiet(on === true)} />
+        <span>
+          Only in Switch
+          <span className="block text-xs text-foreground-muted">
+            The agents get it, but it isn’t posted to the room’s messaging app. Use it for frequent
+            checks nobody needs to read.
+          </span>
+        </span>
+      </label>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={onCancel}>
           Cancel

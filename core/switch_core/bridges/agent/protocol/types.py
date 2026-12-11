@@ -326,6 +326,9 @@ class MessagePayload(BaseModel):
     # silent on such a message. None when the message named the agent, or was
     # routed (`routed_reason`).
     follow_up: FollowUp | None = None
+    # True when a room schedule posted the message. Nobody is waiting on an
+    # answer, so the agent may finish without posting anything.
+    scheduled: bool = False
 
 
 class CommandPayload(BaseModel):

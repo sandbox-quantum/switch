@@ -18,6 +18,7 @@ from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.clients.actor import SystemActor
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     Agent,
     ApiKey,
@@ -39,6 +40,7 @@ from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.room_policy import visibility_for_channel
+from switch_core.room_schedules import ScheduleLimits
 from switch_core.room_service import RoomCreateConfig, RoomCreateResult
 from switch_core.rooms_yaml import RoomYamlService
 
@@ -210,6 +212,7 @@ async def env(session_factory: async_sessionmaker[AsyncSession]):
         console_rooms=None,
         client_lifecycle=fake_protocol.client_lifecycle,
         telemetry=fake_protocol.telemetry,
+        schedule_limits=ScheduleLimits.from_config(SwitchConfig.model_construct()),
     )
 
     async with session_factory() as session:
