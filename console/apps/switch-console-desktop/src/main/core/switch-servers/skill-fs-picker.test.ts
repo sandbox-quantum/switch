@@ -67,7 +67,7 @@ describe('readSkillFolderSafe', () => {
     await expect(readSkillFolderSafe(root)).rejects.toThrow(/512 KB/);
   });
 
-  it("refuses folders without SKILL.md using the design copy", async () => {
+  it('refuses folders without SKILL.md using the design copy', async () => {
     const root = await makeTempDir();
     await fs.writeFile(path.join(root, 'notes.md'), '# Just notes\n');
 

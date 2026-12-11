@@ -99,14 +99,10 @@ export function SkillsPanel({
     if (importNonce > lastImportNonceRef.current) {
       lastImportNonceRef.current = importNonce;
       if (creating) {
-        void appState.navigation.whenLeaveAllowed(
-          'library',
-          { serverId, kind: 'skills' },
-          () => {
-            setCreating(false);
-            setImportOpen(true);
-          }
-        );
+        void appState.navigation.whenLeaveAllowed('library', { serverId, kind: 'skills' }, () => {
+          setCreating(false);
+          setImportOpen(true);
+        });
       } else {
         setImportOpen(true);
       }

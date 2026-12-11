@@ -10,7 +10,6 @@ import { ArrowLeft, Check, FileArchive, FolderOpen } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
-import { RpcError } from '@shared/lib/ipc/rpc-error';
 import type {
   LibrarySkillDetail,
   PickedSkillFolder,
@@ -22,6 +21,7 @@ import type {
   SkillReimportResult,
   SkippedImportFile,
 } from '@shared/core/switch-servers/skills';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 type SourceChoice =
   | { kind: 'folder'; picked: PickedSkillFolder }
