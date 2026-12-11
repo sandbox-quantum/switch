@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from datetime import timedelta
+import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -20,7 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import outbound
-from switch_core.connections.adapters import oauth
+from switch_core.connections.adapters import ConnectionSecret, oauth
 from switch_core.connections.broker import (
     KEY_CONSENT,
     Principal,
@@ -492,6 +493,44 @@ async def test_an_oauth_connector_can_be_signed_in_to_on_the_web(
     assert item["web_sign_in"] is True
     assert item["pass_through"] is True
     assert item["levels_from_vendor"] is True
+
+
+async def test_an_oauth_connector_hands_out_a_token_that_lasts_over_a_day(
+    world, session_factory
+):
+    ada = await add_member(session_factory, "ada")
+    slug = (
+        await world.call("POST", "/custom-connectors", ada, _body(auth_type="oauth"))
+    ).json()["slug"]
+    # DataForSEO's access tokens live 36 hours.
+    expires_at = time.time() + 36 * 3600
+    async with session_factory() as session:
+        await world.broker.connect(
+            session,
+            user_id=ada.id,
+            service=slug,
+            consent="write",
+            granted_scopes=[],
+            account_id=ada.id,
+            external_identity="Example",
+            secret=ConnectionSecret(
+                {
+                    "access_token": "synthetic-access",
+                    "expires_at": expires_at,
+                    "refresh_token": "synthetic-refresh",
+                }
+            ),
+            oauth_client_id=None,
+            method="oauth",
+            choices={},
+        )
+    agent = await _grant(session_factory, world.broker, ada, slug)
+
+    async with session_factory() as session:
+        token = await world.broker.issue(session, agent.id, Principal.agent_key(), slug)
+
+    assert token.token == "synthetic-access"
+    assert token.expires_at == datetime.fromtimestamp(expires_at, UTC)
 
 
 async def test_removing_it_removes_every_connection_and_grant(world, session_factory):

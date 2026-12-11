@@ -135,8 +135,10 @@ ICON_ALIASES = {
     "image/jpg": "image/jpeg",
 }
 DATA_URL_RE = re.compile(r"^data:([a-z0-9.+/-]+);base64,([A-Za-z0-9+/]*={0,2})$")
-# How long a custom OAuth connector's access token may be handed to agents for.
-OAUTH_TOKEN_LIFETIME = 24 * 3600
+# How long a custom OAuth connector's access token may be handed to agents for:
+# the catalog's ceiling for a pass-through token, as Switch cannot measure a
+# custom server's lifetime ahead the way each catalog entry's is.
+OAUTH_TOKEN_LIFETIME = 7 * 24 * 3600
 KEY_TOKEN_LIFETIME = 3600
 KEY_FIELD = "api_key"
 
