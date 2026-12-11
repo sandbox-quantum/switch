@@ -362,4 +362,61 @@ describe("ResourcesPage", () => {
       expect(screen.getByRole("dialog", { name: "Delete reference type" })).toBeTruthy();
     });
   });
+
+  describe("Skills import revision-16 gate", () => {
+    function withSessionServer(
+      server: Session["server"],
+    ) {
+      vi.mocked(useAuth).mockReturnValue({
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        session: {
+          user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+          tenant: null,
+          tenants: [],
+          state: "ready",
+          can_create_workspace: false,
+          can_add_workspace: false,
+          invite_email_enabled: false,
+          can_manage_connector_apps: false,
+          server,
+        },
+        loading: false,
+        isOperator: false,
+        canAdminTenant: false,
+        capabilities: {} as never,
+      } as unknown as ReturnType<typeof useAuth>);
+    }
+
+    it("hides Import skill at revision 15 or when server declaration is missing, and shows it at 16", async () => {
+      answer({ "GET /skills": [200, []] });
+
+      withSessionServer({ version: "0.33.3", contracts: { "gateway-api": { speaks: 15, accepts: 2 } } });
+      const { unmount } = render(
+        <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+          <ResourcesPage />
+        </MemoryRouter>,
+      );
+      await waitFor(() => expect(screen.getByRole("button", { name: "New skill" })).toBeTruthy());
+      expect(screen.queryByRole("button", { name: "Import skill" })).toBeNull();
+      unmount();
+
+      withSessionServer(undefined);
+      const { unmount: unmountMissing } = render(
+        <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+          <ResourcesPage />
+        </MemoryRouter>,
+      );
+      await waitFor(() => expect(screen.getByRole("button", { name: "New skill" })).toBeTruthy());
+      expect(screen.queryByRole("button", { name: "Import skill" })).toBeNull();
+      unmountMissing();
+
+      withSessionServer({ version: "0.33.3", contracts: { "gateway-api": { speaks: 16, accepts: 2 } } });
+      render(
+        <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+          <ResourcesPage />
+        </MemoryRouter>,
+      );
+      expect(await screen.findByRole("button", { name: "Import skill" })).toBeTruthy();
+    });
+  });
 });

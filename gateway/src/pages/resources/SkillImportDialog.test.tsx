@@ -386,4 +386,94 @@ describe("SkillImportDialog", () => {
 
     expect(await screen.findByText("There's no SKILL.md in that folder.")).toBeTruthy();
   });
+
+  it("joins candidate_paths onto an existing GitHub tree subfolder URL", async () => {
+    api.loadSettings.mockResolvedValue({
+      github_import_enabled: true,
+      workspace_github_import_enabled: true,
+      org_github_import_enabled: true,
+      server_flag_enabled: true,
+      disabled_by: null,
+    });
+    api.importSkill
+      .mockRejectedValueOnce(
+        new ApiError(
+          400,
+          {
+            code: "multiple_skills_found",
+            message: "Multiple skills found.",
+            candidate_paths: ["a", "b"],
+          },
+          "Multiple skills found.",
+        ),
+      )
+      .mockResolvedValueOnce({
+        status: "confirmation_required",
+        slug: "a",
+        title: "Skill A",
+        description: "",
+        files: [{ path: "SKILL.md", size_bytes: 20 }],
+        skipped_files: [],
+        file_count: 1,
+        source_kind: "github",
+        source_url: "https://github.com/acme/repo/tree/main/skills/a",
+        preview_sha256: "sha-a",
+        skill: null,
+      });
+
+    render(<SkillImportDialog open onClose={() => {}} onImported={() => {}} />);
+
+    const urlField = await screen.findByLabelText("GitHub link");
+    fireEvent.change(urlField, {
+      target: { value: "https://github.com/acme/repo/tree/main/skills" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    const aBtn = await screen.findByRole("button", { name: "a" });
+    fireEvent.click(aBtn);
+
+    expect(await screen.findByText('Import "a"')).toBeTruthy();
+    expect(api.importSkill).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        source: "github",
+        url: "https://github.com/acme/repo/tree/main/skills/a",
+      }),
+    );
+  });
+
+  it("renders candidate_paths as plain text (not buttons) for zip uploads", async () => {
+    api.loadSettings.mockResolvedValue({
+      github_import_enabled: false,
+      workspace_github_import_enabled: true,
+      org_github_import_enabled: true,
+      server_flag_enabled: false,
+      disabled_by: "server_flag",
+    });
+    api.importSkill.mockRejectedValueOnce(
+      new ApiError(
+        400,
+        {
+          code: "multiple_skills_found",
+          message: "Multiple skills found.",
+          candidate_paths: ["pack/alpha", "pack/beta"],
+        },
+        "Multiple skills found.",
+      ),
+    );
+
+    render(<SkillImportDialog open onClose={() => {}} onImported={() => {}} />);
+    await waitFor(() => expect(screen.queryByText(/Checking GitHub import settings/)).toBeNull());
+
+    const zipInput = document.querySelector(
+      'input[accept=".zip,application/zip"]',
+    ) as HTMLInputElement;
+    const zipFile = new File(["PK\x05\x06"], "bundle.zip", { type: "application/zip" });
+    fireEvent.change(zipInput, { target: { files: [zipFile] } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(await screen.findByText("Import one skill folder at a time.")).toBeTruthy();
+    expect(screen.getByText(/pack\/alpha/)).toBeTruthy();
+    expect(screen.getByText(/pack\/beta/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "pack/alpha" })).toBeNull();
+  });
 });

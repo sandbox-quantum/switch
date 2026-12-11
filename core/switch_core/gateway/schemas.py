@@ -1890,6 +1890,9 @@ class SessionStateResponse(BaseModel):
     # Whether the caller has been shown the "Free Beta for Switch Cloud"
     # dialog, by the dashboard or Switch Console (`gateway/free_beta.py`).
     free_beta_seen: bool
+    # Server version and `gateway-api` contract range, in the same shape
+    # sign-in and refresh responses carry (`ServerDeclaration`).
+    server: ServerDeclaration
 
 
 MAX_INVITATION_USES = 100
@@ -2295,6 +2298,9 @@ class ServerDeclaration(BaseModel):
 
     version: str | None
     contracts: dict[str, ContractRangeResponse]
+
+
+SessionStateResponse.model_rebuild()
 
 
 class SessionUserResponse(UserResponse):

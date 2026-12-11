@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Session } from "../../data/api";
 import {
   MAX_FOLDER_UPLOAD_BYTES,
   prepareFolderUpload,
+  serverSupportsSkillImport,
   validateCompanionFilePath,
 } from "./skillFiles";
 
@@ -15,6 +17,7 @@ describe("validateCompanionFilePath", () => {
     expect(validateCompanionFilePath("scripts/run.py", [])).toMatch(/Scripts can't be added yet/);
     expect(validateCompanionFilePath("page.html", [])).toMatch(/only hold text files/);
     expect(validateCompanionFilePath("guide.md", ["Guide.md"])).toMatch(/already a file/);
+    expect(validateCompanionFilePath("SS.md", ["ß.md"])).toMatch(/already a file/);
     expect(validateCompanionFilePath("cafe\u0301.md", ["caf\u00e9.md"])).toMatch(/already a file/);
     expect(validateCompanionFilePath("README", ["README/extra.md"])).toMatch(/already a folder/);
     expect(validateCompanionFilePath("README/extra.md", ["README"])).toMatch(/already a file/);
@@ -69,5 +72,32 @@ describe("prepareFolderUpload", () => {
         },
       ]),
     ).rejects.toThrow(/512 KB/);
+  });
+});
+
+describe("serverSupportsSkillImport", () => {
+  function withRevision(speaks?: number, accepts = 2): Session {
+    return {
+      user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+      tenant: null,
+      tenants: [],
+      state: "ready",
+      can_create_workspace: false,
+      can_add_workspace: false,
+      invite_email_enabled: false,
+      can_manage_connector_apps: false,
+      server:
+        speaks === undefined
+          ? undefined
+          : { version: "0.33.3", contracts: { "gateway-api": { speaks, accepts } } },
+    };
+  }
+
+  it("returns false below revision 16 or when missing, and true at 16+", () => {
+    expect(serverSupportsSkillImport(null)).toBe(false);
+    expect(serverSupportsSkillImport(withRevision(undefined))).toBe(false);
+    expect(serverSupportsSkillImport(withRevision(15))).toBe(false);
+    expect(serverSupportsSkillImport(withRevision(16))).toBe(true);
+    expect(serverSupportsSkillImport(withRevision(17))).toBe(true);
   });
 });

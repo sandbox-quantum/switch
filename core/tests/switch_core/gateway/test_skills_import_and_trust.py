@@ -947,3 +947,99 @@ class TestSkillImportReimportAndTrustRoutes:
         for bad in ("a/../b.md", "SKILL.md/x.md", "skill.md/nested/a.md"):
             with pytest.raises(ValueError):
                 normalize_skill_file_path(bad, strict=True)
+
+    async def test_import_skips_dotdot_and_skill_md_prefix_paths(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-strict-imp")
+            await session.commit()
+
+        trust_client = _FakeTrustClient()
+        app = _build_app(session_factory, alice, trust_client)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            r_prev = await http.post(
+                "/gateway/skills/import",
+                json={
+                    "source": "folder",
+                    "files": {
+                        "SKILL.md": "---\nname: strict-imp\ndescription: ok\n---\n# Body\n",
+                        "notes.md": "good",
+                        "a/../b.md": "sneaky traversal",
+                        "SKILL.md/x.md": "under main",
+                    },
+                    "confirm": False,
+                },
+            )
+            assert r_prev.status_code == 200, r_prev.text
+            data = r_prev.json()
+            included_paths = [f["path"] for f in data["files"]]
+            assert included_paths == ["SKILL.md", "notes.md"]
+            skipped = {(s["path"], s["reason"]) for s in data["skipped_files"]}
+            assert ("a/../b.md", "invalid path") in skipped
+            assert ("SKILL.md/x.md", "invalid path") in skipped
+
+    async def test_create_rejects_complex_key_frontmatter_name_mismatch(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-complex-key")
+            await session.commit()
+
+        trust_client = _FakeTrustClient()
+        app = _build_app(session_factory, alice, trust_client)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            complex_key_md = "---\n? name\n: other\ndescription: ok\n---\n# Body\n"
+            r = await http.post(
+                "/gateway/skills",
+                json={"slug": "my-skill", "content": complex_key_md},
+            )
+            assert r.status_code == 422, r.text
+            assert "match the skill slug" in r.text
+
+    async def test_session_state_response_carries_gateway_server_declaration(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        from types import SimpleNamespace
+
+        from switch_core.gateway.auth import describe_session_state
+        from switch_core.version import server_declaration
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-sess-decl")
+            await session.commit()
+
+        fake_cfg = SimpleNamespace(
+            organizations_created_in_directory=False,
+            one_organization_one_workspace=False,
+            gateway_invite_email_enabled=False,
+            invite_email_enabled=False,
+            trust_app_url="https://app.switchagents.ai",
+            gateway_support_email=None,
+            deployment_kind="self_hosted",
+            gateway_allow_workspace_creation=True,
+            gateway_signup_mode="open",
+            hosted_agents_enabled=False,
+        )
+        state = describe_session_state(
+            fake_cfg,  # type: ignore[arg-type]
+            alice,
+            None,
+            [],
+            tenants_isolated=False,
+            can_manage_connector_apps=False,
+            connector_apps_in_dashboard=False,
+            linked_organization=False,
+            directory_organizations="not_asked",
+        )
+        expected = server_declaration("gateway-api")
+        assert state.server.version == expected["version"]
+        assert "gateway-api" in state.server.contracts
+        assert state.server.contracts["gateway-api"].speaks >= 16

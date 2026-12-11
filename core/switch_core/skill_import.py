@@ -347,7 +347,7 @@ def _assemble_imported_skill(
         cleaned = raw_path.replace("\\", "/")
         if not cleaned or cleaned.endswith("/"):
             continue
-        if cleaned.startswith("/") or "\x00" in cleaned:
+        if cleaned.startswith("/") or "\x00" in cleaned or ".." in cleaned.split("/"):
             early_skipped.append(
                 SkippedImportFile(path=raw_path, reason="invalid path")
             )

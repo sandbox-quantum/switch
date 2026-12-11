@@ -64,9 +64,11 @@ function formatImportError(err: unknown, fallback: string): string {
 function buildCandidateGithubUrl(baseUrl: string, candidatePath: string): string {
   const cleaned = baseUrl.trim().replace(/\/+$/, "");
   const cleanPath = candidatePath.replace(/^\/+/, "");
-  const treeMatch = cleaned.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+)\/tree\/([^/]+)(?:\/.*)?$/i);
+  const treeMatch = cleaned.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+)\/tree\/([^/]+)(?:\/(.*))?$/i);
   if (treeMatch) {
-    return `${treeMatch[1]}/tree/${treeMatch[2]}/${cleanPath}`;
+    const existingSubpath = (treeMatch[3] ?? "").replace(/^\/+|\/+$/g, "");
+    const joined = existingSubpath ? `${existingSubpath}/${cleanPath}` : cleanPath;
+    return `${treeMatch[1]}/tree/${treeMatch[2]}/${joined}`;
   }
   const repoMatch = cleaned.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+?)(?:\.git)?$/i);
   if (repoMatch) {
@@ -163,6 +165,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [candidatePaths, setCandidatePaths] = useState<string[]>([]);
+  const [candidateSourceKind, setCandidateSourceKind] = useState<SourceChoice["kind"] | null>(null);
 
   const [importPreview, setImportPreview] = useState<{
     source: SourceChoice;
@@ -365,6 +368,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
     setError(null);
     setNotice(null);
     setCandidatePaths([]);
+    setCandidateSourceKind(null);
     setBusyLabel(src.kind === "github" ? "Fetching from GitHub…" : "Reading files…");
     try {
       if (isReimport && reimportTarget) {
@@ -384,7 +388,9 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
       }
     } catch (err) {
       if (requestGenRef.current !== gen) return;
-      setCandidatePaths(extractCandidatePaths(err));
+      const paths = extractCandidatePaths(err);
+      setCandidatePaths(paths);
+      setCandidateSourceKind(paths.length > 0 ? src.kind : null);
       setError(formatImportError(err, "Could not import skill."));
     } finally {
       if (requestGenRef.current === gen) {
@@ -582,7 +588,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
             <Alert severity="error">
               <Stack spacing={1}>
                 <Typography variant="body2">{error}</Typography>
-                {candidatePaths.length > 0 && (
+                {candidatePaths.length > 0 && candidateSourceKind === "github" && (
                   <Stack spacing={0.5}>
                     <Typography variant="caption" sx={{ color: "text.secondary" }}>
                       Pick one of the skills in this repository:
@@ -599,6 +605,20 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                         >
                           {p}
                         </Button>
+                      ))}
+                    </Stack>
+                  </Stack>
+                )}
+                {candidatePaths.length > 0 && candidateSourceKind !== "github" && (
+                  <Stack spacing={0.5}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                      Import one skill folder at a time.
+                    </Typography>
+                    <Stack spacing={0.25}>
+                      {candidatePaths.map((p) => (
+                        <Typography key={p} variant="caption" sx={MONO_SX}>
+                          • {p}
+                        </Typography>
                       ))}
                     </Stack>
                   </Stack>

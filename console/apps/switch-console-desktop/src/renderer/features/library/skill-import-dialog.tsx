@@ -71,10 +71,12 @@ function buildCandidateGithubUrl(baseUrl: string, candidatePath: string): string
   const cleaned = baseUrl.trim().replace(/\/+$/, '');
   const cleanPath = candidatePath.replace(/^\/+/, '');
   const treeMatch = cleaned.match(
-    /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/tree\/([^/]+)(?:\/.*)?$/i
+    /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/tree\/([^/]+)(?:\/(.*))?$/i
   );
   if (treeMatch) {
-    return `${treeMatch[1]}/tree/${treeMatch[2]}/${cleanPath}`;
+    const existingSubpath = (treeMatch[3] ?? '').replace(/^\/+|\/+$/g, '');
+    const joined = existingSubpath ? `${existingSubpath}/${cleanPath}` : cleanPath;
+    return `${treeMatch[1]}/tree/${treeMatch[2]}/${joined}`;
   }
   const repoMatch = cleaned.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+?)(?:\.git)?$/i);
   if (repoMatch) {
@@ -142,6 +144,7 @@ export function SkillImportDialog({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [candidatePaths, setCandidatePaths] = useState<string[]>([]);
+  const [candidateSourceKind, setCandidateSourceKind] = useState<SourceChoice['kind'] | null>(null);
 
   const [importPreview, setImportPreview] = useState<{
     source: SourceChoice;
@@ -277,6 +280,7 @@ export function SkillImportDialog({
     setError(null);
     setNotice(null);
     setCandidatePaths([]);
+    setCandidateSourceKind(null);
     setBusyLabel(src.kind === 'github' ? 'Fetching from GitHub…' : 'Reading files…');
     try {
       if (isReimport && activeReimportTarget) {
@@ -303,7 +307,9 @@ export function SkillImportDialog({
       }
     } catch (err) {
       if (requestGenRef.current !== gen) return;
-      setCandidatePaths(extractCandidatePaths(err));
+      const paths = extractCandidatePaths(err);
+      setCandidatePaths(paths);
+      setCandidateSourceKind(paths.length > 0 ? src.kind : null);
       setError(formatImportError(err, 'Could not import skill.'));
     } finally {
       if (requestGenRef.current === gen) {
@@ -511,7 +517,7 @@ export function SkillImportDialog({
           {error && (
             <div className="flex flex-col gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
               <span>{error}</span>
-              {candidatePaths.length > 0 && (
+              {candidatePaths.length > 0 && candidateSourceKind === 'github' && (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-muted-foreground">
                     Pick one of the skills in this repository:
@@ -531,6 +537,16 @@ export function SkillImportDialog({
                       </Button>
                     ))}
                   </div>
+                </div>
+              )}
+              {candidatePaths.length > 0 && candidateSourceKind !== 'github' && (
+                <div className="flex flex-col gap-1">
+                  <span className="text-muted-foreground">Import one skill folder at a time.</span>
+                  <ul className="flex flex-col gap-0.5 font-mono text-[11px]">
+                    {candidatePaths.map((p) => (
+                      <li key={p}>• {p}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

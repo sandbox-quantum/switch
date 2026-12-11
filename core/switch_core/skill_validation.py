@@ -551,6 +551,8 @@ def render_skill_markdown(
         raise ValueError(
             "SKILL.md frontmatter must be a YAML mapping with string 'name' and 'description'"
         )
+    if rendered_parsed.get("name") != slug:
+        raise ValueError("SKILL.md frontmatter 'name' must match the skill slug")
     return rendered
 
 
