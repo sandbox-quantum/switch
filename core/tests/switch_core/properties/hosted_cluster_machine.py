@@ -416,14 +416,19 @@ class HostedCluster(HostedMachine):
     @rule(
         state=st.sampled_from(["running", "stopped", "error"]),
         rounds=st.integers(min_value=1, max_value=4),
+        age_past_retention=st.booleans(),
     )
-    def everyone_takes_a_turn(self, state: str, rounds: int) -> None:
+    def everyone_takes_a_turn(
+        self, state: str, rounds: int, age_past_retention: bool = False
+    ) -> None:
         """Each service once, in the order a box's removal needs them: the
         scaler, the sweep, the operator (which lists a box for removal), the
         remover, the cluster, the reaper. The way a box gets all the way
         out, which single steps chosen at random rarely do."""
         for _ in range(rounds):
             self._scaler(state)
+            if age_past_retention and state == "stopped":
+                self.run(self.core.age(timedelta(days=8)))
             self.run(self.core.sweep())
             self._service("operator", self._operate)
             self._service("remover", self._remove)

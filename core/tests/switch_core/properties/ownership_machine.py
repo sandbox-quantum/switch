@@ -288,8 +288,8 @@ class Ownerships(RuleBasedStateMachine):
             if process.live and self._timer_pending(process):
                 self.run(process.ownership.balance())
 
-    @rule(number=st.sampled_from(PROCESSES))
-    def outlast(self, number: int) -> None:
+    @rule(number=st.sampled_from(PROCESSES), and_write=st.booleans())
+    def outlast(self, number: int, and_write: bool = False) -> None:
         """Time passes while `number` is stalled until its lease has lapsed,
         the others renewing, and they balance: the takeover a stalled holder
         has to be fenced from. The same steps as above, in the one order that
@@ -304,6 +304,9 @@ class Ownerships(RuleBasedStateMachine):
                 self.renew(other.number)
         for other in others:
             self.balance(other.number)
+        if and_write:
+            self.resume(number)
+            self.write(number)
 
     @rule(number=st.sampled_from(PROCESSES))
     def write(self, number: int) -> None:

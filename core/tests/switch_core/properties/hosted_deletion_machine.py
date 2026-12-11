@@ -165,14 +165,16 @@ class HostedDeletion(HostedMachine):
         assert answer.status_code in (200, 409, 503), answer.text
         return answer.status_code
 
-    @rule(workspace=st.sampled_from(WORKSPACES))
-    def click(self, workspace: str) -> None:
+    @rule(workspace=st.sampled_from(WORKSPACES), enrol=st.booleans())
+    def click(self, workspace: str, enrol: bool = False) -> None:
         status = self.run(self._click(workspace))
         if self.deleting:
             assert status != 200, (
                 f"a claim in {workspace} succeeded for an account being deleted"
             )
             note("a claim is refused while the account is deleted")
+        elif enrol:
+            self.boxes_enrol()
 
     @precondition(lambda self: not self.deleting)
     @rule(workspace=st.sampled_from(WORKSPACES))

@@ -576,10 +576,11 @@ class Takeovers(RuleBasedStateMachine):
         await self._pump(socket, lambda: socket.attached, "to attach the agent")
 
     @precondition(lambda self: self.sockets)
-    @rule(data=st.data())
-    def read(self, data: st.DataObject) -> None:
+    @rule(data=st.data(), pause_mid_pass=st.booleans())
+    def read(self, data: st.DataObject, pause_mid_pass: bool = False) -> None:
         """Read a socket: one taken over to its end, any other through every
-        event asked."""
+        event asked (or stopping after one event when more are queued, leaving
+        the stream mid-pass)."""
         socket = data.draw(st.sampled_from(self.sockets), label="socket")
 
         async def go() -> None:
@@ -587,8 +588,13 @@ class Takeovers(RuleBasedStateMachine):
                 await self._pump(socket, lambda: False, "to be evicted")
                 self.sockets.remove(socket)
                 return
+            target = (
+                socket.position + 1
+                if pause_mid_pass and self.head > socket.position + 1
+                else self.head
+            )
             evicted = await self._pump(
-                socket, lambda: socket.position >= self.head, "to read every event"
+                socket, lambda: socket.position >= target, "to read every event"
             )
             if evicted:
                 self.sockets.remove(socket)
@@ -604,13 +610,20 @@ class Takeovers(RuleBasedStateMachine):
         self.run(self._close(socket))
 
     @precondition(lambda self: self.sockets)
-    @rule(data=st.data())
-    def idle(self, data: st.DataObject) -> None:
+    @rule(data=st.data(), and_take_over=st.booleans())
+    def idle(self, data: st.DataObject, and_take_over: bool = False) -> None:
         """The socket's pump asks for the next frame and the stream, having
         nothing to send, waits to be woken."""
         socket = data.draw(st.sampled_from(self.sockets), label="socket")
 
         async def go() -> None:
+            if socket.fence is None and socket.position < self.head:
+                evicted = await self._pump(
+                    socket, lambda: socket.position >= self.head, "to catch up before waiting"
+                )
+                if evicted:
+                    self.sockets.remove(socket)
+                    return
             task = self._read_ahead(socket)
             await self._until(
                 lambda: socket.waiting or task.done(),
@@ -618,6 +631,13 @@ class Takeovers(RuleBasedStateMachine):
             )
 
         self.run(go())
+        if (
+            and_take_over
+            and socket.waiting
+            and socket.fence is None
+            and len(self.opens) < MAX_OPENS
+        ):
+            self.open(socket.process)
 
     @precondition(lambda self: self.sockets)
     @rule(data=st.data())
