@@ -223,7 +223,6 @@
     "switch_core.gateway.skills.SkillImportJsonRequest": [
       "confirm",
       "files",
-      "files_base64",
       "folder_name",
       "preview_sha256",
       "source",
