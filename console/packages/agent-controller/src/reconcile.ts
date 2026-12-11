@@ -496,7 +496,9 @@ export async function startAgent(
     await deps.ensureCredentials(agentId, provider);
     const login = await deps.givenLogin(provider);
     const cwd = await deps.runtime.workingDirectory(agentId, definition.name, definition.directory);
-    if (!deps.runtime.skillsAtLaunch) await syncDefinitionSkills(cwd, definition.skills ?? []);
+    // Skills now travel in `SharedHostConfig.execution.skills` and are delivered
+    // into each provider's session-isolated directory; prune any legacy `.switch/skills`.
+    if (!deps.runtime.skillsAtLaunch) await syncDefinitionSkills(cwd, []);
     const binaryPath = await deps.binaryPath(provider);
     if (!binaryPath)
       throw new ReasonedError(
@@ -552,7 +554,7 @@ export async function startAgent(
       replaceIdentity,
       clearTakenOver: action.clearTakenOver,
       ...(action.asked === false ? { asked: false } : {}),
-      ...(deps.runtime.skillsAtLaunch ? { skills: definition.skills ?? [] } : {}),
+      ...(deps.runtime.skillsAtLaunch ? { skills: [] } : {}),
     });
     deps.store.recordApplied(agentId, entry.revision, now);
     // Whatever (re)started its host (a reconcile, a wake, an owner's

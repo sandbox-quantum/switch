@@ -13,6 +13,7 @@ import { deepseekHarnessAcp } from '../deepseek-harness/deepseek-harness-acp';
 import { droidAcp } from '../droid/droid-adapter';
 import { gooseAcp } from '../goose/goose-adapter';
 import { hermesAcp } from '../hermes/hermes-acp';
+import type { ManagedSkill } from '../host/managed-skills';
 import { junieAcp } from '../junie/junie-adapter';
 import { kiroAcp } from '../kiro/kiro-acp';
 import { mistralVibeAcp } from '../mistral-vibe/mistral-vibe-acp';
@@ -60,6 +61,11 @@ export interface ProviderRuntimeOptions {
    * (`prepareSharedConfig`).
    */
   serviceSkills: readonly { name: string; content: string }[];
+  /**
+   * Switch-managed skills (system & attached Library skills) for providers
+   * that load skills via the adapter (OpenCode).
+   */
+  agentSkills?: readonly ManagedSkill[];
 }
 
 /**
@@ -288,11 +294,15 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     // OpenCode's auto mode answers every permission ask itself, as its own
     // `--auto` does: no person and no classifier sees a command first.
     ...OPT_IN_AUTO_MODE,
-    createAdapter: ({ binaryPath, logger, skill, serviceSkills }) =>
+    createAdapter: ({ binaryPath, logger, skill, serviceSkills, agentSkills }) =>
       createOpencodeRuntimeAdapter({
         binaryPath,
         logger,
-        skills: [...(skill ? [{ name: 'switch', content: skill }] : []), ...serviceSkills],
+        skills: [
+          ...(skill ? [{ name: 'switch', content: skill }] : []),
+          ...serviceSkills,
+          ...(agentSkills ?? []).filter((s) => s.name !== 'switch'),
+        ],
       }),
     checkSignIn: checkOpencodeSignInAnyLine,
   },

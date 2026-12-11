@@ -143,6 +143,16 @@ import {
   getServiceBrowserFlow,
   startServiceBrowserFlow,
 } from '@main/core/switch-servers/service-browser-flow';
+import {
+  attachSkillToAgent,
+  createSkill,
+  deleteSkill,
+  detachSkillFromAgent,
+  fetchAgentSkills,
+  fetchSkill,
+  fetchSkills,
+  updateSkill,
+} from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
 import { updateBridgeOnServer } from '@main/core/switch-servers/update-bridge';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
@@ -187,6 +197,12 @@ import type {
 } from '@shared/core/switch-servers/own-app-setup';
 import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
 import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
+import type {
+  LibrarySkillChanges,
+  LibrarySkillDetail,
+  LibrarySkillInput,
+  LibrarySkillSummary,
+} from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
   AddressingPolicy,
@@ -1315,6 +1331,58 @@ export const workspacesController = createRPCController({
   }): Promise<RoomDocumentContent> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       fetchRoomDocument(server, params.roomId, params.documentId)
+    ),
+
+  listSkills: (params: { workspaceId: string }): Promise<LibrarySkillSummary[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkills(server)),
+
+  getSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkill(server, params.skillId)),
+
+  createSkill: (params: {
+    workspaceId: string;
+    input: LibrarySkillInput;
+  }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      createSkill(server, params.input)
+    ),
+
+  updateSkill: (params: {
+    workspaceId: string;
+    skillId: string;
+    changes: LibrarySkillChanges;
+  }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      updateSkill(server, params.skillId, params.changes)
+    ),
+
+  deleteSkill: (params: { workspaceId: string; skillId: string }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      deleteSkill(server, params.skillId)
+    ),
+
+  listAgentSkills: (params: {
+    workspaceId: string;
+    agentId: string;
+  }): Promise<LibrarySkillSummary[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchAgentSkills(server, params.agentId)),
+
+  attachAgentSkill: (params: {
+    workspaceId: string;
+    agentId: string;
+    skillId: string;
+  }): Promise<LibrarySkillSummary> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      attachSkillToAgent(server, params.agentId, params.skillId)
+    ),
+
+  detachAgentSkill: (params: {
+    workspaceId: string;
+    agentId: string;
+    skillId: string;
+  }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      detachSkillFromAgent(server, params.agentId, params.skillId)
     ),
 
   /** The workspace library's references or documents the signed-in person may read. */

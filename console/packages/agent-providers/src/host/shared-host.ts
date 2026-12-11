@@ -11,6 +11,7 @@ import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './a
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
 import { agentHasOwnUser } from './host-permissions';
+import { removeClaudeSkillsPlugin } from './managed-skills';
 import { describeToolsFor } from './mcp-tool-descriptions';
 import type { TicketJudge } from './ownership-lock';
 import { Redactions } from './redaction';
@@ -271,6 +272,7 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
   'list_templates',
   'load_internal_documents',
   'read_context',
+  'read_skill',
   'suggest_agent_rule',
 ]);
 
@@ -1490,6 +1492,7 @@ export async function hostSessionProcess(input: {
       input.signal
     );
   } finally {
+    await removeClaudeSkillsPlugin(input.root, config.session.sessionId).catch(() => undefined);
     await clis?.close();
     await vendors?.close();
     await endpoint?.close();

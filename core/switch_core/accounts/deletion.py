@@ -97,6 +97,7 @@ from switch_core.db.models import (
     Document,
     HostedMigration,
     Invitation,
+    LegacySkill,
     MachineWorkspace,
     MessagingInstall,
     MessagingInstallState,
@@ -113,17 +114,20 @@ from switch_core.db.models import (
     ServiceGrant,
     ServiceTokenIssuance,
     Skill,
+    SkillFile,
     Template,
     Tenant,
     TenantJoinDomain,
     TenantMember,
     User,
     WorkspaceServiceSetting,
+    require_tenant_id,
 )
 from switch_core.db.rls_ddl import GLOBAL_TABLES
 from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.erasure_store import FORMER_MEMBER_NAME, ErasureStore
 from switch_core.db.stores.hosted_machine_store import lock_claims
+from switch_core.db.stores.skill_blob_store import PostgresSkillBlobStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_admin_notices import (
@@ -178,6 +182,7 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("tenant_join_domains", "created_by"): "handed over",
     ("agents", "owner_id"): "deleted",
     ("skills", "created_by"): "cleared",
+    ("user_skills", "owner_id"): "deleted",
     ("rooms", "created_by"): "cleared",
     ("rooms", "owner_id"): "cleared",
     ("rooms", "frozen_by"): "database clears",
@@ -1525,8 +1530,29 @@ class AccountDeletion:
             update(Room).where(Room.created_by == user_id).values(created_by=None)
         )
         await session.execute(
-            update(Skill).where(Skill.created_by == user_id).values(created_by=None)
+            update(LegacySkill)
+            .where(LegacySkill.created_by == user_id)
+            .values(created_by=None)
         )
+        tenant_id = require_tenant_id()
+        skill_blob_rows = await session.execute(
+            select(SkillFile.content_sha256)
+            .join(Skill, Skill.id == SkillFile.skill_id)
+            .where(
+                Skill.tenant_id == tenant_id,
+                SkillFile.tenant_id == tenant_id,
+                Skill.owner_id == user_id,
+            )
+        )
+        candidate_skill_blobs = [row[0] for row in skill_blob_rows.all()]
+        await session.execute(
+            delete(Skill).where(Skill.tenant_id == tenant_id, Skill.owner_id == user_id)
+        )
+        if candidate_skill_blobs:
+            await session.flush()
+            await PostgresSkillBlobStore().delete_unreferenced_blobs(
+                session, candidate_skill_blobs
+            )
 
     async def _hand_over(
         self, session: AsyncSession, user_id: str, successor: str | None

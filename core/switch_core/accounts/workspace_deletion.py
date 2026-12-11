@@ -73,6 +73,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "machine_workspaces": "refused",
     "agent_controllers": "refused",
     "skills": "refused",
+    "user_skills": "refused",
     "service_connections": "refused",
     # Refused for anyone but the person deleting it; their own row goes.
     "tenant_members": "deleted",
@@ -95,6 +96,9 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "agent_session_placements": "deleted",
     "agent_sessions": "deleted",
     "agent_skills": "deleted",
+    "agent_user_skills": "deleted",
+    "skill_blobs": "deleted",
+    "skill_files": "deleted",
     "approval_request_posts": "deleted",
     "approval_requests": "deleted",
     "bridge_message_map": "deleted",
@@ -174,6 +178,7 @@ REFUSED: dict[str, tuple[str, str]] = {
     "machine_workspaces": ("cloud device", "cloud devices"),
     "agent_controllers": ("device", "devices"),
     "skills": ("skill", "skills"),
+    "user_skills": ("skill", "skills"),
     "service_connections": ("connector", "connectors"),
 }
 

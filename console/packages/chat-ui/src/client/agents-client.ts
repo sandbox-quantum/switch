@@ -102,6 +102,7 @@ export type ManagedAgentView = {
   controller_name: string | null;
   controller_kind: string | null;
   controller_state: string | null;
+  controller_supports_skills?: boolean;
   desired_state: 'running' | 'stopped';
   revision: number;
   definition: ManagedAgentDefinition;

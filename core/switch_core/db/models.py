@@ -1555,7 +1555,9 @@ agent_skills = Table(
 )
 
 
-class Skill(TenantScoped, Base):
+class LegacySkill(TenantScoped, Base):
+    """Unused legacy skills table retained for expand-only compatibility."""
+
     __tablename__ = "skills"
     __table_args__ = (
         Index("ix_skills_tenant_id", "tenant_id"),
@@ -1578,8 +1580,131 @@ class Skill(TenantScoped, Base):
     )
     package_uri: Mapped[str] = mapped_column(Text, nullable=False)
     metadata_: Mapped[dict | None] = mapped_column("metadata", JSONB, nullable=True)
-    created_at: Mapped[str] = mapped_column(
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+agent_user_skills = Table(
+    "agent_user_skills",
+    Base.metadata,
+    Column(
+        "tenant_id",
+        Text,
+        ForeignKey("tenants.id", name="fk_agent_user_skills_tenant"),
+        nullable=False,
+        default=require_tenant_id,
+    ),
+    Column("agent_id", Text, primary_key=True),
+    Column("skill_id", Text, primary_key=True),
+    Column(
+        "attached_at",
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "agent_id"],
+        ["agents.tenant_id", "agents.id"],
+        name="fk_agent_user_skills_agent",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "skill_id"],
+        ["user_skills.tenant_id", "user_skills.id"],
+        name="fk_agent_user_skills_skill",
+        ondelete="CASCADE",
+    ),
+    Index("ix_agent_user_skills_tenant_id", "tenant_id"),
+    Index("ix_agent_user_skills_skill_id", "skill_id"),
+)
+
+
+class Skill(TenantScoped, Base):
+    __tablename__ = "user_skills"
+    __table_args__ = (
+        Index("ix_user_skills_tenant_id", "tenant_id"),
+        UniqueConstraint("id", "tenant_id", name="uq_user_skills_id_tenant"),
+        UniqueConstraint(
+            "tenant_id",
+            "owner_id",
+            "slug",
+            name="uq_user_skills_tenant_owner_slug",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class SkillBlob(Base):
+    """Content-addressed raw bytes for skill files, scoped per tenant."""
+
+    __tablename__ = "skill_blobs"
+    __table_args__ = (Index("ix_skill_blobs_tenant_id", "tenant_id"),)
+
+    tenant_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("tenants.id"), primary_key=True, default=require_tenant_id
+    )
+    content_sha256: Mapped[str] = mapped_column(Text, primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class SkillFile(TenantScoped, Base):
+    """Manifest entry for a file belonging to a skill (``SKILL.md`` or companion files)."""
+
+    __tablename__ = "skill_files"
+    __table_args__ = (
+        Index("ix_skill_files_tenant_id", "tenant_id"),
+        Index("ix_skill_files_skill_id", "skill_id"),
+        Index("ix_skill_files_tenant_sha256", "tenant_id", "content_sha256"),
+        UniqueConstraint("skill_id", "path", name="uq_skill_files_skill_path"),
+        ForeignKeyConstraint(
+            ["tenant_id", "skill_id"],
+            ["user_skills.tenant_id", "user_skills.id"],
+            name="fk_skill_files_skill",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "content_sha256"],
+            ["skill_blobs.tenant_id", "skill_blobs.content_sha256"],
+            name="fk_skill_files_blob",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    skill_id: Mapped[str] = mapped_column(Text, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_type: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="text/markdown; charset=utf-8"
+    )
+    content_sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
 
@@ -1624,6 +1749,7 @@ room_agents = Table(
     # foreign key's check when an agent is deleted, go by the agent.
     Index("ix_room_agents_agent_id", "agent_id"),
 )
+
 
 room_skills = Table(
     "room_skills",

@@ -82,6 +82,16 @@ export { createHermesAdapter, hermesAcp } from './hermes/hermes-acp';
 export { ChatProjector } from './session-v1/chat-projector';
 export { EventOutbox } from './session-v1/event-outbox';
 export { HostConnection } from './host/client';
+export {
+  buildFallbackSkillsContext,
+  isSafeSkillFilePath,
+  managedSkillSchema,
+  parseSkillDescription,
+  prepareClaudeSkillsPlugin,
+  removeClaudeSkillsPlugin,
+  writeSkillBundle,
+} from './host/managed-skills';
+export type { ManagedSkill } from './host/managed-skills';
 export { agentLaunchDefinitionSchema } from './host/server';
 export type { HostEndpoint, HostStartRequest } from './host/server';
 export { connectHost } from './host/launcher';

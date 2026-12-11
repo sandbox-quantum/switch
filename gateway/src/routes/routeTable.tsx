@@ -37,6 +37,7 @@ import {
 } from "../pages/organization/OrganizationPage";
 import OverviewPage from "../pages/overview/OverviewPage";
 import DocumentDetailPage from "../pages/resources/DocumentDetailPage";
+import SkillDetailPage from "../pages/resources/SkillDetailPage";
 import PackageDetailPage from "../pages/resources/PackageDetailPage";
 import ReferenceDetailPage from "../pages/resources/ReferenceDetailPage";
 import ResourcesPage from "../pages/resources/ResourcesPage";
@@ -199,6 +200,7 @@ export const ROUTES: readonly AppRoute[] = [
   page("/resources", everyone, <ResourcesPage />),
   page("/resources/references/:id", everyone, <ReferenceDetailPage />),
   page("/resources/documents/:id", everyone, <DocumentDetailPage />),
+  page("/resources/skills/:id", everyone, <SkillDetailPage />),
   page("/resources/packages/:id", everyone, <PackageDetailPage />),
   redirect("/resources/templates/:id", "/templates/:id"),
   page("/templates", everyone, <TemplatesPage />),

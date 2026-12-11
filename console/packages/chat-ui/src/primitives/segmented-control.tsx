@@ -16,6 +16,7 @@ import { ToggleGroup, ToggleGroupItem } from './toggle-group';
 export function SegmentedControl<T extends string>({
   value,
   onChange,
+  onReselect,
   options,
   ariaLabel,
   className,
@@ -23,6 +24,8 @@ export function SegmentedControl<T extends string>({
 }: {
   value: T;
   onChange: (value: T) => void;
+  /** Called when the already-active option is clicked again. */
+  onReselect?: (value: T) => void;
   /** An option `disabled` is shown and can't be chosen; the caller says why beside it. */
   options: readonly {
     value: T;
@@ -48,6 +51,10 @@ export function SegmentedControl<T extends string>({
       multiple={false}
       value={[value]}
       onValueChange={([next]) => {
+        if (next === undefined) {
+          onReselect?.(value);
+          return;
+        }
         const option = options.find((o) => o.value === next);
         if (option) onChange(option.value);
       }}

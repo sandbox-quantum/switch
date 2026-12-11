@@ -363,7 +363,8 @@ async function main(): Promise<void> {
           config.start.provider,
           config.execution?.binaryPath,
           config.execution?.skill ?? '',
-          grantedSkills(services.grants)
+          grantedSkills(services.grants),
+          config.execution?.skills ?? []
         ),
         services,
         servicesChange,
