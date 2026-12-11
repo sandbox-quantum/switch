@@ -2144,8 +2144,13 @@ it('times reasoning only from a real start: Codex has one, Claude does not', asy
   expect(untimed?.completedAt).toEqual(expect.any(String));
 });
 
-it('keeps tool input and output off the event stream, the journal and the snapshot', async () => {
-  const { host, emit, root } = await start('claude');
+it('keeps tool input and output off the event stream, the journal and the snapshot when the host turns it off', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-host-test-'));
+  roots.push(root);
+  const { emit, config, adapter } = setup('claude');
+  const host = await startHost(root, { ...config, toolDetail: false }, adapter);
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.status).toBe('ready'));
   const published: unknown[] = [];
   host.onPublished((event) => published.push(event.body));
   await host.command(message('turn'));
