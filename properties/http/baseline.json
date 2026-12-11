@@ -163,6 +163,87 @@
       "signature": "x-bundled/schema000001/properties/detail/type",
       "first_seen": "2026-11-08",
       "last_seen": "2026-11-08"
+    },
+    {
+      "id": "c1e4a2",
+      "operation": "POST /auth/email/confirmation",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "d2f5b3",
+      "operation": "POST /support/requests",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "e3a6c4",
+      "operation": "POST /decision-settings/test",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "f4b7d5",
+      "operation": "POST /organizations/current/invitation-links",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "a5c8e6",
+      "operation": "POST /rooms/{room_id}/freeze",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "b6d9f7",
+      "operation": "POST /rooms/{room_id}/schedules",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "c7e0a8",
+      "operation": "PUT /decision-settings",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "d8f1b9",
+      "operation": "PUT /rooms/{room_id}/auto-route",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "e9a2c0",
+      "operation": "PUT /rooms/{room_id}/routing",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
     }
   ]
 }

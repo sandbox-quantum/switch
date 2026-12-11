@@ -239,7 +239,6 @@
     "DELETE /gateway/provider-connections/github",
     "DELETE /gateway/provider-connections/github/flows/{flow_id}",
     "DELETE /gateway/references/reference-types/{type}",
-    "DELETE /gateway/references/{reference_id}",
     "DELETE /gateway/rooms/{room_id}/documents/{document_id}",
     "DELETE /gateway/rooms/{room_id}/linked-rooms/{target_room_id}",
     "DELETE /gateway/rooms/{room_id}/packages/{package_id}",

@@ -484,6 +484,10 @@ class LeasePresence(RuleBasedStateMachine):
         process.lease = "stopped"
         if was == "held":
             self._leases_changed(process.number, LEASE_DOWN)
+        elif was == "lapsed":
+            controller = self.targets["controller"]
+            if controller.open and controller.holder == process.number:
+                controller.owe(LEASE_UP)
         if any(t.open and t.holder == process.number for t in self.targets.values()):
             COVERAGE["a stopped lease read offline"] += 1
         self._judge()

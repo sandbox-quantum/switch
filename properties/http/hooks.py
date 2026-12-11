@@ -30,6 +30,24 @@ from typing import Any
 import schemathesis
 from hypothesis import strategies as st
 
+# Work around Schemathesis 4.35.3 crashing in _same_origin_path when a fuzzed
+# response echoes a string that urllib.parse.urlsplit rejects as an invalid
+# IPv6 URL.
+try:
+    from schemathesis.engine import observations as _st_observations
+except ImportError:
+    _st_observations = None
+if _st_observations is not None and hasattr(_st_observations, "_same_origin_path"):
+    _orig_same_origin_path = _st_observations._same_origin_path
+
+    def _safe_same_origin_path(value: str, origin: str) -> str | None:
+        try:
+            return _orig_same_origin_path(value, origin)
+        except ValueError:
+            return None
+
+    _st_observations._same_origin_path = _safe_same_origin_path
+
 _FILE = os.environ.get("SWITCH_FOREIGN_IDS")
 FOREIGN_IDS: list[str] = json.loads(Path(_FILE).read_text()) if _FILE else []
 

@@ -186,6 +186,10 @@ class ChatsMachine(RuleBasedStateMachine):
     def _manages(self, person: str, chat: Chat) -> bool:
         return chat.creator == person
 
+    def _participates(self, person: str, chat: Chat) -> bool:
+        """`_require_participant`: the room's manager or anyone currently in it."""
+        return self._manages(person, chat) or person in chat.members
+
     def _sync(self, person: str) -> None:
         if not self.member[person]:
             return
@@ -235,7 +239,7 @@ class ChatsMachine(RuleBasedStateMachine):
             assert code is not None, f"{what} was refused: {error.code} {error.message}"
             acceptable = (
                 {code, "ROOM_NOT_FOUND"}
-                if code in ("NOT_A_MEMBER", "NOT_A_MANAGER")
+                if code in ("NOT_A_MEMBER", "NOT_A_MANAGER", "NOT_IN_ROOM")
                 else {code}
             )
             assert error.code in acceptable, (
@@ -323,8 +327,8 @@ class ChatsMachine(RuleBasedStateMachine):
         if not self.member[manager]:
             return
         code: str | None = None
-        if not self._manages(manager, chat):
-            code = "NOT_A_MANAGER"
+        if not self._participates(manager, chat):
+            code = "NOT_IN_ROOM"
         elif not self.member[person]:
             code = "NOT_A_TENANT_MEMBER"
         call = self.service.add_member(
@@ -367,7 +371,7 @@ class ChatsMachine(RuleBasedStateMachine):
         chat = data.draw(st.sampled_from(self.chats))
         if not self.member[manager]:
             return
-        code = None if self._manages(manager, chat) else "NOT_A_MANAGER"
+        code = None if self._participates(manager, chat) else "NOT_IN_ROOM"
         call = self.service.add_agent(
             TENANT_ZERO_ID, self.users[manager], chat.room_id, self.agent_ids[agent]
         )

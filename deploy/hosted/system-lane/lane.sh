@@ -170,7 +170,7 @@ rollout() { # canary-namespace
   python3 -I -c '
 import datetime, json, sys
 published = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=24, minutes=1)
-json.dump({"severity": "critical", "published_at": published.isoformat(), "canary": [sys.argv[1]]}, sys.stdout)
+json.dump({"urgency": "critical", "published_at": published.isoformat(), "canary": [sys.argv[1]]}, sys.stdout)
 ' "$1" > "$state/rollout.json"
   say "rolling the boxes to the next stub image (canary $1)"
   apply

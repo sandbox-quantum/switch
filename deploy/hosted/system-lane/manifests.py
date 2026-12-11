@@ -6,7 +6,7 @@
 STATE_DIR holds what one lane keeps between runs, made here on first use: a throwaway CA and Core's certificate under
 it, every token and key, and `images.json` (`{"core", "controller", "stub_box", "nginx", "postgres", "squid"}`, each pinned by
 digest; `stub_box_next` is the same stub built as a second image, the target of a rollout), which `lane.sh` writes
-after pushing. With `rollout.json` there too (`{"severity", "published_at", "canary"}`, written by `lane.sh rollout`),
+after pushing. With `rollout.json` there too (`{"urgency", "published_at", "canary"}`, written by `lane.sh rollout`),
 the box operator's `image` is `stub_box_next`, `stub_box` stays allowed for the boxes made before, and Core's
 `HOSTED_BOX_UPDATE` names the update. Everything is placeholder material for a local cluster and never leaves
 it. The RBAC comes from `lane_rbac.py`; this adds the namespaces' contents.
@@ -345,7 +345,7 @@ def _core(
         env["HOSTED_BOX_UPDATE"] = json.dumps(
             {
                 "image": images["stub_box_next"],
-                "severity": rollout["severity"],
+                "urgency": rollout["urgency"],
                 "published_at": rollout["published_at"],
             }
         )

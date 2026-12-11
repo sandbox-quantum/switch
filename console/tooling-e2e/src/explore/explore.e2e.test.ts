@@ -194,13 +194,14 @@ describe('explore lane', () => {
  */
 async function seed(fixtures: Fixtures, client: SwitchClient, names: NameScope): Promise<void> {
   const agentName = names.name('agent');
-  await client.registerKnownAgent({
+  const agent = await client.registerKnownAgent({
     agentType: 'opencode',
     name: agentName,
     description: `Switch end-to-end harness agent (run ${names.runId}). Safe to delete.`,
     options: { auto_session: false },
   });
   fixtures.defer(`agent ${agentName}`, () => unlessGone(client.deleteAgentByName(agentName)));
+  await client.openAddressing(agent.id);
   for (const role of ['room', 'other-room']) {
     const name = names.name(role);
     const room = await client.createRoom({
