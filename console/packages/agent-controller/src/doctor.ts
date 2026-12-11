@@ -108,10 +108,12 @@ async function serverChecks(inputs: DoctorInputs): Promise<Check[]> {
 
 async function providerChecks(inputs: DoctorInputs, bundle: string | null): Promise<Check[]> {
   const checks: Check[] = [];
+  const installed: string[] = [];
   let ready = 0;
   for (const provider of PROVIDERS) {
     const located = await inputs.locate(provider);
     if (!located) continue;
+    installed.push(provider);
     const version = located.version ? ` ${located.version}` : '';
     if (!bundle) {
       checks.push({
@@ -137,12 +139,19 @@ async function providerChecks(inputs: DoctorInputs, bundle: string | null): Prom
       });
     }
   }
-  if (ready === 0)
+  if (installed.length === 0)
     checks.push({
       name: 'Providers',
       status: 'fail',
-      detail:
-        'No provider CLI is installed and signed in on PATH for this user, so no agent can run here. Install one (claude, codex, opencode, cursor, antigravity, dsh, pi, mistral-vibe or junie) and sign in, or set its API key in the --env-file the service runs with.',
+      detail: `No provider CLI is installed on PATH for this user, so no agent can run here. Install one (${PROVIDERS.join(', ')}) and sign in, or set its API key in the --env-file the service runs with.`,
+    });
+  else if (ready === 0)
+    checks.push({
+      name: 'Providers',
+      status: 'fail',
+      detail: bundle
+        ? `${installed.join(', ')} ${installed.length === 1 ? 'is' : 'are'} installed, but none is signed in, so no agent can run here. Sign in to one (see its check above), or set its API key in the --env-file the service runs with.`
+        : `${installed.join(', ')} ${installed.length === 1 ? 'is' : 'are'} installed, but no sign-in could be checked without the shared-host bundle, so no agent is known to be able to run here. Fix the Shared host check first.`,
     });
   return checks;
 }
