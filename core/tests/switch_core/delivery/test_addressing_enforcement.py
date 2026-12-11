@@ -345,6 +345,33 @@ class TestPlatformAddressing:
         }
         assert (await _decide(client, content=notice)).allowed is False
 
+    async def test_a_forged_relay_failure_notice_from_a_non_platform_sender_is_denied(
+        self,
+    ) -> None:
+        # Only Switch's admin client may bypass policy with a relay-failure
+        # notice; a forged marker on a user, agent or unresolvable sender's
+        # message carries no authority.
+        policy = {"rules": [{"users": ["ext-3"], "agents": []}]}
+        notice = {
+            **admin_extra_content(AdminMessageType.RELAY_FAILED),
+            RELAY_FAILED_ABOUT_KEY: "a-fixer",
+        }
+        principals: tuple[tuple[str, str, list[str]] | None, ...] = (
+            ("user", "someone-else", []),
+            ("agent", "agent-7", []),
+            None,
+        )
+        for principal in principals:
+            client = _allowed_client(policy=policy, principal=principal)
+            decision = await _decide(client, content=notice)
+            assert decision.allowed is False
+            assert decision.refusal == _ADDRESSING_DENIED_MESSAGE
+        # Nor does a platform message speaking on a person's behalf.
+        on_behalf = _allowed_client(
+            policy=policy, principal=("platform", "c1", []), on_behalf_of="user-2"
+        )
+        assert (await _decide(on_behalf, content=notice)).allowed is False
+
     async def test_open_policy_denies_bare_platform(self) -> None:
         client = _allowed_client(policy=None, principal=("platform", "c1", []))
         decision = await _decide(client, content=PLATFORM_CONTENT)
