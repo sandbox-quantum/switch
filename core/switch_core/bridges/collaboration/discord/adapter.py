@@ -140,10 +140,7 @@ from switch_core.ui_spec import UI_ACTION_PREFIX, UISpec
 logger = logging.getLogger(__name__)
 
 # Where Discord serves a message's files from.
-# Each entry carries a leading dot so suffix checks never match lookalike
-# domains such as attackerdiscordapp.com or evil-discordapp.net.
-_DISCORD_FILE_DOMAINS = (".discordapp.com", ".discordapp.net")
-_DISCORD_FILE_ROOT_HOSTS = frozenset({"discordapp.com", "discordapp.net"})
+_DISCORD_FILE_DOMAINS = ("discordapp.com", "discordapp.net")
 _DISCORD_FILE_HOST_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
@@ -171,9 +168,8 @@ def _is_discord_file_url(url: str) -> bool:
         or not _DISCORD_FILE_HOST_RE.fullmatch(host)
     ):
         return False
-    return host in _DISCORD_FILE_ROOT_HOSTS or any(
-        host == domain.lstrip(".")
-        or host.endswith(domain if domain.startswith(".") else f".{domain}")
+    return any(
+        host == domain or host.endswith(f".{domain}")
         for domain in _DISCORD_FILE_DOMAINS
     )
 
