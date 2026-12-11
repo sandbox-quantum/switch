@@ -1608,6 +1608,9 @@ room_agents = Table(
     # Room-scoped alias: `@<alias>` addresses this agent in this room exactly
     # like its real name. Null when the agent has no alias here.
     Column("alias", Text, nullable=True),
+    # What a managed agent runs with in this room in place of its definition's
+    # (`management/room_settings.py`). Null when it runs here as defined.
+    Column("settings", JSONB, nullable=True),
     ForeignKeyConstraint(
         ["tenant_id", "room_id"],
         ["rooms.tenant_id", "rooms.id"],
