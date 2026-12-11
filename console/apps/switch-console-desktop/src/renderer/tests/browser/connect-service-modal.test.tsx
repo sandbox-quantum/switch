@@ -161,10 +161,23 @@ it('opens GitHub on its own step', async () => {
   expect(switchServers.getGitHubConnection).toHaveBeenCalledWith('server');
 });
 
-it('opens any other service on the sign-in', async () => {
+it('goes straight to the sign-in for a service that asks nothing first', async () => {
+  signsIn();
+  workspaces.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
   const modal = await render(entry({}));
 
-  expect(button(/^(connect|continue to) example/i, modal)).toBeDefined();
+  await vi.waitFor(() =>
+    expect(workspaces.startServiceConnection).toHaveBeenCalledWith(
+      expect.objectContaining({ service: 'example' })
+    )
+  );
+  expect(workspaces.startServiceConnection).toHaveBeenCalledOnce();
+  expect(modal.querySelector('[role="alert"]')).toBeNull();
   expect(modal.querySelector('[aria-label="Example key"]')).toBeNull();
   expect(switchServers.getGitHubConnection).not.toHaveBeenCalled();
 });
@@ -181,10 +194,13 @@ it('asks no level where the entry offers none', async () => {
   expect(modal.querySelector('[data-testid="connect-level-choice"]')).toBeNull();
 });
 
-/** Signs in through the browser; the flow then reads whatever `getServiceFlow` answers. */
-async function signIn(modal: HTMLElement): Promise<void> {
+/**
+ * A sign-in through the browser starts: a service that asks nothing first
+ * starts it as the step opens, and the flow then reads whatever
+ * `getServiceFlow` answers. Called before `render`.
+ */
+function signsIn(): void {
   workspaces.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
-  await act(async () => button(/^(connect|continue to) example/i, modal)!.click());
 }
 
 it('closes as soon as the server has kept the sign-in, handing the warning on', async () => {
@@ -196,8 +212,8 @@ it('closes as soon as the server has kept the sign-in, handing the warning on', 
   });
   const onConnected = vi.fn();
   const onClose = vi.fn();
-  const modal = await render(entry({}), onConnected, onClose);
-  await signIn(modal);
+  signsIn();
+  await render(entry({}), onConnected, onClose);
 
   await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith('Access stays a while.'));
   expect(onClose).toHaveBeenCalledOnce();
@@ -269,8 +285,8 @@ it('stays open with the reason when the server refuses the sign-in', async () =>
   });
   const onConnected = vi.fn();
   const onClose = vi.fn();
+  signsIn();
   const modal = await render(entry({}), onConnected, onClose);
-  await signIn(modal);
 
   await vi.waitFor(() =>
     expect(modal.querySelector('[role="alert"]')?.textContent).toContain(
