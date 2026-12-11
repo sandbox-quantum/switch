@@ -481,12 +481,16 @@ async def _services(
         definition = entry.definition
         if not definition.enabled:
             continue
+        connection = connections.get(definition.slug)
+        # Replaced by other entries (`replaced_by`): listed only for someone
+        # still connected to it, and never as one to connect.
+        replaced = bool(definition.replaced_by)
+        if replaced and connection is None:
+            continue
         standing = await broker.standing(session, definition.slug)
         unavailable = standing.unavailable
         workspace_enabled = definition.slug not in switched_off
-        choices = broker.grant_choices(
-            standing, definition.slug, connections.get(definition.slug)
-        )
+        choices = broker.grant_choices(standing, definition.slug, connection)
         entries.append(
             {
                 "slug": definition.slug,
@@ -497,15 +501,15 @@ async def _services(
                 "link": f"switchdash://open/connector/{definition.slug}",
                 "available": unavailable is None
                 and standing.connectable
-                and workspace_enabled,
+                and workspace_enabled
+                and not replaced,
+                "replaced_by": list(definition.replaced_by),
                 "unavailable_reason": None
                 if unavailable is None
                 else unavailable.reason,
                 "unavailable_code": None if unavailable is None else unavailable.code,
                 "workspace_enabled": workspace_enabled,
-                "connection": broker.connection_status(
-                    standing, connections.get(definition.slug)
-                ),
+                "connection": broker.connection_status(standing, connection),
                 "access_levels": list(choices.levels),
                 "on_or_off_gives": choices.gives,
                 "agents_using": sorted(
