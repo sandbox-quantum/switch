@@ -169,8 +169,18 @@ async def test_hubspot_static_oauth_pkce_composite_identity_refresh_and_revocati
             scopes=[],
             choices={},
         )
-        # Composite [hub_id, user_id] identity resolved via RFC 7662 token introspection
-        identity = await adapter.identify_sign_in(sign_in, {})
+        # MCP identity refuses unguarded HTTP clients (outbound SSRF policy enforced)
+        with pytest.raises(ServiceAdapterError, match="outbound policy"):
+            await adapter.identify_sign_in(sign_in, {})
+
+        # Live-verified composite [accountId, userId] + userInformation.email extraction
+        identity = adapter._identity_of(
+            {
+                "accountId": 998877,
+                "userId": 12345,
+                "userInformation": {"email": "crm@example.test"},
+            }
+        )
         assert identity.account_id == "998877:12345"
         assert identity.label == "crm@example.test"
 

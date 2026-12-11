@@ -34,12 +34,11 @@ auth:
     # HubSpot's explicit OAuth revocation endpoint on disconnect.
     revocation_url: https://api.hubapi.com/oauth/2026-09/token/revoke
   identity:
-    # Use HubSpot's advertised RFC 7662 token introspection endpoint
-    # (https://mcp.hubspot.com/oauth/v3/token/introspect), which returns
-    # `hub_id`, `user_id`, and `user` (email) regardless of chosen MCP scopes.
-    introspection: true
-    account_id: [hub_id, user_id]
-    label: user
+    # Live-verified 2026-12-11: HubSpot's `get_user_details` MCP tool returns
+    # `accountId`, `userId`, and `userInformation.email`.
+    mcp_tool: get_user_details
+    account_id: [accountId, userId]
+    label: userInformation.email
 # HubSpot OAuth tokens expire after 1800 seconds (30 minutes).
 token: { kind: pass_through, max_lifetime: 1800 }
 mcp:
