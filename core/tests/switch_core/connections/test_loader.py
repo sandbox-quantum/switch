@@ -39,7 +39,6 @@ PLACEHOLDERS = {
     "pagerduty",
     "servicenow",
     "shopify",
-    "vercel",
     "zendesk",
     "zoom",
 }
@@ -70,6 +69,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "stripe",
         "supabase",
         "trello",
+        "vercel",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
@@ -94,6 +94,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "stripe",
         "supabase",
         "trello",
+        "vercel",
     ]
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
     assert "SKILL.md" in CATALOG["github"].skill_files
