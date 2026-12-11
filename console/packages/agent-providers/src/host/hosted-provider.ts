@@ -14,7 +14,8 @@ import {
 } from '../vertex-login';
 import { ensureLoginDirectory } from './login-directory';
 import { importOpenCodeConsole, OPENCODE_CONSOLE_MARKER } from './opencode-console';
-import { grokBuildKeyVariable, type HostedCredential } from './provider-login';
+import { grokBuildKeyVariable } from '../providers/support';
+import type { HostedCredential } from './provider-login';
 import { replaceFile } from './replace-file';
 
 export type { HostedCredential } from './provider-login';

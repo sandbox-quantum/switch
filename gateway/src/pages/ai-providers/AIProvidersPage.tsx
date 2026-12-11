@@ -4,7 +4,7 @@ import { MACHINE_REST_BADGE, cloudRest, deviceRest } from "@switch-console/chat-
 import { Link as RouterLink } from "react-router";
 import PageBanner from "../../components/PageBanner";
 import PageHeader from "../../components/PageHeader";
-import { type CloudMachine, fetchProviders, providerLabel } from "../../data/management";
+import { type CloudMachine, fetchProviders, providerLabel, providerSupport } from "../../data/management";
 import { fetchHostedMachines } from "../get-started/onboarding";
 import { GET_STARTED } from "../get-started/paths";
 import { DeviceProviders, PROVIDERS_KEY, deviceName, providersQueryClient, useOwnDevices } from "./DeviceProviders";
@@ -50,6 +50,7 @@ function AIProviders() {
   const restLabel = (deviceId: string) =>
     cloudRestLabel(hosted.data?.machines.find((machine) => machine.controller_id === deviceId));
   const label = (provider: string) => providerLabel(providers.data ?? [], provider);
+  const support = (provider: string) => providerSupport(providers.data ?? [], provider);
   const list = devices.data ?? [];
   const cloudToSetUp = hosted.data?.available === true && !list.some((device) => device.kind === "ec2");
   const now = Date.now();
@@ -104,7 +105,7 @@ function AIProviders() {
                   {shown}
                 </Typography>
               </Stack>
-              <DeviceProviders device={device} label={label} />
+              <DeviceProviders device={device} label={label} support={support} />
             </Card>
           );
         })}

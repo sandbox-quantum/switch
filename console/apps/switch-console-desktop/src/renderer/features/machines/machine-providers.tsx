@@ -33,6 +33,7 @@ import {
   type AgentProviderId,
   isValidProviderId,
   providerDisplayName,
+  providerSupport,
 } from '@shared/core/providers/agent-provider-registry';
 
 /**
@@ -180,7 +181,10 @@ function providerRow(
   const installed = provider.problem !== 'not installed';
   // Cursor's or Antigravity's sign-in Switch Cloud keeps itself: removed by signing it out there.
   const keptOnDevice =
-    machine.cloud && installed && provider.ready && keptOnCloudDevice(provider.provider);
+    machine.cloud &&
+    installed &&
+    provider.ready &&
+    keptOnCloudDevice(providerSupport(provider.provider));
   return {
     provider: provider.provider,
     name: providerDisplayName(provider.provider) ?? provider.provider,

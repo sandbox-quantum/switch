@@ -2,12 +2,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { grokBuildKeyVariable } from '../providers/support';
 import { SERVICE_ACCOUNT_KEY_FIXTURE, vertexCredentialFixture } from '../testing/vertex-fixtures';
-import {
-  grokBuildKeyVariable,
-  hostedCredentialSchema,
-  providerLoginEnvironment,
-} from './provider-login';
+import { hostedCredentialSchema, providerLoginEnvironment } from './provider-login';
 import { readProviderLogin, type SharedHostConfig } from './shared-config';
 
 const login = {

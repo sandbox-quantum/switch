@@ -13,6 +13,7 @@ import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
   offeredAgentProviders,
+  providerSupport,
 } from '@shared/core/providers/agent-provider-registry';
 import { reportBuddyStep } from './buddy-telemetry';
 import type { CloudBuddyMachine } from './use-cloud-buddy-machine';
@@ -115,6 +116,7 @@ export function CloudProviderChoice({
         cloud: true,
         started: machine !== null,
         logins: (id) => boxLogins(machine, id as AgentProviderId),
+        support: providerSupport,
       }),
     [offered, machine, settled, names.place]
   );

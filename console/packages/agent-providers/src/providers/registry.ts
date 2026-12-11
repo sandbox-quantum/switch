@@ -22,6 +22,15 @@ import { checkPiSignIn, PI_INHERIT_ENV, PI_LOGIN } from '../pi/sign-in';
 import { qwenAcp } from '../qwen/qwen-acp';
 import type { ProviderReadiness, SignInCheckInput } from '../readiness';
 import type { ProviderLogger } from '../transport/stdio-json-rpc';
+import {
+  ANTIGRAVITY_SUPPORT,
+  CLAUDE_SUPPORT,
+  CODEX_SUPPORT,
+  CURSOR_SUPPORT,
+  NO_SUPPORT,
+  OPENCODE_SUPPORT,
+  type ProviderSupport,
+} from './support';
 
 export interface ProviderRuntimeOptions {
   /** The provider's executable; the provider's default when undefined. */
@@ -42,8 +51,12 @@ export interface ProviderRuntimeOptions {
   serviceSkills: readonly { name: string; content: string }[];
 }
 
-/** What the execution host needs to run one provider. */
-export interface ProviderRuntime {
+/**
+ * What the execution host needs to run one provider, and what Switch can do
+ * for it beyond running it (`ProviderSupport`: logins given to a
+ * machine, browser sign-in, Switch Cloud, this computer's sign-in).
+ */
+export interface ProviderRuntime extends ProviderSupport {
   id: string;
   /** The command a person runs on the execution machine to sign the CLI in. */
   loginCommand: string;
@@ -82,9 +95,13 @@ export interface ProviderRuntime {
   verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness>;
 }
 
-/** An ACP-speaking CLI's runtime, made entirely from its hooks. */
-export function acpProviderRuntime(hooks: AcpProviderHooks): ProviderRuntime {
+/** An ACP-speaking CLI's runtime, made entirely from its hooks and what Switch can do for it. */
+export function acpProviderRuntime(
+  hooks: AcpProviderHooks,
+  capabilities: ProviderSupport = NO_SUPPORT
+): ProviderRuntime {
   return {
+    ...capabilities,
     id: hooks.provider,
     loginCommand: hooks.loginCommand,
     ...(hooks.loginCommandFor ? { loginCommandFor: hooks.loginCommandFor } : {}),
@@ -104,6 +121,7 @@ export function acpProviderRuntime(hooks: AcpProviderHooks): ProviderRuntime {
  */
 export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   {
+    ...CLAUDE_SUPPORT,
     id: 'claude',
     loginCommand: CLAUDE_LOGIN,
     inheritEnv: [],
@@ -115,6 +133,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     verifySignIn: verifyClaudeSignIn,
   },
   {
+    ...CODEX_SUPPORT,
     id: 'codex',
     loginCommand: CODEX_LOGIN,
     inheritEnv: [],
@@ -125,6 +144,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     checkSignIn: checkCodexSignIn,
   },
   {
+    ...OPENCODE_SUPPORT,
     id: 'opencode',
     loginCommand: OPENCODE_LOGIN,
     inheritEnv: [],
@@ -140,13 +160,14 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
       }),
     checkSignIn: checkOpencodeSignInAnyLine,
   },
-  acpProviderRuntime(antigravityAcp),
+  acpProviderRuntime(antigravityAcp, ANTIGRAVITY_SUPPORT),
   acpProviderRuntime(copilotAcp),
-  acpProviderRuntime(cursorAcp),
+  acpProviderRuntime(cursorAcp, CURSOR_SUPPORT),
   acpProviderRuntime(deepseekHarnessAcp),
   acpProviderRuntime(kiroAcp),
   acpProviderRuntime(mistralVibeAcp),
   {
+    ...NO_SUPPORT,
     id: 'pi',
     loginCommand: PI_LOGIN,
     inheritEnv: PI_INHERIT_ENV,

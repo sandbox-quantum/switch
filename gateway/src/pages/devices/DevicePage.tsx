@@ -6,6 +6,7 @@ import { type MachineProviderRow, MachineProvidersTable } from "@switch-console/
 import type { DeviceDetail } from "@switch-console/chat-ui/contracts/devices";
 import { type MachineAction, machinePresentation } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { failureText } from "@switch-console/chat-ui/model/failures";
+import type { ProviderSupport } from "@switch-console/chat-ui/model/provider-catalogue";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { TonePill } from "@switch-console/chat-ui/primitives/tone-pill";
@@ -15,7 +16,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
-import { type CloudMachine, cloudMachineLifecycle } from "../../data/management";
+import { type CloudMachine, cloudMachineLifecycle, providerSupport } from "../../data/management";
 import { listScopeOf } from "../../data/listScope";
 import { absoluteTitle, formatRelative } from "../../theme/format";
 import { DeviceProviders, providersQueryClient } from "../ai-providers/DeviceProviders";
@@ -83,7 +84,13 @@ function Device({
           cloudMachine={
             device.cloud && <CloudMachinePanel machine={device.cloud} setNotice={setNotice} refresh={data.refresh} />
           }
-          providers={<ProvidersCard device={device} label={data.label} />}
+          providers={
+            <ProvidersCard
+              device={device}
+              label={data.label}
+              support={(provider) => providerSupport(data.providers ?? [], provider)}
+            />
+          }
           extra={null}
         />
       </div>
@@ -127,11 +134,19 @@ function Device({
  * Recheck, as on AI providers; anyone else's as it reported them, for an
  * admin to read.
  */
-function ProvidersCard({ device, label }: { device: WebDevice; label: (provider: string) => string }) {
+function ProvidersCard({
+  device,
+  label,
+  support,
+}: {
+  device: WebDevice;
+  label: (provider: string) => string;
+  support: (provider: string) => ProviderSupport;
+}) {
   if (device.controller)
     return (
       <Card title="AI providers">
-        <DeviceProviders device={device.controller} label={label} />
+        <DeviceProviders device={device.controller} label={label} support={support} />
       </Card>
     );
   return (

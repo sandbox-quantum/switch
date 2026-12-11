@@ -65,7 +65,10 @@ import type {
   OwnedMachine,
   ThisComputerReport,
 } from '@shared/core/managed-agents/managed-agents';
-import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
+import {
+  type AgentProviderId,
+  providerSupport,
+} from '@shared/core/providers/agent-provider-registry';
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { createRPCController } from '@shared/lib/ipc/rpc';
@@ -600,7 +603,7 @@ async function loginToGive(
       throw new Error('Only Claude takes a setup token.');
     return { kind: input.kind, credential };
   }
-  if (provider !== 'codex' && provider !== 'opencode' && provider !== 'antigravity')
+  if (!providerSupport(provider).localSignIn)
     throw new Error(
       `This computer's ${provider} sign-in cannot be given to another machine; give it an API key or token.`
     );

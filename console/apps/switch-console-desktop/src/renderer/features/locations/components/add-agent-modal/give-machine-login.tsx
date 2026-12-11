@@ -1,5 +1,6 @@
 import { GiveMachineLogin as GiveLogin } from '@switch-console/chat-ui/components/give-machine-login';
 import type { BrowserSignInHost } from '@switch-console/chat-ui/contracts/machine-logins';
+import { browserSignInAccount } from '@switch-console/chat-ui/model/buddy-setup';
 import {
   browserSignInOffer,
   type LoginKindOption,
@@ -17,6 +18,7 @@ import type { MachineSealingKey, OwnedMachine } from '@shared/core/managed-agent
 import {
   type AgentProviderId,
   providerDisplayName,
+  providerSupport,
 } from '@shared/core/providers/agent-provider-registry';
 
 function Fingerprint({ value }: { value: string }) {
@@ -157,8 +159,8 @@ export function machineLoginKinds(
   const { kind: browser, note } =
     machine.browserSignIn === null
       ? { kind: null, note: null }
-      : browserSignInOffer(provider, machine.cloud, machine.browserSignIn);
-  const pasted = providerLoginKinds(provider, true, machine.cloud);
+      : browserSignInOffer(providerSupport(provider), machine.cloud, machine.browserSignIn);
+  const pasted = providerLoginKinds(providerSupport(provider), true, machine.cloud);
   return { kinds: browser ? [browser, ...pasted] : pasted, browserNote: note };
 }
 
@@ -269,6 +271,10 @@ export function GiveMachineLogin({
       machineName={machine.name}
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
+      account={browserSignInAccount(
+        providerSupport(provider),
+        providerDisplayName(provider) ?? provider
+      )}
       kinds={kinds}
       thisComputer
       browser={

@@ -1,5 +1,4 @@
-import { parseVertexLogin } from '@switch-console/agent-providers';
-import type { BrowserSignInProvider } from '@switch-console/plugins/browser-sign-in';
+import { PROVIDER_RUNTIMES, parseVertexLogin } from '@switch-console/agent-providers';
 import type { GivenLogin } from '../sealed-logins';
 import { type ChatgptTokenCache, parseChatgptSignIn } from './chatgpt-tokens';
 import { baseUrlWithToken, type GatewayRoute, upstreamFor } from './provider-gateway';
@@ -28,28 +27,29 @@ export type GatewayPlan = {
 export type LoginCaches = { vertex: VertexTokenCache; chatgpt: ChatgptTokenCache };
 
 /**
- * The providers a box signs in through a browser. Claude Code's sign-in ends
- * in a setup token, and Codex's in a ChatGPT sign-in, which `gatewayPlanFor`
- * fronts (the gateway renews a ChatGPT sign-in itself). Cursor and
- * Antigravity read their login only from their own files, so theirs is kept
- * on the box where the agents' CLI reads it (`kept-logins.ts`): for those two
- * the agents hold the real login, a risk accepted because a box is one
- * person's. OpenCode is given an OpenCode Go API key instead.
+ * The providers a box signs in through a browser (a runtime's
+ * `box.browserSignIn`). A `gateway` provider's sign-in ends in a login
+ * `gatewayPlanFor` fronts: Claude Code's in a setup token, Codex's in a
+ * ChatGPT sign-in (the gateway renews it itself). A `kept` provider (Cursor,
+ * Antigravity) reads its login only from its own files, so it is kept on the
+ * box where the agents' CLI reads it (`kept-logins.ts`): for those the agents
+ * hold the real login, a risk accepted because a box is one person's.
  */
-export const BOX_BROWSER_SIGN_IN: readonly string[] = ['claude', 'codex', 'cursor', 'antigravity'];
+export const BOX_BROWSER_SIGN_IN: readonly string[] = PROVIDER_RUNTIMES.filter(
+  (runtime) => runtime.box?.browserSignIn === true
+).map((runtime) => runtime.id);
 
 /**
- * A host each browser sign-in reaches, asked of the box's egress proxy before
- * the sign-in starts. Each is on the hosted egress lists (`ai-providers` or
- * `provider-clis`), so the proxy refuses a tunnel to it only for the login.
+ * A host each box provider's browser sign-in reaches (`box.signInProxyHost`),
+ * asked of the box's egress proxy before the sign-in starts. Each is on the
+ * hosted egress lists (`ai-providers` or `provider-clis`), so the proxy
+ * refuses a tunnel to it only for the login.
  */
-export const SIGN_IN_PROXY_HOSTS: Record<BrowserSignInProvider, string> = {
-  claude: 'platform.claude.com',
-  codex: 'auth.openai.com',
-  opencode: 'auth.openai.com',
-  cursor: 'api2.cursor.sh',
-  antigravity: 'oauth2.googleapis.com',
-};
+export const SIGN_IN_PROXY_HOSTS: Readonly<Record<string, string>> = Object.fromEntries(
+  PROVIDER_RUNTIMES.flatMap((runtime) =>
+    runtime.box ? [[runtime.id, runtime.box.signInProxyHost] as const] : []
+  )
+);
 /** How often a sign-in asks the box's proxy again while it refuses the login (407). */
 export const SIGN_IN_PROXY_RETRY_MS = 5_000;
 /** How long a sign-in waits for the box's proxy to take its login. */

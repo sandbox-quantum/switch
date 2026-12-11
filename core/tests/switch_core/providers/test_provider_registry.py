@@ -173,6 +173,10 @@ class TestANewProvider:
         assert new_provider.connector_type == "New CLI"
         assert new_provider.advanced_fields == ()
         assert new_provider.tools == ()
+        assert new_provider.login_kinds == ()
+        assert new_provider.browser_sign_in is None
+        assert new_provider.cloud is None
+        assert new_provider.local_sign_in is False
         assert provider_ids()[-1] == "newcli"
 
     async def test_it_is_served_in_the_provider_list(
@@ -195,6 +199,12 @@ class TestANewProvider:
             "label": "New CLI",
             "advanced_fields": [],
             "supports_auto_mode": True,
+            "new_agent_auto_mode": True,
+            # A provider opts into each of these by setting its field.
+            "login_kinds": [],
+            "browser_sign_in": None,
+            "cloud": None,
+            "local_sign_in": False,
         }
         assert advanced.json()["providers"]["newcli"] == {"fields": []}
 
