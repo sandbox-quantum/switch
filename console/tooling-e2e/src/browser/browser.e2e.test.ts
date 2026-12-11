@@ -98,6 +98,9 @@ describe('browser lane', () => {
         // it puts back the operator's choice of workspace, which every later
         // scenario signs in with, as well as removing what this one made.
         try {
+          if (failure !== null) {
+            for (const line of await ui.diagnose()) log(`stuck on: ${line}`);
+          }
           if ((failure !== null || problems.length > 0) && env.outputDir !== null) {
             const dir = path.join(env.outputDir, 'screenshots');
             mkdirSync(dir, { recursive: true });
