@@ -353,6 +353,20 @@ export function loginRejected(provider: Provider, verdict: 'rejected' | 'unsubsc
     : "Google didn't accept this key.";
 }
 
+/**
+ * `status` for a given login its provider turned down before it ever signed in
+ * here: not signed in, saying why, rather than expired.
+ */
+function notAccepted(status: ProviderStatus, message: string): ProviderStatus {
+  return {
+    ...status,
+    auth: 'missing',
+    auth_source: 'sealed',
+    reason: 'provider_login_missing',
+    auth_problem: message.slice(0, 300),
+  };
+}
+
 function loginNotChecked(provider: Provider): string {
   if (provider === 'opencode')
     return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
@@ -386,6 +400,8 @@ export class ProviderStatuses {
     Provider,
     { revision: string; verdict: Exclude<LoginVerdict, 'unreachable'> }
   >();
+  /** The revision of each provider's given login once it has signed in here. */
+  private readonly accepted = new Map<Provider, string>();
   private givenDisabled = false;
   private checks = 0;
   /** The last refusal each agent reported (`signInRefused`), so each is acted on once. */
@@ -614,17 +630,23 @@ export class ProviderStatuses {
             // Nothing is known about the key: handled as a check that didn't run.
             signedIn = { status: 'unknown', message: '', models: [] };
         }
+        // Expired only once it has worked here: a login that never signed in
+        // was not accepted, which the person who gave it is told as such.
+        const workedBefore = this.accepted.get(provider) === given.login.revision;
         if (verdict === 'rejected' || verdict === 'unsubscribed') {
           problem = { code: 'login_rejected', message: loginRejected(provider, verdict) };
-          status = {
-            ...status,
-            auth: 'expired',
-            auth_source: 'sealed',
-            reason: 'provider_login_expired',
-            auth_problem: loginRejected(provider, verdict),
-          };
+          status = workedBefore
+            ? {
+                ...status,
+                auth: 'expired',
+                auth_source: 'sealed',
+                reason: 'provider_login_expired',
+                auth_problem: loginRejected(provider, verdict),
+              }
+            : notAccepted(status, problem.message);
         } else if (signedIn?.status === 'authenticated') {
           login = given.login;
+          this.accepted.set(provider, given.login.revision);
           // What the machine's own check said is not about the login agents
           // use now; what the check with that login warns of is (a login kept
           // on the machine that wins over the given key, say).
@@ -673,6 +695,12 @@ export class ProviderStatuses {
                     ? loginNotChecked(provider)
                     : `The sign-in check of the ${provider} login given to this machine did not run.`,
               };
+        } else if (signedIn?.status === 'unauthenticated' && !workedBefore) {
+          problem = {
+            code: 'login_rejected',
+            message: `The ${provider} login given to this machine was not accepted${signedIn.message ? `: ${signedIn.message}` : '.'}`,
+          };
+          status = notAccepted(status, problem.message);
         } else {
           problem = {
             code: 'provider_login_expired',

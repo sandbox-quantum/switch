@@ -886,7 +886,7 @@ describe('ProviderStatuses with logins given to the machine', () => {
       expect(runtime.loginProbeVerifies).toEqual([true, false]);
     });
 
-    it('keeps a given login its test refused as not working on periodic checks, until a new one is given', async () => {
+    it('keeps a given login its test refused as not accepted on periodic checks, until a new one is given', async () => {
       const runtime = new FakeRuntime();
       runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
       runtime.loginReadiness = {
@@ -896,16 +896,22 @@ describe('ProviderStatuses with logins given to the machine', () => {
       };
       answer = sealedAnswer('sk-ant-bad', 1, 'api-key', 'claude');
       const statuses = build(runtime);
+      const refused =
+        'The claude login given to this machine was not accepted: Claude Code could not answer a test prompt ("Invalid API key").';
+      // Never signed in here: not accepted, not expired.
       expect(await statuses.check('claude', { verify: true })).toMatchObject({
-        auth: 'expired',
+        auth: 'missing',
         auth_source: 'sealed',
+        reason: 'provider_login_missing',
+        auth_problem: refused,
       });
+      // What the provider.login operation fails with, which the give form takes as refused.
+      expect(statuses.loginProblem('claude')).toEqual({ code: 'login_rejected', message: refused });
       // The CLI's own check takes the key as given.
       runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
       expect(await statuses.check('claude')).toMatchObject({
-        auth: 'expired',
-        auth_problem:
-          'The claude login given to this machine does not sign in: Claude Code could not answer a test prompt ("Invalid API key").',
+        auth: 'missing',
+        auth_problem: refused,
       });
       expect(await statuses.givenLogin('claude')).toBeNull();
       answer = sealedAnswer('sk-ant-good', 2, 'api-key', 'claude');
@@ -1232,9 +1238,9 @@ describe('ProviderStatuses with logins given to the machine', () => {
       const statuses = buildBox(runtime, async () => verdict);
       const status = await statuses.check('opencode', { verify: true });
       expect(status).toMatchObject({
-        auth: 'expired',
+        auth: 'missing',
         auth_source: 'sealed',
-        reason: 'provider_login_expired',
+        reason: 'provider_login_missing',
         auth_problem: message,
       });
       expect(statuses.loginProblem('opencode')).toEqual({ code: 'login_rejected', message });
@@ -1269,9 +1275,9 @@ describe('ProviderStatuses with logins given to the machine', () => {
       const { statuses } = vertexBox(['rejected']);
       const status = await statuses.check('claude', { verify: true });
       expect(status).toMatchObject({
-        auth: 'expired',
+        auth: 'missing',
         auth_source: 'sealed',
-        reason: 'provider_login_expired',
+        reason: 'provider_login_missing',
         auth_problem: "Google didn't accept this key.",
       });
       expect(statuses.loginProblem('claude')).toEqual({
@@ -1283,6 +1289,17 @@ describe('ProviderStatuses with logins given to the machine', () => {
       const reported = JSON.stringify(status) + JSON.stringify(statuses.loginProblem('claude'));
       expect(reported).not.toContain('PRIVATE KEY');
       expect(reported).not.toContain('acme-ai');
+    });
+
+    it('reports a key Google took before and refuses now as expired', async () => {
+      const { statuses } = vertexBox(['ok', 'rejected']);
+      await statuses.check('claude', { verify: true });
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'expired',
+        auth_source: 'sealed',
+        reason: 'provider_login_expired',
+        auth_problem: "Google didn't accept this key.",
+      });
     });
 
     it('says "not checked", never ok, when Google cannot be reached, and tries again', async () => {
@@ -1397,6 +1414,8 @@ describe('ProviderStatuses with logins given to the machine', () => {
     expect(statuses.loginProblem('claude')?.code).toBe('provider_login_missing');
 
     answer = sealedAnswer('sk-ant-oat-expired');
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    expect(await statuses.check('claude')).toMatchObject({ auth: 'ok', auth_source: 'sealed' });
     runtime.loginReadiness = { status: 'unauthenticated', message: 'Token expired.', models: [] };
     const expired = await statuses.check('claude');
     expect(expired).toMatchObject({
@@ -1516,19 +1535,42 @@ describe('ProviderStatuses with logins given to the machine', () => {
     expect(statuses.hasUnchecked()).toBe(false);
   });
 
-  it('still marks a given login expired when its sign-in check runs and fails', async () => {
+  it('still marks a given login that signed in expired when its sign-in check runs and fails', async () => {
     const runtime = new FakeRuntime();
     runtime.readiness = { status: 'unauthenticated', message: '', models: [] };
-    runtime.loginReadiness = { status: 'unauthenticated', message: 'Token expired.', models: [] };
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
     answer = sealedAnswer('sk-ant-oat-expired');
     const statuses = build(runtime);
+    await statuses.check('claude');
+    runtime.loginReadiness = { status: 'unauthenticated', message: 'Token expired.', models: [] };
     expect(await statuses.check('claude')).toMatchObject({
       auth: 'expired',
       reason: 'provider_login_expired',
     });
-    // Cached as before: no second probe within the TTL.
+    expect(statuses.loginProblem('claude')?.code).toBe('provider_login_expired');
+    // Cached as before: no further probe within the TTL.
     expect(await statuses.givenLogin('claude')).toBeNull();
-    expect(runtime.loginProbes).toHaveLength(1);
+    expect(runtime.loginProbes).toHaveLength(2);
+  });
+
+  it('says a given login that never signed in here was not accepted, and one it can’t confirm is kept as before', async () => {
+    const runtime = new FakeRuntime();
+    runtime.readiness = { status: 'unauthenticated', message: '', models: [] };
+    runtime.loginReadiness = { status: 'unauthenticated', message: 'Bad token.', models: [] };
+    answer = sealedAnswer('sk-ant-oat-bad');
+    const statuses = build(runtime);
+    expect(await statuses.check('claude', { verify: true })).toMatchObject({
+      auth: 'missing',
+      auth_source: 'sealed',
+      reason: 'provider_login_missing',
+      auth_problem: 'The claude login given to this machine was not accepted: Bad token.',
+    });
+    expect(statuses.loginProblem('claude')?.code).toBe('login_rejected');
+    // A test that could not tell is not a refusal.
+    answer = sealedAnswer('sk-ant-oat-unsure', 2);
+    runtime.loginReadiness = { status: 'unconfirmed', message: 'Could not tell.', models: [] };
+    await statuses.check('claude', { verify: true });
+    expect(statuses.loginProblem('claude')?.code).toBe('provider_login_expired');
   });
 
   it('keeps the login it holds while Switch cannot be asked', async () => {

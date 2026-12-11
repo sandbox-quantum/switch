@@ -20,7 +20,7 @@ import {
 } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
-import { reportedHeadline } from '@renderer/lib/components/reported-provider';
+import { machineHeadline } from '@renderer/lib/components/reported-provider';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
@@ -197,7 +197,7 @@ function providerRow(
     version: provider.version,
     signIn: {
       tone: signInTone(provider),
-      label: reportedHeadline(provider),
+      label: machineHeadline(provider),
       detail: provider.detail,
     },
     source:

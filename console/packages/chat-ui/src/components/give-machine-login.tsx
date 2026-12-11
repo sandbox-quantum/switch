@@ -34,7 +34,10 @@ import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
 export type OperationOutcome =
   | { state: 'pending' }
   | { state: 'succeeded' }
-  | { state: 'failed'; message: string };
+  | { state: 'failed'; message: string; code?: string };
+
+/** The code a machine fails a login with when its provider turned it down, rather than leaving it unchecked. */
+export const LOGIN_REJECTED = 'login_rejected';
 
 type VertexSource = 'key' | 'this-computer';
 
@@ -51,6 +54,9 @@ const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
  * An app that checks which key the login is sealed to says so in `sealing`,
  * and holds the login back until it has a key it trusts. A browser sign-in
  * is sealed by the machine itself, so `sealing` has no say over it.
+ * A login the provider turned down (`LOGIN_REJECTED`) is taken back at once
+ * (`withdraw`), so a refused login is never kept; one that merely could not
+ * be checked stays.
  */
 export function GiveMachineLogin({
   machineName,
@@ -65,6 +71,7 @@ export function GiveMachineLogin({
   queryKey,
   give,
   outcome: readOutcome,
+  withdraw,
   failureText,
   sealing,
   onClose,
@@ -88,6 +95,8 @@ export function GiveMachineLogin({
   /** Seals and sends the login; answers the operation the machine takes it up with. */
   give: (login: MachineLoginInput) => Promise<string>;
   outcome: (operationId: string) => Promise<OperationOutcome>;
+  /** Takes back the login given to the machine for this provider. */
+  withdraw: () => Promise<void>;
   failureText: (error: unknown, fallback: string) => string;
   /** Which key the login is sealed to (`note`), and whether that key is trusted (`ready`). */
   sealing: { note: ReactNode; ready: boolean } | null;
@@ -162,6 +171,18 @@ export function GiveMachineLogin({
   const signingIn = starting.isPending || (signInId !== null && !ended(signIn.data));
 
   const result = kind === 'browser' ? undefined : outcome.data;
+  const refused = result?.state === 'failed' && result.code === LOGIN_REJECTED;
+  const takingBack = useMutation({
+    mutationFn: () => withdraw(),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey }),
+  });
+  const { mutate: takeBack, reset: resetTakeBack } = takingBack;
+  const takenBack = useRef<string | null>(null);
+  useEffect(() => {
+    if (!refused || takenBack.current === operationId) return;
+    takenBack.current = operationId;
+    takeBack();
+  }, [refused, operationId, takeBack]);
   const succeeded =
     kind === 'browser' ? signIn.data?.state === 'succeeded' : result?.state === 'succeeded';
   const signedInWithLogin = succeeded && kind !== 'browser';
@@ -196,6 +217,7 @@ export function GiveMachineLogin({
     setModelLogin(modelKey ? modelKeyDraft(modelKey) : null);
     giving.reset();
     setOperationId(null);
+    resetTakeBack();
     starting.reset();
     setSignInId(null);
   };
@@ -463,6 +485,20 @@ export function GiveMachineLogin({
                 : null)}
         </p>
       )}
+      {refused && takingBack.isSuccess && (
+        <p className="text-xs text-foreground-muted" role="status">
+          Switch did not keep this login on {machineName}.
+        </p>
+      )}
+      {refused && takingBack.error && (
+        <p className="flex items-start gap-2 text-xs" role="alert">
+          <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+          {failureText(
+            takingBack.error,
+            `Switch could not take this login back from ${machineName}. Remove it from the provider's row.`
+          )}
+        </p>
+      )}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={onClose}>
           {succeeded ? 'Done' : 'Cancel'}
@@ -481,9 +517,10 @@ export function GiveMachineLogin({
         {kind !== 'browser' && !succeeded && (
           <Button
             size="sm"
-            disabled={waiting || !ready}
+            disabled={waiting || takingBack.isPending || !ready}
             onClick={() => {
               setOperationId(null);
+              resetTakeBack();
               giving.mutate();
             }}
           >

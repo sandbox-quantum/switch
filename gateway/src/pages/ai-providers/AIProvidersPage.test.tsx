@@ -139,6 +139,29 @@ describe("AIProvidersPage", () => {
     expect(screen.getByText(/Switch can't install a provider on laptop/)).toBeTruthy();
   });
 
+  it("says a login Switch gave that its provider turned down was not accepted, not expired", async () => {
+    const reason = "The copilot login given to this machine was not accepted: GitHub Copilot didn't accept this token.";
+    answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("laptop", [
+            report("copilot", { auth: "missing", auth_source: "sealed", auth_problem: reason }),
+            report("codex", { auth: "expired", auth_source: "sealed" }),
+          ]),
+        ],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("copilot").textContent).toContain("Login not accepted"));
+    expect(within(providerRow("copilot")).getByTitle(reason)).toBeTruthy();
+    expect(providerRow("copilot").textContent).not.toContain("expired");
+    expect(providerRow("Codex").textContent).toContain("Sign-in expired");
+  });
+
   it("says a sign-in it could not confirm is not confirmed, with the device's reason, never signed in", async () => {
     const reason =
       "Copilot CLI is signed in to https://github.com as octocat, with its token in the system keychain, which this check can't read. Recheck tries it with one request.";

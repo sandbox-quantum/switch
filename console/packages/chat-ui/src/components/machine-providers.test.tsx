@@ -455,6 +455,7 @@ describe('GiveMachineLogin', () => {
       queryKey: KEY,
       give: vi.fn(async () => 'op-9'),
       outcome: vi.fn(async (): Promise<OperationOutcome> => ({ state: 'succeeded' })),
+      withdraw: vi.fn(async () => undefined),
       failureText: (_error, fallback) => fallback,
       sealing: null,
       onClose: vi.fn(),
@@ -563,6 +564,64 @@ describe('GiveMachineLogin', () => {
     const field = screen.getByLabelText('API key', { selector: 'input' });
     expect(field).toHaveValue('sk-typo');
     expect(field).toBeEnabled();
+  });
+
+  it('takes back a login the provider turned down, once, keeping it in its field to correct', async () => {
+    const props = form({
+      outcome: vi.fn(async (): Promise<OperationOutcome> => ({
+        state: 'failed',
+        code: 'login_rejected',
+        message: 'GitHub Copilot did not accept this token.',
+      })),
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'not-a-token');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('GitHub Copilot did not accept this token.')).toBeVisible();
+    expect(await screen.findByText('Switch did not keep this login on laptop.')).toBeVisible();
+    expect(props.withdraw).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('API key', { selector: 'input' })).toHaveValue('not-a-token');
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
+  });
+
+  it.each(['provider_login_expired', 'login_not_checked', undefined])(
+    'keeps a login the machine could not confirm (%s)',
+    async (code) => {
+      const props = form({
+        outcome: vi.fn(async (): Promise<OperationOutcome> => ({
+          state: 'failed',
+          message: 'It could not be checked.',
+          ...(code ? { code } : {}),
+        })),
+      });
+      renderWith(<GiveMachineLogin {...props} />);
+      await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
+      await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      expect(await screen.findByText('It could not be checked.')).toBeVisible();
+      expect(props.withdraw).not.toHaveBeenCalled();
+      expect(screen.queryByText(/did not keep this login/)).toBeNull();
+    }
+  );
+
+  it('says so when a turned-down login could not be taken back', async () => {
+    const props = form({
+      outcome: vi.fn(async (): Promise<OperationOutcome> => ({
+        state: 'failed',
+        code: 'login_rejected',
+        message: 'Refused.',
+      })),
+      withdraw: vi.fn(async () => {
+        throw new Error('offline');
+      }),
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(
+      await screen.findByText(
+        "Switch could not take this login back from laptop. Remove it from the provider's row."
+      )
+    ).toBeVisible();
   });
 
   it('gives the key typed in, says the provider signs in, and reads the machines again', async () => {
