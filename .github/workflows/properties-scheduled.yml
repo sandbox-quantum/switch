@@ -153,11 +153,12 @@ jobs:
     name: Hosted system lane (kind)
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    env:
-      SWITCH_LANE_STATE: ${{ runner.temp }}/system-lane
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set lane state directory
+        run: echo "SWITCH_LANE_STATE=$RUNNER_TEMP/system-lane" >> "$GITHUB_ENV"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -216,8 +217,6 @@ jobs:
           - {name: rolled back after the flip, args: '--rollback-from held'}
           - {name: a copy that must refuse, args: '--trap wrong-controller-id'}
           - {name: two workspaces refused, args: '--workspaces 2'}
-    env:
-      TMPDIR: ${{ runner.temp }}/migration-e2e
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -238,6 +237,7 @@ jobs:
       # with the cluster.
       - name: Move a person
         env:
+          TMPDIR: ${{ runner.temp }}/migration-e2e
           VARIANT_ARGS: ${{ matrix.variant.args }}
         # VARIANT_ARGS unquoted: the variant's flags, split into words.
         run: |
