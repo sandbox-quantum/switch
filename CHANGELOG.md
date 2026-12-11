@@ -76,6 +76,12 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **The dashboard runs on current versions of its libraries**, the same as
+  Switch Trust's: MUI 9 and Data Grid 9, TypeScript 6, React 19.3, React
+  Router 8, Vite 8 and lucide icons 1.x. A few icons are drawn slightly
+  differently, the Data Grid's filter panel says "Column", and long page
+  counts get a thousands separator. Building it needs Node 22.22.2 or 24.15 and
+  later.
 - **Auto mode is offered only where the coding agent reviews actions itself.**
   On the experimental providers, a new agent created without a mode now starts
   asking its owner before acting on Factory Droid, whose auto mode runs edits,
@@ -203,6 +209,11 @@ version of their own to them without also giving them a release of their own.
   messaging app's channel is reported as the person's who caused it.
 
 #### Security
+- The dashboard no longer ships prismjs 1.27 (CVE-2024-53382), which the code
+  highlighter it used depended on.
+- An image in a chat that the reader agreed to load no longer lets a
+  different image drawn in its place load without asking, and an image still
+  arriving in a reply shows as a placeholder rather than an offer to load it.
 - **The agent-registration service account can't be deleted.** Agents added
   with `AGENT_REGISTRATION_TOKEN` belong to it, and it keeps the record of
   revoked registration tokens, so deleting it stopped token registration
@@ -7016,6 +7027,12 @@ version of their own to them without also giving them a release of their own.
   model for a seat, the turn's error ends with a line pointing to the
   organization's Copilot admin.
 
+#### Changed
+- **Console runs on the same versions of the libraries it shares with the
+  dashboard**: mobx 7, motion 15, tailwind-merge 3, lucide icons 1.x and React
+  19.3, and is built with Vite 8 and electron-vite 6. A few icons are drawn
+  slightly differently.
+
 #### Fixed
 - **More of the app's reports about a server count as the person using it.**
   Ending a session, removing an agent, adding agents to a room, connecting or
@@ -7052,6 +7069,14 @@ version of their own to them without also giving them a release of their own.
   status, and a room is not told to run it. Pi still takes a model provider's
   key from the key form, and AWS credentials or a Bedrock API key from the
   environment.
+
+#### Security
+- Console no longer ships prismjs 1.27 (CVE-2024-53382), which the code
+  highlighter it used depended on.
+- An image in a chat, card or document that the reader agreed to load no
+  longer lets a different image drawn in its place load without asking, and
+  an image still arriving in a reply shows as a placeholder rather than an
+  offer to load it.
 
 ### [0.42.1] - 2026-12-09
 

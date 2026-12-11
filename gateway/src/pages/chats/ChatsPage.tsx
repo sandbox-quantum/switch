@@ -439,7 +439,7 @@ const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   if (chat) return <NotYourChat roomId={roomId} />;
   if (chats.userId === null && !chats.listError)
     return (
-      <Typography color="text.secondary" sx={{ m: "auto" }}>
+      <Typography sx={{ color: "text.secondary", m: "auto" }}>
         Loading the room…
       </Typography>
     );
@@ -526,7 +526,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
     return (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1.5, p: 4 }}>
         <Typography sx={{ fontWeight: 600 }}>Room not found</Typography>
-        <Typography color="text.secondary" sx={{ maxWidth: 420, textAlign: "center" }}>
+        <Typography sx={{ color: "text.secondary", maxWidth: 420, textAlign: "center" }}>
           {mayBeInAnotherWorkspace(404)}
         </Typography>
       </Stack>
@@ -552,7 +552,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
       <Typography sx={{ fontWeight: 600 }}>
         {app ? `This room's conversation is on ${app}` : "This room isn't one of your chats"}
       </Typography>
-      <Typography color="text.secondary" sx={{ maxWidth: 420, textAlign: "center" }}>
+      <Typography sx={{ color: "text.secondary", maxWidth: 420, textAlign: "center" }}>
         {app
           ? `Its people and agents talk in its ${app} channel. Open it there to read and join in.`
           : joinable
@@ -896,7 +896,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           )
         ) : listed ? (
           <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1 }}>
-            <Typography color="text.secondary">No chat open</Typography>
+            <Typography sx={{ color: "text.secondary" }}>No chat open</Typography>
             <Button variant="contained" onClick={newChat}>
               Start a chat
             </Button>
@@ -980,7 +980,7 @@ const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) 
     if (!agent) return <ChatPanel key={roomId} serverId={serverId} roomId={roomId} />;
     if (!agents.data)
       return (
-        <Typography color="text.secondary" sx={{ m: "auto" }}>
+        <Typography sx={{ color: "text.secondary", m: "auto" }}>
           Loading the chat…
         </Typography>
       );
@@ -991,7 +991,7 @@ const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) 
   }
   if (chats.userId === null && !chats.listError)
     return (
-      <Typography color="text.secondary" sx={{ m: "auto" }}>
+      <Typography sx={{ color: "text.secondary", m: "auto" }}>
         Loading the chat…
       </Typography>
     );
@@ -1138,7 +1138,7 @@ const Chats = observer(function Chats() {
     );
   else if (agents.data && agentId)
     main = (
-      <Typography color="text.secondary" sx={{ m: "auto" }}>
+      <Typography sx={{ color: "text.secondary", m: "auto" }}>
         There's no agent here, or you can't see it.
       </Typography>
     );
@@ -1148,7 +1148,7 @@ const Chats = observer(function Chats() {
     main = (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1, p: 4 }}>
         <MessageCircle size={40} style={{ opacity: 0.4 }} />
-        <Typography color="text.secondary">
+        <Typography sx={{ color: "text.secondary" }}>
           {tab === "rooms"
             ? "Pick a room."
             : some
@@ -1217,7 +1217,7 @@ export default function ChatsPage() {
   const web = useWebChats();
   if (!host || !web)
     return (
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         Loading your chats…
       </Typography>
     );
