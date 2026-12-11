@@ -685,6 +685,7 @@ class CollaborationCore:
         session_activity_service: AgentSessionActivityService,
         connections: AgentConnectionRegistry,
         active: bool,
+        progress_follows_reply: bool,
         telemetry: TelemetryService | None,
         trust_client: TrustClient = NullTrustClient(),
     ) -> None:
@@ -820,6 +821,7 @@ class CollaborationCore:
                 listener=session_activity_listener,
                 session_factory=session_factory,
                 agent_online=connections.is_live,
+                progress_follows_reply=progress_follows_reply,
             )
             if adapter.draws_session_activity
             else None
@@ -6629,6 +6631,8 @@ class CollaborationCore:
                 ),
             )
             await session.commit()
+        if self._activity_publisher is not None:
+            self._activity_publisher.posted_in(external_channel_id)
 
     async def _already_handed_in(self, msg: InboundMessage) -> bool:
         """Whether this platform post is already an event in its room.

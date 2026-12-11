@@ -124,6 +124,7 @@ def _publisher(session_factory, bridged, listener, platform, online):
         listener=listener,
         session_factory=session_factory,
         agent_online=online,
+        progress_follows_reply=False,
     )
 
 
@@ -461,6 +462,7 @@ def _bare_publisher() -> AgentSessionActivityPublisher:
         listener=MagicMock(),
         session_factory=MagicMock(),
         agent_online=Online(),
+        progress_follows_reply=False,
     )
 
 

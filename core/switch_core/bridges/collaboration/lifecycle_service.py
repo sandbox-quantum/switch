@@ -1440,6 +1440,7 @@ class CollaborationBridgeLifecycleService:
                 session_activity_service=self._session_activity_service,
                 connections=self._connections,
                 active=active,
+                progress_follows_reply=self._config.progress_follows_reply,
                 telemetry=self._telemetry,
                 trust_client=self._trust_client,
             )
