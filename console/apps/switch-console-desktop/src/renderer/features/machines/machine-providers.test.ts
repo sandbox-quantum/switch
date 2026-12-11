@@ -67,10 +67,9 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
   it('reads as before with no box login that fits, or none offered', () => {
     expect(providerRow(goose(), box, now, [], on, []).source).toBe('Sent from Switch Console');
     expect(providerRow(goose(), box, now, [], on, []).canGive).toBe(false);
-    const bedrockOnly = boxModelLogins([
-      { provider: 'model:amazon-bedrock', revision: 1, updatedAt: null },
-    ]);
-    const claude = providerRow(goose({ provider: 'claude' }), box, now, [], on, bedrockOnly);
+    // Claude Code signs in with the box's Anthropic, Vertex AI or Bedrock login, not Groq.
+    const groqOnly = boxModelLogins([{ provider: 'model:groq', revision: 1, updatedAt: null }]);
+    const claude = providerRow(goose({ provider: 'claude' }), box, now, [], on, groqOnly);
     expect(claude.source).not.toContain('Uses the box');
   });
 

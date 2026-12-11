@@ -89,6 +89,8 @@ export interface ProviderStatus {
   reason?: string | null;
   /** What went wrong signing it in, in the controller's words. */
   auth_problem?: string | null;
+  /** The model provider whose box model login it signs in with, where that is its login. */
+  box_model_login?: string | null;
 }
 
 export interface AgentStatus {

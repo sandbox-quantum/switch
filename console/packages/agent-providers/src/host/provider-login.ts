@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { modelKeyRefusal, parseModelKeyLogin } from '../model-key-login';
 import { PROVIDER_RUNTIMES, providerRuntime } from '../providers/registry';
 import { GIVEN_LOGIN_KINDS } from '../providers/support';
-import { refineVertexCredential } from '../sealed-login';
+import { refineBedrockCredential, refineVertexCredential } from '../sealed-login';
 import { signsInThroughVertex, VERTEX_PROVIDERS_ONLY } from '../vertex-login';
 
 /** The providers an agent host applies a login given to its machine for: those with a `loginEnvironment`. */
@@ -29,16 +29,27 @@ export const hostedCredentialSchema = z.discriminatedUnion('status', [
           message: VERTEX_PROVIDERS_ONLY,
         });
       refineVertexCredential(login, context);
+      if (login.kind === 'bedrock' && login.provider !== 'claude')
+        context.addIssue({
+          code: 'custom',
+          path: ['kind'],
+          message: 'Only Claude Code signs in with an Amazon Bedrock login.',
+        });
+      refineBedrockCredential(login, context);
       if (login.kind === 'model-key') {
-        // The model provider login, and whether this provider can use it.
+        // The model provider login, and whether this provider can use it:
+        // on a machine of the person's own, or through a Switch Cloud box's
+        // provider gateway (`box.modelProviders`).
         let refusal: string | null;
         try {
           const runtime = providerRuntime(login.provider);
-          refusal = modelKeyRefusal(
-            login.provider,
-            runtime.modelKey,
-            parseModelKeyLogin(login.credential)
-          );
+          const support = runtime.modelKey && {
+            ...runtime.modelKey,
+            providers: [
+              ...new Set([...runtime.modelKey.providers, ...(runtime.box?.modelProviders ?? [])]),
+            ],
+          };
+          refusal = modelKeyRefusal(login.provider, support, parseModelKeyLogin(login.credential));
         } catch (error) {
           refusal = error instanceof Error ? error.message : String(error);
         }

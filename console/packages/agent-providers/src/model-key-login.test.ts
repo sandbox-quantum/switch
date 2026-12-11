@@ -96,7 +96,12 @@ describe('a model provider key (`model-key`)', () => {
     );
     // Goose will not start without a model.
     expect(accepted('goose', { provider: 'anthropic', key: KEY })).toBe(false);
-    expect(accepted('qwen', { provider: 'openrouter', key: KEY })).toBe(false);
+    // Qwen Code reaches OpenRouter only through a Switch Cloud box's gateway:
+    // the login is taken, and a machine of the person's own refuses to apply it.
+    expect(accepted('qwen', { provider: 'openrouter', key: KEY })).toBe(true);
+    expect(() =>
+      providerLoginEnvironment('/root', given('qwen', { provider: 'openrouter', key: KEY }))
+    ).toThrow('Qwen Code takes no openrouter key.');
     // Pi's endpoint goes to the Switch extension, which registers it as the provider's base URL.
     expect(accepted('pi', { provider: 'openai', key: KEY, baseUrl: 'https://x.test/v1' })).toBe(
       true
@@ -217,8 +222,10 @@ describe("each CLI's variables for a model provider key", () => {
       GEMINI_API_KEY: '',
       OPENROUTER_API_KEY: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
-      [PI_BASE_URL_ENV.anthropic]: '',
-      [PI_BASE_URL_ENV.openai]: '',
+      XAI_API_KEY: '',
+      GROQ_API_KEY: '',
+      GOOGLE_CLOUD_API_KEY: '',
+      ...Object.fromEntries(Object.values(PI_BASE_URL_ENV).map((name) => [name, ''])),
       [PI_LOGIN_MODEL]: 'openai/gpt-5.6',
     });
     expect(
@@ -285,7 +292,7 @@ describe("each CLI's variables for a model provider key", () => {
         '/root',
         given('goose', { provider: 'google', key: KEY, model: 'gemini-3-pro' })
       )
-    ).toMatchObject({ GOOSE_PROVIDER: 'gemini', GOOGLE_API_KEY: KEY });
+    ).toMatchObject({ GOOSE_PROVIDER: 'google', GOOGLE_API_KEY: KEY });
   });
 
   it('Qwen Code: the chosen API’s key, endpoint and model, the other’s key blank', () => {

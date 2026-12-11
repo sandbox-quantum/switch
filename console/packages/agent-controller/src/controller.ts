@@ -5,6 +5,7 @@ import {
   type OpenAgentStream,
   type ProviderReadiness,
 } from '@switch-console/agent-providers';
+import type { ModelProvider } from '@switch-console/agent-providers';
 import type { RestartNotice } from '@switch-console/agent-providers/box';
 import { grokBuildEnabled, setGrokBuildEnabled } from '@switch-console/shared';
 import { AgentHub } from './agent-hub';
@@ -28,9 +29,10 @@ import { consentNeeds, type DefinitionContext, type DevicePolicySource } from '.
 import { ConfigurationError } from './errors';
 import { HubSocket } from './hub-socket';
 import { errorMessage, type Logger } from './log';
-import { processPendingOperations } from './operations';
+import { boxModelProvidersFor, modelProviderOf } from './model-logins';
+import { type OperationDeps, processPendingOperations } from './operations';
 import type { ProviderRechecks } from './provider-rechecks';
-import { offeredOnBox, providersFor } from './providers';
+import { additionalProvidersOffered, offeredOnBox, providersFor } from './providers';
 import {
   type CredentialChange,
   definitionProblem,
@@ -47,6 +49,7 @@ import {
   type Assignment,
   grokBuildFrom,
   isProvider,
+  type OperationResult,
   type Provider,
   type StatusReport,
   statusReportSchema,
@@ -347,6 +350,11 @@ function sameRecord(a: GatewayRecord | null, b: GatewayRecord | null): boolean {
   );
 }
 
+/** An operation's failure, in its fixed words. */
+function failedResult(code: string, message: string): OperationResult {
+  return { outcome: 'failed', error: { code, message } };
+}
+
 /** Runs one task at a time, in order; a failed task does not stop the next. */
 class SerialQueue {
   private tail: Promise<void> = Promise.resolve();
@@ -406,6 +414,7 @@ export async function runController(
         run: (task) => queue.run(task),
         failed: (what, error) => failed(what, error),
         stopping: () => stop.signal.aborted,
+        additionalProviders: () => additionalProvidersOffered(serverFlags, serverOffers),
       })
     : null;
   const log = boxed?.log ?? deps.log;
@@ -629,6 +638,8 @@ export async function runController(
    * predates saying. A box offers a flagged provider only once it is named.
    */
   let serverOffers: readonly string[] | null = null;
+  /** The deployment's flags a controller acts on, as the server's last status answer gave them. */
+  let serverFlags: unknown;
   const offered = (): readonly string[] =>
     deps.box ? offeredOnBox(registered, serverOffers) : registered;
   const providers = new ProviderStatuses({
@@ -642,7 +653,7 @@ export async function runController(
     now: deps.now,
     log,
     onChange: () => reporter?.request(),
-    ...boxed?.providerDeps(),
+    ...boxed?.providerDeps(sealed),
   });
   providers.seed(deps.providerSeed);
   boxed?.setProviders(providers);
@@ -666,13 +677,13 @@ export async function runController(
     store,
     runtime,
     context: definitionContext,
-    ensureCredentials: async (agentId, provider) =>
+    ensureCredentials: async (agentId, provider, modelLogin) =>
       ensureRelayCredentials(
         agentId,
-        isProvider(provider) ? await providers.givenLogin(provider) : null,
+        isProvider(provider) ? await providers.givenLogin(provider, modelLogin) : null,
         { runtime, relay, log, ...(boxed ? { box: { front: boxed.frontLogin() } } : {}) }
       ),
-    givenLogin: (provider) => providers.givenLogin(provider),
+    givenLogin: (provider, modelLogin) => providers.givenLogin(provider, modelLogin),
     forgetAgent: (agentId) => {
       boxed?.forgetAgent(agentId);
       relay.unregister(agentId);
@@ -777,6 +788,83 @@ export async function runController(
     return status;
   };
 
+  /**
+   * Box mode: a box model login (`model:<model provider>`) given, replaced or
+   * removed. Every offered provider that can sign in with it is checked
+   * again, so each moves onto its new revision or off it, and the agents
+   * follow at once (`reconcileLocally`): a removed login's gateway routes go.
+   */
+  const modelLoginOperations = (): OperationDeps['modelLogins'] => {
+    const logins = boxed?.boxModelLogins();
+    if (!boxed || !logins) return undefined;
+    const target = (
+      id: string
+    ): { problem: OperationResult } | { modelProvider: ModelProvider } => {
+      const modelProvider = modelProviderOf(id);
+      if (!modelProvider)
+        return {
+          problem: failedResult(
+            'validation_error',
+            `${id} names no model provider a box takes a login for.`
+          ),
+        };
+      if (!logins.enabled())
+        return {
+          problem: failedResult(
+            'operation_unsupported',
+            "This server doesn't offer box model logins: they need the additional_agent_providers feature flag."
+          ),
+        };
+      return { modelProvider };
+    };
+    const users = (modelProvider: ModelProvider) =>
+      offered().filter((provider) => boxModelProvidersFor(provider).includes(modelProvider));
+    return {
+      takeUp: async (id) => {
+        const named = target(id);
+        if ('problem' in named) return named.problem;
+        logins.forget(named.modelProvider);
+        const got = await logins.get(named.modelProvider);
+        if ('problem' in got) return failedResult(got.problem.code, got.problem.message);
+        const statuses = await Promise.all(
+          users(named.modelProvider).map((provider) => providers.check(provider, { verify: true }))
+        );
+        await reporter?.sendNow();
+        void reconcileLocally();
+        const through = statuses.filter((status) => status.box_model_login === named.modelProvider);
+        const usedBy = through
+          .filter((status) => status.auth === 'ok')
+          .map((status) => status.provider);
+        const refused = through.find((status) => status.reason === 'provider_login_expired');
+        if (usedBy.length === 0 && refused)
+          return failedResult(
+            'login_rejected',
+            refused.auth_problem ?? `The ${id} login was refused.`
+          );
+        log.info('Took up a box model login', { modelProvider: named.modelProvider, usedBy });
+        return { outcome: 'succeeded', output: { model_login: { provider: id, used_by: usedBy } } };
+      },
+      recheck: async (id) => {
+        const named = target(id);
+        if ('problem' in named) return named.problem;
+        logins.forget(named.modelProvider);
+        // No test prompt: the providers move off a removed login at once.
+        const statuses = await Promise.all(
+          users(named.modelProvider).map((provider) => providers.check(provider, { verify: false }))
+        );
+        void reconcileLocally();
+        await reporter?.sendNow();
+        const usedBy = statuses
+          .filter(
+            (status) => status.box_model_login === named.modelProvider && status.auth === 'ok'
+          )
+          .map((status) => status.provider);
+        return { outcome: 'succeeded', output: { model_login: { provider: id, used_by: usedBy } } };
+      },
+      check: (id, sealedLogin) => providers.checkModelCandidate(id, sealedLogin),
+    };
+  };
+
   let operationsQueued = false;
   const runOperations = (): Promise<void> => {
     if (operationsQueued) return Promise.resolve();
@@ -834,6 +922,7 @@ export async function runController(
             : {}),
           takeUpLogin: (provider) => takeUpLogin(provider, { verify: true }),
           offered: (provider) => offered().includes(provider),
+          modelLogins: modelLoginOperations(),
           signInWithBrowser: async (operationId, provider) =>
             boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
@@ -898,6 +987,7 @@ export async function runController(
       if (assignment === null || answer.assignment_revision > assignment.revision)
         void sync('status says the assignment moved on');
       offeredRelease = answer.controller_release;
+      serverFlags = answer.feature_flags;
       offerRelease();
       if (setGrokBuildEnabled(grokBuildFrom(answer.feature_flags))) {
         log.info('The cursor provider follows grok_build, as Switch says', {

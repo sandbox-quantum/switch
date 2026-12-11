@@ -157,7 +157,7 @@ describe('BuddyProviderChoice', () => {
     expect(card('Claude Code').disabled).toBe(false);
   });
 
-  it('gives Goose on Switch Cloud an Anthropic or OpenAI key with its model, and nothing else', async () => {
+  it('gives Goose on Switch Cloud the model providers its gateway fronts, with its model, and nothing else', async () => {
     const goose = registeredSupport('goose');
     const GOOSE: ProviderChoice = {
       ...CLAUDE,
@@ -169,7 +169,15 @@ describe('BuddyProviderChoice', () => {
     const { onStart } = renderChoice(null, null, [GOOSE]);
     fireEvent.click(card('Goose'));
     // A box takes only the model providers its gateway fronts, with no endpoint of one's own.
-    expect(modelKeyOn(goose, true)?.providers).toEqual(['anthropic', 'openai']);
+    expect(modelKeyOn(goose, true)?.providers).toEqual([
+      'anthropic',
+      'openai',
+      'google',
+      'amazon-bedrock',
+      'xai',
+      'openrouter',
+      'groq',
+    ]);
     expect(screen.queryByLabelText('Endpoint')).toBeNull();
     await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
     const start = screen.getByRole('button', { name: 'Start with Goose' });

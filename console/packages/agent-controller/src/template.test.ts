@@ -2,6 +2,7 @@ import { controllerConnectionId, sharedConfigSchema } from '@switch-console/agen
 import { sessionLaunchConfig } from '@switch-console/plugins/agents';
 import { SWITCH_SKILL_CONTEXT, SWITCH_SKILL_FILE } from '@switch-console/plugins/switch-skill';
 import { describe, expect, it } from 'vitest';
+import { modelLoginOf } from './reconcile';
 import { PROVIDERS } from './schemas';
 import {
   advancedConfigDefinitionProblem,
@@ -280,6 +281,23 @@ describe('advancedConfigDefinitionProblem', () => {
         advanced_config: { effort: 'high' },
       })
     ).toMatch(/'effort'/);
+  });
+
+  it('takes the box model login an agent picks, which no session applies', () => {
+    expect(
+      advancedConfigDefinitionProblem('goose', {
+        ...definition,
+        advanced_config: { modelLogin: 'groq' },
+      })
+    ).toBeNull();
+    expect(
+      advancedConfigDefinitionProblem('claude', {
+        ...definition,
+        advanced_config: { modelLogin: 'amazon-bedrock' },
+      })
+    ).toBeNull();
+    expect(modelLoginOf({ advanced_config: { modelLogin: 'groq' } })).toBe('groq');
+    expect(modelLoginOf({ advanced_config: {} })).toBeUndefined();
   });
 
   it('accepts an empty configuration for a provider that applies no settings', () => {

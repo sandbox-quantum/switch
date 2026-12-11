@@ -1,4 +1,11 @@
-import { type GoogleCredentials, parseVertexLogin } from '@switch-console/agent-providers';
+import {
+  type GoogleCredentials,
+  mantleModelId,
+  type ModelKeyLogin,
+  parseBedrockLogin,
+  parseModelKeyLogin,
+  parseVertexLogin,
+} from '@switch-console/agent-providers';
 import type { GivenLogin } from '../sealed-logins';
 import { type UpstreamSend, upstreamFor } from './provider-gateway';
 import { proxiedUpstreamSend } from './proxy-transport';
@@ -29,7 +36,22 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  * - `unreachable`: no answer from Google (or a passing error on its side), so
  *   nothing is known about the key: never reported as ok.
  *
+ * A model provider's key (`model-key`), and Claude Code's Bedrock API key,
+ * are tried once with their model provider the same way: xAI, Groq, OpenAI,
+ * Anthropic and the Gemini API list their models; OpenRouter, whose model
+ * list is public, describes the key (`GET /api/v1/key`); Amazon Bedrock runs a
+ * one-token Converse on the login's model (its model list is on a control
+ * host the box can't reach), Bedrock's Mantle API one-token Messages; a
+ * Vertex AI key gets a token from Google, as Claude's Vertex AI login does.
+ * A key the model provider refuses is `rejected`; anything it says that isn't
+ * about the key is `unreachable`, and the login is kept unconfirmed.
+ *
  * Only the verdict comes back: nothing Google said, and nothing of the key.
+ * (#2717 refines this: a refusal carries the model provider's own reason, and
+ * a key refused when first given, never having worked, is dropped while one
+ * that worked before is kept. Its rule applies where `modelKeyVerdict` and
+ * `keyVerdict` say `rejected`; the reason each answer gave is already read,
+ * as `KeyAnswer.reason`.)
  */
 export type LoginVerdict = 'ok' | 'rejected' | 'unsubscribed' | 'unreachable';
 
@@ -57,17 +79,13 @@ export function givenLoginCheck(
   tokens: (credentials: GoogleCredentials) => Pick<VertexTokens, 'token'> = (credentials) =>
     new VertexTokens(credentials),
   openAiModels: KeyStatus = proxiedOpenAiModels(),
-  openCodeGoUsage: KeyStatus = proxiedOpenCodeGoUsage()
+  openCodeGoUsage: KeyStatus = proxiedOpenCodeGoUsage(),
+  ask: AskProvider = proxiedAsk()
 ): LoginCheck {
-  return async (login) => {
-    if (login.provider === 'codex' && login.kind === 'api-key')
-      return keyVerdict(login.credential, openAiModels, 'rejected');
-    if (login.provider === 'opencode' && login.kind === 'api-key')
-      return keyVerdict(login.credential, openCodeGoUsage, 'unsubscribed');
-    if (login.provider !== 'claude' || login.kind !== 'vertex') return 'ok';
+  const vertexToken = async (credentials: () => GoogleCredentials): Promise<LoginVerdict> => {
     let source: Pick<VertexTokens, 'token'>;
     try {
-      source = tokens(parseVertexLogin(login.credential).credentials);
+      source = tokens(credentials());
     } catch {
       return 'rejected';
     }
@@ -77,6 +95,244 @@ export function givenLoginCheck(
     } catch (error) {
       return verdictFor(error);
     }
+  };
+  return async (login) => {
+    if (login.provider === 'codex' && login.kind === 'api-key')
+      return keyVerdict(login.credential, openAiModels, 'rejected');
+    if (login.provider === 'opencode' && login.kind === 'api-key')
+      return keyVerdict(login.credential, openCodeGoUsage, 'unsubscribed');
+    if (login.kind === 'model-key' || (login.provider === 'claude' && login.kind === 'bedrock')) {
+      let key: ModelKeyLogin;
+      try {
+        key = checkedKey(login);
+      } catch {
+        return 'rejected';
+      }
+      if (key.provider === 'vertex') {
+        const { serviceAccount } = key;
+        return vertexToken(() => serviceAccount as GoogleCredentials);
+      }
+      return modelKeyVerdict(key.provider, modelKeyAsk(login.provider, key), ask);
+    }
+    if (login.provider !== 'claude' || login.kind !== 'vertex') return 'ok';
+    return vertexToken(() => parseVertexLogin(login.credential).credentials);
+  };
+}
+
+/** The model provider login a check tries: a `model-key` login's, or Claude Code's Bedrock key as one. */
+function checkedKey(login: Pick<GivenLogin, 'kind' | 'credential'>): ModelKeyLogin {
+  if (login.kind === 'model-key') return parseModelKeyLogin(login.credential);
+  const bedrock = parseBedrockLogin(login.credential);
+  return {
+    v: 1,
+    provider: 'amazon-bedrock',
+    key: bedrock.key,
+    region: bedrock.region,
+    ...(bedrock.model ? { model: bedrock.model } : {}),
+  };
+}
+
+/** One request that tries a key with its model provider. */
+export type KeyAsk = {
+  url: string;
+  method: 'GET' | 'POST';
+  headers: Record<string, string>;
+  body?: string;
+};
+
+/**
+ * What a model provider answered a `KeyAsk`: the status, and the reason in
+ * its own fixed words where it gave one (an error code or type, such as
+ * Gemini's `API_KEY_INVALID`): never its message, which can echo the key.
+ */
+export type KeyAnswer = { status: number; reason: string | null };
+
+/** Sends a `KeyAsk` and resolves with the answer; throws when none came. Replaced in tests. */
+export type AskProvider = (ask: KeyAsk) => Promise<KeyAnswer>;
+
+/** The smallest Bedrock Converse or Mantle Messages call: one token out. */
+const ONE_TOKEN_PROMPT = 'Reply with OK.';
+
+/**
+ * The request that tries `key` for a CLI provider's login, or null when there
+ * is nothing to try it with (a Bedrock key with no model: the first agent
+ * call tries it). Each goes to the host the gateway would send the agents'
+ * calls to: the region's for Bedrock and Mantle, which Qwen Code uses.
+ */
+export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null {
+  const json = { 'content-type': 'application/json', accept: 'application/json' };
+  switch (key.provider) {
+    case 'anthropic':
+      return {
+        url: `${upstreamFor('anthropic')}/v1/models`,
+        method: 'GET',
+        headers: {
+          'x-api-key': key.key,
+          'anthropic-version': '2023-06-01',
+          accept: 'application/json',
+        },
+      };
+    case 'openai':
+    case 'xai':
+      return {
+        url: `${upstreamFor(key.provider)}/v1/models`,
+        method: 'GET',
+        headers: { authorization: `Bearer ${key.key}`, accept: 'application/json' },
+      };
+    case 'groq':
+      return {
+        url: `${upstreamFor('groq')}/openai/v1/models`,
+        method: 'GET',
+        headers: { authorization: `Bearer ${key.key}`, accept: 'application/json' },
+      };
+    case 'openrouter':
+      return {
+        url: `${upstreamFor('openrouter')}/api/v1/key`,
+        method: 'GET',
+        headers: { authorization: `Bearer ${key.key}`, accept: 'application/json' },
+      };
+    case 'google':
+      return {
+        url: `${upstreamFor('gemini')}/v1beta/models`,
+        method: 'GET',
+        headers: { 'x-goog-api-key': key.key, accept: 'application/json' },
+      };
+    case 'amazon-bedrock': {
+      if (!key.model) return null;
+      const region = key.region ?? '';
+      if (provider === 'qwen')
+        return {
+          url: `${upstreamFor('bedrock-mantle', { region })}/anthropic/v1/messages`,
+          method: 'POST',
+          headers: {
+            ...json,
+            authorization: `Bearer ${key.key}`,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: mantleModelId(key.model),
+            max_tokens: 1,
+            messages: [{ role: 'user', content: ONE_TOKEN_PROMPT }],
+          }),
+        };
+      return {
+        url: `${upstreamFor('bedrock', { region })}/model/${encodeURIComponent(key.model)}/converse`,
+        method: 'POST',
+        headers: { ...json, authorization: `Bearer ${key.key}` },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: [{ text: ONE_TOKEN_PROMPT }] }],
+          inferenceConfig: { maxTokens: 1 },
+        }),
+      };
+    }
+    case 'vertex':
+      throw new Error('A Vertex AI login is tried by getting a token from Google.');
+  }
+}
+
+/**
+ * The verdict on a model provider's key from what it answered `ask`: refused
+ * (401, 403; Gemini's 400 naming the key invalid; Bedrock's or Mantle's 400
+ * or 404, which say the login's model can't be called with it), or nothing
+ * known about the key (a passing fault, a slow-down, no answer, anything
+ * else). A null `ask` has nothing to try: ok, as the CLI's own check stands.
+ */
+export async function modelKeyVerdict(
+  modelProvider: ModelKeyLogin['provider'],
+  request: KeyAsk | null,
+  ask: AskProvider
+): Promise<LoginVerdict> {
+  if (request === null) return 'ok';
+  let answer: KeyAnswer;
+  try {
+    answer = await ask(request);
+  } catch {
+    // Never the error: it could carry what was sent.
+    return 'unreachable';
+  }
+  const { status, reason } = answer;
+  if (status >= 200 && status < 300) return 'ok';
+  if (status === 401 || status === 403) return 'rejected';
+  if (passing(status)) return 'unreachable';
+  if (modelProvider === 'amazon-bedrock' && (status === 400 || status === 404)) return 'rejected';
+  if (modelProvider === 'google' && status === 400 && reason === 'API_KEY_INVALID')
+    return 'rejected';
+  return 'unreachable';
+}
+
+/** Words a model provider's error answer names its reason with, never longer than a code. */
+const REASON = /^[A-Za-z][A-Za-z0-9_.:#-]{0,63}$/;
+
+/**
+ * The reason in a model provider's error answer, in its own fixed words: an
+ * error `reason` in Google's details, an AWS error type, or an error's code
+ * or type. Never a message.
+ */
+export function answerReason(body: string, errorType: string | undefined): string | null {
+  const word = (value: unknown) =>
+    typeof value === 'string' && REASON.test(value) ? value.replace(/^.*#/, '') : null;
+  if (word(errorType?.split(':')[0])) return word(errorType?.split(':')[0]);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const value = parsed as Record<string, unknown>;
+  const error = (value.error && typeof value.error === 'object' ? value.error : {}) as Record<
+    string,
+    unknown
+  >;
+  const details = Array.isArray(error.details) ? (error.details as unknown[]) : [];
+  for (const detail of details) {
+    const reason = word((detail as Record<string, unknown> | null)?.reason);
+    if (reason) return reason;
+  }
+  return (
+    word(error.type) ??
+    word(error.code) ??
+    word(error.status) ??
+    word(value.__type) ??
+    word(value.type)
+  );
+}
+
+/** The most of an answer's body read for its reason. */
+const ANSWER_READ_BYTES = 16 * 1024;
+
+/** `AskProvider` through the box's proxy, as the provider gateway's calls go. */
+export function proxiedAsk(
+  send = proxiedUpstreamSend(),
+  timeoutMs = KEY_CHECK_TIMEOUT_MS
+): AskProvider {
+  return async ({ url, method, headers, body }) => {
+    const { request, response } = await send(new URL(url), {
+      method,
+      headers:
+        body === undefined ? headers : { ...headers, 'content-length': Buffer.byteLength(body) },
+      timeoutMs,
+    });
+    if (body === undefined) request.end();
+    else request.end(body);
+    const answer = await response;
+    const status = answer.statusCode ?? 0;
+    if (status >= 200 && status < 300) {
+      answer.resume();
+      return { status, reason: null };
+    }
+    let read = '';
+    for await (const chunk of answer) {
+      if (read.length < ANSWER_READ_BYTES) read += String(chunk);
+    }
+    const errorType = answer.headers['x-amzn-errortype'];
+    return {
+      status,
+      reason: answerReason(
+        read.slice(0, ANSWER_READ_BYTES),
+        typeof errorType === 'string' ? errorType : undefined
+      ),
+    };
   };
 }
 

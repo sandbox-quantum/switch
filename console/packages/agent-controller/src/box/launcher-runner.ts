@@ -61,6 +61,19 @@ const CREDENTIAL_NAME =
   /^AWS_|(^|_)(API_KEY|AUTH_TOKEN|OAUTH_TOKEN|ACCESS_TOKEN|SECRET|SECRET_KEY|PASSWORD|CREDENTIALS|PRIVATE_KEY|SESSION_TOKEN)$/;
 const GATEWAY_TOKEN = /^swpg_[A-Za-z0-9_-]{16,256}$/;
 
+/**
+ * Variables `CREDENTIAL_NAME` takes for secrets (`AWS_…`) that a gateway plan
+ * sets to what is no secret, allowed only with a value of that shape: a
+ * Bedrock login's region, the gateway's own address for the AWS SDK's Bedrock
+ * runtime, and two switches.
+ */
+const NOT_SECRET: Readonly<Record<string, RegExp>> = {
+  AWS_REGION: /^[a-z]{2}(-[a-z]+)+-\d$/,
+  AWS_ENDPOINT_URL_BEDROCK_RUNTIME: /^http:\/\/[A-Za-z0-9.-]{1,253}:\d{1,5}$/,
+  AWS_BEDROCK_FORCE_HTTP1: /^1$/,
+  AWS_EC2_METADATA_DISABLED: /^true$/,
+};
+
 const isGatewayToken = (value: string) => GATEWAY_TOKEN.test(value);
 
 /**
@@ -75,7 +88,7 @@ export function credentialsCrossing(
 ): string[] {
   return Object.entries(env)
     .filter(([name, value]) =>
-      kept.includes(name)
+      kept.includes(name) || NOT_SECRET[name]?.test(value)
         ? false
         : name === 'OPENCODE_AUTH_CONTENT'
           ? value !== '' && !isOpenCodeGatewayAuth(value, isGatewayToken)

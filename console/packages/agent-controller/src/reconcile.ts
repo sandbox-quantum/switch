@@ -17,10 +17,12 @@ import {
 } from './device-policy';
 import { ReasonedError } from './errors';
 import { errorCode, errorMessage, type Logger } from './log';
+import { MODEL_LOGIN_FIELD } from './model-logins';
 import { expandHome, insideDataDir } from './paths';
 import { type AgentObservation, type AgentRuntime, emptyObservation } from './runtime';
 import {
   type AgentAssignment,
+  type AgentDefinition,
   type Assignment,
   isProvider,
   type Provider,
@@ -422,6 +424,18 @@ function agentHostCap(log: Logger): number | undefined {
   return defaultHostCap.max;
 }
 
+/**
+ * The box model login an agent's definition picks (`modelLogin` in its
+ * advanced configuration: a model provider's id), where more than one fits
+ * its provider; undefined where it picks none.
+ */
+export function modelLoginOf(
+  definition: Pick<AgentDefinition, 'advanced_config'>
+): string | undefined {
+  const value = definition.advanced_config[MODEL_LOGIN_FIELD];
+  return typeof value === 'string' && value ? value : undefined;
+}
+
 export type ReconcileDeps = {
   store: ControllerStore;
   runtime: AgentRuntime;
@@ -441,10 +455,18 @@ export type ReconcileDeps = {
    * no longer to be used, and `'relay'` or true when the endpoint, hub or
    * token changed (a running host is cut off from the relay).
    */
-  ensureCredentials: (agentId: string, provider: string) => Promise<CredentialChange>;
+  ensureCredentials: (
+    agentId: string,
+    provider: string,
+    modelLogin?: string
+  ) => Promise<CredentialChange>;
 
-  /** The login Switch gave the machine for `provider`, when its agents use it rather than the machine's own. */
-  givenLogin: (provider: Provider) => Promise<GivenLogin | null>;
+  /**
+   * The login Switch gave the machine for `provider`, when its agents use it
+   * rather than the machine's own; on a box with no login of its own, the
+   * box's model login, the one the agent picked (`modelLogin`) first.
+   */
+  givenLogin: (provider: Provider, modelLogin?: string) => Promise<GivenLogin | null>;
   /**
    * Box mode, with a provider gateway: the CLI environment for an agent's
    * gateway-backed login (a local base URL and its opaque token), and for
@@ -493,8 +515,9 @@ export async function startAgent(
     const provider = definition.provider;
     if (!isProvider(provider))
       throw new ReasonedError('definition_invalid', `Unknown provider '${provider}'.`);
-    await deps.ensureCredentials(agentId, provider);
-    const login = await deps.givenLogin(provider);
+    const modelLogin = modelLoginOf(definition);
+    await deps.ensureCredentials(agentId, provider, modelLogin);
+    const login = await deps.givenLogin(provider, modelLogin);
     const cwd = await deps.runtime.workingDirectory(agentId, definition.name, definition.directory);
     // Skills now travel in `SharedHostConfig.execution.skills` and are delivered
     // into each provider's session-isolated directory; prune any legacy `.switch/skills`.
@@ -800,7 +823,11 @@ export async function reconcile(
     observations.set(entry.agent_id, await deps.runtime.observe(entry.agent_id));
     if (entry.desired_state !== 'running' || definitionProblem(entry, context)) continue;
     try {
-      const change = await deps.ensureCredentials(entry.agent_id, entry.definition.provider);
+      const change = await deps.ensureCredentials(
+        entry.agent_id,
+        entry.definition.provider,
+        modelLoginOf(entry.definition)
+      );
       if (change) credentialsChanged.add(entry.agent_id);
       if (deps.box) {
         if (change === 'login') loginOnly.add(entry.agent_id);

@@ -442,6 +442,9 @@ class ProviderStatus(_StatusBody):
     auth_source: str | None
     checked_at: str
     reason: str | None = None
+    # The model provider whose box model login the provider signs in with,
+    # where that is its login (`auth_source` "sealed"); absent otherwise.
+    box_model_login: str | None = Field(default=None, max_length=64)
 
 
 class ToolStatus(_StatusBody):
