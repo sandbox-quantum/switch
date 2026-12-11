@@ -55,15 +55,20 @@ access:
   write:
     scopes: []
 tools:
-  # Follow HubSpot MCP tool annotations with explicit destructive and never
-  # overrides; unlabeled tools safely default to `write`.
+  # Follow live-verified HubSpot MCP tool annotations (44 tools measured live
+  # 2026-12-11 from https://mcp.hubspot.com) with explicit destructive and
+  # never overrides; unlabeled tools safely default to `write`.
   mode: classified
   destructive:
-    - delete_crm_objects
-    - batch_delete_crm_objects
-    - merge_crm_objects
-    - delete_association
-    - delete_engagement
+    - import_contacts
+    - manage_crm_objects
+    - manage_campaign_objects
+    - manage_custom_pipelines
+    - manage_custom_properties
+    - manage_landing_page
+    - manage_marketing_email
+    - manage_segment
+    - manage_social_posts
   never:
     # Schema mutations and user administration are withheld from every grant.
     - manage_object_type_renames
