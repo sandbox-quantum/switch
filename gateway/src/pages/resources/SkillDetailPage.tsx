@@ -201,7 +201,7 @@ export default function SkillDetailPage() {
         </Button>
         <PageHeader
           title={
-            <Stack direction="row" spacing={1.5} alignItems="center">
+            <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
               <Typography variant="h5">{skill.title}</Typography>
               <Chip label={skill.slug} size="small" sx={MONO_SX} />
             </Stack>
@@ -217,7 +217,7 @@ export default function SkillDetailPage() {
             </Button>
           }
         />
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
           Private skill · Updated {formatDateTime(skill.updated_at)}
         </Typography>
       </Box>
@@ -266,9 +266,9 @@ export default function SkillDetailPage() {
             fullWidth
             sx={{ "& textarea": MONO_SX }}
           />
-          <Stack direction="row" spacing={2} alignItems="center" justifyContent="flex-end">
+          <Stack direction="row" spacing={2} sx={{ alignItems: "center", justifyContent: "flex-end" }}>
             {saved && (
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 Saved
               </Typography>
             )}
@@ -290,11 +290,11 @@ export default function SkillDetailPage() {
           Attached agents ({skill.attached_agents.length})
         </Typography>
         {skill.attached_agents.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Not attached to any agent yet. Open one of your agents to attach this skill.
           </Typography>
         ) : (
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
             {skill.attached_agents.map((agent) => (
               <Chip
                 key={agent.id}
