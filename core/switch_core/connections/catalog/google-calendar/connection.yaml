@@ -97,8 +97,9 @@ cli:
 pick_level_at_connect: true
 access:
   # Both levels read the account's id and address. Read and write asks for
-  # the product's write scope alone, which reads too, so Google's consent page
-  # lists one line for it.
+  # calendar.readonly as well as calendar.events: unlike the other products'
+  # write scopes, calendar.events reaches events only, and listing calendars,
+  # settings or free/busy needs calendar.readonly.
   # Read asks for calendar.readonly, as Google Workspace does, so the shared
   # app asks Google for no scope it hasn't already been reviewed for.
   # calendar.events.readonly would be narrower (events only), but every app
@@ -113,5 +114,6 @@ access:
     scopes:
       - openid
       - https://www.googleapis.com/auth/userinfo.email
+      - https://www.googleapis.com/auth/calendar.readonly
       - https://www.googleapis.com/auth/calendar.events
 tools: { mode: pass_through }

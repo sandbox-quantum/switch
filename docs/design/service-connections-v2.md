@@ -1496,7 +1496,9 @@ agent needs, and Google's consent page lists only that product's scope.
 - **Levels before connecting.** A sign-in asks for the level the person picks
   (`level` on the flow's start, one of the entry's `connect_levels`); with
   none, the highest, as before levels. Read asks for the product's read-only
-  scope, Read and write for its write scope alone, which reads too.
+  scope, Read and write for its write scope, which reads too. Calendar's
+  write level also asks for `calendar.readonly`: `calendar.events` reaches
+  events alone, not the calendar list, settings or free/busy.
   Only an entry that sets `pick_level_at_connect` (the five products) offers
   the choice; every other entry is signed in to at its highest level.
 - **Drive on a server without Google's security assessment** takes the

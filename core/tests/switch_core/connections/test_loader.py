@@ -3529,8 +3529,11 @@ def test_each_google_product_asks_only_for_its_own_scope(slug):
     assert access.write is not None
     identity = ["openid", f"{GOOGLE}userinfo.email"]
     assert access.read.scopes == [*identity, f"{GOOGLE}{read_scope}"]
-    # Google's write scope reads too, so the consent page lists one line.
-    assert access.write.scopes == [*identity, f"{GOOGLE}{write_scope}"]
+    # Google's write scope reads too, so the consent page lists one line,
+    # except Calendar's: calendar.events doesn't list calendars or read
+    # settings and free/busy, so its write level keeps calendar.readonly.
+    reads_too = [f"{GOOGLE}{read_scope}"] if slug == "google-calendar" else []
+    assert access.write.scopes == [*identity, *reads_too, f"{GOOGLE}{write_scope}"]
     cli = definition.cli
     assert cli is not None
     assert (cli.name, cli.allow) == (slug, [service, "schema"])
