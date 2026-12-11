@@ -1092,7 +1092,9 @@ class ManagementService:
     def _offered_ids(self) -> list[str]:
         """The ids of the providers this deployment's feature flags offer
         (`offered_providers`), a flag it does not name counting as off."""
-        flags = self.settings.feature_flags
+        # Settings built without flags (a test's stand-in, say) offer only
+        # the providers every deployment offers.
+        flags = getattr(self.settings, "feature_flags", None) or {}
         return [
             p.id
             for p in agent_providers()
