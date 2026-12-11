@@ -19,17 +19,13 @@ renew.
   connector, or to upload it; do not guess from file names.
 - **Read and write together.** This connection reads and changes the same
   files, the ones you create.
-- **You act as your owner.** You see what they can see in Google, and every
-  file you create or change shows in Google as done by them. Other people
-  may be notified.
-- **Google Drive only.** Google's other products are separate connectors: Google
-  Drive, Docs, Sheets, Slides and Calendar. When the user needs one this
+- **You act as your owner.** Every file you create or change shows in Google
+  as done by them. Other people may be notified.
+- **Google Drive only.** Google's other products are separate connectors:
+  Google Docs, Sheets, Slides and Calendar. When the user needs one this
   agent was not granted, say that its owner can grant it under Connectors.
   Gmail, Chat and admin tools are not offered; say so rather than looking for
   another way.
-- **Read or write is your owner's choice, made when they connected.** If they
-  connected for reading only, Google refuses every change with a 403: tell
-  the user that.
 - A 403 saying the request had insufficient authentication scopes means the
   request is outside what this connection reaches. Say so; retrying will not
   help.
