@@ -268,5 +268,23 @@
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
     "model_key": null
+  },
+  "muse": {
+    "login_kinds": ["api-key", "auth-json"],
+    "browser_sign_in": {
+      "account": "Meta"
+    },
+    "cloud": {
+      "login": "kept",
+      "browser_sign_in": true,
+      "login_kinds": ["api-key"],
+      "model_providers": [],
+      "sign_in_proxy_host": "auth.meta.com"
+    },
+    "local_sign_in": true,
+    "supports_auto_mode": true,
+    "new_agent_auto_mode": true,
+    "new_agent_auto_approve": false,
+    "model_key": null
   }
 }

@@ -27,8 +27,9 @@ def test_the_providers_a_machine_signs_in_through_a_browser() -> None:
         "opencode",
     }
     # Flagged providers signed in through a browser since: Copilot by GitHub's
-    # device flow, Kiro by its AWS Builder ID device flow.
-    assert offered - GA == {"copilot", "kiro"}
+    # device flow, Kiro by its AWS Builder ID device flow, Muse Code by Meta's
+    # device flow.
+    assert offered - GA == {"copilot", "kiro", "muse"}
 
 
 def test_the_providers_a_cloud_device_signs_in_through_a_browser() -> None:
@@ -37,11 +38,16 @@ def test_the_providers_a_cloud_device_signs_in_through_a_browser() -> None:
         "codex",
         "cursor",
         "antigravity",
+        "muse",
     }
 
 
 def test_the_providers_whose_login_a_box_keeps_itself() -> None:
-    assert {p for p in provider_ids() if kept_on_box(p)} == {"cursor", "antigravity"}
+    assert {p for p in provider_ids() if kept_on_box(p)} == {
+        "cursor",
+        "antigravity",
+        "muse",
+    }
 
 
 def test_the_web_is_served_the_auto_mode_its_shortcut_lists_named() -> None:

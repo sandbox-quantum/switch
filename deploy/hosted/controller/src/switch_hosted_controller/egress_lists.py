@@ -137,9 +137,20 @@ PARTS: dict[str, tuple[str, ...]] = {
         "account.jetbrains.com",
         "oauth.account.jetbrains.com",
     ),
+    "provider-muse": (
+        "api.meta.ai",
+        "auth.meta.com",
+        "dev.meta.ai",
+    ),
 }
 # The per-provider parts every box has where the flagged providers are on (`BoxEgress.flagged_providers`).
-PROVIDER_PARTS = ("provider-copilot", "provider-droid", "provider-cline", "provider-junie")
+PROVIDER_PARTS = (
+    "provider-copilot",
+    "provider-droid",
+    "provider-cline",
+    "provider-junie",
+    "provider-muse",
+)
 # switch-core's flag for the providers `PROVIDER_PARTS` serve, read from the same list it reads (`ENV_FEATURE_FLAGS`).
 FLAGGED_PROVIDERS_FLAG = "additional_agent_providers"
 OPTIONAL_PARTS = (
@@ -152,6 +163,7 @@ OPTIONAL_PARTS = (
         "provider-droid",
         "provider-cline",
         "provider-junie",
+        "provider-muse",
     }
 )  # ai-providers follows the split rule, provider-clis is on for every box, and each provider's part for every box
 # where the flagged providers are on (`flagged_providers`): none is an operator's choice

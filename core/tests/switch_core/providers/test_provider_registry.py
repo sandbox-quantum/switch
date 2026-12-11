@@ -92,6 +92,7 @@ def test_the_stored_identifiers_of_existing_providers_are_unchanged() -> None:
         "cline": ("cline", "Cline CLI"),
         "junie": ("junie", "Junie CLI"),
         "hermes": ("hermes", "Hermes CLI"),
+        "muse": ("muse", "Muse CLI"),
     }
 
 
@@ -127,6 +128,7 @@ _CONSOLE_SIGN_IN = {
     "cline": ("cline/cline-adapter.ts", r"CLINE_LOGIN = '([^']+)'"),
     "junie": ("junie/junie-adapter.ts", r"JUNIE_LOGIN = '([^']+)'"),
     "hermes": ("hermes/hermes-acp.ts", r"HERMES_LOGIN = '([^']+)'"),
+    "muse": ("muse/sign-in.ts", r"MUSE_LOGIN = '([^']+)'"),
 }
 
 
@@ -192,7 +194,7 @@ def test_an_unknown_provider_is_refused_with_the_ones_there_are() -> None:
     assert str(raised.value) == (
         "unknown provider 'gemini'; one of claude, codex, opencode, antigravity, cursor, "
         "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie, "
-        "hermes"
+        "hermes, muse"
     )
 
 
@@ -331,6 +333,7 @@ ADDITIONAL = {
     "cline",
     "junie",
     "hermes",
+    "muse",
 }
 
 
@@ -452,6 +455,7 @@ def test_auto_mode_is_offered_only_where_the_provider_reviews_actions() -> None:
         "goose",
         "qwen",
         "junie",
+        "muse",
     }
     assert unreviewed == {"opencode", "droid", "copilot"}
     assert without == {"cursor", "deepseek-harness", "pi", "kiro", "cline", "hermes"}

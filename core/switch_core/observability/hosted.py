@@ -132,6 +132,7 @@ PROVIDERS = (
     "goose",
     "qwen",
     "pi",
+    "muse",
 )
 LOGIN_PROBLEMS = ("missing", "expired")
 # The kinds of cloud machine (`cloud_machines.backend`): a v1 machine and a

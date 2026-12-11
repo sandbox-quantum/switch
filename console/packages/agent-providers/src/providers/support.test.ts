@@ -88,6 +88,6 @@ describe("each provider's capabilities", () => {
   it('keep sign-in files on a box only for a kept browser sign-in', () => {
     expect(
       PROVIDER_RUNTIMES.filter((runtime) => keepsSignInFiles(runtime.box)).map(({ id }) => id)
-    ).toEqual(['antigravity', 'cursor']);
+    ).toEqual(['antigravity', 'cursor', 'muse']);
   });
 });
