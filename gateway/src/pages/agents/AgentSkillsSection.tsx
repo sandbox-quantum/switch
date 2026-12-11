@@ -131,7 +131,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
 
   return (
     <Stack spacing={2} id="skills">
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         Skills attached here are installed only for Switch sessions and take effect from the next
         session.
       </Typography>
@@ -194,7 +194,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
               </Button>
             </Stack>
           ) : (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               {library.length === 0
                 ? "You have no skills in your Library yet. "
                 : "All of your Library skills are attached to this agent. "}
@@ -205,7 +205,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
           )}
 
           {attachedList.length === 0 ? (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               No skills attached.
             </Typography>
           ) : (
@@ -237,7 +237,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
                       <Typography variant="body2" sx={{ fontWeight: 500 }}>
                         {skill.title}
                       </Typography>
-                      <Typography variant="caption" color="text.secondary" sx={MONO_SX}>
+                      <Typography variant="caption" sx={{ ...MONO_SX, color: "text.secondary" }}>
                         {skill.slug}
                       </Typography>
                     </Stack>
