@@ -139,20 +139,25 @@ class SkillStore:
             file_count=len(manifest),
         )
 
-    async def get(self, session: AsyncSession, skill_id: str) -> Skill | None:
+    async def get(
+        self, session: AsyncSession, skill_id: str, *, for_update: bool = False
+    ) -> Skill | None:
         tenant_id = require_tenant_id()
-        result = await session.execute(
+        stmt = (
             select(Skill)
             .where(Skill.id == skill_id, Skill.tenant_id == tenant_id)
             .execution_options(populate_existing=True)
         )
+        if for_update:
+            stmt = stmt.with_for_update()
+        result = await session.execute(stmt)
         return result.scalar_one_or_none()
 
     async def get_bundle(
-        self, session: AsyncSession, skill_id: str
+        self, session: AsyncSession, skill_id: str, *, for_update: bool = False
     ) -> SkillBundle | None:
         tenant_id = require_tenant_id()
-        skill = await self.get(session, skill_id)
+        skill = await self.get(session, skill_id, for_update=for_update)
         if skill is None:
             return None
         manifest_rows = await session.execute(

@@ -498,7 +498,13 @@ def _assemble_imported_skill(
         if rel_path == main_path:
             continue
         if is_hidden_skill_path(rel_path):
-            skipped.append(SkippedImportFile(path=rel_path, reason="hidden folder"))
+            hidden_dir = any(seg.startswith(".") for seg in rel_path.split("/")[:-1])
+            skipped.append(
+                SkippedImportFile(
+                    path=rel_path,
+                    reason="hidden folder" if hidden_dir else "hidden file",
+                )
+            )
             continue
         if has_os_invalid_skill_segment(rel_path):
             skipped.append(
@@ -643,7 +649,7 @@ def _extract_zip_skill_sync(
 ) -> ImportedSkillDraft:
     if len(raw_zip) > MAX_ZIP_UPLOAD_BYTES:
         raise SkillImportError(
-            "That zip is too big to upload (more than 4 MB, or more than 5,000 files).",
+            "That zip is too big to upload (more than 3.8 MB, or more than 5,000 files).",
             status_code=413,
             code="upload_too_large",
         )
@@ -655,7 +661,7 @@ def _extract_zip_skill_sync(
             infos = zf.infolist()
             if len(infos) > MAX_IMPORT_ARCHIVE_MEMBERS:
                 raise SkillImportError(
-                    "That zip is too big to upload (more than 4 MB, or more than 5,000 files).",
+                    "That zip is too big to upload (more than 3.8 MB, or more than 5,000 files).",
                     code="too_many_archive_members",
                 )
             for info in infos:

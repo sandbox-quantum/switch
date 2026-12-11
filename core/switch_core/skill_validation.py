@@ -247,6 +247,27 @@ def validate_skill_files(
     return normalized_files
 
 
+def validate_skill_files_for_update(
+    new_files: dict[str, str],
+    existing_files: dict[str, str],
+) -> dict[str, str]:
+    """Validate companion files on PATCH: unchanged existing files pass as-is so
+    older skills with pre-allowlist files can still be edited, while added or
+    changed files must satisfy all strict path and allowlist rules."""
+    normalized = validate_skill_files(new_files, strict=False) or {}
+    changed_or_added: list[str] = []
+    for rel_path, file_content in normalized.items():
+        if rel_path in existing_files and existing_files[rel_path] == file_content:
+            continue
+        strict_path = normalize_skill_file_path(rel_path, allow_main=False, strict=True)
+        if not is_allowed_skill_file_path(strict_path):
+            raise ValueError(f"file type is not allowed in skills: {strict_path!r}")
+        changed_or_added.append(strict_path)
+    if changed_or_added:
+        check_skill_path_collisions(list(normalized.keys()))
+    return normalized
+
+
 def skill_bundle_sha256(content: str, files: dict[str, str] | None = None) -> str:
     """Canonical SHA-256 fingerprint of a skill bundle (`SKILL.md` + sorted extra files)."""
     h = hashlib.sha256()

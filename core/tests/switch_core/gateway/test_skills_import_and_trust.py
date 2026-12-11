@@ -1043,3 +1043,202 @@ class TestSkillImportReimportAndTrustRoutes:
         assert state.server.version == expected["version"]
         assert "gateway-api" in state.server.contracts
         assert state.server.contracts["gateway-api"].speaks >= 16
+
+    async def test_reimport_returns_409_when_skill_edited_during_trust_check(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        from switch_core.db.stores.skill_store import SkillStore
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-trust-race-edit")
+            await session.commit()
+
+        skill_id_holder: list[str] = []
+        edited = False
+
+        class _EditingDuringTrustClient(_FakeTrustClient):
+            async def check(
+                self,
+                *,
+                tenant_id: str,
+                role: Any,
+                content: str,
+                room_id: str,
+            ) -> TrustCheckResult:
+                nonlocal edited
+                if skill_id_holder and not edited:
+                    edited = True
+                    async with session_factory() as other_session:
+                        await SkillStore().update_fields(
+                            other_session,
+                            skill_id_holder[0],
+                            content="---\nname: race-trust\ndescription: v1\n---\n# Concurrent edit during Trust\n",
+                        )
+                        await other_session.commit()
+                return await super().check(
+                    tenant_id=tenant_id, role=role, content=content, room_id=room_id
+                )
+
+        trust_client = _EditingDuringTrustClient(active=True)
+        app = _build_app(session_factory, alice, trust_client)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            r_create = await http.post(
+                "/gateway/skills",
+                json={"slug": "race-trust", "content": "# V1\n"},
+            )
+            assert r_create.status_code == 201
+            sid = r_create.json()["id"]
+
+            reimport_payload = {
+                "source": "folder",
+                "files": {
+                    "SKILL.md": "---\nname: race-trust\ndescription: v2\n---\n# V2\n"
+                },
+                "confirm": False,
+            }
+            r_prev = await http.post(
+                f"/gateway/skills/{sid}/reimport", json=reimport_payload
+            )
+            assert r_prev.status_code == 200
+            sha = r_prev.json()["preview_sha256"]
+
+            # Arm concurrent edit during Trust check on confirm.
+            skill_id_holder.append(sid)
+            r_conf = await http.post(
+                f"/gateway/skills/{sid}/reimport",
+                json={**reimport_payload, "confirm": True, "preview_sha256": sha},
+            )
+            assert r_conf.status_code == 409, r_conf.text
+            assert r_conf.json()["detail"]["code"] == "preview_changed"
+
+            r_get = await http.get(f"/gateway/skills/{sid}")
+            assert r_get.status_code == 200
+            assert "# Concurrent edit during Trust" in r_get.json()["content"]
+
+    async def test_reimport_returns_404_when_skill_deleted_during_trust_check(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        from switch_core.db.stores.skill_store import SkillStore
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-trust-race-del")
+            await session.commit()
+
+        skill_id_holder: list[str] = []
+        deleted = False
+
+        class _DeletingDuringTrustClient(_FakeTrustClient):
+            async def check(
+                self,
+                *,
+                tenant_id: str,
+                role: Any,
+                content: str,
+                room_id: str,
+            ) -> TrustCheckResult:
+                nonlocal deleted
+                if skill_id_holder and not deleted:
+                    deleted = True
+                    async with session_factory() as other_session:
+                        await SkillStore().delete(other_session, skill_id_holder[0])
+                        await other_session.commit()
+                return await super().check(
+                    tenant_id=tenant_id, role=role, content=content, room_id=room_id
+                )
+
+        trust_client = _DeletingDuringTrustClient(active=True)
+        app = _build_app(session_factory, alice, trust_client)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            r_create = await http.post(
+                "/gateway/skills",
+                json={"slug": "race-del", "content": "# V1\n"},
+            )
+            assert r_create.status_code == 201
+            sid = r_create.json()["id"]
+
+            reimport_payload = {
+                "source": "folder",
+                "files": {
+                    "SKILL.md": "---\nname: race-del\ndescription: v2\n---\n# V2\n"
+                },
+                "confirm": False,
+            }
+            r_prev = await http.post(
+                f"/gateway/skills/{sid}/reimport", json=reimport_payload
+            )
+            assert r_prev.status_code == 200
+            sha = r_prev.json()["preview_sha256"]
+
+            skill_id_holder.append(sid)
+            r_conf = await http.post(
+                f"/gateway/skills/{sid}/reimport",
+                json={**reimport_payload, "confirm": True, "preview_sha256": sha},
+            )
+            assert r_conf.status_code == 404, r_conf.text
+
+    async def test_patch_allows_unchanged_legacy_files_and_rejects_new_or_changed_disallowed(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        from switch_core.db.models import Skill, require_tenant_id
+        from switch_core.db.stores.skill_store import SkillStore
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-legacy-files")
+            legacy_skill = Skill(
+                tenant_id=require_tenant_id(),
+                slug="legacy-skill",
+                title="Legacy Skill",
+                description="Old MVP skill",
+                owner_id=alice.id,
+            )
+            created = await SkillStore().create_with_files(
+                session,
+                legacy_skill,
+                content="---\nname: legacy-skill\ndescription: Old MVP skill\n---\n# Legacy\n",
+                files={"helper.py": "print('legacy')\n"},
+            )
+            await session.commit()
+            sid = created.skill.id
+
+        trust_client = _FakeTrustClient()
+        app = _build_app(session_factory, alice, trust_client)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            # Title-only edit sending unchanged legacy helper.py -> 200 OK
+            r_ok = await http.patch(
+                f"/gateway/skills/{sid}",
+                json={
+                    "title": "Renamed Legacy Skill",
+                    "files": {"helper.py": "print('legacy')\n"},
+                },
+            )
+            assert r_ok.status_code == 200, r_ok.text
+            assert r_ok.json()["title"] == "Renamed Legacy Skill"
+            assert r_ok.json()["files"] == {"helper.py": "print('legacy')\n"}
+
+            # Adding a new disallowed file -> 422
+            r_new_bad = await http.patch(
+                f"/gateway/skills/{sid}",
+                json={
+                    "files": {
+                        "helper.py": "print('legacy')\n",
+                        "evil.sh": "echo hi\n",
+                    }
+                },
+            )
+            assert r_new_bad.status_code == 422, r_new_bad.text
+
+            # Changing the content of the legacy disallowed file -> 422
+            r_mod_bad = await http.patch(
+                f"/gateway/skills/{sid}",
+                json={"files": {"helper.py": "print('modified')\n"}},
+            )
+            assert r_mod_bad.status_code == 422, r_mod_bad.text

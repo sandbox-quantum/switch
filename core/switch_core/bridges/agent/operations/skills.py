@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sqlalchemy import select
@@ -19,6 +20,7 @@ from switch_core.skill_validation import (
 )
 
 _SKILL_STORE = SkillStore()
+logger = logging.getLogger(__name__)
 
 
 @operation
@@ -72,6 +74,13 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                     b.skill.slug, b.skill.description, b.content
                 )
             except ValueError:
+                logger.warning(
+                    "Skipping unrenderable skill %s (%r) while reading skills for agent %s",
+                    b.skill.id,
+                    b.skill.slug,
+                    agent_id,
+                    exc_info=True,
+                )
                 continue
             entry: dict[str, Any] = {"name": b.skill.slug, "content": rendered}
             if b.files:

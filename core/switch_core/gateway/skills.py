@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import hashlib
 import logging
 import posixpath
@@ -72,6 +70,7 @@ from switch_core.skill_validation import (
     validate_skill_content,
     validate_skill_description,
     validate_skill_files,
+    validate_skill_files_for_update,
     validate_skill_name,
     validate_skill_total_bytes,
 )
@@ -173,7 +172,6 @@ class SkillImportJsonRequest(BaseModel):
     source: Literal["github", "folder"] | None = None
     url: str | None = None
     files: dict[str, str] | None = None
-    files_base64: dict[str, str] | None = None
     folder_name: str | None = None
     confirm: bool = False
     preview_sha256: str | None = None
@@ -288,7 +286,7 @@ class SkillUpdateRequest(BaseModel):
     @field_validator("files")
     @classmethod
     def _files_ok(cls, v: dict[str, str] | None) -> dict[str, str] | None:
-        return validate_skill_files(v, strict=True)
+        return validate_skill_files(v, strict=False)
 
 
 def _effective_trust_fields(
@@ -599,7 +597,6 @@ async def _parse_import_payload(
         preview_sha256 = str(form.get("preview_sha256") or "").strip() or None
         source = str(form.get("source") or "").strip().lower()
         url = str(form.get("url") or "").strip() or None
-        folder_name = str(form.get("folder_name") or "").strip() or None
 
         zip_file = form.get("file")
         if isinstance(zip_file, StarletteUploadFile):
@@ -609,7 +606,7 @@ async def _parse_import_payload(
                     status_code=413,
                     detail={
                         "code": "upload_too_large",
-                        "message": "That zip is too big to upload (more than 4 MB, or more than 5,000 files).",
+                        "message": "That zip is too big to upload (more than 3.8 MB, or more than 5,000 files).",
                     },
                 )
             return _ParsedImportPayload(
@@ -618,40 +615,6 @@ async def _parse_import_payload(
                 preview_sha256=preview_sha256,
                 zip_bytes=raw,
                 fallback_name=_stem_fallback(zip_file.filename),
-            )
-
-        raw_uploads = [
-            item
-            for item in form.getlist("files")
-            if isinstance(item, StarletteUploadFile)
-        ]
-        if raw_uploads:
-            raw_paths = [str(p) for p in form.getlist("paths")]
-            folder_files: list[tuple[str, bytes]] = []
-            total = 0
-            for idx, upload in enumerate(raw_uploads):
-                chunk = await upload.read(MAX_FOLDER_UPLOAD_BYTES + 1)
-                total += len(chunk)
-                if total > MAX_FOLDER_UPLOAD_BYTES:
-                    raise HTTPException(
-                        status_code=413,
-                        detail={
-                            "code": "upload_too_large",
-                            "message": f"Folder upload exceeds {MAX_FOLDER_UPLOAD_BYTES // 1024} KB limit",
-                        },
-                    )
-                rel_path = (
-                    raw_paths[idx]
-                    if idx < len(raw_paths) and raw_paths[idx].strip()
-                    else (upload.filename or "")
-                )
-                folder_files.append((rel_path, chunk))
-            return _ParsedImportPayload(
-                source="folder",
-                confirm=confirm,
-                preview_sha256=preview_sha256,
-                folder_files=folder_files,
-                fallback_name=folder_name or "imported-skill",
             )
 
         if url:
@@ -707,11 +670,7 @@ async def _parse_import_payload(
             url=parsed_json.url.strip(),
         )
 
-    if (
-        parsed_json.source == "folder"
-        or parsed_json.files is not None
-        or parsed_json.files_base64 is not None
-    ):
+    if parsed_json.source == "folder" or parsed_json.files is not None:
         folder_entries: list[tuple[str, bytes]] = []
         total_bytes = 0
         for rel_path, text in (parsed_json.files or {}).items():
@@ -726,27 +685,6 @@ async def _parse_import_payload(
                     },
                 )
             folder_entries.append((rel_path, encoded))
-        for rel_path, b64_text in (parsed_json.files_base64 or {}).items():
-            try:
-                decoded = base64.b64decode(b64_text, validate=True)
-            except (binascii.Error, ValueError) as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "code": "invalid_import_request",
-                        "message": f"Invalid base64 payload for {rel_path!r}",
-                    },
-                ) from exc
-            total_bytes += len(decoded)
-            if total_bytes > MAX_FOLDER_UPLOAD_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail={
-                        "code": "upload_too_large",
-                        "message": f"Folder upload exceeds {MAX_FOLDER_UPLOAD_BYTES // 1024} KB limit",
-                    },
-                )
-            folder_entries.append((rel_path, decoded))
         if not folder_entries:
             raise HTTPException(
                 status_code=400,
@@ -1184,6 +1122,23 @@ async def reimport_skill(
         content=canonical_content,
         files=draft.files,
     )
+    # Re-lock and re-verify the skill after Trust finishes so a concurrent edit
+    # or delete during the Trust check returns 409/404 instead of overwriting or 500.
+    latest_bundle = await store.get_bundle(session, skill.id, for_update=True)
+    if latest_bundle is None or latest_bundle.skill.owner_id != user.id:
+        raise HTTPException(status_code=404, detail="Skill not found")
+    latest_current_sha = skill_bundle_sha256(latest_bundle.content, latest_bundle.files)
+    latest_preview_sha = hashlib.sha256(
+        f"{latest_current_sha}:{bundle_sha}".encode()
+    ).hexdigest()
+    if payload.preview_sha256 != latest_preview_sha:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "preview_changed",
+                "message": "The skill or source changed after the preview. Review the updated preview before confirming.",
+            },
+        )
     reimport_trust_sha = (
         skill_trust_content_sha256(
             slug=skill.slug,
@@ -1302,7 +1257,11 @@ async def update_skill(
             if content_changed
             else bundle.content
         )
-        next_files = dict(body.files) if body.files is not None else dict(bundle.files)
+        next_files = (
+            validate_skill_files_for_update(body.files, bundle.files)
+            if body.files is not None
+            else dict(bundle.files)
+        )
         validate_skill_content(next_content)
         validate_skill_total_bytes(next_content, next_files)
     except ValueError as exc:
