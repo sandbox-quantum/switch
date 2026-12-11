@@ -1611,7 +1611,6 @@ function SettingUpPage({
   // buddy's chat opens next: what it needs fetched now, it opens without a wait.
   useEffect(() => {
     void import("../chats/ChatsPage");
-    void import("../chats/WebChatHost");
   }, []);
   const [error, setError] = useState<string | null>(null);
   const [long, setLong] = useState(false);

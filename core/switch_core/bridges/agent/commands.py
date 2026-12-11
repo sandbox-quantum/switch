@@ -2390,6 +2390,7 @@ async def _cmd_unlink_account(
                 session,
                 external_user_store=host._external_user_store,
                 user_store=host._user_store,
+                room_service=host._room_service,
                 account=account,
                 wanted=event.args or "",
                 only_here=True,

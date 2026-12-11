@@ -139,6 +139,16 @@ version of their own to them without also giving them a release of their own.
   random id in the browser for 30 days, sent on only as a keyed hash, so a
   visitor who has not signed in is one person rather than part of the server,
   and their visit joins their account when they sign in.
+- **Commands typed in a switch-buddy chat act on the buddy's room**, on
+  Telegram and WhatsApp, and commands that would change that room are refused
+  there, as is an Invite button, which Switch's notices there no longer
+  draw. The chat reaches that room only while the person writing owns it and
+  is still in the workspace. Unlinking the chat account lets the room go at
+  once, wherever it is unlinked; after the person leaves the workspace, the
+  chat's next message does.
+- **The room is told when a reply only partly reaches a messaging app**, and
+  the agent that wrote it is addressed, so it doesn't carry on as if the
+  whole reply was read.
 
 #### Added
 - **Switch's notices offer to invite the agents they name.** When Switch is
@@ -178,6 +188,17 @@ version of their own to them without also giving them a release of their own.
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
   `switch-box-v` releases for pilot and production are unchanged.
+- **WhatsApp as a full messaging app**, still behind the additional messaging
+  platforms setting. A person who has linked their WhatsApp account writes to
+  the business number and reaches their switch-buddy; anyone else is told how
+  to link and reaches no agent. Approvals, questions, agent cards, requests to
+  change an agent and account linking get tap buttons or a pick list. People
+  are known by their WhatsApp user id, not their phone number, so a new number
+  means linking again, and so does an account linked before this release. A
+  room linked to someone's WhatsApp chat before this release no longer reaches
+  them; writing to the number again brings them to their switch-buddy. A
+  reply WhatsApp refuses, at once or after accepting it, is told in the room,
+  and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
 - **A chat account can no longer be reported as someone who never confirmed
@@ -6969,6 +6990,14 @@ version of their own to them without also giving them a release of their own.
 ## switch-console
 
 ### [Unreleased]
+
+#### Changed
+- **A messaging app that needs a public address says so for every platform
+  that receives webhooks**, not only Microsoft Teams, naming the platform and
+  linking its setup guide. It goes by whether the server has a public address
+  set (`MESSAGING_PUBLIC_URL`), so a local server behind a tunnel isn't
+  warned, and a public one without the setting is. WhatsApp rooms are
+  labelled WhatsApp in the rooms list.
 
 #### Added
 - **Everything new for the experimental providers shows only where a server

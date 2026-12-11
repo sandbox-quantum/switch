@@ -1169,6 +1169,12 @@ export interface BridgeTypeInfo {
   docs_slug: string | null;
   // Whether its people can be searched, which linking an account needs.
   directory_search_supported: boolean;
+  // Whether its connections receive the platform's events on an address of their own.
+  receives_webhooks: boolean;
+  // For a platform that receives webhooks, whether Switch has a public address
+  // for it to send them to; null for one that receives none. Absent on an
+  // older server.
+  public_address?: boolean | null;
 }
 
 export async function fetchBridges(): Promise<BridgeDetail[] | null> {

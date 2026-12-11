@@ -2822,6 +2822,7 @@ export async function fetchBridgeTypes(server: SwitchServer): Promise<RemoteBrid
     docs_slug?: string | null;
     icon_svg?: string | null;
     receives_webhooks?: boolean;
+    public_address?: boolean | null;
     config_schema: BridgeConfigSchema;
     channel_creation_supported?: boolean;
     directory_search_supported?: boolean;
@@ -2835,6 +2836,7 @@ export async function fetchBridgeTypes(server: SwitchServer): Promise<RemoteBrid
     docsSlug: t.docs_slug ?? null,
     iconSvg: t.icon_svg ?? null,
     receivesWebhooks: t.receives_webhooks ?? false,
+    publicAddress: t.public_address ?? null,
     fields: bridgeConfigFields(t.config_schema ?? {}),
     // Absent on a server predating the capability — every platform could be
     // registered to create channels before it existed, so default true.

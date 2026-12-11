@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import html
 import logging
 import re
@@ -59,6 +58,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottled,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.agent_marks import agent_marker
 from switch_core.bridges.collaboration.cooldown import Cooldown
 from switch_core.bridges.collaboration.models import (
     Attachment,
@@ -89,10 +89,12 @@ from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
-    Control,
     Drawn,
     Markup,
+    numbered_label,
     offered_controls,
+    option_press_id,
+    parse_option_press_id,
     position_action,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
@@ -172,18 +174,15 @@ _ALLOWED_UPDATES = [
     "message_reaction",
 ]
 
-# What a press on a card's button hands back. Telegram allows 64 bytes for the
-# whole of it, so it holds the request token and the option's position on the
-# card and nothing else — the prefix is two characters for the same reason.
-# Every byte spent here is one the token cannot have.
-_CALLBACK_PREFIX = "sw"
+# Telegram's limit on what a button hands back when pressed. A card's button
+# carries its request token and the option's position (`option_press_id`).
 _MAX_CALLBACK_BYTES = 64
 
-# And what a press on a status message's stop button hands back: the turn to
+# What a press on a status message's stop button hands back: the turn to
 # end. A card's button can leave its option out of the payload because the
 # record it names holds the form; a turn id has no such record here, so it
-# travels whole and takes the rest of the budget. Two characters again, and
-# this time they are worth more than style — a provider chooses how long its
+# travels whole and takes the rest of the budget. Two characters, as a card's
+# prefix is, and this time they are worth more than style — a provider chooses how long its
 # turn ids are, and the prefix is the only part of the payload this bridge can
 # make smaller.
 _INTERRUPT_PREFIX = "sx"
@@ -238,29 +237,6 @@ _FOLD_CLOSE = "</blockquote>"
 _PRESS_NOTICE: ContextVar[list[str] | None] = ContextVar(
     "switch_telegram_press_notice", default=None
 )
-
-
-def _callback_data(token: str, position: int) -> str:
-    return f"{_CALLBACK_PREFIX}:{token}:{position}"
-
-
-def _parse_callback(data: str) -> tuple[str, int] | None:
-    """The request and the control a press names, or None if it is not ours.
-
-    Telegram hands back exactly what was put in the button, so this is read as
-    strictly as it is written: a prefix this bridge minted, a token, and a
-    count in ASCII digits from one. Neither value is trusted past its shape —
-    the token is resolved against the record and the position against the form
-    that record holds.
-    """
-    parts = data.split(":")
-    if len(parts) != 3 or parts[0] != _CALLBACK_PREFIX:
-        return None
-    token, digits = parts[1], parts[2]
-    if not token or not digits.isascii() or not digits.isdecimal():
-        return None
-    position = int(digits)
-    return (token, position) if position > 0 else None
 
 
 def _interrupt_data(turn_id: str) -> str:
@@ -349,23 +325,11 @@ def _press_action(data: str) -> tuple[str, str] | None:
     prefix, separator, card_position = data.partition(":")
     if prefix == _UI_CARD_PREFIX and separator:
         return f"{UI_POSITION_PREFIX}{card_position}", ""
-    press = _parse_callback(data)
+    press = parse_option_press_id(data)
     if press is None:
         return None
     token, position = press
     return position_action(position), token
-
-
-def _button_label(control: Control) -> str:
-    """What the button says: the option's number, and as much of it as fits.
-
-    Numbered because the body numbers it. A card is answerable by typing
-    whether or not it has buttons, and a reader looking at "2" in the text and
-    "Decline" on a button should not have to work out that they are the same
-    thing.
-    """
-    label = control.label.strip() or f"Option {control.position}"
-    return f"{control.position}. {_cut_label(label)}"
 
 
 def _prompt_keyboard(prompt: DirectPrompt) -> InlineKeyboardMarkup:
@@ -377,14 +341,14 @@ def _prompt_keyboard(prompt: DirectPrompt) -> InlineKeyboardMarkup:
         [
             [
                 InlineKeyboardButton(
-                    text=label, callback_data=_callback_data(prompt.token, position)
+                    text=label, callback_data=option_press_id(prompt.token, position)
                 )
                 for position, label in enumerate(numbers, start=1)
             ],
             [
                 InlineKeyboardButton(
                     text=decline,
-                    callback_data=_callback_data(prompt.token, len(prompt.labels)),
+                    callback_data=option_press_id(prompt.token, len(prompt.labels)),
                     api_kwargs={"style": _DANGER_STYLE},
                 )
             ],
@@ -439,23 +403,6 @@ def _telegram_links(href: str) -> bool:
         return True
     host = urlsplit(href).hostname or ""
     return "." in host
-
-
-# The palette agent marks are drawn from. Solid colour circles, because they
-# stay legible at the size Telegram renders an emoji inline and carry no meaning
-# of their own to be misread — a mark says "same speaker as before", nothing
-# more. Eight is enough to make neighbouring agents in one chat almost always
-# differ without the colours becoming hard to tell apart.
-_AGENT_MARKERS = (
-    "\U0001f535",
-    "\U0001f7e2",
-    "\U0001f7e3",
-    "\U0001f7e0",
-    "\U0001f534",
-    "\U0001f7e1",
-    "\U0001f7e4",
-    "\u26ab",
-)
 
 
 # Waited when Telegram says to slow down without saying for how long. Every
@@ -694,6 +641,7 @@ class TelegramAdapter(PlatformAdapter):
     # a chat's messages between them. A bridge on the shared app bot polls
     # nowhere; its updates reach any process as webhooks.
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
 
     @classmethod
     async def verify_credentials(
@@ -2307,7 +2255,7 @@ class TelegramAdapter(PlatformAdapter):
             return None
         rows: list[list[InlineKeyboardButton]] = []
         for control in offered_controls(content.request):
-            data = _callback_data(content.reference.token, control.position)
+            data = option_press_id(content.reference.token, control.position)
             if len(data.encode()) > _MAX_CALLBACK_BYTES:
                 raise RichContentFailed(
                     f"Cannot put a button on request {content.request.request_id} in "
@@ -2316,7 +2264,12 @@ class TelegramAdapter(PlatformAdapter):
                     text=self.rich_fallback_text(content),
                 )
             rows.append(
-                [InlineKeyboardButton(text=_button_label(control), callback_data=data)]
+                [
+                    InlineKeyboardButton(
+                        text=numbered_label(control, _MAX_BUTTON_LABEL),
+                        callback_data=data,
+                    )
+                ]
             )
         return InlineKeyboardMarkup(rows) if rows else None
 
@@ -2338,7 +2291,7 @@ class TelegramAdapter(PlatformAdapter):
         """
         agent = await self.agent_rendering(agent_name)
         prefix = (
-            f"{self._agent_marker(agent_name)} "
+            f"{agent_marker(agent_name)} "
             f"<b>{html.escape(agent.body_label, quote=False)}</b>\n"
         )
         responder = (
@@ -4174,37 +4127,6 @@ class TelegramAdapter(PlatformAdapter):
             return "", ""
         return parts[0], parts[1]
 
-    @staticmethod
-    def _agent_marker(sender_name: str) -> str:
-        """A stable coloured mark for one agent.
-
-        Telegram gives a bot no per-message name or avatar, so every agent
-        arrives under the same app identity and a bold name was the only thing
-        telling them apart — which reads as one speaker once a few of them are
-        talking. A mark that is always the same for the same agent gives a
-        reader something to recognise at a glance, the way an avatar would.
-
-        Derived from the identifier rather than configured, so it needs no
-        state and no migration and cannot disagree between two bridges.
-        `blake2b` and not `hash()`: the built-in is salted per process, so it
-        would hand the same agent a different colour after every restart.
-
-        Keyed on the identifier and not the display name, which is the change
-        this rules out. `display_name` and `icon_url` are both owner-settable,
-        so the mark is the only per-speaker signal on a Telegram message that
-        an impersonating agent cannot control. Keyed on the label instead, two
-        agents sharing a display name would collapse onto one mark and an
-        agent's mark would move when it is renamed — losing the
-        recognisability the mark exists for.
-
-        Deliberately not a provider logo. The server only distinguishes
-        `claude-code` from `codex`, and Switch Console registers every other
-        provider — Antigravity, Cursor, the rest — as `claude-code`; a logo drawn
-        from that would confidently label most agents wrongly.
-        """
-        digest = hashlib.blake2b(sender_name.encode("utf-8"), digest_size=8).digest()
-        return _AGENT_MARKERS[digest[0] % len(_AGENT_MARKERS)]
-
     @classmethod
     def _attribute(cls, sender_name: str, label: str, content: str) -> str:
         """Put the agent's mark and name at the head of the body.
@@ -4214,7 +4136,7 @@ class TelegramAdapter(PlatformAdapter):
 
         Two names, deliberately. `label` is what the reader sees; the mark
         comes from `sender_name`, the identifier, for the reasons
-        `_agent_marker` gives.
+        `agent_marker` gives.
 
         `label` is the escaped form — `AgentRendering.body_label`, never
         `field_label`. This prefix is message text, not a name field, and
@@ -4229,9 +4151,7 @@ class TelegramAdapter(PlatformAdapter):
         prefix is finished HTML — assembled after `translate_outbound` has
         already run over `content`, and never fed back through it — so
         `html.escape` is the whole of the tag escaping it needs."""
-        name = (
-            f"{cls._agent_marker(sender_name)} <b>{html.escape(label, quote=False)}</b>"
-        )
+        name = f"{agent_marker(sender_name)} <b>{html.escape(label, quote=False)}</b>"
         if not content:
             return name
         return f"{name}\n{content}" if "\n" in content else f"{name}: {content}"

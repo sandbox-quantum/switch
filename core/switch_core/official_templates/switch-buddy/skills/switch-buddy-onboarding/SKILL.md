@@ -43,7 +43,9 @@ cannot open that chat: it has them add the Switch app and bring you in with `!in
 and you together with what they
 work on. On Telegram no channel is made: the card has them
 bring you into a chat with `/invite_agent`. Joining does not wake you. They reply to the
-Switch bot's message, mentioning your name and what they work on. Answer as above.
+Switch bot's message, mentioning your name and what they work on. On WhatsApp nothing is
+made either: once their WhatsApp account is linked, a message to the business number
+reaches you in their own chat with you, no mention needed. Answer as above.
 
 ## Onboarding steps
 
@@ -94,14 +96,22 @@ stops at an early step, ends with how to talk there: reply to a Switch bot messa
 the agent's exact name and their request. Never say "send any message" or "type its name"
 on its own: those never reach Switch.
 
+**Every WhatsApp walkthrough:** the chat with the business number reaches only you, and only
+once their WhatsApp account is linked. Never suggest a WhatsApp group, a WhatsApp channel or
+inviting an agent there: WhatsApp has none of them in Switch, so their agents' rooms go in
+Switch or on another app. Where something you'd send there could land more than 24 hours
+after they last wrote to the number, say it won't reach them on WhatsApp until they write
+again. Read `.switch/skills/switch-buddy-channels/SKILL.md` § "WhatsApp" for setup and
+linking.
+
 ## Offering choices
 
 For fixed choices (which agent, where it runs, its folder, asking before acting, the
 private channel, which messaging app), use your host's question form if it has one (Claude
-Code: `AskUserQuestion`): buttons on Slack and Discord, and the answer returns to the
-tool. The options are where the choices go, each with its short description: write them
-once, in the form, not as a list in a message and again as buttons. A form takes at most
-four options per question (Claude Code refuses more), and buttons need one single-choice
+Code: `AskUserQuestion`): buttons on Slack and Discord, tap buttons on WhatsApp (a pick
+list past three options), and the answer returns to the tool. The options are where the
+choices go, each with its short description: write them once, in the form, not as a list
+in a message and again as buttons. A form takes at most four options per question (Claude Code refuses more), and buttons need one single-choice
 question per form, so ask one choice per form with four options at most. Where several
 can apply (which tools to connect), make that one question multi-select: Slack shows
 checkboxes with a Submit button, Discord a menu to tick, and elsewhere they reply with

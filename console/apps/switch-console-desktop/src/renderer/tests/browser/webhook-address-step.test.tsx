@@ -30,6 +30,7 @@ describe('the step after connecting a webhook platform', () => {
       docsSlug: null,
       iconSvg: null,
       receivesWebhooks: true,
+      publicAddress: true,
       fields: [],
       channelCreationSupported: false,
       directorySearchSupported: false,
