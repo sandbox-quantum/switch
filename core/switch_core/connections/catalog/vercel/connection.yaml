@@ -47,20 +47,25 @@ access:
   write:
     scopes: [openid, email, offline_access]
 tools:
-  # Follow Vercel MCP tool annotations (`readOnlyHint` / `destructiveHint`)
-  # with explicit catalog overrides; unlabeled tools safely default to `write`.
+  # Follow live-verified Vercel MCP tool annotations (`readOnlyHint` /
+  # `destructiveHint`, 317 tools measured live 2026-12-11) with explicit
+  # catalog overrides; unlabeled tools safely default to `write`.
   mode: classified
   destructive:
-    - rollback_deployment
-    - delete_deployment
     - cancel_deployment
-    - delete_env_var
-    - remove_env_var
+    - request_rollback
+    - request_promote
+    - pause_project
+    - delete_sandbox
+    - edit_project_env
+    - replace_domain_dns_records
   never:
-    # Irreversible billing, domain purchase/removal, and project destruction
-    # are withheld from every grant.
+    # Irreversible billing, domain purchase/transfer/removal, KMS signing key
+    # revocation, and project destruction are withheld from every grant.
     - buy_domain
     - buy_single_domain
+    - create_or_transfer_domain
     - delete_domain
     - remove_project_domain
     - delete_project
+    - revoke_kms_signing_key
