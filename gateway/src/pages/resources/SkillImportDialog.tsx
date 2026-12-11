@@ -14,6 +14,7 @@ import {
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   type SkillDetail,
   type SkillImportResponse,
   type SkillReimportResponse,
@@ -33,6 +34,46 @@ import {
   ZIP_TOO_BIG_MESSAGE,
   prepareFolderUpload,
 } from "./skillFiles";
+
+function extractErrorCode(err: unknown): string | null {
+  if (err instanceof ApiError && err.detail && typeof err.detail === "object") {
+    const code = (err.detail as Record<string, unknown>).code;
+    return typeof code === "string" ? code : null;
+  }
+  return null;
+}
+
+function extractCandidatePaths(err: unknown): string[] {
+  if (err instanceof ApiError && err.detail && typeof err.detail === "object") {
+    const paths = (err.detail as Record<string, unknown>).candidate_paths;
+    if (Array.isArray(paths)) {
+      return paths.filter((p): p is string => typeof p === "string" && p.length > 0);
+    }
+  }
+  return [];
+}
+
+function formatImportError(err: unknown, fallback: string): string {
+  const code = extractErrorCode(err);
+  if (code === "missing_skill_md") {
+    return "There's no SKILL.md in that folder.";
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
+function buildCandidateGithubUrl(baseUrl: string, candidatePath: string): string {
+  const cleaned = baseUrl.trim().replace(/\/+$/, "");
+  const cleanPath = candidatePath.replace(/^\/+/, "");
+  const treeMatch = cleaned.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+)\/tree\/([^/]+)(?:\/.*)?$/i);
+  if (treeMatch) {
+    return `${treeMatch[1]}/tree/${treeMatch[2]}/${cleanPath}`;
+  }
+  const repoMatch = cleaned.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+?)(?:\.git)?$/i);
+  if (repoMatch) {
+    return `${repoMatch[1]}/tree/HEAD/${cleanPath}`;
+  }
+  return `${cleaned}/${cleanPath}`;
+}
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -106,6 +147,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
 
   const [settings, setSettings] = useState<WorkspaceSkillsSettings | null>(null);
   const [settingsLoading, setSettingsLoading] = useState(true);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [replaceTarget, setReplaceTarget] = useState<SkillDetail | null>(null);
   const activeReimportTarget = reimportTarget ?? replaceTarget;
   const [githubUrl, setGithubUrl] = useState(
@@ -119,6 +161,8 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
   const [isSaving, setIsSaving] = useState(false);
   const requestGenRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [candidatePaths, setCandidatePaths] = useState<string[]>([]);
 
   const [importPreview, setImportPreview] = useState<{
     source: SourceChoice;
@@ -129,16 +173,44 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
     result: SkillReimportResponse;
   } | null>(null);
 
+  const fetchSettings = () => {
+    setSettingsLoading(true);
+    setSettingsError(null);
+    return loadWorkspaceSkillsSettings()
+      .then((data) => {
+        setSettings(data);
+        setSettingsError(null);
+      })
+      .catch((err) => {
+        setSettings(null);
+        setSettingsError(
+          err instanceof Error ? err.message : "Could not check GitHub import settings.",
+        );
+      })
+      .finally(() => {
+        setSettingsLoading(false);
+      });
+  };
+
   useEffect(() => {
     if (!open) return;
     let active = true;
     setSettingsLoading(true);
+    setSettingsError(null);
     loadWorkspaceSkillsSettings()
       .then((data) => {
-        if (active) setSettings(data);
+        if (active) {
+          setSettings(data);
+          setSettingsError(null);
+        }
       })
-      .catch(() => {
-        if (active) setSettings(null);
+      .catch((err) => {
+        if (active) {
+          setSettings(null);
+          setSettingsError(
+            err instanceof Error ? err.message : "Could not check GitHub import settings.",
+          );
+        }
       })
       .finally(() => {
         if (active) setSettingsLoading(false);
@@ -288,11 +360,11 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
     onClose();
   };
 
-  const handleContinue = async () => {
-    const src = effectiveSource();
-    if (!src) return;
+  const runPreviewForSource = async (src: SourceChoice) => {
     const gen = ++requestGenRef.current;
     setError(null);
+    setNotice(null);
+    setCandidatePaths([]);
     setBusyLabel(src.kind === "github" ? "Fetching from GitHub…" : "Reading files…");
     try {
       if (isReimport && reimportTarget) {
@@ -312,12 +384,26 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
       }
     } catch (err) {
       if (requestGenRef.current !== gen) return;
-      setError(err instanceof Error ? err.message : "Could not import skill.");
+      setCandidatePaths(extractCandidatePaths(err));
+      setError(formatImportError(err, "Could not import skill."));
     } finally {
       if (requestGenRef.current === gen) {
         setBusyLabel(null);
       }
     }
+  };
+
+  const handleContinue = async () => {
+    const src = effectiveSource();
+    if (!src) return;
+    await runPreviewForSource(src);
+  };
+
+  const handlePickCandidatePath = async (candidatePath: string) => {
+    const nextUrl = buildCandidateGithubUrl(githubUrl, candidatePath);
+    setGithubUrl(nextUrl);
+    setSelectedSource(null);
+    await runPreviewForSource({ kind: "github", url: nextUrl });
   };
 
   const handleReplaceExisting = async () => {
@@ -347,6 +433,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
 
   const handleConfirm = async () => {
     setError(null);
+    setNotice(null);
     if (reimportPreview && activeReimportTarget) {
       setIsSaving(true);
       setBusyLabel("Replacing skill…");
@@ -357,7 +444,33 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
         );
         if (res.skill) onImported(res.skill);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Could not replace skill.");
+        if (
+          err instanceof ApiError &&
+          err.status === 409 &&
+          extractErrorCode(err) === "preview_changed"
+        ) {
+          setBusyLabel("Refreshing preview…");
+          try {
+            const refreshed = await reimportSkill(
+              activeReimportTarget.id,
+              toReimportInput(reimportPreview.source, false),
+            );
+            setReimportPreview({
+              source: reimportPreview.source,
+              result: {
+                ...refreshed,
+                skipped_files: mergeSkipped(reimportPreview.source, refreshed.skipped_files),
+              },
+            });
+            setNotice(
+              "This skill or its source changed while you were reviewing. Review the updated diff before replacing.",
+            );
+          } catch (refreshErr) {
+            setError(formatImportError(refreshErr, "Could not refresh preview."));
+          }
+        } else {
+          setError(formatImportError(err, "Could not replace skill."));
+        }
       } finally {
         setIsSaving(false);
         setBusyLabel(null);
@@ -373,7 +486,30 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
         );
         if (res.skill) onImported(res.skill);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Could not import skill.");
+        if (
+          err instanceof ApiError &&
+          err.status === 409 &&
+          extractErrorCode(err) === "preview_changed"
+        ) {
+          setBusyLabel("Refreshing preview…");
+          try {
+            const refreshed = await importSkill(toImportInput(importPreview.source, false));
+            setImportPreview({
+              source: importPreview.source,
+              result: {
+                ...refreshed,
+                skipped_files: mergeSkipped(importPreview.source, refreshed.skipped_files),
+              },
+            });
+            setNotice(
+              "The source changed while you were reviewing. Review the updated preview before importing.",
+            );
+          } catch (refreshErr) {
+            setError(formatImportError(refreshErr, "Could not refresh preview."));
+          }
+        } else {
+          setError(formatImportError(err, "Could not import skill."));
+        }
       } finally {
         setIsSaving(false);
         setBusyLabel(null);
@@ -441,7 +577,35 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
             </Typography>
           )}
 
-          {error && <Alert severity="error">{error}</Alert>}
+          {notice && <Alert severity="warning">{notice}</Alert>}
+          {error && (
+            <Alert severity="error">
+              <Stack spacing={1}>
+                <Typography variant="body2">{error}</Typography>
+                {candidatePaths.length > 0 && (
+                  <Stack spacing={0.5}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                      Pick one of the skills in this repository:
+                    </Typography>
+                    <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }}>
+                      {candidatePaths.map((p) => (
+                        <Button
+                          key={p}
+                          size="small"
+                          variant="outlined"
+                          disabled={Boolean(busyLabel)}
+                          onClick={() => void handlePickCandidatePath(p)}
+                          sx={{ ...MONO_SX, textTransform: "none" }}
+                        >
+                          {p}
+                        </Button>
+                      ))}
+                    </Stack>
+                  </Stack>
+                )}
+              </Stack>
+            </Alert>
+          )}
 
           {reimportPreview && activeReimportTarget ? (
             <Stack spacing={1.5}>
@@ -603,7 +767,10 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
               >
                 <Typography variant="body2" sx={{ mb: 1.5 }}>
                   {selectedSource?.kind === "folder"
-                    ? `Selected folder: ${selectedSource.prepared.folderName} (${Object.keys(selectedSource.prepared.files).length} files)`
+                    ? (() => {
+                        const count = Object.keys(selectedSource.prepared.files).length;
+                        return `Selected folder: ${selectedSource.prepared.folderName} (${count} ${count === 1 ? "file" : "files"})`;
+                      })()
                     : selectedSource?.kind === "zip"
                       ? `Selected archive: ${selectedSource.file.name}`
                       : "Drop a folder or a .zip here"}
@@ -657,6 +824,21 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
                   Checking GitHub import settings…
                 </Typography>
+              ) : settingsError ? (
+                <Alert
+                  severity="warning"
+                  action={
+                    <Button
+                      color="inherit"
+                      size="small"
+                      onClick={() => void fetchSettings()}
+                    >
+                      Retry
+                    </Button>
+                  }
+                >
+                  Could not check GitHub import settings.
+                </Alert>
               ) : serverFlagOn && githubEnabled ? (
                 <>
                   <Divider>or</Divider>

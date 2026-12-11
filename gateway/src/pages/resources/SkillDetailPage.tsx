@@ -18,6 +18,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { Link as RouterLink, useBlocker, useNavigate, useParams } from "react-router";
 import PageHeader from "../../components/PageHeader";
+import { useAuth } from "../../data/AuthContext";
 import { agentPath } from "../../data/agentPaths";
 import { type SkillDetail, deleteSkill, loadSkill, updateSkill } from "../../data/api";
 import { MONO_SX, formatDate, formatDateTime } from "../../theme/format";
@@ -37,6 +38,7 @@ import SkillImportDialog from "./SkillImportDialog";
 import {
   MAX_SKILL_BYTES,
   MAX_SKILL_TOTAL_BYTES,
+  serverSupportsSkillImport,
   skillBundleTotalBytes,
   utf8ByteLength,
 } from "./skillFiles";
@@ -60,6 +62,9 @@ export default function SkillDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
+  const [reimportDiscardOpen, setReimportDiscardOpen] = useState(false);
+  const { session } = useAuth();
+  const canImportSkills = serverSupportsSkillImport(session);
 
   const applyDetail = useCallback((data: SkillDetail) => {
     setSkill(data);
@@ -246,13 +251,21 @@ export default function SkillDetailPage() {
           }
           actions={
             <Stack direction="row" spacing={1}>
-              <Button
-                variant="outlined"
-                startIcon={<RefreshCw size="1em" />}
-                onClick={() => setReimportOpen(true)}
-              >
-                Re-import
-              </Button>
+              {canImportSkills && (
+                <Button
+                  variant="outlined"
+                  startIcon={<RefreshCw size="1em" />}
+                  onClick={() => {
+                    if (dirty) {
+                      setReimportDiscardOpen(true);
+                    } else {
+                      setReimportOpen(true);
+                    }
+                  }}
+                >
+                  Re-import
+                </Button>
+              )}
               <Button
                 color="error"
                 variant="outlined"
@@ -418,6 +431,33 @@ export default function SkillDetailPage() {
           }}
         />
       )}
+
+      <Dialog
+        open={reimportDiscardOpen}
+        onClose={() => setReimportDiscardOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>You have unsaved changes</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2">
+            Re-importing replaces this skill with a fresh copy, so your unsaved edits will be lost.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setReimportDiscardOpen(false)}>Cancel</Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={() => {
+              setReimportDiscardOpen(false);
+              setReimportOpen(true);
+            }}
+          >
+            Discard and continue
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={blocker.state === "blocked"}

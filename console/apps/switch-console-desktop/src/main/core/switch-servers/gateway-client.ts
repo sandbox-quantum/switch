@@ -359,6 +359,16 @@ function parseErrorDetail(body: string): string | undefined {
   try {
     const parsed = JSON.parse(body) as { detail?: unknown };
     if (typeof parsed.detail === 'string') return parsed.detail;
+    if (Array.isArray(parsed.detail)) {
+      const msgs = parsed.detail
+        .map((d) =>
+          d && typeof d === 'object' && 'msg' in d
+            ? String((d as { msg: unknown }).msg).replace(/^Value error,\s*/i, '')
+            : null
+        )
+        .filter((m): m is string => Boolean(m));
+      if (msgs.length > 0) return msgs.join('; ');
+    }
     const structured = parsed.detail as { message?: unknown } | null | undefined;
     return typeof structured?.message === 'string' ? structured.message : undefined;
   } catch {

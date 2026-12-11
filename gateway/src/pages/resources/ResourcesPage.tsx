@@ -8,6 +8,8 @@ import CreatePackageDialog from "./CreatePackageDialog";
 import CreateReferenceDialog from "./CreateReferenceDialog";
 import CreateReferenceTypeDialog from "./CreateReferenceTypeDialog";
 import CreateSkillDialog from "./CreateSkillDialog";
+import { useAuth } from "../../data/AuthContext";
+import { serverSupportsSkillImport } from "./skillFiles";
 import DocumentsTab from "./DocumentsTab";
 import PackagesTab from "./PackagesTab";
 import ReferencesTab from "./ReferencesTab";
@@ -41,6 +43,8 @@ export default function ResourcesPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const { session } = useAuth();
+  const canImportSkills = serverSupportsSkillImport(session);
 
   const setTab = (next: ResourceTab) => {
     const sp = new URLSearchParams(searchParams);
@@ -96,7 +100,7 @@ export default function ResourcesPage() {
         title={<Typography variant="h5">Resources</Typography>}
         actions={
           <Stack direction="row" spacing={1}>
-            {tab === "skills" && (
+            {tab === "skills" && canImportSkills && (
               <Button
                 variant="outlined"
                 startIcon={<Upload size="1em" />}

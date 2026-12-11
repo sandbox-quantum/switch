@@ -433,6 +433,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                             commitRename(row);
                           } else if (e.key === "Escape") {
                             e.preventDefault();
+                            e.stopPropagation();
                             cancelRename(row);
                           }
                         }}

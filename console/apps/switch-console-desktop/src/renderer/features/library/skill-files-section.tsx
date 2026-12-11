@@ -1,6 +1,7 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { ChevronDown, ChevronRight, Plus, Upload, X } from 'lucide-react';
 import { useRef, useState } from 'react';
+import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import {
   MAX_SKILL_EXTRA_FILES,
@@ -75,6 +76,7 @@ export function SkillFilesSection({
     addedCount: number;
     refused: SkippedImportFile[];
   } | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
   const [replacePrompt, setReplacePrompt] = useState<{
     name: string;
     content: string;
@@ -168,10 +170,15 @@ export function SkillFilesSection({
 
   const handleAddFiles = async () => {
     if (disabled || isFull) return;
-    const picked = await rpc.workspaces.pickSkillCompanionFiles();
-    if (!picked) return;
-    const entries = Object.entries(picked.added);
-    applyAddedEntries(entries, rows, [...picked.refused], 0);
+    setAddError(null);
+    try {
+      const picked = await rpc.workspaces.pickSkillCompanionFiles();
+      if (!picked) return;
+      const entries = Object.entries(picked.added);
+      applyAddedEntries(entries, rows, [...picked.refused], 0);
+    } catch (err) {
+      setAddError(failureText(err, 'Could not add files.'));
+    }
   };
 
   const handleReplaceDecision = (replace: boolean) => {
@@ -282,6 +289,12 @@ export function SkillFilesSection({
           · {formatKb(totalBytes)} of 256 KB in total
           {isFull ? '. Remove a file to add another.' : ''}
         </p>
+      )}
+
+      {addError && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          {addError}
+        </div>
       )}
 
       {replacePrompt && (

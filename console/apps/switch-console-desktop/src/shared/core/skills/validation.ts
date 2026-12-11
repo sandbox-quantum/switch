@@ -195,7 +195,8 @@ const WINDOWS_RESERVED_NAMES = new Set([
 const OS_INVALID_CHARS_RE = /[<>:"|?*\x00-\x1f]/;
 
 export function skillPathCollisionKey(relPath: string): string {
-  return relPath.normalize('NFC').toLowerCase();
+  // Match Python's str.casefold() for case-folding pairs like ß / SS.
+  return relPath.normalize('NFC').toUpperCase().toLowerCase();
 }
 
 export function isHiddenSkillPath(relPath: string): boolean {

@@ -53,7 +53,7 @@ describe('readSkillFolderSafe', () => {
 
     const skippedMap = Object.fromEntries(picked.skippedFiles.map((s) => [s.path, s.reason]));
     expect(skippedMap['.git']).toBe('hidden folder');
-    expect(skippedMap['.env']).toBe('hidden folder');
+    expect(skippedMap['.env']).toBe('hidden file');
     expect(skippedMap['leak.md']).toBe('link');
     expect(skippedMap['scripts/helper.py']).toBe('not a text file type skills allow');
     expect(skippedMap['binary.txt']).toBe('not plain text');
@@ -65,6 +65,34 @@ describe('readSkillFolderSafe', () => {
     await fs.writeFile(path.join(root, 'huge.md'), 'a'.repeat(520 * 1024));
 
     await expect(readSkillFolderSafe(root)).rejects.toThrow(/512 KB/);
+  });
+
+  it("refuses folders without SKILL.md using the design copy", async () => {
+    const root = await makeTempDir();
+    await fs.writeFile(path.join(root, 'notes.md'), '# Just notes\n');
+
+    await expect(readSkillFolderSafe(root)).rejects.toThrow("There's no SKILL.md in that folder.");
+  });
+
+  it('skips unreadable files with a reason instead of aborting', async () => {
+    const root = await makeTempDir();
+    await fs.writeFile(path.join(root, 'SKILL.md'), '---\nname: ok\n---\n# OK\n');
+    const unreadable = path.join(root, 'locked.md');
+    await fs.writeFile(unreadable, 'secret');
+    await fs.chmod(unreadable, 0o000);
+    try {
+      const picked = await readSkillFolderSafe(root);
+      expect(Object.keys(picked.files)).toEqual(['SKILL.md']);
+      // Root user on Linux ignores 0o000; only assert skipped when non-root.
+      if (process.getuid?.() !== 0) {
+        expect(picked.skippedFiles).toContainEqual({
+          path: 'locked.md',
+          reason: 'could not be read',
+        });
+      }
+    } finally {
+      await fs.chmod(unreadable, 0o644);
+    }
   });
 
   it('refuses symlinked zip files', async () => {

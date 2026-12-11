@@ -10,6 +10,7 @@ import { ArrowLeft, Check, FileArchive, FolderOpen } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 import type {
   LibrarySkillDetail,
   PickedSkillFolder,
@@ -28,6 +29,59 @@ type SourceChoice =
   | { kind: 'github'; url: string };
 
 const MAX_VISIBLE_SKIPPED = 8;
+
+function extractGatewayCode(err: unknown): string | null {
+  if (err instanceof RpcError && err.code === 'GatewayError') {
+    return err.stringField('code') ?? null;
+  }
+  return null;
+}
+
+function extractGatewayStatus(err: unknown): number | null {
+  if (err instanceof RpcError && err.code === 'GatewayError') {
+    return err.numberField('status') ?? null;
+  }
+  return null;
+}
+
+function extractCandidatePaths(err: unknown): string[] {
+  if (!(err instanceof RpcError) || err.code !== 'GatewayError') return [];
+  const rawBody = err.stringField('body');
+  if (!rawBody) return [];
+  try {
+    const parsed = JSON.parse(rawBody) as { detail?: { candidate_paths?: unknown } };
+    const paths = parsed.detail?.candidate_paths;
+    if (Array.isArray(paths)) {
+      return paths.filter((p): p is string => typeof p === 'string' && p.length > 0);
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
+
+function formatImportError(err: unknown, fallback: string): string {
+  if (extractGatewayCode(err) === 'missing_skill_md') {
+    return "There's no SKILL.md in that folder.";
+  }
+  return failureText(err, fallback);
+}
+
+function buildCandidateGithubUrl(baseUrl: string, candidatePath: string): string {
+  const cleaned = baseUrl.trim().replace(/\/+$/, '');
+  const cleanPath = candidatePath.replace(/^\/+/, '');
+  const treeMatch = cleaned.match(
+    /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/tree\/([^/]+)(?:\/.*)?$/i
+  );
+  if (treeMatch) {
+    return `${treeMatch[1]}/tree/${treeMatch[2]}/${cleanPath}`;
+  }
+  const repoMatch = cleaned.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+?)(?:\.git)?$/i);
+  if (repoMatch) {
+    return `${repoMatch[1]}/tree/HEAD/${cleanPath}`;
+  }
+  return `${cleaned}/${cleanPath}`;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -86,6 +140,8 @@ export function SkillImportDialog({
   const [isSaving, setIsSaving] = useState(false);
   const requestGenRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [candidatePaths, setCandidatePaths] = useState<string[]>([]);
 
   const [importPreview, setImportPreview] = useState<{
     source: SourceChoice;
@@ -216,11 +272,11 @@ export function SkillImportDialog({
     onClose();
   };
 
-  const handleContinue = async () => {
-    const src = effectiveSource();
-    if (!src) return;
+  const runPreviewForSource = async (src: SourceChoice) => {
     const gen = ++requestGenRef.current;
     setError(null);
+    setNotice(null);
+    setCandidatePaths([]);
     setBusyLabel(src.kind === 'github' ? 'Fetching from GitHub…' : 'Reading files…');
     try {
       if (isReimport && activeReimportTarget) {
@@ -247,12 +303,26 @@ export function SkillImportDialog({
       }
     } catch (err) {
       if (requestGenRef.current !== gen) return;
-      setError(failureText(err, 'Could not import skill.'));
+      setCandidatePaths(extractCandidatePaths(err));
+      setError(formatImportError(err, 'Could not import skill.'));
     } finally {
       if (requestGenRef.current === gen) {
         setBusyLabel(null);
       }
     }
+  };
+
+  const handleContinue = async () => {
+    const src = effectiveSource();
+    if (!src) return;
+    await runPreviewForSource(src);
+  };
+
+  const handlePickCandidatePath = async (candidatePath: string) => {
+    const nextUrl = buildCandidateGithubUrl(githubUrl, candidatePath);
+    setGithubUrl(nextUrl);
+    setSelectedSource(null);
+    await runPreviewForSource({ kind: 'github', url: nextUrl });
   };
 
   const handleSwitchToReplaceExisting = async (existingSkillId: string, src: SourceChoice) => {
@@ -285,6 +355,7 @@ export function SkillImportDialog({
 
   const handleConfirm = async () => {
     setError(null);
+    setNotice(null);
     if (reimportPreview && activeReimportTarget) {
       setIsSaving(true);
       setBusyLabel('Replacing skill…');
@@ -300,7 +371,30 @@ export function SkillImportDialog({
         });
         if (res.skill) onImported(res.skill);
       } catch (err) {
-        setError(failureText(err, 'Could not replace skill.'));
+        if (extractGatewayStatus(err) === 409 && extractGatewayCode(err) === 'preview_changed') {
+          setBusyLabel('Refreshing preview…');
+          try {
+            const refreshed = await rpc.workspaces.reimportSkill({
+              workspaceId,
+              skillId: activeReimportTarget.id,
+              input: toReimportInput(reimportPreview.source, false),
+            });
+            setReimportPreview({
+              source: reimportPreview.source,
+              result: {
+                ...refreshed,
+                skippedFiles: mergeSkipped(reimportPreview.source, refreshed.skippedFiles),
+              },
+            });
+            setNotice(
+              'This skill or its source changed while you were reviewing. Review the updated diff before replacing.'
+            );
+          } catch (refreshErr) {
+            setError(formatImportError(refreshErr, 'Could not refresh preview.'));
+          }
+        } else {
+          setError(formatImportError(err, 'Could not replace skill.'));
+        }
       } finally {
         setIsSaving(false);
         setBusyLabel(null);
@@ -317,7 +411,29 @@ export function SkillImportDialog({
         });
         if (res.skill) onImported(res.skill);
       } catch (err) {
-        setError(failureText(err, 'Could not import skill.'));
+        if (extractGatewayStatus(err) === 409 && extractGatewayCode(err) === 'preview_changed') {
+          setBusyLabel('Refreshing preview…');
+          try {
+            const refreshed = await rpc.workspaces.importSkill({
+              workspaceId,
+              input: toImportInput(importPreview.source, false),
+            });
+            setImportPreview({
+              source: importPreview.source,
+              result: {
+                ...refreshed,
+                skippedFiles: mergeSkipped(importPreview.source, refreshed.skippedFiles),
+              },
+            });
+            setNotice(
+              'The source changed while you were reviewing. Review the updated preview before importing.'
+            );
+          } catch (refreshErr) {
+            setError(formatImportError(refreshErr, 'Could not refresh preview.'));
+          }
+        } else {
+          setError(formatImportError(err, 'Could not import skill.'));
+        }
       } finally {
         setIsSaving(false);
         setBusyLabel(null);
@@ -386,9 +502,37 @@ export function SkillImportDialog({
             </p>
           )}
 
+          {notice && (
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+              {notice}
+            </div>
+          )}
+
           {error && (
-            <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-              {error}
+            <div className="flex flex-col gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+              <span>{error}</span>
+              {candidatePaths.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-muted-foreground">
+                    Pick one of the skills in this repository:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {candidatePaths.map((p) => (
+                      <Button
+                        key={p}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 font-mono text-[11px]"
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => void handlePickCandidatePath(p)}
+                      >
+                        {p}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -555,7 +699,12 @@ export function SkillImportDialog({
               >
                 <p className="text-xs font-medium text-foreground">
                   {selectedSource?.kind === 'folder'
-                    ? `Selected folder: ${selectedSource.picked.folderName} (${Object.keys(selectedSource.picked.files).length} files)`
+                    ? (() => {
+                        const count =
+                          Object.keys(selectedSource.picked.files).length +
+                          selectedSource.picked.skippedFiles.length;
+                        return `Selected folder: ${selectedSource.picked.folderName} (${count} ${count === 1 ? 'file' : 'files'})`;
+                      })()
                     : selectedSource?.kind === 'zip'
                       ? `Selected archive: ${selectedSource.picked.fileName}`
                       : 'Drop a folder or a .zip here'}
@@ -588,6 +737,19 @@ export function SkillImportDialog({
                 <p className="text-muted-foreground text-xs">
                   Checking GitHub import availability…
                 </p>
+              ) : settingsQuery.isError ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                  <span>Could not check GitHub import settings.</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => void settingsQuery.refetch()}
+                  >
+                    Retry
+                  </Button>
+                </div>
               ) : (
                 <>
                   {serverFlagOn && githubEnabled && (

@@ -2039,6 +2039,11 @@ export interface Session {
   // dashboard or Switch Console, so neither opens it by itself again. Absent
   // from a server from before it said.
   free_beta_seen?: boolean;
+  // Server version and contract revisions declared on every session response.
+  server?: {
+    version?: string | null;
+    contracts?: Record<string, { speaks?: number; accepts?: number }>;
+  } | null;
 }
 
 /** The signed-in session, or null when nobody is signed in. Any other

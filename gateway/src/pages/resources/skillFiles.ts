@@ -1,4 +1,24 @@
-import type { SkippedImportFile } from "../../data/api";
+import type { Session, SkippedImportFile } from "../../data/api";
+
+export const SKILLS_IMPORT_MIN_GATEWAY_REVISION = 16;
+
+/** Whether the connected Switch server speaks gateway-api >= 16 (skill import/re-import/Trust). */
+export function serverSupportsSkillImport(session: Session | null | undefined): boolean {
+  const gw = session?.server?.contracts?.["gateway-api"];
+  if (!gw || typeof gw !== "object") return false;
+  const { speaks, accepts } = gw;
+  if (
+    typeof speaks !== "number" ||
+    !Number.isInteger(speaks) ||
+    typeof accepts !== "number" ||
+    !Number.isInteger(accepts) ||
+    accepts < 1 ||
+    accepts > speaks
+  ) {
+    return false;
+  }
+  return speaks >= SKILLS_IMPORT_MIN_GATEWAY_REVISION;
+}
 
 export const MAX_SKILL_BYTES = 64 * 1024;
 export const MAX_SKILL_EXTRA_FILES = 20;
@@ -8,7 +28,7 @@ export const MAX_SKILL_FILE_SEGMENT_BYTES = 255;
 export const MAX_FOLDER_UPLOAD_BYTES = 512 * 1024;
 export const MAX_ZIP_UPLOAD_BYTES = 3_800_000;
 export const ZIP_TOO_BIG_MESSAGE =
-  "That zip is too big to upload (more than 4 MB, or more than 5,000 files).";
+  "That zip is too big to upload (more than 3.8 MB, or more than 5,000 files).";
 
 export const ALLOWED_SKILL_FILE_EXTENSIONS = new Set([
   ".md",
@@ -71,7 +91,8 @@ const WINDOWS_RESERVED_NAMES = new Set([
 const OS_INVALID_CHARS_RE = /[<>:"|?*\x00-\x1f]/;
 
 export function skillPathCollisionKey(relPath: string): string {
-  return relPath.normalize("NFC").toLowerCase();
+  // Match Python's str.casefold() for case-folding pairs like ß / SS.
+  return relPath.normalize("NFC").toUpperCase().toLowerCase();
 }
 
 export function isHiddenSkillPath(relPath: string): boolean {
@@ -251,7 +272,9 @@ export async function prepareFolderUpload(
     if (!relPath) continue;
 
     if (isHiddenSkillPath(relPath)) {
-      skippedFiles.push({ path: relPath, reason: "hidden folder" });
+      const segs = relPath.split("/");
+      const hiddenDir = segs.slice(0, -1).some((s) => s.startsWith("."));
+      skippedFiles.push({ path: relPath, reason: hiddenDir ? "hidden folder" : "hidden file" });
       continue;
     }
     if (hasOsInvalidSkillSegment(relPath)) {
@@ -276,6 +299,13 @@ export async function prepareFolderUpload(
     }
     totalBytes += bytes.byteLength;
     files[relPath] = text;
+  }
+
+  const hasSkillMd = Object.keys(files).some(
+    (p) => p.toLowerCase() === "skill.md" || p.toLowerCase().endsWith("/skill.md"),
+  );
+  if (!hasSkillMd) {
+    throw new Error("There's no SKILL.md in that folder.");
   }
 
   return { folderName, files, skippedFiles, totalBytes };

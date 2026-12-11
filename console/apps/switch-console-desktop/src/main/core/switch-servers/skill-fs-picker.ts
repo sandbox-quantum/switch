@@ -54,24 +54,52 @@ export async function readSkillFolderSafe(dirPath: string): Promise<PickedSkillF
   let visited = 0;
 
   async function walk(currentDir: string, relPrefix: string): Promise<void> {
-    const names = (await fs.readdir(currentDir)).sort();
-    for (const name of names) {
+    let rawNames: Buffer[];
+    try {
+      rawNames = await fs.readdir(currentDir, { encoding: 'buffer' });
+    } catch {
+      if (relPrefix) {
+        skippedFiles.push({ path: relPrefix, reason: 'could not be read' });
+        return;
+      }
+      throw new Error('Could not read that folder.');
+    }
+    rawNames.sort((a, b) => Buffer.compare(a, b));
+    for (const rawName of rawNames) {
       visited += 1;
       if (visited > MAX_FOLDER_WALK_ENTRIES) {
         throw new Error(
           `That's too big to import (more than ${MAX_FOLDER_WALK_ENTRIES.toLocaleString()} files).`
         );
       }
+      let name: string;
+      try {
+        name = new TextDecoder('utf-8', { fatal: true }).decode(rawName);
+      } catch {
+        const displayName = rawName.toString('utf8');
+        const badRelPath = relPrefix ? `${relPrefix}/${displayName}` : displayName;
+        skippedFiles.push({ path: badRelPath, reason: 'name is not valid UTF-8' });
+        continue;
+      }
       const absPath = path.join(currentDir, name);
       const relPath = relPrefix ? `${relPrefix}/${name}` : name;
-      const st = await fs.lstat(absPath);
+      let st;
+      try {
+        st = await fs.lstat(absPath);
+      } catch {
+        skippedFiles.push({ path: relPath, reason: 'could not be read' });
+        continue;
+      }
 
       if (st.isSymbolicLink()) {
         skippedFiles.push({ path: relPath, reason: 'link' });
         continue;
       }
       if (name.startsWith('.') || isHiddenSkillPath(relPath)) {
-        skippedFiles.push({ path: relPath, reason: 'hidden folder' });
+        skippedFiles.push({
+          path: relPath,
+          reason: st.isDirectory() ? 'hidden folder' : 'hidden file',
+        });
         continue;
       }
       if (st.isDirectory()) {
@@ -96,7 +124,13 @@ export async function readSkillFolderSafe(dirPath: string): Promise<PickedSkillF
           `That folder is too big to upload (more than ${MAX_FOLDER_UPLOAD_BYTES / 1024} KB of skill files).`
         );
       }
-      const raw = await fs.readFile(absPath);
+      let raw: Buffer;
+      try {
+        raw = await fs.readFile(absPath);
+      } catch {
+        skippedFiles.push({ path: relPath, reason: 'could not be read' });
+        continue;
+      }
       const text = decodeUtf8Text(raw);
       if (text === null) {
         skippedFiles.push({ path: relPath, reason: 'not plain text' });
@@ -108,6 +142,13 @@ export async function readSkillFolderSafe(dirPath: string): Promise<PickedSkillF
   }
 
   await walk(dirPath, '');
+
+  const hasSkillMd = Object.keys(files).some(
+    (p) => p.toLowerCase() === 'skill.md' || p.toLowerCase().endsWith('/skill.md')
+  );
+  if (!hasSkillMd) {
+    throw new Error("There's no SKILL.md in that folder.");
+  }
 
   return {
     folderName: path.basename(dirPath) || 'imported-skill',
@@ -173,7 +214,7 @@ async function validateZipFileStats(resolvedPath: string): Promise<PickedSkillZi
     throw new Error('Selected path is not a regular .zip file.');
   }
   if (st.size > MAX_ZIP_UPLOAD_BYTES) {
-    throw new Error('That zip is too big to upload (more than 4 MB, or more than 5,000 files).');
+    throw new Error('That zip is too big to upload (more than 3.8 MB, or more than 5,000 files).');
   }
   return {
     zipPath: resolvedPath,

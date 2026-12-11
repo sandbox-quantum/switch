@@ -52,8 +52,8 @@ export const skillDetailKey = (workspaceId: string, skillId: string) =>
   ['library-skill', workspaceId, skillId] as const;
 
 /**
- * Resources → Skills tab (MVP): list, create, edit and delete your private
- * single-file skills (`SKILL.md`). Multi-file and sharing come after the MVP.
+ * Resources → Skills tab: list, create, edit, import, re-import and delete
+ * your private multi-file skills.
  */
 export function SkillsPanel({
   serverId,
@@ -82,6 +82,7 @@ export function SkillsPanel({
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [detailReloadNonce, setDetailReloadNonce] = useState(0);
   const lastCreateNonceRef = useRef(createNonce);
   const lastImportNonceRef = useRef(importNonce);
   const lastResetNonceRef = useRef(resetNonce);
@@ -97,9 +98,20 @@ export function SkillsPanel({
   useEffect(() => {
     if (importNonce > lastImportNonceRef.current) {
       lastImportNonceRef.current = importNonce;
-      setImportOpen(true);
+      if (creating) {
+        void appState.navigation.whenLeaveAllowed(
+          'library',
+          { serverId, kind: 'skills' },
+          () => {
+            setCreating(false);
+            setImportOpen(true);
+          }
+        );
+      } else {
+        setImportOpen(true);
+      }
     }
-  }, [importNonce]);
+  }, [importNonce, creating, serverId]);
 
   useEffect(() => {
     if (resetNonce > lastResetNonceRef.current) {
@@ -143,7 +155,7 @@ export function SkillsPanel({
     return (
       <>
         <SkillDetailView
-          key={skillId}
+          key={`${skillId}-${detailReloadNonce}`}
           workspaceId={workspaceId}
           skillId={skillId}
           importSupported={importSupported}
@@ -156,7 +168,11 @@ export function SkillsPanel({
             onClose={() => setImportOpen(false)}
             onImported={async (imported) => {
               setImportOpen(false);
+              queryClient.setQueryData(skillDetailKey(workspaceId, imported.id), imported);
               await invalidateAll();
+              if (imported.id === skillId) {
+                setDetailReloadNonce((n) => n + 1);
+              }
               navigate('library', { serverId, kind: 'skills', skillId: imported.id });
             }}
           />

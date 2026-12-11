@@ -1,6 +1,7 @@
+import { Dialog } from "@mui/material";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import SkillFilesSection, { type EditableSkillFile } from "./SkillFilesSection";
 
 function Harness({ initial }: { initial: EditableSkillFile[] }) {
@@ -85,5 +86,22 @@ describe("SkillFilesSection", () => {
     fireEvent.keyDown(menu, { key: "Escape" });
 
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("cancels rename on Escape without closing an enclosing Dialog", () => {
+    const onDialogClose = vi.fn();
+    render(
+      <Dialog open onClose={onDialogClose}>
+        <Harness initial={[{ id: "r1", path: "alpha.md", content: "hello" }]} />
+      </Dialog>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const input = screen.getByDisplayValue("alpha.md");
+    fireEvent.change(input, { target: { value: "changed.md" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    expect(screen.getByText("alpha.md")).toBeTruthy();
+    expect(onDialogClose).not.toHaveBeenCalled();
   });
 });
