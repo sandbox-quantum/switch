@@ -95,6 +95,7 @@ from switch_core.db.stores.service_connection_store import ServiceConnectionStor
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.db.tenant_lookup import tenants_with_login_checks_to_sweep
+from switch_core.feature_flags import CONTROLLER_FEATURE_FLAGS
 from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
     machine_of_controller,
@@ -1081,6 +1082,8 @@ class ManagementService:
             "controller_release": controller_release_view(
                 controller, self.settings.controller_release
             ),
+            # The flags a controller acts on itself, each on or off.
+            "feature_flags": self._controller_flags(),
             # The providers this deployment's flags offer. A box offers a
             # flagged provider only once this names it (`providersFor` in the
             # controller), so with the flag off it neither checks, reports
@@ -1088,6 +1091,12 @@ class ManagementService:
             # providers every deployment offers.
             "offered_providers": self._offered_ids(),
         }
+
+    def _controller_flags(self) -> dict[str, bool]:
+        """The flags a controller acts on itself (`CONTROLLER_FEATURE_FLAGS`),
+        each on or off, a flag the deployment does not name counting as off."""
+        flags = getattr(self.settings, "feature_flags", None) or {}
+        return {key: flags.get(key, False) for key in sorted(CONTROLLER_FEATURE_FLAGS)}
 
     def _offered_ids(self) -> list[str]:
         """The ids of the providers this deployment's feature flags offer

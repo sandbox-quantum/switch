@@ -205,6 +205,21 @@ describe('loginHint', () => {
     expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe('Paste a Cursor CLI API key.');
   });
 
+  it('asks Grok Build for an xAI API key, or a Cursor one for the older CLI', () => {
+    // So named where the server's grok_build is on: the web's label, and Console's name.
+    for (const name of ['Grok Build (formerly Cursor)', 'Grok Build']) {
+      const hint = loginHint('cursor', name, 'api-key', 'key');
+      expect(hint).toContain('xAI API key');
+      expect(hint).toContain('Cursor API key');
+      expect(loginHint('cursor', name, 'browser', 'key')).toMatch(
+        /^Sign in with your Grok or Cursor account/
+      );
+    }
+    expect(loginHint('cursor', 'Cursor', 'browser', 'key')).toMatch(
+      /^Sign in with your Cursor account/
+    );
+  });
+
   it('asks OpenCode for an OpenCode Go API key', () => {
     expect(loginHint('opencode', 'OpenCode', 'api-key', 'key')).toContain('OpenCode Go API key');
   });

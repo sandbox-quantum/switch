@@ -1,7 +1,8 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, win32 } from 'node:path';
+import { grokBuildEnabled } from '@switch-console/shared';
 import {
   asksForCode,
   callsBackHere,
@@ -27,6 +28,14 @@ export type BrowserSignInProvider = (typeof BROWSER_SIGN_IN_PROVIDERS)[number];
 
 export function isBrowserSignInProvider(provider: string): provider is BrowserSignInProvider {
   return (BROWSER_SIGN_IN_PROVIDERS as readonly string[]).includes(provider);
+}
+
+/**
+ * Whether the CLI at `binaryPath` is Grok Build's `grok` (Cursor's successor) by its name,
+ * signed in as Grok Build: only with the server's `grok_build` flag on (`grokBuildEnabled`).
+ */
+function isGrokBuild(binaryPath: string): boolean {
+  return grokBuildEnabled() && /^grok(\.exe)?$/i.test(win32.basename(binaryPath));
 }
 
 /** Where the sign-in stands: the page to open, a code to type there, and whether one is pasted back. */
@@ -98,6 +107,8 @@ const CLEARED = [
   'OPENCODE_CONFIG_CONTENT',
   'OPENCODE_CONFIG_DIR',
 ];
+/** Grok Build's key, cleared too where the `cursor` provider is Grok Build (`grokBuildEnabled`). */
+const CLEARED_FOR_GROK_BUILD = ['XAI_API_KEY'];
 /** OpenCode's sign-in with a ChatGPT account by device code, the one it runs without a browser here. */
 const OPENCODE_METHOD = 'ChatGPT Pro/Plus (headless)';
 /** How long a CLI is given to end once told to, before it is killed: OpenCode ignores SIGTERM. */
@@ -197,7 +208,11 @@ function underTerminal(file: string, args: string[]): { file: string; args: stri
  * - Cursor: `agent login` prints a page and polls until the person signs in
  *   there, then keeps the login on the machine (the system keychain on macOS,
  *   `~/.config/cursor/auth.json` elsewhere). Its agents read it from there;
- *   Cursor reads no login a machine is given other than an API key.
+ *   Cursor reads no login a machine is given other than an API key. Grok
+ *   Build, which Cursor became, does the same with `grok login --device-code`:
+ *   an xAI page with the code in its address, and the login kept in
+ *   `~/.grok/auth.json`. Under Cursor's name (`agent login`) it falls back to
+ *   that page where it can't open a browser.
  * - Antigravity: `agy acp --login` prints a Google page, waits for the code
  *   (or the address) the page ends on to be pasted back, and keeps the login
  *   on the machine (the system keychain, or a file in `~/.gemini` without
@@ -266,7 +281,8 @@ export function startBrowserSignIn(input: {
 
   function signIn(home: string): Promise<SignedIn> {
     const env: NodeJS.ProcessEnv = { ...process.env, TERM: 'xterm-256color' };
-    for (const name of CLEARED) delete env[name];
+    for (const name of [...CLEARED, ...(grokBuildEnabled() ? CLEARED_FOR_GROK_BUILD : [])])
+      delete env[name];
     Object.assign(env, input.env);
     const provider = input.provider;
     /** The login files to read once it signed in, for a CLI that keeps its login in its home. */
@@ -306,6 +322,16 @@ export function startBrowserSignIn(input: {
       args = ['auth', 'login', '--pure', '--provider', 'openai', '--method', OPENCODE_METHOD];
       what = 'opencode auth login';
       loginFile = join(home, 'data', 'opencode', 'auth.json');
+    } else if (provider === 'cursor' && isGrokBuild(input.binaryPath)) {
+      // Where its agents read its login on a box is not set up yet.
+      if (keptFiles)
+        return Promise.reject(
+          new Error(
+            "Grok Build's sign-in can't be kept for the agents on this machine yet. Give it an xAI API key instead."
+          )
+        );
+      args = ['login', '--device-code'];
+      what = 'grok login';
     } else if (provider === 'kiro') {
       args = ['login', '--use-device-flow'];
       what = 'kiro-cli login --use-device-flow';
@@ -339,6 +365,7 @@ export function startBrowserSignIn(input: {
     const deviceCode =
       provider === 'codex' ||
       provider === 'opencode' ||
+      (provider === 'cursor' && isGrokBuild(input.binaryPath)) ||
       provider === 'kiro' ||
       provider === 'copilot';
     /** Whether a refused request for a device code was already tried again. */

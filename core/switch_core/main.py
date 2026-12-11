@@ -1107,6 +1107,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             message_telemetry=message_telemetry,
             telemetry=telemetry,
             announcer=announcer,
+            feature_flags=config.feature_flags,
         ),
         message_store=message_store,
         client_store=client_store,

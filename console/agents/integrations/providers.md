@@ -34,7 +34,11 @@ Mistral Vibe, Goose, Qwen Code, Factory Droid, Cline, Junie and Hermes use ACP; 
 its own RPC mode, with a Switch extension for MCP servers and approvals. The
 transport table in `packages/agent-providers/README.md` gives each one's
 command.
-Cursor ACP is the native adapter transport. Native capability limits must be
+Cursor ACP is the native adapter transport. With the server's `grok_build` flag on, the
+`cursor` provider is labelled Grok Build, since Cursor became Grok Build, and runs `grok agent
+stdio` or Cursor's `agent acp` (`grokBuildEnabled` in `@switch-console/shared`: an agent
+controller follows its server's status answers, Console the servers it is connected to); off,
+it is Cursor's CLI as before. Native capability limits must be
 reported explicitly rather than replaced with synthetic prompts.
 
 ## Changing providers

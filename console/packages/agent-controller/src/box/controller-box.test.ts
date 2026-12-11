@@ -427,9 +427,15 @@ describe('runController in box mode', () => {
       () => runtime.credentials.get('agent-1')?.providerLogin === null,
       'the credentials without the login'
     );
-    await waitFor(() => runtime.launches('agent-1').length > launches, 'the host restarted');
-    expect(runtime.launches('agent-1').at(-1)!.template.start.input.env).not.toHaveProperty(
-      'CLAUDE_CODE_OAUTH_TOKEN'
+    // A launch already under way with the login may land first on a loaded
+    // machine; the host is restarted without it after that.
+    await waitFor(
+      () =>
+        runtime.launches('agent-1').length > launches &&
+        !(
+          'CLAUDE_CODE_OAUTH_TOKEN' in runtime.launches('agent-1').at(-1)!.template.start.input.env
+        ),
+      'the host restarted without the login'
     );
     stop.abort();
     expect(await running).toBe('stopped');

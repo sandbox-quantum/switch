@@ -254,6 +254,15 @@ const BROWSER_HINTS: Record<string, string> = {
     'Sign in with your GitHub account on a page that opens in a new tab, and type in the code shown here. Copilot then uses your own Copilot plan.',
 };
 
+/**
+ * Whether the `cursor` provider is named as Grok Build, which Cursor became:
+ * so the server names it (its label) and Console (its catalogue) where the
+ * server's `grok_build` flag is on, and so its hints follow the name.
+ */
+export function namedGrokBuild(provider: string, name: string): boolean {
+  return provider === 'cursor' && /\bGrok Build\b/.test(name);
+}
+
 /** What to paste back into a browser sign-in waiting for the code its page shows. */
 export function browserCodePrompt(provider: string): string {
   return provider === 'antigravity'
@@ -335,10 +344,10 @@ export function loginHint(
       ? `${name} signs in to Google Vertex AI with a service account key. Make one for a service account that can use only Vertex AI (roles/aiplatform.user), and paste its JSON or pick its file.`
       : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`;
   if (kind === 'browser')
-    return (
-      BROWSER_HINTS[provider] ??
-      `Sign in with your ${name} account on a page that opens in a new tab.`
-    );
+    return namedGrokBuild(provider, name)
+      ? 'Sign in with your Grok or Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.'
+      : (BROWSER_HINTS[provider] ??
+          `Sign in with your ${name} account on a page that opens in a new tab.`);
   if (kind === 'setup-token')
     return 'Run `claude setup-token` in a terminal where you’re signed in to Claude, then paste the token here.';
   if (kind === 'auth-json')
@@ -355,6 +364,8 @@ export function loginHint(
   if (API_KEY_HINTS[provider]) return API_KEY_HINTS[provider];
   if (provider === 'opencode')
     return 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.';
+  if (namedGrokBuild(provider, name))
+    return 'Paste an xAI API key (`xai-…`, made at console.x.ai), or a Cursor API key for a machine with Cursor’s older CLI.';
   return `Paste a ${name} API key.`;
 }
 

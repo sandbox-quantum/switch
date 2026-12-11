@@ -1,6 +1,20 @@
+import { setGrokBuildEnabled } from '@switch-console/shared';
 import { describe, expect, it } from 'vitest';
 import { CODEX_KEYRING_SIGN_IN_REQUIRED } from './codex/codex-adapter';
-import { AI_PROVIDERS_LINK, startFailure } from './sign-in-guidance';
+import { AI_PROVIDERS_LINK, providerName, startFailure } from './sign-in-guidance';
+
+describe('providerName', () => {
+  it('names the cursor provider Cursor, and Grok Build with grok_build on', () => {
+    expect(providerName('cursor')).toBe('Cursor');
+    setGrokBuildEnabled(true);
+    try {
+      expect(providerName('cursor')).toBe('Grok Build');
+      expect(providerName('codex')).toBe('Codex');
+    } finally {
+      setGrokBuildEnabled(false);
+    }
+  });
+});
 
 const codex = { provider: 'codex', loginCommand: 'codex login' };
 

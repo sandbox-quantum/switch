@@ -23,7 +23,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
@@ -113,6 +113,7 @@ from switch_core.gateway.known_agents import known_agent_for
 from switch_core.observability.catalogue import OBSERVER_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.observability.throttle import WarningThrottle
+from switch_core.providers.registry import provider_with_flags
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.transport import (
     InboundCustomEvent,
@@ -239,6 +240,9 @@ class RecipientServices:
     # writes once they have committed (`announcer.py`). Without one, the
     # triggers announce them from inside the transaction, as they did.
     announcer: Announcer | None = None
+    # The deployment's feature flags, for what a reply names that one decides
+    # (the sign-in command of a provider with a variant). Unset, all are off.
+    feature_flags: Mapping[str, bool] = field(default_factory=dict)
 
 
 class SwitchNotices(Protocol):
@@ -697,6 +701,7 @@ class AgentRecipient:
         self._connections = services.connections
         self._message_telemetry = services.message_telemetry
         self.telemetry = services.telemetry
+        self._feature_flags = services.feature_flags
         self._frontend_base_url = (
             services.frontend_base_url.rstrip("/")
             if services.frontend_base_url
@@ -1986,7 +1991,9 @@ class AgentRecipient:
             return _start_from_console_message(
                 agent.name,
                 meta.name,
-                spec_options[0].provider.sign_in_command,
+                provider_with_flags(
+                    spec_options[0].provider, self._feature_flags
+                ).sign_in_command,
                 await self.owner_handle_in(session, agent, meta.bridge_id),
                 asker_handle,
                 other_room_names,

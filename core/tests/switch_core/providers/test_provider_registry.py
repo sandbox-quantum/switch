@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 
 from switch_core.chats.views import _provider
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import get_config
 from switch_core.gateway.known_agents import (
@@ -41,6 +41,7 @@ from switch_core.providers.registry import (
     new_agent_auto_approve,
     new_agent_auto_mode,
     offered_provider_ids,
+    offered_providers,
     provider_ids,
     require_offered_provider,
 )
@@ -139,6 +140,50 @@ def test_each_sign_in_command_is_the_one_switch_console_runs() -> None:
         assert found is not None, provider.id
         expected = provider.sign_in_command or "null"
         assert found.group(1) == expected, provider.id
+
+
+def test_each_variant_sign_in_command_is_the_one_switch_console_runs() -> None:
+    # With grok_build on, the `cursor` provider is Grok Build, and Switch
+    # Console signs it in with `grok login` (its GROK_BUILD_LOGIN).
+    variants = {p.id: p.variant for p in agent_providers() if p.variant is not None}
+    assert set(variants) == {"cursor"}
+    found = re.search(
+        r"GROK_BUILD_LOGIN = '([^']+)'",
+        (_AGENT_PROVIDERS_SRC / "cursor/cursor-adapter.ts").read_text(),
+    )
+    assert found is not None
+    assert variants["cursor"].sign_in_command == found.group(1)
+
+
+class TestTheGrokBuildFlag:
+    def test_off_cursor_is_cursors_cli(self) -> None:
+        for flags in ({}, {GROK_BUILD: False}):
+            cursor = next(
+                p
+                for p in offered_providers(flags | {ADDITIONAL_AGENT_PROVIDERS: False})
+                if p.id == "cursor"
+            )
+            assert cursor.label == "Cursor CLI"
+            assert cursor.sign_in_command == "agent login"
+        assert agent_provider("cursor").label == "Cursor CLI"
+
+    def test_on_cursor_is_grok_build_with_its_id_and_connector_type(self) -> None:
+        on = {GROK_BUILD: True, ADDITIONAL_AGENT_PROVIDERS: False}
+        cursor = next(p for p in offered_providers(on) if p.id == "cursor")
+        assert cursor.label == "Grok Build (formerly Cursor)"
+        assert cursor.sign_in_command == "grok login"
+        # What its agents store stays, so none of them changes.
+        assert cursor.id == "cursor"
+        assert cursor.connector_type == "Cursor CLI"
+        assert cursor.known_agent_type == "cursor"
+        assert offered_known_agents(on)["cursor"].connector_type == "Cursor CLI"
+
+    def test_it_changes_no_other_provider(self) -> None:
+        on = {GROK_BUILD: True, ADDITIONAL_AGENT_PROVIDERS: True}
+        off = {GROK_BUILD: False, ADDITIONAL_AGENT_PROVIDERS: True}
+        assert [p for p in offered_providers(on) if p.id != "cursor"] == [
+            p for p in offered_providers(off) if p.id != "cursor"
+        ]
 
 
 def test_an_unknown_provider_is_refused_with_the_ones_there_are() -> None:

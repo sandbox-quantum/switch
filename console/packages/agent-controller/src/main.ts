@@ -35,6 +35,7 @@ import {
   withWindowsInstallerBinDirs,
   withWindowsGitBashDir,
 } from '@switch-console/plugins/agents';
+import { setGrokBuildEnabled } from '@switch-console/shared';
 import packageJson from '../package.json' with { type: 'json' };
 import {
   AccessTokens,
@@ -1552,6 +1553,9 @@ export async function main(argv: string[], inBox: boolean = insideBox()): Promis
           version: VERSION,
         });
     }
+    // Whether `cursor` is Grok Build is the server's to say (each status answer
+    // carries `grok_build`), not what the process that started this one had.
+    setGrokBuildEnabled(false);
     switch (command) {
       case 'enroll':
         return await enrollCommand(rest, box);

@@ -205,17 +205,22 @@ export const NO_AUTO_MODE: ProviderAutoMode = {
   newAgentAutoApprove: false,
 };
 
-/** An ACP-speaking CLI's runtime, made entirely from its hooks, what Switch can do for it and its auto mode. */
+/**
+ * An ACP-speaking CLI's runtime, made entirely from its hooks, what Switch can
+ * do for it and its auto mode. Its login command is read from the hooks when
+ * used, as a provider's may follow a feature flag (`cursor`'s `grok_build`).
+ */
 export function acpProviderRuntime(
   hooks: AcpProviderHooks,
   capabilities: ProviderSupport = NO_SUPPORT,
   autoMode: ProviderAutoMode = REVIEWED_AUTO_MODE
 ): ProviderRuntime {
-  return {
-    ...capabilities,
+  const runtime = {
     ...autoMode,
     id: hooks.provider,
-    loginCommand: hooks.loginCommand,
+    get loginCommand() {
+      return hooks.loginCommand;
+    },
     ...(hooks.loginCommandFor ? { loginCommandFor: hooks.loginCommandFor } : {}),
     ...(hooks.deviceLoginCommand ? { deviceLoginCommand: hooks.deviceLoginCommand } : {}),
     ...(hooks.deviceLoginCommandFor ? { deviceLoginCommandFor: hooks.deviceLoginCommandFor } : {}),
@@ -224,10 +229,17 @@ export function acpProviderRuntime(
     selfUpdateOffEnv: hooks.selfUpdateOffEnv ?? {},
     ...(hooks.agentEnvironment ? { agentEnvironment: hooks.agentEnvironment } : {}),
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
-    createAdapter: ({ binaryPath, logger }) => createAcpAdapter(hooks, { binaryPath, logger }),
-    checkSignIn: (input) => checkAcpSignIn(hooks, input),
+    createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
+      createAcpAdapter(hooks, { binaryPath, logger }),
+    checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),
     ...(hooks.verifySignIn ? { verifySignIn: hooks.verifySignIn } : {}),
   };
+  // Copied as they are defined, so one read when used (`cursor`'s browser
+  // sign-in account, which follows `grok_build`) stays read when used.
+  return Object.defineProperties(
+    runtime,
+    Object.getOwnPropertyDescriptors(capabilities)
+  ) as typeof runtime & ProviderSupport;
 }
 
 /**

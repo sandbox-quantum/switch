@@ -1,4 +1,5 @@
 import { sealedLoginSchema } from '@switch-console/agent-providers';
+import { GROK_BUILD_FLAG } from '@switch-console/shared';
 import { z } from 'zod';
 import { PROVIDERS } from './providers';
 
@@ -398,6 +399,12 @@ export const statusResponseSchema = z.object({
    */
   controller_release: z.unknown().optional(),
   /**
+   * The deployment's flags a controller acts on itself, each on or off; absent
+   * from older servers. Kept unread here, as `controller_release` is:
+   * `grokBuildFrom` reads it.
+   */
+  feature_flags: z.unknown().optional(),
+  /**
    * The providers the server's feature flags offer: a box offers a flagged
    * provider only once this names it (`offeredOnBox`). Absent from a server
    * that predates it, and read as absent when malformed, so it cannot fail
@@ -406,6 +413,19 @@ export const statusResponseSchema = z.object({
   offered_providers: z.array(z.string().max(100)).max(200).optional().catch(undefined),
 });
 export type StatusResponse = z.infer<typeof statusResponseSchema>;
+
+/**
+ * Whether a status answer's `feature_flags` turns `grok_build` on, which makes
+ * the `cursor` provider Grok Build on this machine. Anything else, a server
+ * that does not send it among them, is off.
+ */
+export function grokBuildFrom(flags: unknown): boolean {
+  return (
+    typeof flags === 'object' &&
+    flags !== null &&
+    (flags as Record<string, unknown>)[GROK_BUILD_FLAG] === true
+  );
+}
 
 // §4 Operations
 
