@@ -51,18 +51,20 @@ export const STABLE_MANAGED_SERVER_FLAGS: readonly string[] = [
 
 /**
  * The flags a server on the canary pin (`CANARY_SWITCH_VERSION`, which dev
- * builds run too) is started with. As of the 0.32.0 stable pin these match the
- * stable set; a flag moves into `STABLE_MANAGED_SERVER_FLAGS` in the change
- * that moves the stable pin to a release that has it. Canary-only flags (for a
- * feature only the pre-release switch-core knows) go here, on top of the stable
- * ones — there are none right now.
+ * builds run too) is started with. A flag moves into
+ * `STABLE_MANAGED_SERVER_FLAGS` in the change that moves the stable pin to a
+ * release that has it. Canary-only flags (for a feature only the pre-release
+ * switch-core knows) go here, on top of the stable ones.
  *
  * switch-core refuses to start when `FEATURE_FLAGS_ENABLED` names a flag it
  * does not know, so a flag only belongs here or in the stable list once the
  * matching pin has it. A dev build pointed at an older release with
  * `SWITCH_CONSOLE_SERVER_VERSION` still gets this list.
  */
-export const CANARY_MANAGED_SERVER_FLAGS: readonly string[] = [...STABLE_MANAGED_SERVER_FLAGS];
+export const CANARY_MANAGED_SERVER_FLAGS: readonly string[] = [
+  ...STABLE_MANAGED_SERVER_FLAGS,
+  'skills_github_import',
+];
 
 /** Flags this repo's switch-core has always on, so a stack run from a checkout is not sent them. */
 const ALWAYS_ON_IN_CHECKOUT: readonly string[] = [
