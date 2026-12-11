@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   MAX_FOLDER_UPLOAD_BYTES,
@@ -109,18 +110,68 @@ export async function readSkillFolderSafe(dirPath: string): Promise<PickedSkillF
   };
 }
 
-/** Validate a local .zip file path before upload (no symlinks, <= 4 MB under gateway BodyLimit). */
-export async function readSkillZipSafe(filePath: string): Promise<PickedSkillZip> {
-  const st = await fs.lstat(filePath);
-  if (st.isSymbolicLink() || !st.isFile()) {
+/**
+ * Confine a renderer-supplied skill path to visible files/folders inside the
+ * user's home directory, following the same model as `readAudioFileDataUrl`:
+ * - Resolves `realpath` first so symlinks in parent directories are resolved
+ *   before any check.
+ * - Requires the resolved path to be strictly inside `homeDir`.
+ * - Refuses any path where any segment below `homeDir` starts with `.`
+ *   (including the root itself, e.g. `~/.ssh`).
+ * - Optionally requires a `.zip` extension on the resolved path.
+ */
+export async function confineUserSkillPath(
+  filePath: string,
+  options?: { requireZip?: boolean; homeDir?: string }
+): Promise<string> {
+  if (!filePath || typeof filePath !== 'string') {
+    throw new Error('Invalid skill path.');
+  }
+  const inputPath = path.resolve(filePath);
+  const lst = await fs.lstat(inputPath);
+  if (lst.isSymbolicLink()) {
+    throw new Error('Symbolic links cannot be imported.');
+  }
+
+  const resolvedPath = await fs.realpath(inputPath);
+  const resolvedHome = await fs.realpath(path.resolve(options?.homeDir ?? os.homedir()));
+  const homePrefix = resolvedHome.endsWith(path.sep) ? resolvedHome : `${resolvedHome}${path.sep}`;
+  if (!resolvedPath.startsWith(homePrefix)) {
+    throw new Error('Skill path must be inside your home directory.');
+  }
+
+  const rel = path.relative(resolvedHome, resolvedPath);
+  const segments = rel.split(path.sep).filter(Boolean);
+  if (segments.length === 0 || segments.some((seg) => seg.startsWith('.'))) {
+    throw new Error('Hidden files and folders cannot be imported.');
+  }
+
+  if (options?.requireZip && path.extname(resolvedPath).toLowerCase() !== '.zip') {
+    throw new Error('Skill archive must be a .zip file.');
+  }
+
+  return resolvedPath;
+}
+
+/** Validate a local .zip file path before upload (confined to home, no symlinks/hidden segments, .zip, <= 4 MB). */
+export async function readSkillZipSafe(
+  filePath: string,
+  options?: { homeDir?: string }
+): Promise<PickedSkillZip> {
+  const resolvedPath = await confineUserSkillPath(filePath, {
+    requireZip: true,
+    homeDir: options?.homeDir,
+  });
+  const st = await fs.stat(resolvedPath);
+  if (!st.isFile()) {
     throw new Error('Selected path is not a regular .zip file.');
   }
   if (st.size > MAX_ZIP_UPLOAD_BYTES) {
     throw new Error('That zip is too big to upload (more than 4 MB, or more than 5,000 files).');
   }
   return {
-    zipPath: filePath,
-    fileName: path.basename(filePath),
+    zipPath: resolvedPath,
+    fileName: path.basename(resolvedPath),
     sizeBytes: st.size,
   };
 }
@@ -170,19 +221,18 @@ export async function readCompanionFilesSafe(filePaths: string[]): Promise<Picke
 }
 
 export async function readDroppedSkillPath(
-  filePath: string
+  filePath: string,
+  options?: { homeDir?: string }
 ): Promise<
   { kind: 'folder'; picked: PickedSkillFolder } | { kind: 'zip'; picked: PickedSkillZip }
 > {
-  const st = await fs.lstat(filePath);
-  if (st.isSymbolicLink()) {
-    throw new Error('Symbolic links cannot be imported.');
-  }
+  const resolvedPath = await confineUserSkillPath(filePath, { homeDir: options?.homeDir });
+  const st = await fs.stat(resolvedPath);
   if (st.isDirectory()) {
-    return { kind: 'folder', picked: await readSkillFolderSafe(filePath) };
+    return { kind: 'folder', picked: await readSkillFolderSafe(resolvedPath) };
   }
-  if (st.isFile() && filePath.toLowerCase().endsWith('.zip')) {
-    return { kind: 'zip', picked: await readSkillZipSafe(filePath) };
+  if (st.isFile() && path.extname(resolvedPath).toLowerCase() === '.zip') {
+    return { kind: 'zip', picked: await readSkillZipSafe(resolvedPath, options) };
   }
   throw new Error('Drop a folder or a .zip archive.');
 }

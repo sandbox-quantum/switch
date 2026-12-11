@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readSkillFolderSafe, readSkillZipSafe } from './skill-fs-picker';
+import { readDroppedSkillPath, readSkillFolderSafe, readSkillZipSafe } from './skill-fs-picker';
 
 const tempDirs: string[] = [];
 
@@ -60,12 +60,145 @@ describe('readSkillFolderSafe', () => {
   });
 
   it('refuses symlinked zip files', async () => {
-    const root = await makeTempDir();
-    const realZip = path.join(root, 'real.zip');
-    const linkZip = path.join(root, 'link.zip');
+    const home = await makeTempDir();
+    const realZip = path.join(home, 'real.zip');
+    const linkZip = path.join(home, 'link.zip');
     await fs.writeFile(realZip, 'PK\x05\x06');
     await fs.symlink(realZip, linkZip);
 
-    await expect(readSkillZipSafe(linkZip)).rejects.toThrow(/not a regular \.zip/);
+    await expect(readSkillZipSafe(linkZip, { homeDir: home })).rejects.toThrow(/Symbolic links/);
+  });
+});
+
+describe('readDroppedSkillPath and readSkillZipSafe confinement', () => {
+  async function setupFixture() {
+    const home = await makeTempDir();
+    const outside = await makeTempDir();
+
+    // Normal folder and zip inside home
+    const normalFolder = path.join(home, 'skills', 'demo');
+    await fs.mkdir(normalFolder, { recursive: true });
+    await fs.writeFile(path.join(normalFolder, 'SKILL.md'), '---\nname: demo\n---\n# Demo\n');
+
+    const normalZip = path.join(home, 'skills', 'demo.zip');
+    await fs.writeFile(normalZip, 'PK\x05\x06');
+
+    const nonZip = path.join(home, 'skills', 'notes.txt');
+    await fs.writeFile(nonZip, 'hello');
+
+    // Dot-folder root (~/.hidden-skill and ~/.hidden.zip)
+    const dotRootFolder = path.join(home, '.hidden-skill');
+    await fs.mkdir(dotRootFolder);
+    await fs.writeFile(path.join(dotRootFolder, 'SKILL.md'), '# Hidden\n');
+    const dotRootZip = path.join(home, '.hidden.zip');
+    await fs.writeFile(dotRootZip, 'PK\x05\x06');
+
+    // Dot-folder in the middle (~/work/.secret/skill and ~/work/.secret/skill.zip)
+    const dotMidFolder = path.join(home, 'work', '.secret', 'skill');
+    await fs.mkdir(dotMidFolder, { recursive: true });
+    await fs.writeFile(path.join(dotMidFolder, 'SKILL.md'), '# Mid\n');
+    const dotMidZip = path.join(home, 'work', '.secret', 'skill.zip');
+    await fs.writeFile(dotMidZip, 'PK\x05\x06');
+
+    // Outside home
+    const outsideFolder = path.join(outside, 'ext-skill');
+    await fs.mkdir(outsideFolder);
+    await fs.writeFile(path.join(outsideFolder, 'SKILL.md'), '# Outside\n');
+    const outsideZip = path.join(outside, 'ext.zip');
+    await fs.writeFile(outsideZip, 'PK\x05\x06');
+
+    // Symlink in a parent directory pointing outside home and into a dot-folder
+    const linkToOutside = path.join(home, 'safe-outside-link');
+    await fs.symlink(outside, linkToOutside);
+    const linkToDot = path.join(home, 'safe-dot-link');
+    await fs.symlink(path.join(home, 'work', '.secret'), linkToDot);
+
+    return {
+      home,
+      normalFolder,
+      normalZip,
+      nonZip,
+      dotRootFolder,
+      dotRootZip,
+      dotMidFolder,
+      dotMidZip,
+      outsideFolder,
+      outsideZip,
+      parentLinkOutsideFolder: path.join(linkToOutside, 'ext-skill'),
+      parentLinkOutsideZip: path.join(linkToOutside, 'ext.zip'),
+      parentLinkDotFolder: path.join(linkToDot, 'skill'),
+      parentLinkDotZip: path.join(linkToDot, 'skill.zip'),
+    };
+  }
+
+  it('allows normal folder and zip paths inside home', async () => {
+    const fx = await setupFixture();
+
+    const droppedFolder = await readDroppedSkillPath(fx.normalFolder, { homeDir: fx.home });
+    expect(droppedFolder.kind).toBe('folder');
+    if (droppedFolder.kind === 'folder') {
+      expect(Object.keys(droppedFolder.picked.files)).toEqual(['SKILL.md']);
+    }
+
+    const droppedZip = await readDroppedSkillPath(fx.normalZip, { homeDir: fx.home });
+    expect(droppedZip.kind).toBe('zip');
+
+    const zipChecked = await readSkillZipSafe(fx.normalZip, { homeDir: fx.home });
+    expect(zipChecked.fileName).toBe('demo.zip');
+  });
+
+  it('refuses dot-folder roots for both drop-path and zipPath', async () => {
+    const fx = await setupFixture();
+    await expect(readDroppedSkillPath(fx.dotRootFolder, { homeDir: fx.home })).rejects.toThrow(
+      /Hidden files and folders/
+    );
+    await expect(readSkillZipSafe(fx.dotRootZip, { homeDir: fx.home })).rejects.toThrow(
+      /Hidden files and folders/
+    );
+  });
+
+  it('refuses dot-folders in the middle of the path for both drop-path and zipPath', async () => {
+    const fx = await setupFixture();
+    await expect(readDroppedSkillPath(fx.dotMidFolder, { homeDir: fx.home })).rejects.toThrow(
+      /Hidden files and folders/
+    );
+    await expect(readSkillZipSafe(fx.dotMidZip, { homeDir: fx.home })).rejects.toThrow(
+      /Hidden files and folders/
+    );
+  });
+
+  it('resolves parent directory symlinks before checking home and hidden-segment rules', async () => {
+    const fx = await setupFixture();
+    await expect(
+      readDroppedSkillPath(fx.parentLinkOutsideFolder, { homeDir: fx.home })
+    ).rejects.toThrow(/inside your home directory/);
+    await expect(readSkillZipSafe(fx.parentLinkOutsideZip, { homeDir: fx.home })).rejects.toThrow(
+      /inside your home directory/
+    );
+
+    await expect(
+      readDroppedSkillPath(fx.parentLinkDotFolder, { homeDir: fx.home })
+    ).rejects.toThrow(/Hidden files and folders/);
+    await expect(readSkillZipSafe(fx.parentLinkDotZip, { homeDir: fx.home })).rejects.toThrow(
+      /Hidden files and folders/
+    );
+  });
+
+  it('refuses paths outside home for both drop-path and zipPath', async () => {
+    const fx = await setupFixture();
+    await expect(readDroppedSkillPath(fx.outsideFolder, { homeDir: fx.home })).rejects.toThrow(
+      /inside your home directory/
+    );
+    await expect(readSkillZipSafe(fx.outsideZip, { homeDir: fx.home })).rejects.toThrow(
+      /inside your home directory/
+    );
+  });
+
+  it('refuses non-.zip paths passed as zipPath', async () => {
+    const fx = await setupFixture();
+    await expect(readSkillZipSafe(fx.nonZip, { homeDir: fx.home })).rejects.toThrow(/\.zip file/);
+    await expect(readDroppedSkillPath(fx.nonZip, { homeDir: fx.home })).rejects.toThrow(
+      /Drop a folder or a \.zip/
+    );
   });
 });
