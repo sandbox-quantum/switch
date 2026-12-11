@@ -619,3 +619,29 @@ class TestTheCatalog:
         assert [service for service, _ in removed] == ["google-drive"]
         assert len(google.revoked) == 1
         assert warning is None
+
+    async def test_a_server_no_longer_offering_one_keeps_its_grant_on_disconnect(
+        self, session_factory
+    ) -> None:
+        """Disconnecting Google Workspace on a server whose catalog no longer
+        has Google Drive doesn't revoke at Google, where Drive's connection
+        shares the grant."""
+        on, google = _world(session_factory, CATALOG)
+        ada = await add_member(session_factory, "ada")
+        async with on.client() as client:
+            await _connect(google, client, ada, "google-drive", "read")
+        off, _ = _build(
+            session_factory,
+            BEFORE_SPLIT_CATALOG,
+            workspace_gate=False,
+            disabled={},
+            google=google,
+            app_set_up=True,
+        )
+        async with off.client() as client:
+            await _connect(google, client, ada, "google-workspace", None)
+        broker = off.gateway_app.state.service_broker
+        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+            warning = await broker.disconnect(session, ada.id, "google-workspace")
+        assert google.revoked == []
+        assert warning is not None and "google-drive" in warning

@@ -76,6 +76,7 @@ from switch_core.connections.app_credentials import (
     reads_only,
 )
 from switch_core.connections.loader import (
+    CATALOG,
     TOKEN_PLACEHOLDER,
     AccessLevel,
     ChoicesError,
@@ -87,6 +88,7 @@ from switch_core.connections.loader import (
     PasteMethodName,
     TokenPolicy,
     app_name,
+    app_owner,
     render,
 )
 from switch_core.connections.organization_apps import (
@@ -2053,7 +2055,11 @@ class ServiceBroker:
         project = _GOOGLE_CLIENT_ID.fullmatch(client_id)
         if project is not None:
             return ("google", project.group(1))
-        return (service, client_id)
+        entry = self._known_entry(service)
+        return (
+            service if entry is None else app_owner(entry.definition),
+            client_id,
+        )
 
     async def _kept_in_grant(self, service: str, signed_in: SignIn) -> list[str]:
         """The services of the connections Switch keeps in this workspace
@@ -2090,13 +2096,19 @@ class ServiceBroker:
             }
         )
 
+    def _known_entry(self, service: str) -> Connection | None:
+        """`service`'s entry, offered here or not: how a vendor revokes a
+        sign-in doesn't change when a feature flag takes the entry away, and
+        a connection made before then is still revoked that way."""
+        return self._catalog.get(service) or CATALOG.get(service)
+
     def _revocation_ends_tokens(self, service: str) -> bool:
-        entry = self._catalog.get(service)
+        entry = self._known_entry(service)
         oauth = None if entry is None else entry.definition.auth.oauth
         return oauth is not None and oauth.revocation_ends_tokens
 
     def _revocation_ends_grant(self, service: str) -> bool:
-        entry = self._catalog.get(service)
+        entry = self._known_entry(service)
         oauth = None if entry is None else entry.definition.auth.oauth
         return oauth is not None and oauth.revocation_ends_grant
 
@@ -3493,7 +3505,12 @@ class ServiceBroker:
             kept is not None
             and account_id is not None
             and self._shares_grant(
-                (service, kept.oauth_client_id, kept.account_id, dict(kept.choices)),
+                (
+                    kept.service,
+                    kept.oauth_client_id,
+                    kept.account_id,
+                    dict(kept.choices),
+                ),
                 (service, oauth_client_id, account_id, choices),
             )
         )
