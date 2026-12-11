@@ -57,10 +57,12 @@ export const STABLE_MANAGED_SERVER_FLAGS: readonly string[] = [
  * feature only the pre-release switch-core knows) go here, on top of the stable
  * ones — there are none right now.
  *
- * switch-core refuses to start when `FEATURE_FLAGS_ENABLED` names a flag it
- * does not know, so a flag only belongs here or in the stable list once the
- * matching pin has it. A dev build pointed at an older release with
- * `SWITCH_CONSOLE_SERVER_VERSION` still gets this list.
+ * Older switch-core releases refuse to start when `FEATURE_FLAGS_ENABLED`
+ * names a flag they do not know; newer releases log a warning and drop unknown
+ * flags when Console runs them (`MANAGED_BY_CONSOLE=true`). Keep the same rule:
+ * a flag only belongs here or in the stable list once the matching pin has it,
+ * since older pinned releases still refuse. A dev build pointed at an older
+ * release with `SWITCH_CONSOLE_SERVER_VERSION` still gets this list.
  */
 export const CANARY_MANAGED_SERVER_FLAGS: readonly string[] = [...STABLE_MANAGED_SERVER_FLAGS];
 
