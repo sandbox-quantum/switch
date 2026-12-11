@@ -9,13 +9,10 @@ import httpx
 import pytest
 
 from switch_core.connections.adapters import ServiceAdapterError
-from switch_core.connections.adapters.oauth import (
-    OAuthAdapter,
-    OAuthClientCredentials,
-    StaticClient,
-)
+from switch_core.connections.adapters.oauth import OAuthAdapter
 from switch_core.connections.broker import ServiceBroker, ServiceError
 from switch_core.connections.loader import CATALOG
+from switch_core.connections.oauth_clients import CimdClient, cimd_client_id
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS
@@ -48,6 +45,7 @@ def test_vercel_catalog_gating_and_minimal_scopes() -> None:
     defn = CATALOG["vercel"].definition
     assert defn.enabled is True
     assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.auth.oauth is not None and defn.auth.oauth.registration == "cimd"
     assert defn.tools is not None and defn.tools.mode == "classified"
     assert defn.access is not None and defn.access.write is not None
     assert "ema_issuer:manage" not in defn.access.write.scopes
@@ -90,6 +88,7 @@ async def test_vercel_oauth_discovery_pkce_refresh_and_revocation() -> None:
                     "userinfo_endpoint": "https://api.vercel.com/login/oauth/userinfo",
                     "code_challenge_methods_supported": ["S256"],
                     "token_endpoint_auth_methods_supported": ["none"],
+                    "client_id_metadata_document_supported": True,
                 },
             )
         if url == "https://api.vercel.com/login/oauth/token":
@@ -127,22 +126,25 @@ async def test_vercel_oauth_discovery_pkce_refresh_and_revocation() -> None:
             return httpx.Response(200)
         return httpx.Response(404)
 
+    expected_client_id = cimd_client_id("https://switch.example.test", "vercel")
+    callback_uri = (
+        "https://switch.example.test/gateway/service-connections/vercel/flows/callback"
+    )
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        client = StaticClient(
-            OAuthClientCredentials(
-                "vercel-dcr-client", None, authentication=None, pinned_choices={}
-            )
+        client = CimdClient(
+            service="vercel", name="Vercel", client_id=expected_client_id
         )
         adapter = OAuthAdapter(defn, client, http)
 
         auth_url = await adapter.authorization_url(
-            redirect_uri="http://127.0.0.1:39231/callback",
+            redirect_uri=callback_uri,
             state="state-123",
             code_challenge="challenge-abc",
             scopes=["openid", "email", "offline_access"],
             choices={},
         )
         qs = parse_qs(urlsplit(auth_url).query)
+        assert qs["client_id"] == [expected_client_id]
         assert qs["code_challenge_method"] == ["S256"]
         assert qs["code_challenge"] == ["challenge-abc"]
         assert qs["state"] == ["state-123"]
@@ -150,10 +152,11 @@ async def test_vercel_oauth_discovery_pkce_refresh_and_revocation() -> None:
         sign_in = await adapter.exchange_code(
             code="auth-code-1",
             verifier="verifier-xyz",
-            redirect_uri="http://127.0.0.1:39231/callback",
+            redirect_uri=callback_uri,
             scopes=["openid", "email", "offline_access"],
             choices={},
         )
+        assert sign_in.client_id == expected_client_id
         identity = await adapter.identify_sign_in(sign_in, {})
         assert identity.account_id == "usr_123"
         assert identity.label == "dev@example.test"
@@ -178,10 +181,10 @@ async def test_vercel_discovery_refuses_redirects() -> None:
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(redirect_handler)
     ) as http:
-        client = StaticClient(
-            OAuthClientCredentials(
-                "vercel-dcr-client", None, authentication=None, pinned_choices={}
-            )
+        client = CimdClient(
+            service="vercel",
+            name="Vercel",
+            client_id=cimd_client_id("https://switch.example.test", "vercel"),
         )
         adapter = OAuthAdapter(defn, client, http)
         with pytest.raises(ServiceAdapterError):

@@ -16,11 +16,13 @@ auth:
   # `offline_access` is granted.
   refresh: rotating
   oauth:
-    # Live-probed 2026-12-10: https://mcp.vercel.com/.well-known/oauth-protected-resource
-    # points to https://vercel.com, whose AS metadata advertises RFC 7591
-    # dynamic client registration (https://api.vercel.com/login/oauth/register),
-    # PKCE S256 only, and RFC 7009 revocation.
-    registration: dynamic
+    # Live-probed 2026-12-11: https://mcp.vercel.com/.well-known/oauth-protected-resource
+    # points to https://vercel.com, whose AS metadata advertises
+    # `client_id_metadata_document_supported: true` (MCP CIMD), PKCE S256 only,
+    # and RFC 7009 revocation. Vercel's DCR endpoint rejects non-loopback HTTPS
+    # callbacks (`400 invalid_redirect_uri`), whereas CIMD accepts Switch's
+    # HTTPS `client-metadata.json` URL directly with zero static secrets.
+    registration: cimd
     redirect: [core, loopback]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
     # Advertised at https://api.vercel.com/login/oauth/token/revoke.
