@@ -97,6 +97,17 @@ describe('running a provider sign-in from Console', () => {
     expect(exits()).toEqual([{ attemptId, exitCode: 0, error: null }]);
   });
 
+  it("reads no other provider's output for Copilot's snags: its exit code alone ends it, as before", async () => {
+    const { attemptId } = providerLoginRunner.start('codex');
+    await finish(
+      children[0]!.child,
+      'Failed to request device code: Bad Request\nLogin succeeded, but the token was not saved.\n',
+      0
+    );
+    expect(children).toHaveLength(1);
+    expect(exits()).toEqual([{ attemptId, exitCode: 0, error: null }]);
+  });
+
   it('tries only once more: a second refusal ends the attempt with what it said', async () => {
     const { attemptId } = providerLoginRunner.start('copilot');
     const refused = 'Login failed: Error: Failed to request device code: Bad Request\n';

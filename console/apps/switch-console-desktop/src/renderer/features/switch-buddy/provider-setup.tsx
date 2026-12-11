@@ -5,6 +5,7 @@ import { TermInfo } from '@switch-console/chat-ui/primitives/term-info';
 import { CircleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { offersKeyForm } from '@renderer/features/machines/this-computer-key-form';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { requireProvider } from '@shared/core/providers/agent-provider-registry';
 import { BuddyKeyForm } from './buddy-key-form';
 import { ComputerNote, ProviderCard, SelectedPanel } from './provider-cards';
@@ -38,6 +39,8 @@ export const ProviderSetup = observer(function ProviderSetup({
   startWith: string | null;
 }) {
   const computer = thisComputer.state;
+  // The key form comes with the server's `additional_agent_providers` flag (`offersKeyForm`).
+  const flags = useFeatureFlags(serverId);
   const setup = useProviderSetup({
     serverId,
     workspaceId,
@@ -94,7 +97,7 @@ export const ProviderSetup = observer(function ProviderSetup({
             installFailed={setup.installFailed === selected.id}
             onCheckAgain={() => void setup.checkAgain()}
             keyForm={
-              offersKeyForm(selected.id) ? (
+              offersKeyForm(selected.id, flags) ? (
                 <BuddyKeyForm
                   key={selected.id}
                   serverId={serverId}

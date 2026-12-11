@@ -135,6 +135,14 @@ export type EmbeddedControllerDeps = {
   movedAgents: (serverId: string) => Promise<string[]>;
   /** Provider checks made ahead of the controller, for it to take, or null when there are none. */
   providerSeed: () => string | null;
+  /**
+   * Whether the server takes logins given to this computer: its
+   * `additional_agent_providers` flag, which the key form and giving this
+   * computer a login come with. Off, the controller is launched as before
+   * them, keeping no key, so Switch is told of none and offers no login for
+   * this computer.
+   */
+  sealsGivenLogins: (serverId: string) => Promise<boolean>;
 };
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -779,6 +787,18 @@ export class EmbeddedControllerService {
   }
 
   /**
+   * The keypair to hand the controller at launch: where the server takes
+   * logins given to this computer (`sealsGivenLogins`), or one was kept
+   * already, so a login sealed to it while the flag was on still opens.
+   * Otherwise none, as before given logins on this computer.
+   */
+  private async launchSealingKey(serverId: string): Promise<SealingKeyPair | null> {
+    const kept = (await this.deps.secrets.getSecret(sealingKeySecretKey(serverId))) !== null;
+    if (!kept && !(await this.deps.sealsGivenLogins(serverId).catch(() => false))) return null;
+    return this.sealingKeyPair(serverId);
+  }
+
+  /**
    * The public half of the key logins given to this computer for `serverId`
    * are sealed to, or null before its controller first started with one.
    */
@@ -803,6 +823,7 @@ export class EmbeddedControllerService {
       throw new Error(
         'The credential for this computer is missing. Turn it off and on again to enroll afresh.'
       );
+    const sealingKey = await this.launchSealingKey(serverId);
     return {
       executable: this.deps.execPath,
       args: [
@@ -817,7 +838,7 @@ export class EmbeddedControllerService {
         '--name',
         record.name,
         '--credential-stdin',
-        '--sealing-key-stdin',
+        ...(sealingKey ? ['--sealing-key-stdin'] : []),
         '--shared-host-bundle',
         this.deps.bundles.sharedHost(),
         '--device-root',
@@ -830,7 +851,7 @@ export class EmbeddedControllerService {
         SWITCH_CONTROLLER_LOG_LEVEL: 'info',
       },
       // With the keypair given logins are sealed to (`--sealing-key-stdin`).
-      credential: JSON.stringify({ credential, sealingKey: await this.sealingKeyPair(serverId) }),
+      credential: sealingKey ? JSON.stringify({ credential, sealingKey }) : credential,
     };
   }
 

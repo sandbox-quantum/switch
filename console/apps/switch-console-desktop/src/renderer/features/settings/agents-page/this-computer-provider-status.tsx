@@ -10,6 +10,7 @@ import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-manage
 import { ProviderConnectionStatus } from '@renderer/lib/components/provider-connection-status';
 import { ReportedProviderLine } from '@renderer/lib/components/provider-status-row';
 import { reportedHeadline } from '@renderer/lib/components/reported-provider';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { reprobeThisComputer } from '@renderer/lib/stores/use-agent-installation-statuses';
 import {
@@ -40,6 +41,9 @@ export function ThisComputerProviderStatus({
       Promise.all([recheckThisComputer(queryClient), reprobeThisComputer(queryClient)]),
   });
   const reported = reportedProvider(report.data, providerId);
+  // The key form comes with the server's `additional_agent_providers` flag (`offersKeyForm`).
+  const flags = useFeatureFlags(report.data?.serverId ?? null);
+  const keyForm = offersKeyForm(providerId, flags);
 
   // Neither check is shown until it is known whether there is a report, so
   // the line does not flip from one answer to the other.
@@ -88,7 +92,7 @@ export function ThisComputerProviderStatus({
         provider &&
         reported.problem !== 'not installed' && (
           <>
-            {offersKeyForm(providerId) && report.data && (
+            {keyForm && report.data && (
               <KeySignIn
                 serverId={report.data.serverId}
                 providerId={providerId}
@@ -98,7 +102,7 @@ export function ThisComputerProviderStatus({
             {/* None for Pi: its own sign-in offers a Claude subscription. */}
             {provider.loginCommand !== null && (
               <p className="mt-2 text-foreground-muted">
-                {offersKeyForm(providerId) ? 'Or run ' : 'Run '}
+                {keyForm ? 'Or run ' : 'Run '}
                 <code className="text-xs select-all">{provider.loginCommand}</code> in a terminal on
                 this computer, then Recheck.
               </p>

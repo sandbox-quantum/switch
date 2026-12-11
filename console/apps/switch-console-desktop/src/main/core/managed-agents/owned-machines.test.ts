@@ -64,6 +64,18 @@ describe('machineProvider', () => {
     ).toEqual({ provider: 'kiro', ready: true, problem: null, detail: warning, loginHelps: true });
   });
 
+  it('says nothing more of a ready GA provider than that it is ready, as before', () => {
+    expect(
+      machineProvider({
+        provider: 'claude',
+        installed: true,
+        auth: 'ok',
+        problem: 'The claude login given to this machine is not used.',
+        loginHelps: true,
+      })
+    ).toEqual({ provider: 'claude', ready: true, problem: null, detail: null, loginHelps: true });
+  });
+
   it('says why a provider is not ready', () => {
     const problem = (installed: boolean, auth: 'ok' | 'expired' | 'missing' | 'unknown') =>
       machineProvider({ provider: 'codex', installed, auth, problem: null, loginHelps: true });
@@ -208,7 +220,7 @@ describe('ownedMachines', () => {
   it('offers this computer a login once its controller registered the key Console keeps for it', () => {
     const [laptop] = ownedMachines(
       [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
-      { thisComputer: 'laptop', sshHosts: [] }
+      { thisComputer: 'laptop', sshHosts: [], thisComputerKeyed: true }
     );
     expect(laptop?.acceptsLogins).toBe(true);
     const [fresh] = ownedMachines([controller({ id: 'laptop', kind: 'console' })], {
@@ -216,6 +228,14 @@ describe('ownedMachines', () => {
       sshHosts: [],
     });
     expect(fresh?.acceptsLogins).toBe(false);
+  });
+
+  it('without a key Console keeps for this computer (additional_agent_providers off), offers it no login, whatever key Switch reports', () => {
+    const [laptop] = ownedMachines(
+      [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
+      { thisComputer: 'laptop', sshHosts: [] }
+    );
+    expect(laptop?.acceptsLogins).toBe(false);
   });
 
   it('marks the owner’s Switch Cloud machine', () => {

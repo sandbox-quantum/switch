@@ -95,12 +95,14 @@ import {
 
 /** This Console's own controllers on a server: this computer's, and its SSH hosts'. */
 async function localControllersOn(serverId: string): Promise<LocalControllers> {
-  const [thisComputer, hosts] = await Promise.all([
+  const [thisComputer, hosts, thisComputerKey] = await Promise.all([
     embeddedControllerService.enrolledControllerId(serverId),
     hostControllerService.recordsOn(serverId),
+    embeddedControllerService.sealingPublicKey(serverId).catch(() => null),
   ]);
   return {
     thisComputer,
+    thisComputerKeyed: thisComputerKey !== null,
     sshHosts: hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
   };
 }

@@ -109,6 +109,7 @@ function service(overrides: Partial<EmbeddedControllerDeps> = {}): EmbeddedContr
     stopTimeoutMs: 200,
     movedAgents: async () => moved,
     providerSeed: () => null,
+    sealsGivenLogins: async () => true,
     ...overrides,
   });
   services.push(created);
@@ -197,6 +198,32 @@ describe('EmbeddedControllerService', () => {
     expect(
       args.slice(args.indexOf('--provider-seed'), args.indexOf('--provider-seed') + 2)
     ).toEqual(['--provider-seed', '/data/provider-precheck.json']);
+  });
+
+  it('without additional_agent_providers, launches as before given logins: no keypair made or handed over', async () => {
+    const service = await enabled({ sealsGivenLogins: async () => false });
+    const call = calls[0]!;
+    expect(call.args).toContain('--credential-stdin');
+    expect(call.args).not.toContain('--sealing-key-stdin');
+    await waitFor(() => call.child.stdin.writableEnded, 'stdin closed');
+    expect(call.child.received).toBe(CREDENTIAL);
+    expect(secrets.has(sealingKeySecretKey(SERVER))).toBe(false);
+    expect(await service.sealingPublicKey(SERVER)).toBeNull();
+  });
+
+  it('keeps handing over a keypair kept while the flag was on, so logins sealed to it still open', async () => {
+    secrets.set(
+      sealingKeySecretKey(SERVER),
+      JSON.stringify({ publicKey: 'pub', privateKey: 'priv' })
+    );
+    await enabled({ sealsGivenLogins: async () => false });
+    const call = calls[0]!;
+    expect(call.args).toContain('--sealing-key-stdin');
+    await waitFor(() => call.child.stdin.writableEnded, 'stdin closed');
+    expect(JSON.parse(call.child.received)).toEqual({
+      credential: CREDENTIAL,
+      sealingKey: { publicKey: 'pub', privateKey: 'priv' },
+    });
   });
 
   it('enrolls, keeps the credential in the secrets store only, and hands it to the child on stdin', async () => {

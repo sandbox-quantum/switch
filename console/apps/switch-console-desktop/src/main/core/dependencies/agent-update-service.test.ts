@@ -237,6 +237,31 @@ describe('AgentUpdateService', () => {
     vi.unstubAllGlobals();
   });
 
+  it("does not ask a provider's own resolver while no server offers the provider", async () => {
+    const resolveLatestVersion = vi.fn().mockResolvedValue('26.12.1');
+    vi.mocked(getDependencyDescriptor).mockReturnValue({
+      id: 'junie',
+      updates: {
+        kind: 'supported' as const,
+        releaseSource: { kind: 'none' as const },
+        update: { kind: 'cli' as const, args: ['update'] },
+      },
+      commandHooks: { resolveLatestVersion },
+    } as never);
+
+    const service = new AgentUpdateService({ offered: async (id) => id !== 'junie' });
+    const { manager, emitStatus } = makeManager();
+    service.attach(manager as unknown as HostDependencyManager, undefined);
+    emitStatus({ ...baseEvent, id: 'junie' as DependencyId });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(resolveLatestVersion).not.toHaveBeenCalled();
+    expect(service.getUpdateInfo('junie' as DependencyId, '26.11.3')).toEqual({
+      latestVersion: null,
+      updateAvailable: false,
+    });
+  });
+
   it('enrichHostDependency: unknown+package-manager => updateAvailable=false', async () => {
     const pmDescriptor = {
       id: 'amp',

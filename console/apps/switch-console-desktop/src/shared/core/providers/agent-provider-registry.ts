@@ -158,6 +158,18 @@ export function providerSupport(id: string): ProviderSupport {
   return getProvider(id)?.support ?? noProviderSupport(id);
 }
 
+/**
+ * What Switch can do for `id` on a server with `flags`: none for a provider
+ * the server does not offer. A machine still reports such a provider, and its
+ * row stays as it was before logins, browser sign-in and Switch Cloud were
+ * offered for it: nothing to give it from here.
+ */
+export function providerSupportOn(id: string, flags: FeatureFlags): ProviderSupport {
+  return isValidProviderId(id) && !providerOffered(id, flags)
+    ? noProviderSupport(id)
+    : providerSupport(id);
+}
+
 export function providerSupportsAutoMode(id: string): boolean {
   return getProvider(id)?.supportsAutoMode === true;
 }

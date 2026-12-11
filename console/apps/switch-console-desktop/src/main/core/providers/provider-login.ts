@@ -110,7 +110,9 @@ class ProviderLoginRunner {
     // `close`, not `exit`: its last lines are read once its output has ended.
     child.once('close', (code, signal) => {
       if (signal) return end(code, `${loginCommand} was stopped (${signal}).`);
-      const snag = signInSnag(written);
+      // Copilot's own snags (GitHub's device-code refusal, a token not kept):
+      // any other provider's sign-in ends on its exit code alone, as before.
+      const snag = providerId === 'copilot' ? signInSnag(written) : null;
       if (snag === 'retry' && !attempt.retried && this.current?.child === child) {
         log.info('A provider sign-in was refused a device code; trying once more', {
           provider: providerId,

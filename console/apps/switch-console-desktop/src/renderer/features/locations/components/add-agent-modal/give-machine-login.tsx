@@ -14,13 +14,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { openExternalUrl } from '@renderer/lib/open-external';
+import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type { MachineSealingKey, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
   providerDisplayName,
-  providerSupport,
+  providerSupportOn,
 } from '@shared/core/providers/agent-provider-registry';
 
 function Fingerprint({ value }: { value: string }) {
@@ -156,13 +158,16 @@ export function SealingKeyNote({
  */
 export function machineLoginKinds(
   machine: Pick<OwnedMachine, 'cloud' | 'browserSignIn'>,
-  provider: AgentProviderId
+  provider: AgentProviderId,
+  /** The server's flags: a provider it does not offer is given nothing from here (`providerSupportOn`). */
+  flags: FeatureFlags
 ): { kinds: LoginKindOption[]; browserNote: string | null } {
+  const support = providerSupportOn(provider, flags);
   const { kind: browser, note } =
     machine.browserSignIn === null
       ? { kind: null, note: null }
-      : browserSignInOffer(providerSupport(provider), machine.cloud, machine.browserSignIn);
-  const pasted = providerLoginKinds(providerSupport(provider), true, machine.cloud);
+      : browserSignInOffer(support, machine.cloud, machine.browserSignIn);
+  const pasted = providerLoginKinds(support, true, machine.cloud);
   return { kinds: browser ? [browser, ...pasted] : pasted, browserNote: note };
 }
 
@@ -240,6 +245,7 @@ export function GiveMachineLogin({
   only?: readonly LoginKind[] | null;
 }) {
   const queryClient = useQueryClient();
+  const flags = useFeatureFlags(serverId);
   const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'sealing-key', machine.id];
   const sealingKey = useQuery({
     queryKey: sealingKeyQueryKey,
@@ -267,7 +273,7 @@ export function GiveMachineLogin({
         Checking how Claude signs in on this computer…
       </p>
     );
-  const offered = machineLoginKinds(machine, provider);
+  const offered = machineLoginKinds(machine, provider, flags);
   const allowed = only ? offered.kinds.filter((kind) => only.includes(kind.value)) : offered.kinds;
   const kinds = claudeOnVertex.data === true ? vertexFirst(allowed) : allowed;
   const { browserNote } = offered;
@@ -278,11 +284,11 @@ export function GiveMachineLogin({
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
       account={browserSignInAccount(
-        providerSupport(provider),
+        providerSupportOn(provider, flags),
         providerDisplayName(provider) ?? provider
       )}
       kinds={kinds}
-      modelKey={modelKeyOn(providerSupport(provider), machine.cloud)}
+      modelKey={modelKeyOn(providerSupportOn(provider, flags), machine.cloud)}
       thisComputer
       browser={
         kinds.some((kind) => kind.value === 'browser')

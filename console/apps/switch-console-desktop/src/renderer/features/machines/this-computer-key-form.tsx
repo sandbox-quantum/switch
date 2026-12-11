@@ -1,17 +1,27 @@
 import type { LoginKind } from '@switch-console/chat-ui/model/provider-catalogue';
 import { GiveMachineLogin } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
+import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
-  providerSupport,
+  providerSupportOn,
 } from '@shared/core/providers/agent-provider-registry';
 
 /** The logins the key form gives: a key typed in, never a file or a browser sign-in. */
 export const KEY_FORM_KINDS: readonly LoginKind[] = ['api-key', 'model-key'];
 
-/** Whether `provider` can be signed in on this computer with a key from Console. */
-export function offersKeyForm(provider: string): boolean {
-  return providerSupport(provider).loginKinds.some((kind) => KEY_FORM_KINDS.includes(kind));
+/**
+ * Whether `provider` can be signed in on this computer with a key from
+ * Console, on a server with `flags`. Only with `additional_agent_providers`
+ * on: this computer takes given logins only then (its controller is handed a
+ * key for them), so without it no provider, Claude Code and Codex included,
+ * is offered the form, as before it.
+ */
+export function offersKeyForm(provider: string, flags: FeatureFlags): boolean {
+  if (!flags.additional_agent_providers) return false;
+  return providerSupportOn(provider, flags).loginKinds.some((kind) =>
+    KEY_FORM_KINDS.includes(kind)
+  );
 }
 
 /**
