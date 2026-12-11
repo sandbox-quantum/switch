@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD
 from switch_core.management.advanced_config import validate_advanced_config
 from switch_core.management.schemas import DefinitionV1
 from switch_core.providers.schema import advanced_config_schema, providers_schema
@@ -31,7 +31,7 @@ def test_the_served_provider_list() -> None:
         ("codex", "Codex"),
         ("opencode", "OpenCode"),
         ("antigravity", "Antigravity"),
-        ("cursor", "Grok Build (formerly Cursor)"),
+        ("cursor", "Cursor CLI"),
         ("deepseek-harness", "DeepSeek Harness"),
         ("pi", "Pi"),
         ("copilot", "GitHub Copilot"),
@@ -50,6 +50,19 @@ def test_the_served_provider_list() -> None:
     assert by_id["cursor"]["advanced_fields"] == []
     assert by_id["kiro"]["advanced_fields"] == []
     assert by_id["droid"]["advanced_fields"] == []
+
+
+def test_the_served_provider_list_names_cursor_grok_build_with_its_flag_on() -> None:
+    def labels(flags: dict[str, bool]) -> dict[str, str]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: False, **flags})
+        return {p["id"]: p["label"] for p in served["providers"]}
+
+    assert labels({GROK_BUILD: True})["cursor"] == "Grok Build (formerly Cursor)"
+    assert labels({GROK_BUILD: False})["cursor"] == "Cursor CLI"
+    on, off = labels({GROK_BUILD: True}), labels({GROK_BUILD: False})
+    assert {k: v for k, v in on.items() if k != "cursor"} == {
+        k: v for k, v in off.items() if k != "cursor"
+    }
 
 
 def test_the_served_provider_list_without_the_additional_providers() -> None:

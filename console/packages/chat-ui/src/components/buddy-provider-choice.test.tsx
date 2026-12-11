@@ -95,7 +95,7 @@ describe('BuddyProviderChoice', () => {
   it.each([
     ['codex', 'Codex', 'ChatGPT'],
     ['opencode', 'OpenCode', 'ChatGPT'],
-    ['cursor', 'Grok Build', 'Grok or Cursor'],
+    ['cursor', 'Cursor', 'Cursor'],
     ['antigravity', 'Antigravity', 'Google'],
   ])(
     'names the account a browser sign-in to %s is with, on its button too',

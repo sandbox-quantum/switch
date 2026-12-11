@@ -724,6 +724,7 @@ class TestStatus:
             "report_within_s": 60,
             # No `wait_limit_seconds`: a v2 box's only (sweep row 6).
             "controller_release": None,
+            "feature_flags": {"grok_build": False},
         }
         assert online.json()[0]["release"] is None
         assert online.json()[0]["state"] == "online"
@@ -762,6 +763,7 @@ class TestStatus:
             "assignment_revision": 0,
             "report_within_s": 60,
             "controller_release": None,
+            "feature_flags": {"grok_build": False},
         }
         # The same row version: the report did not rewrite the row.
         assert after_unchanged == settled
@@ -922,6 +924,21 @@ _RELEASE = ControllerRelease(
     url="https://example.com/switch-agent-controller-0.31.0.tgz",
     sha256="b" * 64,
 )
+
+
+class TestControllerFeatureFlags:
+    async def test_the_status_answer_carries_grok_build_on(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        # A controller makes the `cursor` provider Grok Build on its machine
+        # only when its server says so.
+        harness = build_harness(session_factory, grok_build=True)
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            response = await report_status(client, controller, 1)
+        assert response.status_code == 200, response.text
+        assert response.json()["feature_flags"] == {"grok_build": True}
 
 
 class TestControllerRelease:

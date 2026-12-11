@@ -1,3 +1,4 @@
+import { grokBuildEnabled } from '@switch-console/shared';
 import { SIGNED_OUT_ERROR } from './readiness';
 
 /**
@@ -22,7 +23,7 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   cline: 'Cline',
   codex: 'Codex',
   copilot: 'GitHub Copilot',
-  cursor: 'Grok Build',
+  cursor: 'Cursor',
   'deepseek-harness': 'DeepSeek Harness',
   droid: 'Factory Droid',
   goose: 'Goose',
@@ -35,6 +36,8 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
 };
 
 export function providerName(provider: string): string {
+  // Cursor became Grok Build: so named where the server's `grok_build` is on.
+  if (provider === 'cursor' && grokBuildEnabled()) return 'Grok Build';
   return PROVIDER_NAMES[provider] ?? provider;
 }
 

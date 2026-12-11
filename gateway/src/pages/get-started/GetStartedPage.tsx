@@ -30,6 +30,7 @@ import {
   browserSignInOffer,
   loginHint,
   machineProviderOptions,
+  namedGrokBuild,
   providerLoginKinds,
   providerReportSettled,
 } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -1305,8 +1306,7 @@ const SIGN_IN_ACCOUNTS: Record<string, string> = {
   claude: "Claude",
   codex: "ChatGPT",
   opencode: "ChatGPT",
-  // Grok Build signs in with a Grok account; Cursor's CLI, and a Switch Cloud box, with a Cursor one.
-  cursor: "Grok or Cursor",
+  cursor: "Cursor",
   antigravity: "Google",
 };
 
@@ -1344,7 +1344,11 @@ function LoginForm({
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const browser = shown.value === "browser";
-  const account = SIGN_IN_ACCOUNTS[provider] ?? name;
+  // Grok Build, where the server's grok_build names it so, signs in with a Grok
+  // account; Cursor's CLI, and a Switch Cloud box, with a Cursor one.
+  const account = namedGrokBuild(provider, name)
+    ? "Grok or Cursor"
+    : (SIGN_IN_ACCOUNTS[provider] ?? name);
   const vertex = shown.value === "vertex";
   const signInFile = shown.value === "auth-json";
   const typed = shown.value === "setup-token" || shown.value === "api-key" ? shown.value : null;

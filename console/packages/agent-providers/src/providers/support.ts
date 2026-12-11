@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { grokBuildEnabled } from '@switch-console/shared';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
 
 /**
@@ -169,13 +170,15 @@ export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
 };
 
 /**
- * The variable a key given for Grok Build (provider `cursor`) goes in: an xAI
- * key (`xai-…`) in Grok Build's `XAI_API_KEY`, anything else in Cursor's
+ * The variable a key given for the `cursor` provider goes in. With
+ * `grok_build` on (`grokBuildEnabled`), where it is Grok Build: an xAI key
+ * (`xai-…`) in Grok Build's `XAI_API_KEY`, anything else in Cursor's
  * `CURSOR_API_KEY`, which a Cursor API key given before the rename still is.
- * Only that one is set: Grok Build takes an `XAI_API_KEY` set blank as its key.
+ * Only that one is set: Grok Build takes an `XAI_API_KEY` set blank as its
+ * key. Off, every key is Cursor's, as before.
  */
 export function grokBuildKeyVariable(key: string): 'XAI_API_KEY' | 'CURSOR_API_KEY' {
-  return key.trim().startsWith('xai-') ? 'XAI_API_KEY' : 'CURSOR_API_KEY';
+  return grokBuildEnabled() && key.trim().startsWith('xai-') ? 'XAI_API_KEY' : 'CURSOR_API_KEY';
 }
 
 export const CURSOR_SUPPORT: ProviderSupport = {
@@ -184,7 +187,11 @@ export const CURSOR_SUPPORT: ProviderSupport = {
     [grokBuildKeyVariable(login.credential)]: login.credential,
   }),
   localSignIn: false,
-  browserSignIn: { account: 'Cursor' },
+  // Grok Build signs in with a Grok account; Cursor's CLI, and a Switch Cloud
+  // box (which has Cursor's CLI), with a Cursor one.
+  get browserSignIn() {
+    return { account: grokBuildEnabled() ? 'Grok or Cursor' : 'Cursor' };
+  },
   box: {
     login: 'kept',
     browserSignIn: true,

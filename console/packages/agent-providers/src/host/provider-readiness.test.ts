@@ -1,7 +1,8 @@
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { setGrokBuildEnabled } from '@switch-console/shared';
+import { afterEach, describe, expect, it } from 'vitest';
 import { CLAUDE_TOO_OLD, parseClaudeAuthStatus, parseClaudeTestReply } from '../claude/sign-in';
 import { aboutFailure, parseCursorAbout, parseGrokModels } from '../cursor/cursor-adapter';
 import { checkProviderReadiness } from './provider-readiness';
@@ -19,7 +20,6 @@ describe('a Cursor API key', () => {
       status: 'authenticated',
       message: 'Signs in with the Cursor API key it was given.',
       models: [],
-      loginCommand: 'agent login',
     });
   });
 });
@@ -135,7 +135,6 @@ describe("Cursor's check when agent about gives no answer", () => {
           message:
             "Cursor's agent about failed (exit 1), so its sign-in could not be checked: Failed to get about info: boom",
           models: [],
-          loginCommand: 'agent login',
         });
         expect((await check('echo "User Email: Not logged in"; exit 1')).status).toBe(
           'unauthenticated'
@@ -148,6 +147,9 @@ describe("Cursor's check when agent about gives no answer", () => {
 });
 
 describe("Grok Build's check, which Cursor became", () => {
+  afterEach(() => {
+    setGrokBuildEnabled(false);
+  });
   // What `grok models` 1.0.106 printed, signed out and with a key in XAI_API_KEY.
   const SIGNED_OUT = 'You are not authenticated.\n\nDefault model: grok-4.6\n';
   const KEYED = 'You are using XAI_API_KEY.\n\nDefault model: grok-4.6\n';
@@ -173,6 +175,7 @@ describe("Grok Build's check, which Cursor became", () => {
   it.skipIf(process.platform === 'win32')(
     'asks `grok models`, and Grok Build under Cursor’s name too, with no blank XAI_API_KEY',
     async () => {
+      setGrokBuildEnabled(true);
       const dir = await mkdtemp(join(tmpdir(), 'grok-build-'));
       try {
         // Answers `about` as Grok Build does, and `models` by whether a key is set.
@@ -206,6 +209,37 @@ esac
             env: { CURSOR_API_KEY: 'key_synthetic' },
           })
         ).toMatchObject({ status: 'unknown', message: expect.stringContaining('Cursor API key') });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'reads Grok Build answering as `agent` from `models` with grok_build off, signed in with `agent login`',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'grok-build-'));
+      try {
+        // Grok Build's installer replaced Cursor's `agent`: its `about` gives only its version.
+        const binaryPath = join(dir, 'agent');
+        await writeFile(
+          binaryPath,
+          `#!/bin/sh
+case "$1" in
+  about) echo "grok 1.0.106 (f5c6f2a85b5a)" ;;
+  models) printf '${SIGNED_OUT}' ;;
+  *) exit 2 ;;
+esac
+`
+        );
+        await chmod(binaryPath, 0o755);
+        expect(
+          await checkProviderReadiness({ provider: 'cursor', binaryPath, cwd: dir, env: {} })
+        ).toEqual({
+          status: 'unauthenticated',
+          message: 'Run agent login on this device to sign in.',
+          models: [],
+        });
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

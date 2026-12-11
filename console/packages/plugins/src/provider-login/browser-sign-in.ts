@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, win32 } from 'node:path';
+import { grokBuildEnabled } from '@switch-console/shared';
 import {
   asksForCode,
   callsBackHere,
@@ -26,9 +27,12 @@ export function isBrowserSignInProvider(provider: string): provider is BrowserSi
   return (BROWSER_SIGN_IN_PROVIDERS as readonly string[]).includes(provider);
 }
 
-/** Whether the CLI at `binaryPath` is Grok Build's `grok` (Cursor's successor) by its name. */
+/**
+ * Whether the CLI at `binaryPath` is Grok Build's `grok` (Cursor's successor) by its name,
+ * signed in as Grok Build: only with the server's `grok_build` flag on (`grokBuildEnabled`).
+ */
 function isGrokBuild(binaryPath: string): boolean {
-  return /^grok(\.exe)?$/i.test(win32.basename(binaryPath));
+  return grokBuildEnabled() && /^grok(\.exe)?$/i.test(win32.basename(binaryPath));
 }
 
 /** Where the sign-in stands: the page to open, a code to type there, and whether one is pasted back. */
@@ -92,8 +96,9 @@ const CLEARED = [
   'OPENCODE_CONFIG',
   'OPENCODE_CONFIG_CONTENT',
   'OPENCODE_CONFIG_DIR',
-  'XAI_API_KEY',
 ];
+/** Grok Build's key, cleared too where the `cursor` provider is Grok Build (`grokBuildEnabled`). */
+const CLEARED_FOR_GROK_BUILD = ['XAI_API_KEY'];
 /** OpenCode's sign-in with a ChatGPT account by device code, the one it runs without a browser here. */
 const OPENCODE_METHOD = 'ChatGPT Pro/Plus (headless)';
 /** How long a CLI is given to end once told to, before it is killed: OpenCode ignores SIGTERM. */
@@ -210,7 +215,8 @@ export function startBrowserSignIn(input: {
 
   function signIn(home: string): Promise<SignedIn> {
     const env: NodeJS.ProcessEnv = { ...process.env, TERM: 'xterm-256color' };
-    for (const name of CLEARED) delete env[name];
+    for (const name of [...CLEARED, ...(grokBuildEnabled() ? CLEARED_FOR_GROK_BUILD : [])])
+      delete env[name];
     Object.assign(env, input.env);
     const provider = input.provider;
     /** The login files to read once it signed in, for a CLI that keeps its login in its home. */

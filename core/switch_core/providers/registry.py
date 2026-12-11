@@ -8,7 +8,9 @@ settings or tools needs only an `id`, a `label`, its sign-in command and the
 feature flag that offers it (None for none). What a client is offered and what
 a new agent may name are the providers whose flag is on
 (`offered_providers()`); everything that reads an agent already defined sees
-them all.
+them all. A provider with a `variant` is named, signed in and given a browser
+sign-in account by the variant where its flag is on (`provider_with_flags()`,
+which `offered_providers()` applies).
 
 What Switch can do for a provider beyond running it is data on its entry too:
 the logins it can be given (`login_kinds`), its browser sign-in
@@ -24,13 +26,13 @@ importing `AGENT_PROVIDERS`, so every reader sees the same table.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator
 
 from switch_core.bridges.agent.protocol.types import ToolSpec
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD
 from switch_core.providers.advanced_fields import (
     CLAUDE_FIELDS,
     CODEX_FIELDS,
@@ -88,6 +90,19 @@ class CloudSupport:
     """The hosts its CLI and its sign-in reach from a box. A test holds each
     to a part of the hosted egress lists
     (`deploy/hosted/controller/.../egress_lists.py`)."""
+
+
+@dataclass(frozen=True)
+class ProviderVariant:
+    """What a provider is named and signed in with while a feature flag is on,
+    in place of its own `label`, `sign_in_command` and browser sign-in
+    account. Its id, connector type and known-agent type stay, so the agents
+    already on it are unchanged."""
+
+    flag: str
+    label: str
+    sign_in_command: str
+    browser_sign_in_account: str
 
 
 @dataclass(frozen=True)
@@ -153,6 +168,10 @@ class AgentProvider:
     starts asking its owner instead, who can still turn auto mode on. Switch
     Console's `newAgentAutoMode` on the provider's runtime is the same, which
     a test holds this to."""
+
+    variant: ProviderVariant | None = None
+    """What it is while the variant's flag is on. Read it through
+    `provider_with_flags`, as `offered_providers` does."""
 
     def __post_init__(self) -> None:
         if not self.known_agent_type:
@@ -293,14 +312,21 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         ),
     ),
     AgentProvider(
-        # Cursor became Grok Build on 2026-11-30. The id and the connector type
-        # stay, as both are stored on its agents; it runs `grok` or Cursor's `agent`.
         id="cursor",
         supports_auto_mode=False,
-        label="Grok Build (formerly Cursor)",
-        connector_type="Cursor CLI",
-        sign_in_command="grok login",
+        label="Cursor CLI",
+        sign_in_command="agent login",
         flag=None,
+        # Cursor became Grok Build on 2026-11-30. With the flag on its machines
+        # run `grok` or Cursor's `agent` (a Switch Cloud box still has Cursor's
+        # CLI); the id and the connector type stay, as both are stored on its
+        # agents.
+        variant=ProviderVariant(
+            flag=GROK_BUILD,
+            label="Grok Build (formerly Cursor)",
+            sign_in_command="grok login",
+            browser_sign_in_account="Grok or Cursor",
+        ),
         login_kinds=("api-key",),
         browser_sign_in=BrowserSignIn(account="Cursor"),
         cloud=CloudSupport(
@@ -465,11 +491,32 @@ def provider_ids() -> list[str]:
     return [provider.id for provider in agent_providers()]
 
 
+def provider_with_flags(
+    provider: AgentProvider, flags: Mapping[str, bool]
+) -> AgentProvider:
+    """`provider` as a deployment with `flags` shows it: its variant where the
+    variant's flag is on, else itself."""
+    variant = provider.variant
+    if variant is None or not flags.get(variant.flag, False):
+        return provider
+    return replace(
+        provider,
+        label=variant.label,
+        sign_in_command=variant.sign_in_command,
+        browser_sign_in=(
+            BrowserSignIn(account=variant.browser_sign_in_account)
+            if provider.browser_sign_in is not None
+            else None
+        ),
+        variant=None,
+    )
+
+
 def offered_providers(flags: Mapping[str, bool]) -> tuple[AgentProvider, ...]:
     """The providers whose flag is on in `flags`, in the order a client
-    offers them."""
+    offers them, each as `flags` shows it (`provider_with_flags`)."""
     return tuple(
-        provider
+        provider_with_flags(provider, flags)
         for provider in agent_providers()
         if provider.flag is None or flags[provider.flag]
     )

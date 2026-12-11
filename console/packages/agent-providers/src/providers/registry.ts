@@ -95,22 +95,34 @@ export interface ProviderRuntime extends ProviderSupport {
   verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness>;
 }
 
-/** An ACP-speaking CLI's runtime, made entirely from its hooks and what Switch can do for it. */
+/**
+ * An ACP-speaking CLI's runtime, made entirely from its hooks and what Switch
+ * can do for it. Its login command is read from the hooks when used, as a
+ * provider's may follow a feature flag (`cursor`'s `grok_build`).
+ */
 export function acpProviderRuntime(
   hooks: AcpProviderHooks,
   capabilities: ProviderSupport = NO_SUPPORT
 ): ProviderRuntime {
-  return {
-    ...capabilities,
+  const runtime = {
     id: hooks.provider,
-    loginCommand: hooks.loginCommand,
+    get loginCommand() {
+      return hooks.loginCommand;
+    },
     ...(hooks.loginCommandFor ? { loginCommandFor: hooks.loginCommandFor } : {}),
     inheritEnv: hooks.inheritEnv ?? [],
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
     newAgentAutoMode: true,
-    createAdapter: ({ binaryPath, logger }) => createAcpAdapter(hooks, { binaryPath, logger }),
-    checkSignIn: (input) => checkAcpSignIn(hooks, input),
+    createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
+      createAcpAdapter(hooks, { binaryPath, logger }),
+    checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),
   };
+  // Copied as they are defined, so one read when used (`cursor`'s browser
+  // sign-in account, which follows `grok_build`) stays read when used.
+  return Object.defineProperties(
+    runtime,
+    Object.getOwnPropertyDescriptors(capabilities)
+  ) as typeof runtime & ProviderSupport;
 }
 
 /**

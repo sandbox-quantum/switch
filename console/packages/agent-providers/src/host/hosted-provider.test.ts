@@ -11,7 +11,8 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setGrokBuildEnabled } from '@switch-console/shared';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { prepareCodexSessionHome } from '../codex/home';
 import {
   AUTHORIZED_USER_FIXTURE,
@@ -125,7 +126,18 @@ it("writes an OpenCode Go key as OpenCode's own login, in no variable", async ()
   expect(await clearHostedProvider(root, null)).toContain(path);
 });
 
+it("gives every key to Cursor's variable while grok_build is off, as before", async () => {
+  const cursor = { ...credential(''), provider: 'cursor' as const, kind: 'api-key' as const };
+  const env: Record<string, string> = { CURSOR_API_KEY: 'inherited', XAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(root, env, { ...cursor, credential: 'xai-fixture' }, 'agent');
+  expect(env).toEqual({ CURSOR_API_KEY: 'xai-fixture', XAI_API_KEY: 'inherited' });
+});
+
 it("gives Grok Build an xAI key in XAI_API_KEY and a Cursor key in Cursor's, never both", async () => {
+  setGrokBuildEnabled(true);
+  onTestFinished(() => {
+    setGrokBuildEnabled(false);
+  });
   const cursor = { ...credential(''), provider: 'cursor' as const, kind: 'api-key' as const };
   const xai: Record<string, string> = { CURSOR_API_KEY: 'inherited', XAI_API_KEY: 'inherited' };
   await materializeHostedProvider(root, xai, { ...cursor, credential: 'xai-fixture' }, 'grok');

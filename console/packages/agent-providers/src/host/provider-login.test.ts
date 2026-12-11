@@ -1,7 +1,8 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setGrokBuildEnabled } from '@switch-console/shared';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { grokBuildKeyVariable } from '../providers/support';
 import { SERVICE_ACCOUNT_KEY_FIXTURE, vertexCredentialFixture } from '../testing/vertex-fixtures';
 import { hostedCredentialSchema, providerLoginEnvironment } from './provider-login';
@@ -62,7 +63,19 @@ describe('provider logins handed to an agent host', () => {
     ).toEqual({ XDG_DATA_HOME: join('/root', 'provider-data') });
   });
 
+  it("gives every key to Cursor's variable while grok_build is off, as before", () => {
+    const cursor = { ...login, provider: 'cursor' as const, kind: 'api-key' as const };
+    expect(providerLoginEnvironment('/root', { ...cursor, credential: 'xai-synthetic' })).toEqual({
+      CURSOR_API_KEY: 'xai-synthetic',
+    });
+    expect(grokBuildKeyVariable('xai-synthetic')).toBe('CURSOR_API_KEY');
+  });
+
   it("gives Grok Build an xAI key in XAI_API_KEY, and a Cursor key in Cursor's variable", () => {
+    setGrokBuildEnabled(true);
+    onTestFinished(() => {
+      setGrokBuildEnabled(false);
+    });
     const cursor = { ...login, provider: 'cursor' as const, kind: 'api-key' as const };
     expect(providerLoginEnvironment('/root', { ...cursor, credential: 'xai-synthetic' })).toEqual({
       XAI_API_KEY: 'xai-synthetic',

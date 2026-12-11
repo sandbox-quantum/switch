@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { grokBuildEnabled } from '@switch-console/shared';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
 import { refreshCodexAuthentication } from '../codex/home';
+import { grokBuildKeyVariable } from '../providers/support';
 import {
   parseVertexLogin,
   signsInThroughVertex,
@@ -14,7 +16,6 @@ import {
 } from '../vertex-login';
 import { ensureLoginDirectory } from './login-directory';
 import { importOpenCodeConsole, OPENCODE_CONSOLE_MARKER } from './opencode-console';
-import { grokBuildKeyVariable } from '../providers/support';
 import type { HostedCredential } from './provider-login';
 import { replaceFile } from './replace-file';
 
@@ -35,7 +36,8 @@ export function applyHostedProvider(
     'CLAUDE_CODE_OAUTH_TOKEN',
     'OPENAI_API_KEY',
     'CURSOR_API_KEY',
-    'XAI_API_KEY',
+    // Grok Build's, where the `cursor` provider is Grok Build.
+    ...(grokBuildEnabled() ? ['XAI_API_KEY'] : []),
   ])
     delete env[key];
   if (credential.status === 'revoked')

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { win32 } from 'node:path';
+import { grokBuildEnabled } from '@switch-console/shared';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks, AcpSessionContext } from '../acp/hooks';
 import type { AcpToolCall } from '../acp/protocol';
@@ -16,11 +17,18 @@ import {
 import type { JsonRpcError } from '../transport/stdio-json-rpc';
 
 /**
- * Cursor became Grok Build on 2026-11-30. The provider keeps the id `cursor`,
- * so agents made before keep running, and runs either CLI: Grok Build's
- * `grok`, found first, or Cursor's `agent` / `cursor-agent`, which may itself
- * be Grok Build (its installer links `agent` to `grok`, and so does Cursor's
- * CLI switched with `cursor-agent update --channel grok`).
+ * Cursor became Grok Build on 2026-11-30. With the server's `grok_build` flag
+ * on (`grokBuildEnabled`), the provider keeps the id `cursor`, so agents made
+ * before keep running, and runs either CLI: Grok Build's `grok`, found first,
+ * or Cursor's `agent` / `cursor-agent`. Off, it is Cursor's CLI as before.
+ *
+ * Either way `agent` may itself be Grok Build (its installer links `agent` to
+ * `grok`, and so does Cursor's CLI switched with `cursor-agent update
+ * --channel grok`), so what keeps such a machine working stays on with the
+ * flag off: no `cursor_login` sent to Grok Build, which would wait on a
+ * browser sign-in, its sign-in read from `models` where `about` answers with
+ * its version, its `default` mode, its MCP tool calls, and a conversation it
+ * hasn't got read as missing.
  */
 const GROK_BUILD_LOGIN = 'grok login';
 const CURSOR_LOGIN = 'agent login';
@@ -52,12 +60,17 @@ export const GROK_BUILD_SELF_UPDATE_OFF = { GROK_DISABLE_AUTOUPDATER: '1' } as c
 
 /** The environment either CLI runs with: no blank xAI key, and Grok Build's self-update off. */
 export function cursorProviderEnv(env: Record<string, string>): Record<string, string> {
-  return { ...withoutBlankXaiKey(env), ...GROK_BUILD_SELF_UPDATE_OFF };
+  return grokBuildEnabled() ? { ...withoutBlankXaiKey(env), ...GROK_BUILD_SELF_UPDATE_OFF } : env;
 }
 
-/** The sign-in command for the CLI at `binaryPath`: what it is called, signing in. */
+/**
+ * The sign-in command for the CLI at `binaryPath`: what it is called, signing
+ * in. Cursor's `agent login` while the provider is Cursor's CLI.
+ */
 export function grokBuildLoginCommand(binaryPath: string): string {
-  return !binaryPath || isGrokBuildBinary(binaryPath) ? GROK_BUILD_LOGIN : CURSOR_LOGIN;
+  return grokBuildEnabled() && (!binaryPath || isGrokBuildBinary(binaryPath))
+    ? GROK_BUILD_LOGIN
+    : CURSOR_LOGIN;
 }
 
 /**
@@ -321,16 +334,21 @@ export function cursorConversationMissing(error: JsonRpcError): boolean {
 }
 
 /**
- * Grok Build's `grok agent stdio`, or Cursor's `agent acp` (which Grok Build
- * answers too), with Cursor's questions, plans, todos and subagent tasks.
+ * Cursor's `agent acp`, or with `grok_build` on Grok Build's `grok agent
+ * stdio` too (Grok Build answers `agent acp` as well), with Cursor's
+ * questions, plans, todos and subagent tasks.
  */
 export const cursorAcp: AcpProviderHooks = {
   provider: 'cursor',
-  label: 'Grok Build',
+  get label() {
+    return grokBuildEnabled() ? 'Grok Build' : 'Cursor CLI';
+  },
   // A session given no executable: `agent` is Cursor's CLI or Grok Build
   // (whose installer links it), so an agent made before the rename still runs.
   defaultBinary: 'agent',
-  // Where Grok Build keeps its login and config, when not in `~/.grok`.
+  // Where Grok Build keeps its login and config, when not in `~/.grok`: passed
+  // with `grok_build` off too, for a machine whose `agent` is Grok Build.
+  // Cursor's CLI reads no such variable.
   inheritEnv: ['GROK_HOME'],
   capabilities: {
     modelSwitchInSession: true,
@@ -341,13 +359,16 @@ export const cursorAcp: AcpProviderHooks = {
   },
   launch: ({ binaryPath, env }) => ({
     command: binaryPath,
-    args: isGrokBuildBinary(binaryPath) ? ['agent', 'stdio'] : ['acp'],
+    args: grokBuildEnabled() && isGrokBuildBinary(binaryPath) ? ['agent', 'stdio'] : ['acp'],
     env: cursorProviderEnv(env),
   }),
-  loginCommand: GROK_BUILD_LOGIN,
+  get loginCommand() {
+    return grokBuildEnabled() ? GROK_BUILD_LOGIN : CURSOR_LOGIN;
+  },
   loginCommandFor: grokBuildLoginCommand,
   checkSignIn: async ({ binaryPath, cwd, env }) => {
-    if (isGrokBuildBinary(binaryPath)) return checkGrokBuildSignIn({ binaryPath, cwd, env });
+    if (grokBuildEnabled() && isGrokBuildBinary(binaryPath))
+      return checkGrokBuildSignIn({ binaryPath, cwd, env });
     // `about` and `status` answer "Not logged in" whatever API key they run
     // with, so a key cannot be checked without spending a request: it is taken
     // as given, and a bad one fails the first turn.
@@ -368,7 +389,8 @@ export const cursorAcp: AcpProviderHooks = {
       output = commandOutput(error);
       failure = aboutFailure(error);
     }
-    // Grok Build under Cursor's name answers with its version alone.
+    // Grok Build under Cursor's name answers with its version alone, with the
+    // flag off too: that machine's `agent` is Grok Build either way.
     if (GROK_BUILD_VERSION.test(output.trim()))
       return checkGrokBuildSignIn({ binaryPath, cwd, env });
     const parsed = parseCursorAbout(output);
@@ -406,11 +428,12 @@ export const cursorAcp: AcpProviderHooks = {
       ? 'default'
       : 'agent',
   mcpServerOf: cursorMcpServerOf,
-  // Cursor's `task` tool, and Grok Build's `spawn_subagent` (its kind `task`).
+  // Cursor's `task` tool, and with `grok_build` on Grok Build's
+  // `spawn_subagent` (its kind `task`).
   itemType: (toolCall) =>
     toolCall.rawInput?._toolName === 'task' ||
     toolCall.title?.startsWith('Task:') ||
-    grokBuildTool(toolCall)?.kind === 'task'
+    (grokBuildEnabled() && grokBuildTool(toolCall)?.kind === 'task')
       ? 'subagent'
       : undefined,
   extensions: (context, on) => {

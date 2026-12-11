@@ -10,6 +10,7 @@ from switch_core.delivery.recipient import (
     _passive_message,
     _start_from_console_message,
 )
+from switch_core.feature_flags import GROK_BUILD
 
 """The reply an auto_session agent gives when it is addressed and nothing is
 there to bring it online (CHOO-2344).
@@ -49,13 +50,15 @@ def _auto_session_claude_agent() -> SimpleNamespace:
     )
 
 
-def _client(owner_handle: str | None) -> SimpleNamespace:
+def _client(
+    owner_handle: str | None, flags: dict[str, bool] | None = None
+) -> SimpleNamespace:
     async def _owner_handle_in(
         _session: object, _agent: object, _bridge_id: object
     ) -> str | None:
         return owner_handle
 
-    return SimpleNamespace(owner_handle_in=_owner_handle_in)
+    return SimpleNamespace(owner_handle_in=_owner_handle_in, _feature_flags=flags or {})
 
 
 async def _reply(
@@ -200,7 +203,7 @@ class TestUnavailableReplyRouting:
             "codex": "codex login",
             "opencode": "opencode auth login",
             "antigravity": "agy acp --login",
-            "cursor": "grok login",
+            "cursor": "agent login",
             "deepseek-harness": "dsh web",
             "pi": "pi",
             "copilot": "copilot login",
@@ -219,6 +222,19 @@ class TestUnavailableReplyRouting:
             assert "in Switch Console" in msg, agent_type
             assert f"`{command}`" in msg, agent_type
             assert "```" not in msg, agent_type
+
+    async def test_grok_build_names_its_own_sign_in_with_its_flag_on(self) -> None:
+        # Cursor became Grok Build: with grok_build on, the `cursor` provider
+        # signs in with `grok login`; off, it is Cursor's CLI, as above.
+        agent = _agent(
+            "session_addressable",
+            {"known_agent_type": "cursor", "known_agent_options": {}},
+        )
+        on = await _reply(_client("ownerhandle", {GROK_BUILD: True}), agent)
+        assert "`grok login`" in on
+        assert "`agent login`" not in on
+        off = await _reply(_client("ownerhandle", {GROK_BUILD: False}), agent)
+        assert "`agent login`" in off
 
     async def test_an_always_on_known_agent_says_its_connector_is_down(self) -> None:
         # `connection_model` can be edited through the gateway. An always_on

@@ -29,7 +29,6 @@ export function buildDescriptorFromProvider(
 ): DependencyDescriptor {
   const { metadata, capabilities, behavior } = provider;
   const hostDep = capabilities.hostDependency;
-  const binaryNames = hostDep.binaryNames;
 
   const commandHooks = behavior.hostDependency
     ? {
@@ -45,19 +44,32 @@ export function buildDescriptorFromProvider(
       }
     : undefined;
 
+  // What a plugin may change while the app runs (the `cursor` provider's,
+  // which follow the server's `grok_build` flag) is read from it when used.
   return {
     id: metadata.id,
-    name: metadata.name,
+    get name() {
+      return metadata.name;
+    },
     category: 'agent',
-    commands: binaryNames.length > 0 ? binaryNames : [metadata.id],
+    get commands() {
+      const binaryNames = hostDep.binaryNames;
+      return binaryNames.length > 0 ? binaryNames : [metadata.id];
+    },
     skipVersionProbe: hostDep.skipVersionProbe,
     versionArgs: hostDep.versionArgs,
-    docUrl: metadata.websiteUrl,
+    get docUrl() {
+      return metadata.websiteUrl;
+    },
     resolveStatus: behavior.hostDependency?.resolveStatus
       ? behavior.hostDependency.resolveStatus.bind(behavior.hostDependency)
       : agentResolveStatus,
-    updates: hostDep.updates,
-    installCommands: hostDep.installCommands,
+    get updates() {
+      return hostDep.updates;
+    },
+    get installCommands() {
+      return hostDep.installCommands;
+    },
     uninstall: hostDep.uninstall,
     commandHooks,
   };

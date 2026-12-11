@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type BrowserSignInProvider, type SignInPage, startBrowserSignIn } from './browser-sign-in';
 
@@ -227,34 +228,49 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     await expect(signIn.done).rejects.toThrow(/agent login ended \(exit 1\)[\s\S]*expired/);
   });
 
-  it('signs Grok Build in on the machine itself by device code: its page and code, then its own login', async () => {
-    process.env.XAI_API_KEY = 'xai-inherited';
-    try {
-      const { signIn, pages } = start('cursor', await fake('grok', FAKE_GROK));
-      await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
-      expect(pages).toEqual([
-        {
-          url: 'https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH',
-          userCode: 'ABCD-EFGH',
-          needsCode: false,
-        },
-      ]);
-    } finally {
-      delete process.env.XAI_API_KEY;
-    }
-  });
-
-  it('fails when Grok Build ends without signing in', async () => {
-    process.env.FAKE_FAIL = '1';
-    const { signIn } = start('cursor', await fake('grok', FAKE_GROK));
-    await expect(signIn.done).rejects.toThrow(/grok login ended \(exit 1\)[\s\S]*expired/);
-  });
-
-  it("refuses to keep Grok Build's login files, which a box's agents don't read yet", async () => {
-    const { signIn } = start('cursor', await fake('grok', FAKE_GROK), 20_000, {
-      keepLoginFiles: true,
+  describe('with grok_build on', () => {
+    beforeEach(() => {
+      setGrokBuildEnabled(true);
     });
-    await expect(signIn.done).rejects.toThrow(/xAI API key/);
+    afterEach(() => {
+      setGrokBuildEnabled(false);
+    });
+
+    it('signs Grok Build in on the machine itself by device code: its page and code, then its own login', async () => {
+      process.env.XAI_API_KEY = 'xai-inherited';
+      try {
+        const { signIn, pages } = start('cursor', await fake('grok', FAKE_GROK));
+        await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
+        expect(pages).toEqual([
+          {
+            url: 'https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH',
+            userCode: 'ABCD-EFGH',
+            needsCode: false,
+          },
+        ]);
+      } finally {
+        delete process.env.XAI_API_KEY;
+      }
+    });
+
+    it('fails when Grok Build ends without signing in', async () => {
+      process.env.FAKE_FAIL = '1';
+      const { signIn } = start('cursor', await fake('grok', FAKE_GROK));
+      await expect(signIn.done).rejects.toThrow(/grok login ended \(exit 1\)[\s\S]*expired/);
+    });
+
+    it("refuses to keep Grok Build's login files, which a box's agents don't read yet", async () => {
+      const { signIn } = start('cursor', await fake('grok', FAKE_GROK), 20_000, {
+        keepLoginFiles: true,
+      });
+      await expect(signIn.done).rejects.toThrow(/xAI API key/);
+    });
+  });
+
+  it('signs a CLI named grok in as Cursor’s CLI with grok_build off, as before', async () => {
+    const { signIn, pages } = start('cursor', await fake('grok', FAKE_CURSOR));
+    await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
+    expect(pages.at(-1)?.needsCode).toBe(false);
   });
 
   it('signs Antigravity in on the machine itself with the code pasted back as a line', async () => {

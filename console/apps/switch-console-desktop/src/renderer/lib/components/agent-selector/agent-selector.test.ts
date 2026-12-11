@@ -117,7 +117,7 @@ describe('buildAgentGroups', () => {
       render: true,
       disabled: true,
       installing: true,
-      label: 'Install Grok Build',
+      label: 'Install Cursor',
     });
 
     expect(

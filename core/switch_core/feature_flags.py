@@ -113,6 +113,19 @@ ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 # can name one; an agent already defined on one keeps running.
 ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 
+# Grok Build, which Cursor became: the `cursor` provider (its id and its
+# agents unchanged) is labelled Grok Build, names `grok login` as its sign-in,
+# and its machines look for Grok Build's `grok` before Cursor's `agent`,
+# install Grok Build's CLI, and take an xAI API key. Off, the provider is
+# Cursor's CLI exactly as before. Agent controllers act on it themselves: each
+# status answer carries it (CONTROLLER_FEATURE_FLAGS).
+GROK_BUILD = "grok_build"
+
+# Flags a machine's agent controller acts on itself, what it looks for and
+# runs on the machine: every status answer carries each one's value
+# (`management/service.py`). A controller treats one it is not sent as off.
+CONTROLLER_FEATURE_FLAGS: frozenset[str] = frozenset({GROK_BUILD})
+
 # Flags that need another flag on: the server refuses a configuration with
 # the key on and any of its values off, and tools that turn flags off one at a
 # time (scripts/e2e_surface.py) turn the dependants off with it.
@@ -181,5 +194,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
+        GROK_BUILD,
     }
 )

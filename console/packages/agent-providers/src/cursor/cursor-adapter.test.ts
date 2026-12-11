@@ -1,5 +1,6 @@
 import type * as fs from 'node:fs/promises';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { setGrokBuildEnabled } from '@switch-console/shared';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 
@@ -45,6 +46,9 @@ beforeEach(() => {
   delete acp.authMethods;
   delete acp.modes;
 });
+afterEach(() => {
+  setGrokBuildEnabled(false);
+});
 async function setup(resume = false, env: Record<string, string> = {}) {
   const adapter = createCursorAdapter();
   const events: ProviderRuntimeEvent[] = [];
@@ -79,6 +83,7 @@ it('signs in with cursor_login only when it was given no API key', async () => {
 });
 
 it("runs Grok Build's `grok agent stdio`, and `acp` under Cursor's names", async () => {
+  setGrokBuildEnabled(true);
   const env = { XAI_API_KEY: '', HOME: '/home/u' };
   expect(await cursorAcp.launch({ binaryPath: '/home/u/.grok/bin/grok', env, cwd: '/' })).toEqual({
     command: '/home/u/.grok/bin/grok',
@@ -130,7 +135,26 @@ it('keeps Grok Build in its agent workflow, which it calls `default`', async () 
   ).toBe('agent');
 });
 
+it('runs Cursor’s `acp`, with the environment it was given, while grok_build is off', async () => {
+  const env = { XAI_API_KEY: '', HOME: '/home/u' };
+  for (const binaryPath of ['/home/u/.grok/bin/grok', '/home/u/.local/bin/agent'])
+    expect(await cursorAcp.launch({ binaryPath, env, cwd: '/' })).toEqual({
+      command: binaryPath,
+      args: ['acp'],
+      env,
+    });
+});
+
+it('is Cursor’s CLI, signed in with `agent login`, while grok_build is off', () => {
+  expect(cursorAcp.label).toBe('Cursor CLI');
+  expect(cursorAcp.loginCommand).toBe('agent login');
+  expect(grokBuildLoginCommand('/home/u/.grok/bin/grok')).toBe('agent login');
+  expect(grokBuildLoginCommand('')).toBe('agent login');
+});
+
 it('signs each CLI in with its own command', () => {
+  setGrokBuildEnabled(true);
+  expect(cursorAcp.label).toBe('Grok Build');
   expect(cursorAcp.loginCommand).toBe('grok login');
   expect(grokBuildLoginCommand('/home/u/.grok/bin/grok')).toBe('grok login');
   expect(grokBuildLoginCommand('/home/u/.local/bin/agent')).toBe('agent login');
@@ -415,6 +439,20 @@ it('places a tool on a session server only by the name Cursor gives it', () => {
   expect(
     cursorMcpServerOf({ toolCallId: 'a', kind: 'other', title: 'my-server-run: run' }, servers)
   ).toBe('my-server');
+  // Grok Build's `use_tool`, which an `agent` replaced by Grok Build sends with
+  // grok_build off too.
+  expect(
+    cursorMcpServerOf(
+      { toolCallId: 'a', rawInput: { variant: 'UseTool', tool_name: 'my-server__run' } },
+      servers
+    )
+  ).toBe('my-server');
+  expect(
+    cursorMcpServerOf(
+      { toolCallId: 'a', rawInput: { variant: 'UseTool', tool_name: 'other__run' } },
+      servers
+    )
+  ).toBeUndefined();
   for (const title of ['switch: post_message', 'switch-post_message: other', 'MCP: tool'])
     expect(cursorMcpServerOf({ toolCallId: 'a', kind: 'other', title }, servers)).toBeUndefined();
   expect(
@@ -422,7 +460,19 @@ it('places a tool on a session server only by the name Cursor gives it', () => {
   ).toBeUndefined();
 });
 
+it('shows Grok Build’s spawn_subagent as a tool call while grok_build is off', () => {
+  const spawn = {
+    toolCallId: 'spawn-1',
+    title: 'spawn_subagent',
+    _meta: { 'x.ai/tool': { version: 1, name: 'spawn_subagent', kind: 'task' } },
+  };
+  expect(cursorAcp.itemType?.(spawn)).toBeUndefined();
+  setGrokBuildEnabled(true);
+  expect(cursorAcp.itemType?.(spawn)).toBe('subagent');
+});
+
 it("auto-approves Grok Build's use_tool on a session MCP server, and shows its subagents", async () => {
+  setGrokBuildEnabled(true);
   // As Grok Build 1.0.106 sends them.
   const { adapter, events, server } = await setup();
   await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'post' });
@@ -591,6 +641,6 @@ it('refuses to start a session whose HTTP MCP servers the agent cannot reach', a
       mcpServers: httpSwitch,
       connectorMcpServers: [],
     })
-  ).rejects.toThrow('Grok Build does not declare MCP over HTTP');
+  ).rejects.toThrow('Cursor CLI does not declare MCP over HTTP');
   expect(servers.at(-1)!.received.some((m) => m.method === 'session/new')).toBe(false);
 });

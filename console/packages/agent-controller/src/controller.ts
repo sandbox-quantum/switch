@@ -6,6 +6,7 @@ import {
   type ProviderReadiness,
 } from '@switch-console/agent-providers';
 import type { RestartNotice } from '@switch-console/agent-providers/box';
+import { grokBuildEnabled, setGrokBuildEnabled } from '@switch-console/shared';
 import { AgentHub } from './agent-hub';
 import {
   AccessTokens,
@@ -44,6 +45,7 @@ import type { AgentRuntime, GatewayRecord } from './runtime';
 import {
   type AgentCursor,
   type Assignment,
+  grokBuildFrom,
   isProvider,
   type Provider,
   type StatusReport,
@@ -885,6 +887,13 @@ export async function runController(
         void sync('status says the assignment moved on');
       offeredRelease = answer.controller_release;
       offerRelease();
+      if (setGrokBuildEnabled(grokBuildFrom(answer.feature_flags))) {
+        log.info('The cursor provider follows grok_build, as Switch says', {
+          grokBuild: grokBuildEnabled(),
+        });
+        // What it looks for and how it reads a sign-in changed: check again.
+        void recheckProviders().catch((error: unknown) => failed('Rechecking providers', error));
+      }
     },
     seq: () => store.nextStatusSeq(deps.now()),
     minGapMs: timing.statusMinGapMs,
@@ -893,7 +902,7 @@ export async function runController(
     onLocalChange: () => void reconcileLocally(),
   });
 
-  const stopServingRechecks = deps.rechecks.serve(async () => {
+  const recheckProviders = async () => {
     await deps.refreshPath();
     // A recheck is asked for by someone setting up or fixing a login, so
     // each login is tried for real, not only reported as there.
@@ -906,7 +915,8 @@ export async function runController(
     // Agents waiting on a provider can start now.
     void reconcileLocally();
     boxed?.retryUnchecked();
-  });
+  };
+  const stopServingRechecks = deps.rechecks.serve(recheckProviders);
 
   let localQueued = false;
   /**

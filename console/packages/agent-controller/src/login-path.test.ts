@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loginShellPath, withUserBinDirs } from './login-path';
 
@@ -76,11 +77,17 @@ describe('withUserBinDirs', () => {
     expect(withUserBinDirs(already, home)).toBe([already, opencode].join(delimiter));
   });
 
-  it("adds Grok Build's ~/.grok/bin, where its installer puts grok and agent", async () => {
+  it("adds Grok Build's ~/.grok/bin, where its installer puts grok and agent, with grok_build on", async () => {
     const home = await mkdtemp(join(tmpdir(), 'login-path-home-'));
     dirs.push(home);
     const grok = join(home, '.grok', 'bin');
     await mkdir(grok, { recursive: true });
-    expect(withUserBinDirs('/usr/bin', home)).toBe(['/usr/bin', grok].join(delimiter));
+    expect(withUserBinDirs('/usr/bin', home)).toBe('/usr/bin');
+    setGrokBuildEnabled(true);
+    try {
+      expect(withUserBinDirs('/usr/bin', home)).toBe(['/usr/bin', grok].join(delimiter));
+    } finally {
+      setGrokBuildEnabled(false);
+    }
   });
 });

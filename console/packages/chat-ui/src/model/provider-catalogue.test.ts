@@ -116,13 +116,23 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
 describe('loginHint', () => {
   it("asks Codex for an OpenAI API key, by OpenAI's name", () => {
     expect(loginHint('codex', 'Codex', 'api-key', 'key')).toBe('Paste an OpenAI API key.');
+    expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe('Paste a Cursor CLI API key.');
     expect(loginHint('kiro', 'Kiro CLI', 'api-key', 'key')).toBe('Paste a Kiro CLI API key.');
   });
 
   it('asks Grok Build for an xAI API key, or a Cursor one for the older CLI', () => {
-    const hint = loginHint('cursor', 'Grok Build', 'api-key', 'key');
-    expect(hint).toContain('xAI API key');
-    expect(hint).toContain('Cursor API key');
+    // So named where the server's grok_build is on: the web's label, and Console's name.
+    for (const name of ['Grok Build (formerly Cursor)', 'Grok Build']) {
+      const hint = loginHint('cursor', name, 'api-key', 'key');
+      expect(hint).toContain('xAI API key');
+      expect(hint).toContain('Cursor API key');
+      expect(loginHint('cursor', name, 'browser', 'key')).toMatch(
+        /^Sign in with your Grok or Cursor account/
+      );
+    }
+    expect(loginHint('cursor', 'Cursor', 'browser', 'key')).toMatch(
+      /^Sign in with your Cursor account/
+    );
   });
 
   it('asks OpenCode for an OpenCode Go API key', () => {

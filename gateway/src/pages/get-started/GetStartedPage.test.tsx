@@ -337,7 +337,7 @@ describe("GetStartedPage", () => {
     expect(screen.getByLabelText("OpenCode Go API key")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     for (const [name, hint] of [
-      [/Cursor CLI/, /Sign in with your Grok or Cursor account/],
+      [/Cursor CLI/, /Sign in with your Cursor account/],
       [/Antigravity/, /Sign in with your Google account/],
     ] as const) {
       fireEvent.click(await screen.findByRole("button", { name, pressed: false }));
@@ -345,6 +345,26 @@ describe("GetStartedPage", () => {
       expect(screen.queryByLabelText("Sign-in file")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     }
+  });
+
+  it("asks for a Grok or Cursor account where the server names Cursor Grok Build (grok_build)", async () => {
+    management.fetchProviders.mockResolvedValue(
+      SERVER_PROVIDERS.map((provider) =>
+        provider.id === "cursor"
+          ? {
+              ...provider,
+              label: "Grok Build (formerly Cursor)",
+              browser_sign_in: { account: "Grok or Cursor" },
+            }
+          : provider,
+      ),
+    );
+    device.snapshot = snapshot({ controller: reporting(["codex", "cursor"]) });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(await screen.findByRole("button", { name: /Grok Build/, pressed: false }));
+    expect(screen.getByText(/Sign in with your Grok or Cursor account/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in with Grok or Cursor" })).toBeTruthy();
   });
 
   it("says nothing is starting while Switch Cloud sleeps or an administrator stopped it", async () => {

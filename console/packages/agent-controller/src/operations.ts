@@ -2,6 +2,7 @@ import {
   type BrowserSignInProvider,
   isBrowserSignInProvider,
 } from '@switch-console/plugins/browser-sign-in';
+import { grokBuildEnabled } from '@switch-console/shared';
 import { ControllerApiError, type ControllerClient, isRevoked } from './api';
 import { errorMessage, type Logger } from './log';
 import {
@@ -127,7 +128,7 @@ export async function executeOperation(
         if (!isBrowserSignInProvider(provider))
           return failed(
             'operation_unsupported',
-            `This controller signs only Claude Code, Codex, Grok Build, Antigravity and OpenCode in through a browser, not ${provider}.`
+            `This controller signs only Claude Code, Codex, ${grokBuildEnabled() ? 'Grok Build' : 'Cursor'}, Antigravity and OpenCode in through a browser, not ${provider}.`
           );
         return deps.signInWithBrowser(operation.id, provider);
       }

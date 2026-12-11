@@ -26,8 +26,11 @@ Local and SSH locations use the same persistent SDK host.
 Claude uses the Claude Agent SDK; Codex uses app-server JSON-RPC; OpenCode uses
 its HTTP/SSE SDK; Antigravity, Cursor, DeepSeek Harness, Kiro and Junie use ACP; Pi uses its own
 RPC mode, with a Switch extension for MCP servers and approvals.
-Cursor ACP is the native adapter transport; the `cursor` provider is labelled Grok Build
-since Cursor became Grok Build, and runs `grok agent stdio` or Cursor's `agent acp`. Native capability limits must be
+Cursor ACP is the native adapter transport. With the server's `grok_build` flag on, the
+`cursor` provider is labelled Grok Build, since Cursor became Grok Build, and runs `grok agent
+stdio` or Cursor's `agent acp` (`grokBuildEnabled` in `@switch-console/shared`: an agent
+controller follows its server's status answers, Console the servers it is connected to); off,
+it is Cursor's CLI as before. Native capability limits must be
 reported explicitly rather than replaced with synthetic prompts.
 
 ## Changing providers
