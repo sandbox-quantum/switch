@@ -5,9 +5,13 @@ import {
   enrollCommand,
   fetchProviders,
   managementError,
+  providerAutoModeUnreviewed,
+  providerHasAutoMode,
   providerLabel,
+  providerNewAgentAutoApprove,
   shellQuote,
 } from "./management";
+import { servedProvider } from "../test/servedProviders";
 
 function respond(status: number, body: unknown) {
   const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -123,7 +127,7 @@ describe("fetchProviders", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("reads the provider list the server serves", async () => {
-    const providers = [{ id: "codex", label: "Codex", advanced_fields: [] }];
+    const providers = [servedProvider("codex", "Codex")];
     const fetch = respond(200, { providers });
     await expect(fetchProviders()).resolves.toEqual(providers);
     expect(fetch).toHaveBeenCalledWith("/gateway/management/providers", expect.anything());
@@ -132,8 +136,40 @@ describe("fetchProviders", () => {
 
 describe("providerLabel", () => {
   it("is the listed label, else the id", () => {
-    const providers = [{ id: "codex", label: "Codex", advanced_fields: [] }];
+    const providers = [servedProvider("codex", "Codex")];
     expect(providerLabel(providers, "codex")).toBe("Codex");
     expect(providerLabel(providers, "newcli")).toBe("newcli");
+  });
+});
+
+describe("each provider's auto mode, as the server serves it", () => {
+  const ids = [
+    "copilot",
+    "goose",
+    "qwen",
+    "mistral-vibe",
+    "junie",
+    "droid",
+    "pi",
+    "kiro",
+    "cline",
+    "deepseek-harness",
+    "hermes",
+  ];
+  const served = ids.map((id) => servedProvider(id, id));
+  const where = (has: (provider: (typeof served)[number]) => boolean) =>
+    served.filter(has).map((provider) => provider.id);
+
+  it("offers auto mode only where the provider has a review of its own", () => {
+    expect(where(providerHasAutoMode)).toEqual(["copilot", "goose", "qwen", "mistral-vibe", "junie", "droid"]);
+  });
+
+  it("starts a new agent asking where auto mode can run a risky command unasked", () => {
+    expect(where(providerAutoModeUnreviewed)).toEqual(["copilot", "droid"]);
+  });
+
+  it("never starts a new agent of these with bypass on", () => {
+    expect(where(providerNewAgentAutoApprove)).toEqual([]);
+    expect(providerNewAgentAutoApprove(servedProvider("cursor", "Cursor CLI"))).toBe(true);
   });
 });

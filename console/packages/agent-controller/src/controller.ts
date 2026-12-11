@@ -29,7 +29,7 @@ import { HubSocket } from './hub-socket';
 import { errorMessage, type Logger } from './log';
 import { processPendingOperations } from './operations';
 import type { ProviderRechecks } from './provider-rechecks';
-import { providersFor } from './providers';
+import { offeredOnBox, providersFor } from './providers';
 import {
   type CredentialChange,
   definitionProblem,
@@ -143,7 +143,10 @@ export type ControllerDeps = {
     restartNotice?: (agentId: string) => RestartNotice
   ) => AgentRuntime;
   /** Tries a provider's own login with a test prompt; absent where agents run as other users. */
-  verifyLogin?: (provider: Provider, binaryPath: string) => Promise<ProviderReadiness> | null;
+  verifyLogin?: (
+    provider: Provider,
+    binaryPath: string
+  ) => Promise<ProviderReadiness | null> | null;
   locator: ProviderLocator;
   /**
    * Requests to check every provider again now, served while the controller
@@ -487,7 +490,7 @@ export async function runController(
     dataDir: deps.dataDir,
     workspaces,
     policy: deps.devicePolicy?.current() ?? null,
-    offered,
+    offered: offered(),
   });
   const runtime = boxed
     ? deps.runtime(boxed.openStream(hub), workspaces, boxed.restartNotice(client))
@@ -617,7 +620,15 @@ export async function runController(
       if (!registered) providers.disableGiven();
     });
   boxed?.setLoginSaver(keys ? { client, keys, controllerId: identity.controllerId } : null);
-  const offered = providersFor(deps.box);
+  const registered = providersFor(deps.box);
+  /**
+   * The providers the server's flags offer, as its last status answer named
+   * them (`offered_providers`); null until it has, or from a server that
+   * predates saying. A box offers a flagged provider only once it is named.
+   */
+  let serverOffers: readonly string[] | null = null;
+  const offered = (): readonly string[] =>
+    deps.box ? offeredOnBox(registered, serverOffers) : registered;
   const providers = new ProviderStatuses({
     providers: offered,
     box: deps.box,
@@ -820,6 +831,7 @@ export async function runController(
               }
             : {}),
           takeUpLogin: (provider) => takeUpLogin(provider, { verify: true }),
+          offered: (provider) => offered().includes(provider),
           signInWithBrowser: async (operationId, provider) =>
             boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
@@ -885,6 +897,7 @@ export async function runController(
         void sync('status says the assignment moved on');
       offeredRelease = answer.controller_release;
       offerRelease();
+      if (deps.box && answer.offered_providers) takeServerOffers(answer.offered_providers);
     },
     seq: () => store.nextStatusSeq(deps.now()),
     minGapMs: timing.statusMinGapMs,
@@ -892,6 +905,21 @@ export async function runController(
     failed: (error) => failed('Status report', error),
     onLocalChange: () => void reconcileLocally(),
   });
+
+  /**
+   * Takes up the providers the server now says its flags offer: a box checks
+   * and reports a flagged provider newly offered, and runs agents on it;
+   * one no longer offered drops out of its reports, and its agents stop.
+   */
+  const takeServerOffers = (named: readonly string[]) => {
+    const before = offered().join(',');
+    serverOffers = named;
+    if (offered().join(',') === before) return;
+    log.info('The server offers other providers now', { providers: offered().join(', ') });
+    void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));
+    reporter?.request();
+    void reconcileLocally();
+  };
 
   const stopServingRechecks = deps.rechecks.serve(async () => {
     await deps.refreshPath();

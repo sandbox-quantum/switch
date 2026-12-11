@@ -131,4 +131,43 @@ describe('npmDependency', () => {
     expect(dep.installCommands.linux!).toHaveLength(1);
     expect(dep.installCommands.windows!).toHaveLength(1);
   });
+
+  it('pins the install to the tested version and updates to npm latest', () => {
+    const dep = npmDependency({ ...base, version: '1.2.3', installFlags: '--include=optional' });
+    for (const platform of ['macos', 'linux', 'windows'] as const)
+      expect(dep.installCommands[platform]![0]).toEqual({
+        method: 'npm',
+        command: 'npm install -g --include=optional @acme/mytool@1.2.3',
+        updateCommand: 'npm install -g --include=optional @acme/mytool@latest',
+        uninstallCommand: 'npm uninstall -g @acme/mytool',
+        recommended: true,
+      });
+    expect(dep.updates).toMatchObject({ releaseSource: { kind: 'npm', package: '@acme/mytool' } });
+  });
+
+  it('refuses both a pinned version and a version suffix', () => {
+    expect(() => npmDependency({ ...base, version: '1.2.3', versionSuffix: '@1.2.3' })).toThrow();
+  });
+
+  it('installs into the user prefix on Linux only, and knows the installation there', () => {
+    const dep = npmDependency({ ...base, version: '1.2.3', linuxUserPrefix: true });
+    expect(dep.installCommands.linux![0]).toEqual({
+      method: 'npm',
+      command: 'npm install -g --prefix "$HOME/.local" @acme/mytool@1.2.3',
+      updateCommand: 'npm install -g --prefix "$HOME/.local" @acme/mytool@latest',
+      uninstallCommand: 'npm uninstall -g --prefix "$HOME/.local" @acme/mytool',
+      installedAt: ['.local/lib/node_modules/@acme/mytool/'],
+      recommended: true,
+    });
+    expect(dep.installCommands.macos![0].command).toBe('npm install -g @acme/mytool@1.2.3');
+    expect(dep.installCommands.windows![0].command).toBe('npm install -g @acme/mytool@1.2.3');
+  });
+
+  it('keeps a version suffix through Update, which reruns the install', () => {
+    const dep = npmDependency({ ...base, versionSuffix: '@1.0.0-rc.1', linuxUserPrefix: true });
+    expect(dep.installCommands.linux![0].command).toBe(
+      'npm install -g --prefix "$HOME/.local" @acme/mytool@1.0.0-rc.1'
+    );
+    expect(dep.installCommands.linux![0].updateCommand).toBeUndefined();
+  });
 });

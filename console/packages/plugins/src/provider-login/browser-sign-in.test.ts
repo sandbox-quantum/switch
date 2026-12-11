@@ -68,6 +68,54 @@ fi
 echo "Authenticated as someone"
 `;
 
+/**
+ * Stands in for `kiro-cli login --use-device-flow`: the page and code 3.10.0
+ * prints, its spinner, then it keeps the login itself. Like Kiro, it refuses
+ * to start while a KIRO_API_KEY is set.
+ */
+const FAKE_KIRO = `#!/bin/sh
+[ "$*" = "login --use-device-flow" ] || { echo "bad args: $*"; exit 2; }
+[ -z "$KIRO_API_KEY" ] || { echo "error: Already authenticated via KIRO_API_KEY. To logout unset KIRO_API_KEY"; exit 1; }
+printf '\\nConfirm the following code in the browser\\nCode: WXYZ-ABCD\\n\\n'
+printf 'Open this URL: https://view.awsapps.com/start/#/device?user_code=WXYZ-ABCD\\n'
+printf '\\033[?25l Logging in...'
+sleep 0.2
+[ "$FAKE_FAIL" = 1 ] && { printf '\\nerror: the device code expired\\n'; exit 1; }
+printf '\\nLogged in successfully\\n'
+`;
+
+/**
+ * Stands in for `copilot login --device-code` (1.0.124): GitHub's page and a
+ * code, then the token in `config.json` when its settings allow plain text.
+ */
+const FAKE_COPILOT = `#!/bin/sh
+[ "$*" = "login --device-code" ] || { echo "bad args: $*"; exit 2; }
+[ -z "$GH_TOKEN$GITHUB_TOKEN$COPILOT_GITHUB_TOKEN" ] || { echo "a token of the machine's"; exit 2; }
+if [ -n "$FAKE_REFUSE_ONCE" ] && [ ! -e "$FAKE_REFUSE_ONCE" ]; then
+  : > "$FAKE_REFUSE_ONCE"
+  echo "Login failed: Error: Failed to request device code: Bad Request"
+  exit 1
+fi
+echo "To authenticate, visit https://github.com/login/device and enter code ABCD-1234"
+echo "Waiting for authorization..."
+sleep 0.2
+if ! grep -q '"storeTokenPlaintext":true' "$COPILOT_HOME/settings.json"; then
+  echo "Login succeeded, but the token was not saved. Install a system keychain or rerun login and accept plaintext storage."
+  exit 0
+fi
+[ "$FAKE_FAIL" = 1 ] && { echo "Login failed: Error: expired_token"; exit 1; }
+cat > "$COPILOT_HOME/config.json" <<'JSON'
+// User settings belong in settings.json.
+// This file is managed automatically.
+{
+  "authTokens": { "https://github.com:octocat": { "token": "token-placeholder" } },
+  "loggedInUsers": [{ "host": "https://github.com", "login": "octocat", "kind": "githubDotCom" }],
+  "lastLoggedInUser": { "host": "https://github.com", "login": "octocat" }
+}
+JSON
+echo "Signed in successfully as octocat."
+`;
+
 let dir: string;
 
 beforeEach(async () => {
@@ -77,6 +125,7 @@ beforeEach(async () => {
 afterEach(async () => {
   delete process.env.FAKE_CODEX_FAIL;
   delete process.env.FAKE_FAIL;
+  delete process.env.FAKE_REFUSE_ONCE;
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -155,6 +204,18 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     await expect(signIn.done).rejects.toThrow(/without signing in[\s\S]*device code expired/);
   });
 
+  it("reads Copilot's own failure words for Copilot alone: Codex saying them is not run again", async () => {
+    const count = join(dir, 'runs');
+    const codex = `#!/bin/sh
+echo run >> "${count}"
+echo "Login failed: Error: Failed to request device code: Bad Request"
+exit 1
+`;
+    const { signIn } = start('codex', await fake('codex', codex));
+    await expect(signIn.done).rejects.toThrow(/without signing in[\s\S]*Bad Request/);
+    expect(execFileSync('cat', [count], { encoding: 'utf8' }).trim().split('\n')).toEqual(['run']);
+  });
+
   it('signs OpenCode in to ChatGPT by device code and reads the auth.json it wrote', async () => {
     const { signIn, pages } = start('opencode', await fake('opencode', FAKE_OPENCODE));
     await expect(signIn.done).resolves.toEqual({
@@ -170,6 +231,44 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     process.env.FAKE_FAIL = '1';
     const { signIn } = start('opencode', await fake('opencode', FAKE_OPENCODE));
     await expect(signIn.done).rejects.toThrow(/wrote no sign-in file/);
+  });
+
+  it('signs Copilot in by device code with a home of its own, and ends with the token it kept there', async () => {
+    process.env.GH_TOKEN = 'a-token-of-the-machines';
+    try {
+      const { signIn, pages } = start('copilot', await fake('copilot', FAKE_COPILOT));
+      await expect(signIn.done).resolves.toEqual({
+        kind: 'api-key',
+        credential: 'token-placeholder',
+      });
+      expect(pages).toEqual([
+        { url: 'https://github.com/login/device', userCode: 'ABCD-1234', needsCode: false },
+      ]);
+    } finally {
+      delete process.env.GH_TOKEN;
+    }
+  });
+
+  it('asks GitHub for a device code once more when it refuses the first request', async () => {
+    process.env.FAKE_REFUSE_ONCE = join(dir, 'refused-once');
+    const { signIn, pages } = start('copilot', await fake('copilot', FAKE_COPILOT));
+    await expect(signIn.done).resolves.toMatchObject({ kind: 'api-key' });
+    expect(pages.map((page) => page.userCode)).toEqual(['ABCD-1234']);
+  });
+
+  it('fails when Copilot ends without signing in', async () => {
+    process.env.FAKE_FAIL = '1';
+    const { signIn } = start('copilot', await fake('copilot', FAKE_COPILOT));
+    await expect(signIn.done).rejects.toThrow(/without signing in[\s\S]*expired_token/);
+  });
+
+  it('fails, saying so, when Copilot signs in but keeps no token', async () => {
+    const notSaved = FAKE_COPILOT.replace(
+      'if ! grep -q \'"storeTokenPlaintext":true\' "$COPILOT_HOME/settings.json"; then',
+      'if true; then'
+    );
+    const { signIn } = start('copilot', await fake('copilot', notSaved));
+    await expect(signIn.done).rejects.toThrow(/signed in but kept no token[\s\S]*not saved/);
   });
 
   it('signs Cursor in on the machine itself: its page, then the CLI keeps the login', async () => {
@@ -208,6 +307,33 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     process.env.FAKE_FAIL = '1';
     const { signIn } = start('cursor', await fake('agent', FAKE_CURSOR));
     await expect(signIn.done).rejects.toThrow(/agent login ended \(exit 1\)[\s\S]*expired/);
+  });
+
+  it('signs Kiro in on the machine itself by device flow, with no KIRO_API_KEY in the way', async () => {
+    const before = process.env.KIRO_API_KEY;
+    process.env.KIRO_API_KEY = 'synthetic-key';
+    try {
+      const { signIn, pages } = start('kiro', await fake('kiro-cli', FAKE_KIRO));
+      await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
+      expect(pages).toEqual([
+        {
+          url: 'https://view.awsapps.com/start/#/device?user_code=WXYZ-ABCD',
+          userCode: 'WXYZ-ABCD',
+          needsCode: false,
+        },
+      ]);
+    } finally {
+      if (before === undefined) delete process.env.KIRO_API_KEY;
+      else process.env.KIRO_API_KEY = before;
+    }
+  });
+
+  it('fails when Kiro ends without signing in', async () => {
+    process.env.FAKE_FAIL = '1';
+    const { signIn } = start('kiro', await fake('kiro-cli', FAKE_KIRO));
+    await expect(signIn.done).rejects.toThrow(
+      /kiro-cli login --use-device-flow ended \(exit 1\)[\s\S]*device code expired/
+    );
   });
 
   it('signs Antigravity in on the machine itself with the code pasted back as a line', async () => {

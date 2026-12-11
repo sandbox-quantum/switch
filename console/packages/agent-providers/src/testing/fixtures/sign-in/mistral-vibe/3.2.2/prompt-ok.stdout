@@ -1,0 +1,46 @@
+[
+  {
+    "id": "user-turn-4e6297dda433b4fa778302db53fbdcfe-1",
+    "sessionId": "f5c14dc3-4bfd-8edd-a93f-740f75e62e92",
+    "turnId": "turn-4e6297dda433b4fa778302db53fbdcfe",
+    "inputEntryId": null,
+    "createdAt": 1796853478748,
+    "updatedAt": 1796853478748,
+    "generationStatus": "completed",
+    "relatedEntryId": null,
+    "type": "message",
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "Reply with the word OK and nothing else."
+      }
+    ],
+    "source": "turn_start",
+    "userDisplayContent": null,
+    "outcome": null
+  },
+  {
+    "id": "assistant-4246e5a3-cc0e-5be8-8ce2-7da7da0385ad",
+    "sessionId": "f5c14dc3-4bfd-8edd-a93f-740f75e62e92",
+    "turnId": "turn-4e6297dda433b4fa778302db53fbdcfe",
+    "inputEntryId": "user-turn-4e6297dda433b4fa778302db53fbdcfe-1",
+    "createdAt": 1796853479572,
+    "updatedAt": 1796853479572,
+    "generationStatus": "completed",
+    "relatedEntryId": null,
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "OK"
+      }
+    ],
+    "source": "harness",
+    "userDisplayContent": null,
+    "outcome": {
+      "type": "committed"
+    }
+  }
+]
