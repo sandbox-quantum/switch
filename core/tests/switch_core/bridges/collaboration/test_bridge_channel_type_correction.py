@@ -214,6 +214,8 @@ def _startable_core(refresh: Any) -> tuple[CollaborationCore, _StartableAdapter]
 
     for name, value in {
         "_bridge_type": "teams",
+        "_bridge_id": "bridge-1",
+        "_bridge_display_name": "Test workspace",
         "_adapter": adapter,
         "_identity_task": None,
         "_channel_type_refresh_task": None,

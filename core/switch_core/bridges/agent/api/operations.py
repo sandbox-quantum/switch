@@ -193,6 +193,7 @@ async def call_operation(
                 {
                     "bridge": "agent",
                     "platform": "switch",
+                    "bridge_name": "switch",
                     "direction": "inbound",
                     "kind": classify_bridge_error(exc, None),
                 },

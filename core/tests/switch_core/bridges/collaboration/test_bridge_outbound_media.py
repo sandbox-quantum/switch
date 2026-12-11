@@ -164,6 +164,9 @@ def _fake_bridge(
 
     ns = SimpleNamespace(
         _bridge_type="slack",
+        _bridge_id="bridge-1",
+        _bridge_display_name="Test workspace",
+        _bridge_tenant_id="tenant-1",
         _adapter=adapter,
         _human_user_ids={"@human actor:s"},
         _workspace_consumer_transport_user_id="@bridge:s",
@@ -193,6 +196,8 @@ def _fake_bridge(
     ns._relay_outbound_media = CollaborationCore._relay_outbound_media.__get__(ns)
     ns._counted_outbound = CollaborationCore._counted_outbound.__get__(ns)
     ns._unlinked_if_archived = CollaborationCore._unlinked_if_archived.__get__(ns)
+    ns.log_scope = CollaborationCore.log_scope.__get__(ns)
+    ns._channel_scope = CollaborationCore._channel_scope.__get__(ns)
     ns._flush_incomplete_outbound_group = (
         CollaborationCore._flush_incomplete_outbound_group.__get__(ns)
     )

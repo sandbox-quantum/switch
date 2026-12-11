@@ -62,6 +62,8 @@ def _core(provision: Any) -> tuple[CollaborationCore, _FakeAdapter]:
     core = object.__new__(CollaborationCore)
     adapter = _FakeAdapter()
     core._bridge_type = "slack"  # type: ignore[attr-defined]
+    core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
     core._adapter = adapter  # type: ignore[attr-defined]
     core._identity_task = None  # type: ignore[attr-defined]
     core._identities_stale = True  # type: ignore[attr-defined]

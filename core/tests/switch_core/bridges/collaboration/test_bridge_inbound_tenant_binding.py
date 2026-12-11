@@ -61,6 +61,7 @@ def _bridge() -> CollaborationCore:
     bridge._bridge_id = "bridge-1"
     bridge._bridge_tenant_id = BRIDGE_TENANT
     bridge._bridge_type = "mattermost"
+    bridge._bridge_display_name = "Test workspace"
     bridge._channel_to_room = {}
     bridge._room_to_channel = {}
     bridge._room_tenants = {}
@@ -193,6 +194,7 @@ class TestAHumanActorIsMintedInTheBridgesTenant:
         bridge._bridge_id = "bridge-1"
         bridge._bridge_tenant_id = BRIDGE_TENANT
         bridge._bridge_type = "mattermost"
+        bridge._bridge_display_name = "Test workspace"
         bridge._human_actor_locks = {}
         bridge._human_actors = {}
         bridge._human_user_ids = set()
@@ -264,6 +266,7 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
         bridge._bridge_id = "bridge-1"
         bridge._bridge_tenant_id = BRIDGE_TENANT
         bridge._bridge_type = "mattermost"
+        bridge._bridge_display_name = "Test workspace"
         bridge._agent_store = _AgentStore()  # type: ignore[assignment]
         bridge._session_factory = _Session  # type: ignore[assignment]
         return bridge

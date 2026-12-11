@@ -464,9 +464,12 @@ BRIDGE_ERRORS = _spec(
     "accepted but this chat or action refused: a 403, a bot removed from a "
     "chat, a missing scope), `rate_limited`, `not_found` (the channel or chat "
     "gone), `network` (unreachable, timed out), `platform_error` (a 5xx) or "
-    "`other`.",
+    "`other`. `bridge_name` is the collaboration bridge's display name, as on "
+    "`switch.bridges.crashed`, so an alert can say which workspace; the agent "
+    "bridge's is `switch`.",
     "bridge",
     "platform",
+    "bridge_name",
     "direction",
     "kind",
 )

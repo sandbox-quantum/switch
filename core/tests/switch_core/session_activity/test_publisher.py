@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -33,6 +34,7 @@ from switch_core.db.models import (
     TurnStatusPost,
 )
 from switch_core.delivery.addressing import AddressingDecision
+from switch_core.logging_context import LogContextFilter
 from switch_core.session_activity import publisher as publisher_module
 from switch_core.session_activity.bridge_turns import status_state
 from switch_core.session_activity.listener import AgentSessionActivityListener
@@ -46,7 +48,7 @@ from switch_core.session_activity.service import (
     QuestionOption,
 )
 from switch_core.sessions.contract import Answer, QuestionsResult
-from switch_core.tenant_context import current_tenant_id
+from switch_core.tenant_context import current_tenant_id, no_tenant
 
 from .bridge_fixtures import (
     BridgedRoom,
@@ -120,6 +122,7 @@ def _publisher(session_factory, bridged, listener, platform, online):
         adapter=platform,  # type: ignore[arg-type]
         bridge_id=bridged.bridge_id,
         bridge_type="slack",
+        bridge_name="Test workspace",
         tenant_id=tenant,
         listener=listener,
         session_factory=session_factory,
@@ -457,6 +460,7 @@ def _bare_publisher() -> AgentSessionActivityPublisher:
         adapter=RecordingPlatform(),  # type: ignore[arg-type]
         bridge_id="bridge",
         bridge_type="slack",
+        bridge_name="Test workspace",
         tenant_id="tenant",
         listener=MagicMock(),
         session_factory=MagicMock(),
@@ -1567,3 +1571,50 @@ async def test_a_task_that_died_is_logged_on_stopping_and_not_raised(
     died = [r for r in caplog.records if "stopped on an error" in r.getMessage()]
     assert len(died) == 1
     assert "tick" in died[0].getMessage()
+
+
+class _Captured(logging.Handler):
+    """Records with the context filter applied, as the real handler has it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.addFilter(LogContextFilter(default_tenant_id="default"))
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+async def test_a_failed_post_names_its_session_room_channel_bridge_and_tenant(
+    service, session_factory, bridged, listener, platform, online
+):
+    """Started with no tenant bound, as a bridge restarted from elsewhere is:
+    the line names what it is about as fields, not only in its text."""
+    tenant = current_tenant_id()
+    captured = _Captured()
+    logging.getLogger(publisher_module.__name__).addHandler(captured)
+    platform.turn_post_errors["turn-1"] = RefusedForGood("Content too large", text="")
+    publisher = _publisher(session_factory, bridged, listener, platform, online)
+    with no_tenant():
+        publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "completed", 1)
+        await platform.wait_until(lambda: platform.post_attempts >= 1)
+        await asyncio.sleep(0.1)
+    finally:
+        await publisher.stop()
+        logging.getLogger(publisher_module.__name__).removeHandler(captured)
+
+    [failed] = [
+        r
+        for r in captured.records
+        if r.getMessage().startswith("Could not post the activity")
+    ]
+    assert failed.tenant_id == tenant  # type: ignore[attr-defined]
+    assert failed.session_id == SESSION  # type: ignore[attr-defined]
+    assert failed.agent_id == AGENT  # type: ignore[attr-defined]
+    assert failed.room_id == bridged.room_id  # type: ignore[attr-defined]
+    assert failed.channel_id == bridged.channel_id  # type: ignore[attr-defined]
+    assert failed.bridge_id == bridged.bridge_id  # type: ignore[attr-defined]
+    assert failed.bridge_name == "Test workspace"  # type: ignore[attr-defined]
+    assert failed.bridge == "collaboration"  # type: ignore[attr-defined]
