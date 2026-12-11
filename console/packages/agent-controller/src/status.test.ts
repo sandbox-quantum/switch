@@ -510,7 +510,7 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     });
   });
 
-  it('tries Claude’s login once on the first check after start, never on a periodic check, and once each time a login is given or rechecked', async () => {
+  it('tries Claude’s login on the first check after start, never on a periodic check while it works, and once each time a login is given or rechecked', async () => {
     const { providers, tried, later } = build(() => works);
     expect((await providers.check('claude')).auth).toBe('ok');
     expect(tried).toHaveLength(1);
@@ -525,8 +525,9 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     expect(tried).toHaveLength(3);
   });
 
-  it('reports a Claude login refused on the first check after start, and keeps it so on periodic checks without trying again', async () => {
-    const { providers, tried, later } = build(() => fails);
+  it('tries a refused Claude login again on each periodic check until it works, as before the flagged providers', async () => {
+    let answer = fails;
+    const { providers, tried, later } = build(() => answer);
     expect(await providers.check('claude')).toMatchObject({
       auth: 'missing',
       auth_problem: fails.message,
@@ -534,13 +535,17 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     later(PROVIDER_TTL_MS);
     await providers.refreshStale();
     expect(providers.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('missing');
-    expect(tried).toHaveLength(1);
-  });
-
-  it('tries Claude’s login once when the first checks after start run at once', async () => {
-    const { providers, tried } = build(() => works);
-    await Promise.all([providers.check('claude'), providers.refreshStale()]);
-    expect(tried).toHaveLength(1);
+    expect(tried).toHaveLength(2);
+    // Fixed meanwhile (signed in again with the same account): the next periodic check finds it.
+    answer = works;
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(providers.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('ok');
+    expect(tried).toHaveLength(3);
+    // Known to work: not tried again.
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(tried).toHaveLength(3);
   });
 
   it('does not try Claude’s login on start when Console already found it working', async () => {
@@ -595,40 +600,44 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     expect((await providers.check('claude', { verify: true })).auth).toBe('missing');
   });
 
+  // A provider tried only when a login is given or rechecked (every one but Claude Code).
   it('keeps a refused login refused on periodic checks, without trying it again, until a recheck', async () => {
     let answer = fails;
-    const { providers, tried, later } = build(() => answer);
-    expect((await providers.check('claude', { verify: true })).auth).toBe('missing');
+    const { providers, tried, later } = build(() => answer, 'goose');
+    expect((await providers.check('goose', { verify: true })).auth).toBe('missing');
     later(PROVIDER_TTL_MS);
     await providers.refreshStale();
-    expect(providers.snapshot().find((s) => s.provider === 'claude')).toMatchObject({
+    expect(providers.snapshot().find((s) => s.provider === 'goose')).toMatchObject({
       auth: 'missing',
       auth_problem: fails.message,
     });
     expect(tried).toHaveLength(1);
     answer = works;
-    expect((await providers.check('claude', { verify: true })).auth).toBe('ok');
+    expect((await providers.check('goose', { verify: true })).auth).toBe('ok');
     expect(tried).toHaveLength(2);
   });
 
   it('drops the verdict once the CLI’s own check says something else', async () => {
-    const { providers, runtime } = build(() => fails);
-    await providers.check('claude', { verify: true });
+    const { providers, runtime } = build(() => fails, 'goose');
+    await providers.check('goose', { verify: true });
     runtime.readiness = {
       status: 'authenticated',
       message: 'Signed in with another login.',
       models: [],
     };
-    expect((await providers.check('claude')).auth).toBe('ok');
+    expect((await providers.check('goose')).auth).toBe('ok');
   });
 
   it('shows a test that could not tell once, without keeping it', async () => {
-    const { providers } = build(() => ({ status: 'unknown', message: 'Timed out.', models: [] }));
-    expect(await providers.check('claude', { verify: true })).toMatchObject({
+    const { providers } = build(
+      () => ({ status: 'unknown', message: 'Timed out.', models: [] }),
+      'goose'
+    );
+    expect(await providers.check('goose', { verify: true })).toMatchObject({
       auth: 'unknown',
       auth_problem: 'Timed out.',
     });
-    expect((await providers.check('claude')).auth).toBe('ok');
+    expect((await providers.check('goose')).auth).toBe('ok');
   });
 
   it('keeps what the CLI’s check said when the provider has nothing to try', async () => {

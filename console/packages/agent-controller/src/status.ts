@@ -388,8 +388,6 @@ export class ProviderStatuses {
   >();
   private givenDisabled = false;
   private checks = 0;
-  /** The providers checked since this controller started: a `verifyOnStart` test is due for any other. */
-  private readonly checkedSinceStart = new Set<Provider>();
   /** The last refusal each agent reported (`signInRefused`), so each is acted on once. */
   private readonly refusalsSeen = new Map<string, string>();
   /** When each provider was last checked again after a refusal. */
@@ -416,8 +414,8 @@ export class ProviderStatuses {
        * whose status command only says a login is there, or cannot read it.
        * Null when the provider has none, or nothing to try. Costs a request,
        * so `check` runs it only when asked to (a login given or rechecked),
-       * and once on the first check after start for a provider whose runtime
-       * says so (`verifyOnStart`: Claude Code), never on a periodic check.
+       * and, for a provider whose runtime says so (`verifyOnStart`: Claude
+       * Code), on any check while its login is not known to work.
        */
       verify?: (provider: Provider, binaryPath: string) => Promise<ProviderReadiness | null> | null;
       /** The logins Switch gives this machine; null when it cannot open any. */
@@ -531,9 +529,9 @@ export class ProviderStatuses {
    * Checks one provider now, its own login first, then one given to the
    * machine. With `verify` (a login given or rechecked), a login the provider
    * says it has, or may have, is also tried with a test prompt where it has
-   * one. So is the machine's own login on the first check after start, for a
-   * provider whose runtime asks for that (`verifyOnStart`: Claude Code),
-   * unless it is already known to work here or `verify` is false. Otherwise
+   * one. So is the machine's own login on any check while it is not known
+   * to work here, for a provider whose runtime asks for that
+   * (`verifyOnStart`: Claude Code), unless `verify` is false. Otherwise
    * never, as on a periodic check, and the last test's verdict stands for as
    * long as the CLI's own check says the same.
    */
@@ -541,7 +539,7 @@ export class ProviderStatuses {
     const sequence = ++this.checks;
     const at = this.deps.now();
     const checkedAt = new Date(at).toISOString();
-    const onStart = this.startTestDue(provider) && options.verify !== false;
+    const unasked = this.testDue(provider) && options.verify !== false;
     const located = await this.deps.locator.locate(provider);
     const own = located ? await this.probe(provider, located.path, null) : null;
     const checked = own ? `${own.status}\n${own.message}` : null;
@@ -549,7 +547,7 @@ export class ProviderStatuses {
     let tested: TestedLogin | null = null;
     if (located && own && checked !== null && worthTrying(own.status)) {
       const verdict =
-        options.verify === true || onStart ? await this.tryLogin(provider, located.path) : null;
+        options.verify === true || unasked ? await this.tryLogin(provider, located.path) : null;
       const held = this.entries.get(provider)?.tested;
       if (verdict) {
         readiness = verdict;
@@ -882,14 +880,14 @@ export class ProviderStatuses {
   }
 
   /**
-   * Whether this is the first check of `provider` since the controller
-   * started, and its runtime asks for a test then (`verifyOnStart`), with its
-   * login not already known to work here (a check Console made, `seed`).
-   * Counted as it is asked, so of checks run at once only the first tests.
+   * Whether a check of `provider` tries its own login with a test prompt
+   * unasked: for a provider whose runtime asks for that (`verifyOnStart`:
+   * Claude Code), on every check while its login is not known to work here
+   * (as a check Console made, `seed`, or the last one, may say), as before
+   * the flagged providers' work. So a login that failed its test is tried
+   * again on the next periodic check, and one known to work costs nothing.
    */
-  private startTestDue(provider: Provider): boolean {
-    if (this.checkedSinceStart.has(provider)) return false;
-    this.checkedSinceStart.add(provider);
+  private testDue(provider: Provider): boolean {
     if (providerRuntime(provider).verifyOnStart !== true) return false;
     const known = this.entries.get(provider)?.status;
     return !(known?.auth === 'ok' && known.auth_source === 'local');
