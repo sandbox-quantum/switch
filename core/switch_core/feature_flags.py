@@ -113,6 +113,10 @@ ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 # can name one; an agent already defined on one keeps running.
 ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 
+# Importing skills from public GitHub URLs. Off unless listed in
+# FEATURE_FLAGS_ENABLED; zip and folder uploads stay on regardless.
+SKILLS_GITHUB_IMPORT = "skills_github_import"
+
 # Flags that need another flag on: the server refuses a configuration with
 # the key on and any of its values off, and tools that turn flags off one at a
 # time (scripts/e2e_surface.py) turn the dependants off with it.
@@ -181,5 +185,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
+        SKILLS_GITHUB_IMPORT,
     }
 )

@@ -194,6 +194,16 @@ ROUTES: dict[str, Case] = {
     ),
     # ── Skills ───────────────────────────────────────────────────────────
     "GET /gateway/skills": get(f"{G}/skills", SELF),
+    "GET /gateway/skills/settings": get(
+        f"{G}/skills/settings",
+        anyone(),
+        why="Every workspace member reads effective skill import settings; only admins change them.",
+    ),
+    "PATCH /gateway/skills/settings": patch(
+        f"{G}/skills/settings",
+        admins(),
+        json={"github_import_enabled": True},
+    ),
     "POST /gateway/skills": post(
         f"{G}/skills",
         SELF,
@@ -663,6 +673,14 @@ ROUTES: dict[str, Case] = {
     ),
     "DELETE /gateway/organizations/current/services/{service}": delete(
         f"{G}/organizations/current/services/{{organization_service}}", org_admin()
+    ),
+    "GET /gateway/organizations/current/skills-settings": get(
+        f"{G}/organizations/current/skills-settings", org_admin()
+    ),
+    "PATCH /gateway/organizations/current/skills-settings": patch(
+        f"{G}/organizations/current/skills-settings",
+        org_admin(),
+        json={"github_import_enabled": True},
     ),
     "GET /gateway/organizations/current/guardrails": get(
         f"{G}/organizations/current/guardrails", org_admin()

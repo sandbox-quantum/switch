@@ -106,6 +106,7 @@ from switch_core.gateway.service_connections import (
 )
 from switch_core.gateway.service_flows import router as service_flows_router
 from switch_core.gateway.skills import router as skills_router
+from switch_core.gateway.skills_settings import router as skills_settings_router
 from switch_core.gateway.stream_caps import GatewayStreamCaps
 from switch_core.gateway.support import router as support_router
 from switch_core.gateway.suspension import router as suspension_router
@@ -377,6 +378,7 @@ def create_gateway_app(
     app.include_router(room_links_router, tags=["linked-rooms"])
     app.include_router(documents_router, tags=["documents"])
     app.include_router(skills_router, tags=["skills"])
+    app.include_router(skills_settings_router, tags=["skills"])
     app.include_router(packages_router, tags=["packages"])
     app.include_router(templates_router, tags=["templates"])
     app.include_router(ownership_router, tags=["ownership"])
