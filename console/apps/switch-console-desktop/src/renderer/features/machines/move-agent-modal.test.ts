@@ -105,7 +105,7 @@ async function pressConfirm() {
 describe('the Move dialog', () => {
   it('labels and draws each device by its kind', async () => {
     const view = await render([
-      device('box', { local: { kind: 'ssh-host', sshHost: 'box.example.com' } }),
+      device('box', { local: { kind: 'ssh-host', sshHost: 'box.example.com', build: { kind: 'current' } } }),
       device('cloudy', { kind: 'ec2', cloud: true }),
       device('desk', { kind: 'console' }),
       device('plain'),

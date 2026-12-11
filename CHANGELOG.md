@@ -6901,7 +6901,9 @@ version of their own to them without also giving them a release of their own.
   there, so a host whose agents were all created as managed agents kept the
   build it was set up with until someone pressed Restart controller. Every SSH
   host with a controller is now checked every five minutes, and restarted on
-  this Console's build when it runs an older one or has stopped.
+  this Console's build when it runs an older one or has stopped. Until then the
+  Devices page marks the host "Update pending", or "Update failed" with the
+  reason when Console could not replace it.
 
 ### [0.42.1] - 2026-12-09
 

@@ -538,8 +538,10 @@ export class AgentMigrationService {
             ? this.deps.unmanageableRecheckMs
             : this.deps.healIntervalMs
         );
+        this.controllerState(key, healed.kind === 'incompatible' ? healed : { kind: 'ready' });
       } catch (error) {
         this.backOff(key, now);
+        this.controllerState(key, { kind: 'failed', reason: message(error) });
         this.deps.log.warn('An SSH host’s controller could not be checked', {
           machine: host.sshHost,
           serverId: host.serverId,
@@ -547,6 +549,12 @@ export class AgentMigrationService {
         });
       }
     }
+  }
+
+  /** Why the last pass could not repair an SSH host's controller; null when it could, or has not tried. */
+  controllerFailure(sshHost: string, serverId: string): string | null {
+    const state = this.controllers.get(groupKey({ sshHost, serverId }))?.state;
+    return state?.kind === 'failed' ? state.reason : null;
   }
 
   private controllerState(key: string, state: MigrationControllerState): void {

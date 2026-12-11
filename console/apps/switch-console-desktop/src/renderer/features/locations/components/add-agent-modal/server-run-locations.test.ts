@@ -28,7 +28,7 @@ function machine(patch: Partial<OwnedMachine> & { id: string }): OwnedMachine {
 
 const MACHINES = [
   machine({ id: 'vm', name: 'cloud-vm' }),
-  machine({ id: 'box', name: 'devbox', local: { kind: 'ssh-host', sshHost: 'devbox' } }),
+  machine({ id: 'box', name: 'devbox', local: { kind: 'ssh-host', sshHost: 'devbox', build: { kind: 'current' } } }),
   machine({ id: 'laptop', name: 'laptop', kind: 'console', local: { kind: 'this-computer' } }),
   machine({ id: 'old', name: 'old-pc', kind: 'console', state: 'unknown' }),
 ];

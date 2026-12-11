@@ -65,7 +65,7 @@ const BOX = machine({
   id: 'm2',
   name: 'box',
   state: 'offline',
-  local: { kind: 'ssh-host', sshHost: 'box.lan' },
+  local: { kind: 'ssh-host', sshHost: 'box.lan', build: { kind: 'current' } },
 });
 
 describe('machineFor', () => {

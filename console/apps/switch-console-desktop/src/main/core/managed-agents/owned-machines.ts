@@ -2,6 +2,7 @@ import type { ControllerProviderReport } from '@main/core/switch-servers/control
 import type { ManagementController } from '@main/core/switch-servers/gateway-client';
 import {
   isCloudMachine,
+  type HostControllerBuild,
   type MachineDetail,
   type MachineLocal,
   type MachineProvider,
@@ -13,7 +14,7 @@ import {
 /** This Console's own controllers on a server: this computer's, and its SSH hosts'. */
 export type LocalControllers = {
   thisComputer: string | null;
-  sshHosts: { controllerId: string; sshHost: string }[];
+  sshHosts: { controllerId: string; sshHost: string; build: HostControllerBuild }[];
 };
 
 /** A provider report as the New agent form offers it: ready, or why not. */
@@ -43,8 +44,8 @@ export function machineLocal(
   local: LocalControllers
 ): MachineLocal {
   if (controller.id === local.thisComputer) return { kind: 'this-computer' };
-  const sshHost = local.sshHosts.find((host) => host.controllerId === controller.id)?.sshHost;
-  return sshHost ? { kind: 'ssh-host', sshHost } : null;
+  const host = local.sshHosts.find((candidate) => candidate.controllerId === controller.id);
+  return host ? { kind: 'ssh-host', sshHost: host.sshHost, build: host.build } : null;
 }
 
 function ownedMachine(controller: ManagementController, local: LocalControllers): OwnedMachine {

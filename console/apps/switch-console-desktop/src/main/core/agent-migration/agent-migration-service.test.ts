@@ -1101,9 +1101,15 @@ describe('moving every agent automatically', () => {
     await migration.migrateEverything();
     expect(tries).toBe(1);
     expect(migration.migrationProblems()).toEqual([]);
+    expect(migration.controllerFailure('gpu-2', 'server-1')).toBe('ssh: timed out');
     world.clock += 60_000;
+    world.heal = async () => {
+      tries++;
+      return { kind: 'changed' };
+    };
     await migration.migrateEverything();
     expect(tries).toBe(2);
+    expect(migration.controllerFailure('gpu-2', 'server-1')).toBeNull();
   });
 
   it('runs one pass at a time', async () => {
