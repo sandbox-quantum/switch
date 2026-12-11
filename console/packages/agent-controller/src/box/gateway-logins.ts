@@ -112,10 +112,13 @@ function defaultTokens(login: GivenLogin): VertexTokens {
 }
 
 /** The Google credentials a Vertex AI login mints its tokens from: Claude's `vertex` login, or a Vertex AI model key's service account. */
-export function vertexCredentials(login: Pick<GivenLogin, 'kind' | 'credential'>): GoogleCredentials {
+export function vertexCredentials(
+  login: Pick<GivenLogin, 'kind' | 'credential'>
+): GoogleCredentials {
   if (login.kind !== 'model-key') return parseVertexLogin(login.credential).credentials;
   const key = parseModelKeyLogin(login.credential);
-  if (key.provider !== 'vertex') throw new Error('This model provider login is not a Vertex AI one.');
+  if (key.provider !== 'vertex')
+    throw new Error('This model provider login is not a Vertex AI one.');
   return key.serviceAccount as GoogleCredentials;
 }
 
@@ -266,7 +269,10 @@ function modelKeyRoute(
   key: ModelKeyLogin,
   caches: LoginCaches
 ): GatewayRoute | null {
-  const upstream = (provider: Parameters<typeof upstreamFor>[0], where?: { project?: string; region: string }) => {
+  const upstream = (
+    provider: Parameters<typeof upstreamFor>[0],
+    where?: { project?: string; region: string }
+  ) => {
     try {
       return upstreamFor(provider, where);
     } catch {
@@ -287,7 +293,11 @@ function modelKeyRoute(
         credential: async () => ({ header: 'authorization', value: `Bearer ${key.key}` }),
       };
     case 'google':
-      return { provider: 'gemini', upstream: upstreamFor('gemini'), credential: () => bareKey(key.key) };
+      return {
+        provider: 'gemini',
+        upstream: upstreamFor('gemini'),
+        credential: () => bareKey(key.key),
+      };
     case 'xai':
     case 'openrouter':
     case 'groq':
@@ -298,7 +308,9 @@ function modelKeyRoute(
       };
     case 'amazon-bedrock': {
       const region = key.region ?? '';
-      const provider = BEDROCK_THROUGH_MANTLE.includes(login.provider) ? 'bedrock-mantle' : 'bedrock';
+      const provider = BEDROCK_THROUGH_MANTLE.includes(login.provider)
+        ? 'bedrock-mantle'
+        : 'bedrock';
       const host = upstream(provider, { region });
       return host
         ? { provider, upstream: host, credential: () => bareKey(key.key), bedrock: { region } }
@@ -356,7 +368,13 @@ function modelKeyPlan(login: GivenLogin, caches: LoginCaches): GatewayPlan | nul
         project,
         root,
       }),
-    shape: JSON.stringify(['model-key', key.provider, key.model ?? '', key.region ?? '', project ?? '']),
+    shape: JSON.stringify([
+      'model-key',
+      key.provider,
+      key.model ?? '',
+      key.region ?? '',
+      project ?? '',
+    ]),
   };
 }
 

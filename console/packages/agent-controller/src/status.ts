@@ -5,6 +5,7 @@ import {
   execProvider,
   findOnPath,
   keepsSignInFiles,
+  modelProviderLabel,
   type ProviderReadiness,
   providerRuntime,
   providerUnsupportedReason,
@@ -15,11 +16,12 @@ import {
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
 import type { BoxModelLogins } from './box/box-model-logins';
-import { type LoginCheck, loginChecker, type LoginVerdict } from './box/login-check';
+import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
 import { errorMessage, type Logger } from './log';
+import { loginChecker } from './model-logins';
 import type { AgentObservation, AgentRuntime, ProbeOptions } from './runtime';
 import {
   type AgentAssignment,
@@ -370,7 +372,8 @@ export function loginRejected(
 function loginNotChecked(provider: Provider, checker: string | null): string {
   if (provider === 'opencode')
     return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
-  if (provider === 'codex') return "Couldn't reach OpenAI to check this key. It will be checked again.";
+  if (provider === 'codex')
+    return "Couldn't reach OpenAI to check this key. It will be checked again.";
   return `Couldn't reach ${checker ?? 'Google'} to check this key. It will be checked again.`;
 }
 
@@ -739,7 +742,19 @@ export class ProviderStatuses {
       }
       // Signed in (or not) through the box's model login, not one of its own.
       const fromBox = given && 'login' in given ? given.login.boxModelLogin : undefined;
-      if (fromBox && status.auth_source === 'sealed') status = { ...status, box_model_login: fromBox };
+      if (fromBox && status.auth_source === 'sealed') {
+        status = { ...status, box_model_login: fromBox };
+        // Said as the box's login failing: the provider has no login of its own to fix.
+        if (status.auth !== 'ok' && status.auth_problem)
+          status = {
+            ...status,
+            auth_problem:
+              `The box's ${modelProviderLabel(fromBox)} login didn't work: ${status.auth_problem}`.slice(
+                0,
+                300
+              ),
+          };
+      }
     }
     // On Switch Cloud nobody can run the CLI's login command, which is what
     // its own check advises: the person signs in from Switch Console.
@@ -826,7 +841,10 @@ export class ProviderStatuses {
    * once the gateway can front it and its own check passes (each revision
    * checked once); null when the box has none, or it doesn't pass.
    */
-  private async chosenBoxLogin(provider: Provider, modelProvider: string): Promise<GivenLogin | null> {
+  private async chosenBoxLogin(
+    provider: Provider,
+    modelProvider: string
+  ): Promise<GivenLogin | null> {
     const box = this.deps.boxModelLogins;
     if (!box) return null;
     let login: GivenLogin | undefined;
@@ -905,6 +923,47 @@ export class ProviderStatuses {
     }
     // Only the verdict: never the key, nor anything the provider said.
     this.deps.log.info('Checked a login sent only to be checked', { provider, verdict });
+    return { verdict };
+  }
+
+  /**
+   * Checks a box model login sent only to be checked (`model:<model
+   * provider>`), before anyone gives it to the box: opened here, then put to
+   * the given-login check as a model provider key. Nothing of it is kept.
+   */
+  async checkModelCandidate(
+    id: string,
+    sealed: unknown
+  ): Promise<{ verdict: LoginVerdict } | { problem: { code: string; message: string } }> {
+    const check = this.deps.checkLogin;
+    if (!this.deps.box || !check || !this.deps.sealed || this.givenDisabled)
+      return {
+        problem: {
+          code: 'operation_unsupported',
+          message: 'This machine checks logins only once they are given to it.',
+        },
+      };
+    const opened = this.deps.sealed.openModelLogin(id, sealed, 'unsaved', null);
+    if ('problem' in opened)
+      return {
+        problem: {
+          code: 'validation_error',
+          message: `The ${id} login sent to be checked could not be opened.`,
+        },
+      };
+    let verdict: LoginVerdict;
+    try {
+      verdict = await check({
+        status: 'connected',
+        provider: id,
+        revision: 'unsaved',
+        kind: 'model-key',
+        credential: opened.login.credential,
+      } as GivenLogin);
+    } catch {
+      verdict = 'unreachable';
+    }
+    this.deps.log.info('Checked a box model login sent only to be checked', { id, verdict });
     return { verdict };
   }
 

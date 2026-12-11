@@ -134,7 +134,10 @@ async function modelLoginOperation(
   if ('problem' in checked) return failed(checked.problem.code, checked.problem.message);
   if (checked.verdict === 'ok') return { outcome: 'succeeded', output: { verdict: 'ok' } };
   if (checked.verdict === 'unreachable')
-    return failed('login_not_checked', `Couldn't reach the model provider to check this ${id} login.`);
+    return failed(
+      'login_not_checked',
+      `Couldn't reach the model provider to check this ${id} login.`
+    );
   return failed('login_rejected', `The model provider didn't accept this ${id} login.`);
 }
 
@@ -161,10 +164,7 @@ export async function executeOperation(
   operation: Operation,
   deps: OperationDeps
 ): Promise<OperationResult> {
-  if (
-    MODEL_LOGIN_OPERATIONS.includes(operation.kind) &&
-    namesModelLogin(operation.params.provider)
-  )
+  if (MODEL_LOGIN_OPERATIONS.includes(operation.kind) && namesModelLogin(operation.params.provider))
     return modelLoginOperation(operation, operation.params.provider, deps);
   switch (operation.kind) {
     case 'agent.restart': {

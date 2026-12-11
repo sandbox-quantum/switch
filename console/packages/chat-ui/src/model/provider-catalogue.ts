@@ -114,9 +114,11 @@ export function providerSupportFromServer(served: ServedProviderSupport): Provid
 export function modelKeyOn(provider: ProviderSupport, cloud: boolean): ModelKeySupport | null {
   const { modelKey } = provider;
   if (!modelKey || !cloud) return modelKey;
-  const providers = modelKey.providers.filter((each) =>
-    provider.cloud?.modelProviders.includes(each)
-  );
+  // The box's own list, in its order: the gateway may front a model provider
+  // the CLI isn't offered on a machine of the person's own.
+  const providers = provider.cloud?.loginKinds.includes('model-key')
+    ? [...provider.cloud.modelProviders]
+    : [];
   return providers.length > 0 ? { ...modelKey, providers, baseUrl: false } : null;
 }
 
@@ -152,7 +154,14 @@ export function supportWithFlag(provider: ProviderSupport, on: boolean): Provide
   return {
     ...provider,
     loginKinds: kept(provider.loginKinds),
-    cloud: provider.cloud && { ...provider.cloud, loginKinds: kept(provider.cloud.loginKinds) },
+    // Nor the box model logins it would sign in with (Claude Code's).
+    cloud: provider.cloud && {
+      ...provider.cloud,
+      loginKinds: kept(provider.cloud.loginKinds),
+      modelProviders: provider.cloud.loginKinds.includes('model-key')
+        ? provider.cloud.modelProviders
+        : [],
+    },
   };
 }
 

@@ -134,7 +134,18 @@ class CloudSupport:
     model_providers: tuple[ModelProvider, ...] = ()
     """For a `model-key` login on a box, the model providers whose key it
     takes: for a `gateway` provider, those the gateway fronts, and never with
-    an endpoint of the person's own. Empty where a box takes no model key."""
+    an endpoint of the person's own. Empty where a box takes no model key.
+    Each is one its pinned CLI can be pointed at the gateway for (the verified
+    matrix of the cloud-model-providers change), which may be more than it
+    takes on a machine of the person's own (`model_key.providers`). Also the
+    box model logins (`model:<model provider>`) it signs in with when it has
+    no login of its own, in the order it prefers them: for a provider that
+    takes no model key (Claude Code), only those."""
+
+    login_modes: tuple[tuple[LoginKind, Literal["gateway", "kept"]], ...] = ()
+    """Where a kind of login is held when it isn't where `login` says: Cline's
+    and Junie's model provider key is fronted by the gateway, while their
+    vendor's own key is kept in their agents' environment."""
 
 
 @dataclass(frozen=True)
@@ -240,6 +251,16 @@ class AgentProvider:
     """What it is while the variant's flag is on. Read it through
     `provider_with_flags`, as `offered_providers` does."""
 
+    flagged_logins: str | None = None
+    """For a provider every deployment offers, the flag that offers what is
+    marked flagged on it: `flagged_login_kinds` and its box model logins
+    (`cloud.model_providers`). Off, `provider_with_flags` leaves them out, so
+    the provider is offered exactly as before them."""
+
+    flagged_login_kinds: tuple[LoginKind, ...] = ()
+    """Login kinds offered only where `flagged_logins` is on (Claude Code's
+    `bedrock`), on a machine and on a box."""
+
     def __post_init__(self) -> None:
         if self.new_agent_auto_approve and self.supports_auto_mode:
             raise ValueError(
@@ -258,19 +279,28 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Claude Code",
         sign_in_command="claude auth login",
         flag=None,
-        login_kinds=("setup-token", "api-key", "vertex"),
+        login_kinds=("setup-token", "api-key", "vertex", "bedrock"),
         browser_sign_in=BrowserSignIn(account="Claude"),
         cloud=CloudSupport(
             login="gateway",
             browser_sign_in=True,
-            login_kinds=("setup-token", "api-key", "vertex"),
+            login_kinds=("setup-token", "api-key", "vertex", "bedrock"),
+            # Bedrock's and Vertex AI's regional hosts are on the same
+            # `ai-providers` egress part, one per region the gateway calls.
             egress_hosts=(
                 "api.anthropic.com",
                 "platform.claude.com",
                 "aiplatform.googleapis.com",
                 "oauth2.googleapis.com",
             ),
+            # The box model logins it signs in with: an Anthropic key as its
+            # API key, Vertex AI and Bedrock as its own logins.
+            model_providers=("anthropic", "vertex", "amazon-bedrock"),
         ),
+        # Bedrock and box model logins are new on a GA provider: only where
+        # `additional_agent_providers` is on.
+        flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
+        flagged_login_kinds=("bedrock",),
         known_agent_type="claude-code",
         advanced_fields=CLAUDE_FIELDS,
         tools=(
@@ -477,11 +507,30 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             login="gateway",
             browser_sign_in=False,
             login_kinds=("model-key",),
-            # The gateway holds the person's Anthropic or OpenAI key, and Pi
-            # gets the gateway as that provider's base URL (through the Switch
-            # extension its sessions load) and an opaque token.
-            egress_hosts=("api.anthropic.com", "api.openai.com"),
-            model_providers=("anthropic", "openai"),
+            # The gateway holds the person's model provider key, and Pi gets
+            # the gateway as that provider's base URL (through the Switch
+            # extension its sessions load) and an opaque token. Bedrock's and
+            # Vertex AI's regional hosts are on the same `ai-providers` part.
+            egress_hosts=(
+                "api.anthropic.com",
+                "api.openai.com",
+                "generativelanguage.googleapis.com",
+                "aiplatform.googleapis.com",
+                "oauth2.googleapis.com",
+                "api.x.ai",
+                "openrouter.ai",
+                "api.groq.com",
+            ),
+            model_providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "vertex",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
         ),
         tools=(
             ToolSpec(name="read", description="Reads file contents"),
@@ -593,10 +642,27 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             login="gateway",
             browser_sign_in=False,
             login_kinds=("model-key",),
-            # The gateway holds the person's Anthropic or OpenAI key, and the
-            # CLI gets the gateway as its endpoint and an opaque token.
-            egress_hosts=("api.anthropic.com", "api.openai.com"),
-            model_providers=("anthropic", "openai"),
+            # The gateway holds the person's model provider key, and the CLI
+            # gets the gateway as that provider's endpoint and an opaque
+            # token. Not Vertex AI (see Pi's). Bedrock's regional hosts are on
+            # the same `ai-providers` part.
+            egress_hosts=(
+                "api.anthropic.com",
+                "api.openai.com",
+                "generativelanguage.googleapis.com",
+                "api.x.ai",
+                "openrouter.ai",
+                "api.groq.com",
+            ),
+            model_providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
         ),
         connector_type="Goose CLI",
         tools=(
@@ -619,10 +685,27 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             login="gateway",
             browser_sign_in=False,
             login_kinds=("model-key",),
-            # The gateway holds the person's Anthropic or OpenAI key, and the
-            # CLI gets the gateway as its endpoint and an opaque token.
-            egress_hosts=("api.anthropic.com", "api.openai.com"),
-            model_providers=("anthropic", "openai"),
+            # The gateway holds the person's model provider key, and the CLI
+            # gets the gateway as that provider's endpoint and an opaque
+            # token. Not Vertex AI (see Pi's). Bedrock's regional hosts are on
+            # the same `ai-providers` part.
+            egress_hosts=(
+                "api.anthropic.com",
+                "api.openai.com",
+                "generativelanguage.googleapis.com",
+                "api.x.ai",
+                "openrouter.ai",
+                "api.groq.com",
+            ),
+            model_providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
         ),
         tools=(
             ToolSpec(name="run_shell_command", description="Executes shell commands"),
@@ -676,12 +759,36 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             model="optional",
             base_url=False,
         ),
+        # On a box its Cline API key is kept in its agents' environment, and
+        # a model provider's key is fronted by the gateway, Cline pointed at
+        # it by a provider settings file. Not Vertex AI: Claude on Vertex
+        # would need the gateway to answer a token exchange.
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=False,
-            login_kinds=("api-key",),
-            # Cline's API and app, as cline 3.0.76 names them.
-            egress_hosts=("api.cline.bot", "app.cline.bot"),
+            login_kinds=("api-key", "model-key"),
+            login_modes=(("model-key", "gateway"),),
+            # Cline's API and app, as cline 3.0.76 names them, and the model
+            # providers the gateway calls for it.
+            egress_hosts=(
+                "api.cline.bot",
+                "app.cline.bot",
+                "api.anthropic.com",
+                "api.openai.com",
+                "generativelanguage.googleapis.com",
+                "api.x.ai",
+                "openrouter.ai",
+                "api.groq.com",
+            ),
+            model_providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
         ),
         # Its CLI approves every tool or none; nothing reviews a call.
         supports_auto_mode=False,
@@ -707,13 +814,24 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             base_url=False,
         ),
         connector_type="Junie CLI",
-        # On a box, only its Junie API key (`JUNIE_API_KEY`), kept in its
-        # agents' environment: a model provider's key would need hosts only
-        # the box's gateway may reach.
+        # On a box its Junie API key (`JUNIE_API_KEY`) is kept in its agents'
+        # environment, and a model provider's key is fronted by the gateway,
+        # Junie running on a model profile (or a Bedrock proxy) at it.
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=False,
-            login_kinds=("api-key",),
+            login_kinds=("api-key", "model-key"),
+            login_modes=(("model-key", "gateway"),),
+            model_providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "vertex",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
             # Junie's own service, its model proxies and JetBrains AI, and
             # the JetBrains account its key is checked against, as Junie
             # 26.12.1's production settings name them.
@@ -725,6 +843,15 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.jetbrains.cloud",
                 "account.jetbrains.com",
                 "oauth.account.jetbrains.com",
+                # The model providers the gateway calls for it.
+                "api.anthropic.com",
+                "api.openai.com",
+                "generativelanguage.googleapis.com",
+                "aiplatform.googleapis.com",
+                "oauth2.googleapis.com",
+                "api.x.ai",
+                "openrouter.ai",
+                "api.groq.com",
             ),
         ),
         tools=(
@@ -775,8 +902,10 @@ def provider_ids() -> list[str]:
 def provider_with_flags(
     provider: AgentProvider, flags: Mapping[str, bool]
 ) -> AgentProvider:
-    """`provider` as a deployment with `flags` shows it: its variant where the
-    variant's flag is on, else itself."""
+    """`provider` as a deployment with `flags` shows it: without what its
+    `flagged_logins` flag offers where that is off, and its variant where the
+    variant's flag is on."""
+    provider = _with_flagged_logins(provider, flags)
     variant = provider.variant
     if variant is None or not flags.get(variant.flag, False):
         return provider
@@ -790,6 +919,31 @@ def provider_with_flags(
             else None
         ),
         variant=None,
+    )
+
+
+def _with_flagged_logins(
+    provider: AgentProvider, flags: Mapping[str, bool]
+) -> AgentProvider:
+    """`provider` without what `flagged_logins` offers (its flagged login
+    kinds and box model logins) where `flags` has that flag off."""
+    flag = provider.flagged_logins
+    if flag is None or flags.get(flag, False):
+        return provider
+    kinds = provider.flagged_login_kinds
+    cloud = provider.cloud
+    return replace(
+        provider,
+        login_kinds=tuple(k for k in provider.login_kinds if k not in kinds),
+        cloud=(
+            None
+            if cloud is None
+            else replace(
+                cloud,
+                login_kinds=tuple(k for k in cloud.login_kinds if k not in kinds),
+                model_providers=(),
+            )
+        ),
     )
 
 

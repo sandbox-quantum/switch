@@ -111,7 +111,10 @@ export function foreignLogin(owner: string | undefined, login: GivenLogin): bool
  * (`GatewayPlan.shape`), so a revision that changes the environment (another
  * model provider, model or region) is a new login for the agent's host.
  */
-export function recordKind(login: Pick<GivenLogin, 'kind'>, plan: Pick<GatewayPlan, 'shape'>): string {
+export function recordKind(
+  login: Pick<GivenLogin, 'kind'>,
+  plan: Pick<GatewayPlan, 'shape'>
+): string {
   return plan.shape === undefined ? login.kind : `${login.kind} ${plan.shape}`;
 }
 

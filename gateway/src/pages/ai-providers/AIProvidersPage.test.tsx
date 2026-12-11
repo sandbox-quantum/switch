@@ -813,7 +813,10 @@ describe("AIProvidersPage: Claude Code's Amazon Bedrock login", () => {
         {
           ...served,
           login_kinds: kinds,
-          cloud: served.cloud && { ...served.cloud, login_kinds: [...served.cloud.login_kinds, "bedrock" as const] },
+          cloud: served.cloud && {
+            ...served.cloud,
+            login_kinds: [...served.cloud.login_kinds.filter((kind) => kind !== "bedrock"), "bedrock" as const],
+          },
         },
       ],
     };
@@ -830,7 +833,7 @@ describe("AIProvidersPage: Claude Code's Amazon Bedrock login", () => {
   it.each([
     ["a device", "laptop", "daemon"],
     ["Switch Cloud", "cloud-1", "ec2"],
-  ])("gives Claude Code on %s a Bedrock API key and its region, sealed in the browser", async (_where, id, kind) => {
+  ] as const)("gives Claude Code on %s a Bedrock API key and its region, sealed in the browser", async (_where, id, kind) => {
     signedInAs("member", EXPERIMENTAL_ON);
     const calls = answer({
       "GET /management/controllers": [

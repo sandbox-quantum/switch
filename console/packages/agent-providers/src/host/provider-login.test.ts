@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { bedrockLoginCredential } from '../bedrock-login';
 import { grokBuildKeyVariable } from '../providers/support';
 import { SERVICE_ACCOUNT_KEY_FIXTURE, vertexCredentialFixture } from '../testing/vertex-fixtures';
+import { applyHostedProvider } from './hosted-provider';
 import { hostedCredentialSchema, providerLoginEnvironment } from './provider-login';
 import { readProviderLogin, type SharedHostConfig } from './shared-config';
 
@@ -140,5 +142,43 @@ describe('provider logins handed to an agent host', () => {
         }),
       }).success
     ).toBe(false);
+  });
+});
+
+describe("Claude Code's Amazon Bedrock login on a machine of the person's own", () => {
+  const bedrock = (credential: string, provider = 'claude') => ({
+    status: 'connected' as const,
+    provider,
+    revision: '1',
+    kind: 'bedrock' as const,
+    credential,
+  });
+
+  it('signs Claude Code in with its Bedrock mode, the key as AWS_BEARER_TOKEN_BEDROCK', () => {
+    const credential = bedrockLoginCredential({
+      key: 'ABSK-given',
+      region: 'eu-central-1',
+      model: 'eu.anthropic.claude-sonnet-5',
+    });
+    expect(hostedCredentialSchema.safeParse(bedrock(credential)).success).toBe(true);
+    expect(providerLoginEnvironment('/root', bedrock(credential) as never)).toEqual({
+      ANTHROPIC_API_KEY: '',
+      CLAUDE_CODE_OAUTH_TOKEN: '',
+      CLAUDE_CODE_USE_VERTEX: '',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      AWS_BEARER_TOKEN_BEDROCK: 'ABSK-given',
+      AWS_REGION: 'eu-central-1',
+      ANTHROPIC_MODEL: 'eu.anthropic.claude-sonnet-5',
+    });
+    const env: Record<string, string> = { ANTHROPIC_API_KEY: 'inherited' };
+    applyHostedProvider(env, bedrock(credential) as never, '/root');
+    expect(env).toMatchObject({ CLAUDE_CODE_USE_BEDROCK: '1', AWS_REGION: 'eu-central-1' });
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it('takes one only for Claude Code, and only a valid one', () => {
+    const credential = bedrockLoginCredential({ key: 'ABSK-given', region: 'us-east-1' });
+    expect(hostedCredentialSchema.safeParse(bedrock(credential, 'codex')).success).toBe(false);
+    expect(hostedCredentialSchema.safeParse(bedrock('not json')).success).toBe(false);
   });
 });

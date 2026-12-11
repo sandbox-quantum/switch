@@ -1,4 +1,6 @@
 import {
+  bedrockLoginCredential,
+  boxLoginMode,
   GIVEN_LOGIN_KINDS,
   modelKeyLoginCredential,
   PROVIDER_RUNTIMES,
@@ -15,6 +17,7 @@ import {
   VertexTokenCache,
   vertexUpstream,
 } from './gateway-logins';
+import { credentialsCrossing } from './launcher-runner';
 import { VertexTokens } from './vertex-tokens';
 
 const ENDPOINT = 'http://127.0.0.1:41000';
@@ -34,6 +37,21 @@ const VERTEX = JSON.stringify({
     client_secret: 's',
     refresh_token: 'r',
   },
+});
+
+/** A throwaway service account's shape: nothing in it signs anything. */
+const SERVICE_ACCOUNT = JSON.stringify({
+  type: 'service_account',
+  client_email: 'switch-test@example-project.iam.gserviceaccount.com',
+  private_key: '-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n',
+});
+
+const VERTEX_MODEL_KEY = modelKeyLoginCredential({
+  provider: 'vertex',
+  key: SERVICE_ACCOUNT,
+  project: 'example-project',
+  region: 'europe-west1',
+  model: 'gemini-2.5-pro',
 });
 
 /** Caches whose tokens never call Google or OpenAI. */
@@ -177,6 +195,8 @@ describe('each login', () => {
       ANTHROPIC_AUTH_TOKEN: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       GOOGLE_APPLICATION_CREDENTIALS: '',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
       CLAUDE_CODE_USE_VERTEX: '1',
       CLAUDE_CODE_SKIP_VERTEX_AUTH: '1',
       ANTHROPIC_VERTEX_PROJECT_ID: 'example-project',
@@ -344,6 +364,7 @@ describe('each login', () => {
     )!;
     expect(plan.env(ENDPOINT, TOKEN)).toEqual({
       ANTHROPIC_API_KEY: '',
+      GEMINI_API_KEY: '',
       OPENAI_API_KEY: TOKEN,
       OPENAI_BASE_URL: `${ENDPOINT}/v1`,
     });
@@ -385,16 +406,32 @@ describe('each login', () => {
         kind: 'model-key',
         credential: modelKeyLoginCredential({ key: 'k', model: 'm', ...fields } as never),
       });
-    expect(gatewayPlanFor(modelKey('goose', { provider: 'google' }), quietCache())).toBeNull();
+    // Vertex AI: Goose calls the region's host itself; Qwen and Cline would need a token exchange.
+    for (const cli of ['goose', 'qwen', 'cline'])
+      expect(
+        gatewayPlanFor(
+          login({ provider: cli, kind: 'model-key', credential: VERTEX_MODEL_KEY }),
+          quietCache()
+        ),
+        cli
+      ).toBeNull();
     expect(
       gatewayPlanFor(
         modelKey('goose', { provider: 'openai', baseUrl: 'https://llm.example.test/v1' }),
         quietCache()
       )
     ).toBeNull();
+    // Qwen reaches Bedrock only through Mantle, which doesn't run in every region.
     expect(
       gatewayPlanFor(
-        modelKey('pi', { provider: 'amazon-bedrock', region: 'eu-central-1' }),
+        modelKey('qwen', { provider: 'amazon-bedrock', region: 'eu-central-2' }),
+        quietCache()
+      )
+    ).toBeNull();
+    // A region Bedrock doesn't run in.
+    expect(
+      gatewayPlanFor(
+        modelKey('pi', { provider: 'amazon-bedrock', region: 'eu-nowhere-9' }),
         quietCache()
       )
     ).toBeNull();
@@ -481,13 +518,15 @@ describe("each box provider's logins", () => {
     const credential =
       kind === 'model-key'
         ? modelKeyLoginCredential({ provider: 'anthropic', key: 'given-key', model: 'm' })
-        : kind === 'vertex'
-          ? VERTEX
-          : kind === 'auth-json'
-            ? provider === 'opencode'
-              ? OPENCODE_SIGN_IN
-              : CODEX_SIGN_IN
-            : 'given-credential';
+        : kind === 'bedrock'
+          ? bedrockLoginCredential({ key: 'given-key', region: 'eu-central-1' })
+          : kind === 'vertex'
+            ? VERTEX
+            : kind === 'auth-json'
+              ? provider === 'opencode'
+                ? OPENCODE_SIGN_IN
+                : CODEX_SIGN_IN
+              : 'given-credential';
     return login({ provider, kind, credential });
   }
 
@@ -495,9 +534,272 @@ describe("each box provider's logins", () => {
     for (const { id, box } of PROVIDER_RUNTIMES)
       for (const kind of GIVEN_LOGIN_KINDS) {
         const plan = gatewayPlanFor(sample(id, kind), quietCache());
-        if (box?.login === 'gateway' && box.loginKinds.includes(kind))
-          expect(plan, `${id} ${kind}`).not.toBeNull();
-        if (box?.login !== 'gateway') expect(plan, `${id} ${kind}`).toBeNull();
+        const fronted =
+          box !== null && box.loginKinds.includes(kind) && boxLoginMode(box, kind) === 'gateway';
+        if (fronted) expect(plan, `${id} ${kind}`).not.toBeNull();
+        if (!box || boxLoginMode(box, kind) !== 'gateway') expect(plan, `${id} ${kind}`).toBeNull();
       }
+  });
+});
+
+describe('a model provider key on a box, for every CLI and model provider it fronts', () => {
+  const KEY_OF = (provider: string) => `${provider}-KEY-REAL-not-a-secret`;
+  const ROOT = '/data/agents/agent-1/state';
+
+  /** A model key login for `cli` on `provider` the way the form makes it, with its own fake key. */
+  function modelKeyFor(cli: string, provider: string): GivenLogin {
+    const credential =
+      provider === 'vertex'
+        ? VERTEX_MODEL_KEY
+        : modelKeyLoginCredential({
+            provider,
+            key: KEY_OF(provider),
+            model: provider === 'amazon-bedrock' ? 'eu.anthropic.claude-sonnet-5' : 'some-model',
+            ...(provider === 'amazon-bedrock' ? { region: 'eu-west-1' } : {}),
+          });
+    return login({ provider: cli, kind: 'model-key', credential });
+  }
+
+  const cases = PROVIDER_RUNTIMES.flatMap(({ id, box }) =>
+    box && box.loginKinds.includes('model-key')
+      ? box.modelProviders.map((provider) => [id, provider] as const)
+      : []
+  );
+
+  it('covers the verified matrix', () => {
+    expect(cases.map(([cli, provider]) => `${cli}:${provider}`).sort()).toEqual(
+      [
+        ...['anthropic', 'openai', 'google', 'amazon-bedrock', 'xai', 'openrouter', 'groq'].flatMap(
+          (provider) => ['goose', 'qwen', 'cline'].map((cli) => `${cli}:${provider}`)
+        ),
+        ...[
+          'anthropic',
+          'openai',
+          'google',
+          'vertex',
+          'amazon-bedrock',
+          'xai',
+          'openrouter',
+          'groq',
+        ].flatMap((provider) => ['pi', 'junie'].map((cli) => `${cli}:${provider}`)),
+      ].sort()
+    );
+  });
+
+  it.each(cases)(
+    '%s on %s: the gateway adds the key; the env and files hold the token, never the key',
+    async (cli, provider) => {
+      const plan = gatewayPlanFor(modelKeyFor(cli, provider), quietCache())!;
+      expect(plan, `${cli} ${provider}`).not.toBeNull();
+      const env = plan.env(ENDPOINT, TOKEN, ROOT);
+      const text = JSON.stringify(env);
+      expect(text).not.toContain('REAL');
+      expect(text).not.toContain('PRIVATE KEY');
+      expect(text).toContain(TOKEN);
+      expect(text).toContain(ENDPOINT);
+      const credential = await plan.route.credential();
+      if (provider === 'vertex') expect(credential.value).toBe('Bearer ya29.T');
+      else expect(credential.value).toContain(KEY_OF(provider));
+    }
+  );
+
+  it.each(cases)(
+    '%s on %s: crosses into a split box’s agents container (no credential but the token)',
+    (cli, provider) => {
+      const plan = gatewayPlanFor(modelKeyFor(cli, provider), quietCache())!;
+      expect(credentialsCrossing(plan.env(ENDPOINT, TOKEN, ROOT))).toEqual([]);
+      // A real key in any of them would be refused.
+      expect(
+        credentialsCrossing({ ...plan.env(ENDPOINT, TOKEN, ROOT), AWS_REGION: 'AKIA-REAL' })
+      ).toEqual(['AWS_REGION']);
+    }
+  );
+
+  it('routes each model provider to its own upstream, bound to its region and project', () => {
+    const route = (cli: string, provider: string) =>
+      gatewayPlanFor(modelKeyFor(cli, provider), quietCache())!.route;
+    expect(route('goose', 'google').provider).toBe('gemini');
+    expect(route('goose', 'xai').upstream).toBe('https://api.x.ai');
+    expect(route('goose', 'groq').upstream).toBe('https://api.groq.com');
+    expect(route('cline', 'openrouter').upstream).toBe('https://openrouter.ai');
+    expect(route('pi', 'amazon-bedrock')).toMatchObject({
+      provider: 'bedrock',
+      upstream: 'https://bedrock-runtime.eu-west-1.amazonaws.com',
+      bedrock: { region: 'eu-west-1' },
+    });
+    // Qwen has no Bedrock client: Mantle's Anthropic API, in the same region.
+    expect(route('qwen', 'amazon-bedrock')).toMatchObject({
+      provider: 'bedrock-mantle',
+      upstream: 'https://bedrock-mantle.eu-west-1.api.aws',
+      bedrock: { region: 'eu-west-1' },
+    });
+    expect(route('junie', 'vertex')).toMatchObject({
+      provider: 'vertex',
+      upstream: 'https://europe-west1-aiplatform.googleapis.com',
+      vertex: { project: 'example-project', region: 'europe-west1' },
+    });
+  });
+
+  it('points each CLI at the gateway as the matrix says', () => {
+    const env = (cli: string, provider: string) =>
+      gatewayPlanFor(modelKeyFor(cli, provider), quietCache())!.env(ENDPOINT, TOKEN, ROOT);
+    // Goose: Gemini is its `google` provider; Groq goes through its OpenAI provider.
+    expect(env('goose', 'google')).toMatchObject({
+      GOOSE_PROVIDER: 'google',
+      GOOGLE_API_KEY: TOKEN,
+      GOOGLE_HOST: ENDPOINT,
+    });
+    expect(env('goose', 'groq')).toMatchObject({
+      GOOSE_PROVIDER: 'openai',
+      OPENAI_API_KEY: TOKEN,
+      OPENAI_HOST: ENDPOINT,
+      OPENAI_BASE_PATH: 'openai/v1/chat/completions',
+    });
+    expect(env('goose', 'xai')).toMatchObject({ XAI_HOST: `${ENDPOINT}/v1`, XAI_API_KEY: TOKEN });
+    expect(env('goose', 'amazon-bedrock')).toMatchObject({
+      GOOSE_PROVIDER: 'aws_bedrock',
+      AWS_BEARER_TOKEN_BEDROCK: TOKEN,
+      AWS_REGION: 'eu-west-1',
+      AWS_ENDPOINT_URL_BEDROCK_RUNTIME: ENDPOINT,
+    });
+    // Pi: each through its own provider, at the base URL its SDK takes.
+    expect(env('pi', 'google')).toMatchObject({
+      SWITCH_PI_GOOGLE_BASE_URL: `${ENDPOINT}/v1beta`,
+      GEMINI_API_KEY: TOKEN,
+      SWITCH_PI_LOGIN_MODEL: 'google/some-model',
+    });
+    expect(env('pi', 'vertex')).toMatchObject({
+      SWITCH_PI_GOOGLE_VERTEX_BASE_URL: ENDPOINT,
+      GOOGLE_CLOUD_API_KEY: TOKEN,
+      GOOGLE_CLOUD_PROJECT: 'example-project',
+      GOOGLE_CLOUD_LOCATION: 'europe-west1',
+      SWITCH_PI_LOGIN_MODEL: 'google-vertex/gemini-2.5-pro',
+    });
+    expect(env('pi', 'amazon-bedrock')).toMatchObject({
+      SWITCH_PI_AMAZON_BEDROCK_BASE_URL: ENDPOINT,
+      AWS_BEARER_TOKEN_BEDROCK: TOKEN,
+      AWS_BEDROCK_FORCE_HTTP1: '1',
+    });
+    expect(env('pi', 'groq')).toMatchObject({ SWITCH_PI_GROQ_BASE_URL: `${ENDPOINT}/openai/v1` });
+    expect(env('pi', 'openrouter')).toMatchObject({
+      SWITCH_PI_OPENROUTER_BASE_URL: `${ENDPOINT}/api/v1`,
+    });
+    // Qwen: OpenAI-compatible at each path, Gemini through its own client, Bedrock as Mantle.
+    expect(env('qwen', 'groq')).toMatchObject({
+      OPENAI_API_KEY: TOKEN,
+      OPENAI_BASE_URL: `${ENDPOINT}/openai/v1`,
+      OPENAI_MODEL: 'some-model',
+      ANTHROPIC_API_KEY: '',
+    });
+    expect(env('qwen', 'google')).toMatchObject({
+      GEMINI_API_KEY: TOKEN,
+      GOOGLE_GEMINI_BASE_URL: ENDPOINT,
+      GEMINI_MODEL: 'some-model',
+    });
+    expect(env('qwen', 'amazon-bedrock')).toMatchObject({
+      ANTHROPIC_API_KEY: TOKEN,
+      ANTHROPIC_BASE_URL: `${ENDPOINT}/anthropic`,
+      ANTHROPIC_MODEL: 'anthropic.claude-sonnet-5',
+    });
+    // Cline: its provider settings, which hold the gateway and never a key.
+    const cline = env('cline', 'amazon-bedrock');
+    expect(cline).toMatchObject({ CLINE_PROVIDER: 'bedrock', CLINE_API_KEY: TOKEN });
+    expect(JSON.parse(cline.SWITCH_CLINE_PROVIDER_SETTINGS!)).toEqual({
+      provider: 'bedrock',
+      model: 'eu.anthropic.claude-sonnet-5',
+      aws: { authentication: 'api-key', region: 'eu-west-1', endpoint: ENDPOINT },
+    });
+    expect(JSON.parse(env('cline', 'groq').SWITCH_CLINE_PROVIDER_SETTINGS!)).toMatchObject({
+      provider: 'groq',
+      baseUrl: `${ENDPOINT}/openai/v1`,
+    });
+    // Junie: a model profile at the gateway in the agent's own home, never a built-in provider's key.
+    const junie = env('junie', 'anthropic');
+    expect(junie).toMatchObject({
+      JUNIE_API_KEY: '',
+      JUNIE_HOME: `${ROOT}/junie-home`,
+      JUNIE_LITELLM_API_KEY: TOKEN,
+      JUNIE_MODEL: 'custom:switch',
+    });
+    // No built-in provider's key (`JUNIE_<PROVIDER>_API_KEY`): only the one the profile names.
+    expect(Object.keys(junie).filter((name) => /^JUNIE_[A-Z]+_API_KEY$/.test(name))).toEqual([
+      'JUNIE_LITELLM_API_KEY',
+    ]);
+    expect(junie.JUNIE_LLM_PROVIDER).toBeUndefined();
+    expect(JSON.parse(junie.SWITCH_JUNIE_MODEL_PROFILE!)).toMatchObject({
+      apiType: 'Anthropic',
+      baseUrl: `${ENDPOINT}/v1/messages`,
+      apiKey: '${JUNIE_LITELLM_API_KEY}',
+    });
+    expect(JSON.parse(env('junie', 'vertex').SWITCH_JUNIE_MODEL_PROFILE!)).toMatchObject({
+      apiType: 'Google',
+      baseUrl: `${ENDPOINT}/t/${TOKEN}/v1/projects/example-project/locations/europe-west1/publishers/google/models/gemini-2.5-pro:generateContent`,
+    });
+    expect(JSON.parse(env('junie', 'amazon-bedrock').SWITCH_JUNIE_BEDROCK_PROXY!)).toMatchObject({
+      kind: 'Bedrock',
+      'api-url': ENDPOINT,
+      headers: [`Authorization: Bearer ${TOKEN}`],
+    });
+  });
+
+  it('keeps each CLI’s vendor key kept on the box, and fronts its model key', () => {
+    for (const cli of ['cline', 'junie']) {
+      expect(
+        gatewayPlanFor(
+          login({ provider: cli, kind: 'api-key', credential: 'vendor' }),
+          quietCache()
+        )
+      ).toBeNull();
+      expect(gatewayPlanFor(modelKeyFor(cli, 'anthropic'), quietCache())).not.toBeNull();
+    }
+  });
+
+  it('gives another environment a new shape, and a new key in the same shape none', () => {
+    const shape = (credential: string) =>
+      gatewayPlanFor(login({ provider: 'goose', kind: 'model-key', credential }), quietCache())!
+        .shape;
+    const a = modelKeyLoginCredential({ provider: 'xai', key: 'one', model: 'grok-4' });
+    const b = modelKeyLoginCredential({ provider: 'xai', key: 'two', model: 'grok-4' });
+    const c = modelKeyLoginCredential({ provider: 'groq', key: 'two', model: 'grok-4' });
+    expect(shape(a)).toBe(shape(b));
+    expect(shape(a)).not.toBe(shape(c));
+  });
+});
+
+describe('Claude Code on Amazon Bedrock on a box', () => {
+  const bedrock = (fields: { region: string; model?: string }) =>
+    login({
+      kind: 'bedrock',
+      credential: bedrockLoginCredential({ key: 'ABSK-REAL-not-a-secret', ...fields }),
+    });
+
+  it('runs Claude Code in its Bedrock mode at the gateway, the token in the path, the key with the gateway', async () => {
+    const plan = gatewayPlanFor(
+      bedrock({ region: 'eu-central-1', model: 'eu.anthropic.claude-sonnet-5' }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({
+      provider: 'bedrock',
+      upstream: 'https://bedrock-runtime.eu-central-1.amazonaws.com',
+      bedrock: { region: 'eu-central-1' },
+    });
+    expect(await plan.route.credential()).toMatchObject({ value: 'ABSK-REAL-not-a-secret' });
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(env).toMatchObject({
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1',
+      AWS_REGION: 'eu-central-1',
+      ANTHROPIC_BEDROCK_BASE_URL: `${ENDPOINT}/t/${TOKEN}`,
+      ANTHROPIC_MODEL: 'eu.anthropic.claude-sonnet-5',
+      ANTHROPIC_API_KEY: '',
+      CLAUDE_CODE_OAUTH_TOKEN: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
+    });
+    expect(JSON.stringify(env)).not.toContain('REAL');
+    expect(credentialsCrossing(env)).toEqual([]);
+  });
+
+  it('is not fronted in a region Bedrock doesn’t run in', () => {
+    expect(gatewayPlanFor(bedrock({ region: 'eu-nowhere-9' }), quietCache())).toBeNull();
   });
 });

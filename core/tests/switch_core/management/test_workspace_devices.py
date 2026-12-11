@@ -236,6 +236,7 @@ class TestTheWorkspaceList:
                     {
                         **provider("claude", auth="expired"),
                         "auth_problem": "x" * 5000,
+                        "box_model_login": "anthropic",
                         "home": "/home/ada/.config",
                     }
                 ],
@@ -266,8 +267,11 @@ class TestTheWorkspaceList:
             "checked_at",
             "reason",
             "auth_problem",
+            "box_model_login",
         }
         assert len(report["auth_problem"]) == 500
+        # Signed in (or refused) through the box's model login, as the box said.
+        assert report["box_model_login"] == "anthropic"
         assert device["update"] == {
             "target": _RELEASE.version,
             "state": "failed",

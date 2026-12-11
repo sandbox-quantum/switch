@@ -2,7 +2,6 @@ import {
   type GoogleCredentials,
   mantleModelId,
   type ModelKeyLogin,
-  modelProviderLabel,
   parseBedrockLogin,
   parseModelKeyLogin,
   parseVertexLogin,
@@ -133,20 +132,6 @@ function checkedKey(login: Pick<GivenLogin, 'kind' | 'credential'>): ModelKeyLog
   };
 }
 
-/** Who checks a given login with its provider, as the forms name them; null for a login the box doesn't check. */
-export function loginChecker(login: Pick<GivenLogin, 'provider' | 'kind' | 'credential'>): string | null {
-  if (login.provider === 'codex' && login.kind === 'api-key') return 'OpenAI';
-  if (login.provider === 'opencode' && login.kind === 'api-key') return 'OpenCode Go';
-  if (login.provider === 'claude' && login.kind === 'vertex') return 'Google';
-  if (login.provider === 'claude' && login.kind === 'bedrock') return 'Amazon Bedrock';
-  if (login.kind !== 'model-key') return null;
-  try {
-    return modelProviderLabel(parseModelKeyLogin(login.credential).provider);
-  } catch {
-    return null;
-  }
-}
-
 /** One request that tries a key with its model provider. */
 export type KeyAsk = {
   url: string;
@@ -181,7 +166,11 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null
       return {
         url: `${upstreamFor('anthropic')}/v1/models`,
         method: 'GET',
-        headers: { 'x-api-key': key.key, 'anthropic-version': '2023-06-01', accept: 'application/json' },
+        headers: {
+          'x-api-key': key.key,
+          'anthropic-version': '2023-06-01',
+          accept: 'application/json',
+        },
       };
     case 'openai':
     case 'xai':
@@ -215,7 +204,11 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null
         return {
           url: `${upstreamFor('bedrock-mantle', { region })}/anthropic/v1/messages`,
           method: 'POST',
-          headers: { ...json, authorization: `Bearer ${key.key}`, 'anthropic-version': '2023-06-01' },
+          headers: {
+            ...json,
+            authorization: `Bearer ${key.key}`,
+            'anthropic-version': '2023-06-01',
+          },
           body: JSON.stringify({
             model: mantleModelId(key.model),
             max_tokens: 1,
@@ -296,7 +289,13 @@ export function answerReason(body: string, errorType: string | undefined): strin
     const reason = word((detail as Record<string, unknown> | null)?.reason);
     if (reason) return reason;
   }
-  return word(error.type) ?? word(error.code) ?? word(error.status) ?? word(value.__type) ?? word(value.type);
+  return (
+    word(error.type) ??
+    word(error.code) ??
+    word(error.status) ??
+    word(value.__type) ??
+    word(value.type)
+  );
 }
 
 /** The most of an answer's body read for its reason. */
@@ -310,10 +309,12 @@ export function proxiedAsk(
   return async ({ url, method, headers, body }) => {
     const { request, response } = await send(new URL(url), {
       method,
-      headers: body === undefined ? headers : { ...headers, 'content-length': Buffer.byteLength(body) },
+      headers:
+        body === undefined ? headers : { ...headers, 'content-length': Buffer.byteLength(body) },
       timeoutMs,
     });
-    request.end(body);
+    if (body === undefined) request.end();
+    else request.end(body);
     const answer = await response;
     const status = answer.statusCode ?? 0;
     if (status >= 200 && status < 300) {
@@ -327,7 +328,10 @@ export function proxiedAsk(
     const errorType = answer.headers['x-amzn-errortype'];
     return {
       status,
-      reason: answerReason(read.slice(0, ANSWER_READ_BYTES), typeof errorType === 'string' ? errorType : undefined),
+      reason: answerReason(
+        read.slice(0, ANSWER_READ_BYTES),
+        typeof errorType === 'string' ? errorType : undefined
+      ),
     };
   };
 }

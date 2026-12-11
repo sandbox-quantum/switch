@@ -149,9 +149,17 @@ export class SealedLogins {
     const answer = await this.deps.client.sealedLogin(id);
     if (answer === null)
       return {
-        problem: { code: 'provider_login_missing', message: `No ${id} login has been given to this box.` },
+        problem: {
+          code: 'provider_login_missing',
+          message: `No ${id} login has been given to this box.`,
+        },
       };
-    return this.openModelLogin(id, answer.sealed, String(answer.revision), answer.sealed_by ?? null);
+    return this.openModelLogin(
+      id,
+      answer.sealed,
+      String(answer.revision),
+      answer.sealed_by ?? null
+    );
   }
 
   /**

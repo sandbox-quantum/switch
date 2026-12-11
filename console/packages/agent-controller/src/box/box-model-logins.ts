@@ -1,10 +1,9 @@
 import {
-  boxLoginMode,
   defaultModel,
-  MODEL_PROVIDERS,
   type ModelProvider,
   PROVIDER_RUNTIMES,
 } from '@switch-console/agent-providers';
+import { boxModelProvidersFor, MODEL_LOGIN_PREFIX } from '../model-logins';
 import type { BoxModelLogin, GivenLogin, LoginProblem } from '../sealed-logins';
 
 /**
@@ -27,45 +26,6 @@ import type { BoxModelLogin, GivenLogin, LoginProblem } from '../sealed-logins';
 
 /** What the box's status says it takes: box model logins. */
 export const MODEL_LOGINS_FEATURE = 'provider.model_logins';
-
-/** The prefix of a box model login's id, as Switch keeps it. */
-export const MODEL_LOGIN_PREFIX = 'model:';
-
-/** The advanced configuration field an agent picks its box model login with: a model provider's id. */
-export const MODEL_LOGIN_FIELD = 'modelLogin';
-
-/** Whether `id` names a box model login rather than a provider. */
-export function isModelLoginId(id: unknown): id is string {
-  return typeof id === 'string' && id.startsWith(MODEL_LOGIN_PREFIX);
-}
-
-/** The model provider a box model login's id names, or null for one the box takes no login for. */
-export function modelProviderOf(id: string): ModelProvider | null {
-  if (!isModelLoginId(id)) return null;
-  const named = id.slice(MODEL_LOGIN_PREFIX.length);
-  return (MODEL_PROVIDERS as readonly string[]).includes(named) ? (named as ModelProvider) : null;
-}
-
-/**
- * Claude Code's box model logins, in the order it prefers them: an Anthropic
- * key as its API key, a Vertex AI login as its Vertex AI login (Claude
- * models), and a Bedrock API key as its Bedrock login.
- */
-const CLAUDE_BOX_MODEL_PROVIDERS: readonly ModelProvider[] = ['anthropic', 'vertex', 'amazon-bedrock'];
-
-/**
- * The model providers whose box login `provider` can sign in with, in the
- * order it prefers them: the model providers the gateway fronts its model
- * key for on a box (`box.modelProviders`), and Claude Code's own. Empty for a
- * provider that takes none.
- */
-export function boxModelProvidersFor(provider: string): readonly ModelProvider[] {
-  if (provider === 'claude') return CLAUDE_BOX_MODEL_PROVIDERS;
-  const box = PROVIDER_RUNTIMES.find((runtime) => runtime.id === provider)?.box;
-  if (!box || !box.loginKinds.includes('model-key') || boxLoginMode(box, 'model-key') !== 'gateway')
-    return [];
-  return box.modelProviders;
-}
 
 /**
  * `model` as `provider` signs in with it: a model provider key for a CLI
@@ -159,7 +119,9 @@ export class BoxModelLogins {
   }
 
   /** The box's login for `modelProvider`, or why there is none. A failure to reach Switch throws. */
-  async get(modelProvider: ModelProvider): Promise<{ login: BoxModelLogin } | { problem: LoginProblem }> {
+  async get(
+    modelProvider: ModelProvider
+  ): Promise<{ login: BoxModelLogin } | { problem: LoginProblem }> {
     const held = this.fetched.get(modelProvider);
     const ttl = this.deps.ttlMs ?? BOX_MODEL_LOGIN_TTL_MS;
     if (held && this.deps.now() - held.at < ttl) return held.result;

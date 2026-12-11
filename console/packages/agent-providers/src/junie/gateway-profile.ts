@@ -121,7 +121,8 @@ export function junieGatewayEnvironment(login: GatewayModelKey): Record<string, 
       [JUNIE_GATEWAY_PROFILE]: JSON.stringify(vertexProfile(login, model)),
     };
   const shape = PROFILES[login.provider];
-  if (!shape) throw new Error(`Junie can't be pointed at the provider gateway for ${login.provider}.`);
+  if (!shape)
+    throw new Error(`Junie can't be pointed at the provider gateway for ${login.provider}.`);
   const faster = fasterModel(login.provider, model, login.region);
   return {
     JUNIE_API_KEY: '',

@@ -1,12 +1,21 @@
 import { join } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
+import { parseBedrockLogin } from '../bedrock-login';
+import {
+  CLINE_GATEWAY_SETTINGS,
+  CLINE_PROVIDERS,
+  clineGatewaySettings,
+} from '../cline/gateway-settings';
 import {
   DSH_LOGIN_ROUTE,
   DSH_ROUTE_KEYS,
   isDshModelProvider,
 } from '../deepseek-harness/login-route';
-import { parseBedrockLogin } from '../bedrock-login';
-import { defaultModel } from './default-models';
+import {
+  JUNIE_GATEWAY_PROFILE,
+  JUNIE_GATEWAY_PROXY,
+  junieGatewayEnvironment,
+} from '../junie/gateway-profile';
 import {
   type ModelKeyLogin,
   type ModelKeySupport,
@@ -14,19 +23,10 @@ import {
   modelProviderLabel,
   parseModelKeyLogin,
 } from '../model-key-login';
-import {
-  CLINE_GATEWAY_SETTINGS,
-  CLINE_PROVIDERS,
-  clineGatewaySettings,
-} from '../cline/gateway-settings';
-import {
-  JUNIE_GATEWAY_PROFILE,
-  JUNIE_GATEWAY_PROXY,
-  junieGatewayEnvironment,
-} from '../junie/gateway-profile';
 import { PI_BASE_URL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
+import { defaultModel } from './default-models';
 
 /**
  * What Switch can do for a provider beyond running it: give a machine its
@@ -94,6 +94,9 @@ export type ProviderBox = {
    * For a `model-key` login on a box, the model providers whose key it takes:
    * for `gateway`, those the gateway fronts (`gatewayPlanFor`), and never with
    * an endpoint of the person's own. Empty where a box takes no model key.
+   * Also the box model logins (`model:<model provider>`) it signs in with
+   * when it has no login of its own, in the order it prefers them: for a
+   * provider that takes no model key (Claude Code), only those.
    * Each is one the provider's pinned CLI can be pointed at the gateway for
    * (the "Verified matrix" of the cloud-model-providers change), which may
    * be more than the CLI takes on a machine of the person's own
@@ -313,7 +316,10 @@ export const CLAUDE_SUPPORT: ProviderSupport = {
     browserSignIn: true,
     loginKinds: ['setup-token', 'api-key', 'vertex', 'bedrock'],
     signInProxyHost: 'platform.claude.com',
-    modelProviders: [],
+    // Claude Code takes no model key, but signs in with the box's model login
+    // for these, in this order (the box controller's `box-model-logins.ts`):
+    // an Anthropic key as its API key, Vertex AI and Bedrock as its own.
+    modelProviders: ['anthropic', 'vertex', 'amazon-bedrock'],
   },
 };
 

@@ -9,7 +9,7 @@
       "login_modes": {},
       "browser_sign_in": true,
       "login_kinds": ["setup-token", "api-key", "vertex", "bedrock"],
-      "model_providers": [],
+      "model_providers": ["anthropic", "vertex", "amazon-bedrock"],
       "sign_in_proxy_host": "platform.claude.com"
     },
     "local_sign_in": false,
