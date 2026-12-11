@@ -370,6 +370,32 @@ def _quiet(content: RichContent) -> bool:
 _PROMPT_PREFIX = "swlnk"
 
 
+# How long after a channel appears to the bot Switch takes it as added there.
+# A channel Switch creates for a room appears to the bot before the room is
+# recorded against it; by the time this has passed it is, and the join finds
+# the room there rather than making a second one.
+SWITCH_ADDED_GRACE_SECONDS = 10.0
+
+
+def bot_can_post(channel: Any) -> bool:
+    """Whether the bot can see and post in this guild text channel, as its
+    roles and the channel's overwrites have it."""
+    guild = getattr(channel, "guild", None)
+    me = getattr(guild, "me", None)
+    if me is None or not isinstance(channel, discord.TextChannel):
+        return False
+    permissions = channel.permissions_for(me)
+    return bool(permissions.view_channel and permissions.send_messages)
+
+
+def opened_to_bot(
+    before: discord.abc.GuildChannel, after: discord.abc.GuildChannel
+) -> bool:
+    """Whether a change to a channel let the bot into it: a private channel
+    someone added Switch to."""
+    return not bot_can_post(before) and bot_can_post(after)
+
+
 def _channel_creation_refused(
     error: discord.HTTPException, channel_name: str
 ) -> BridgeOperationError:
@@ -1080,6 +1106,9 @@ class DiscordAdapter(PlatformAdapter):
         self._guild_id = int(config.guild_id)
         # Channels whose name this bridge has reported since it started.
         self._channel_names_seen: set[int] = set()
+        # Channels that appeared to the bot, waiting out
+        # `SWITCH_ADDED_GRACE_SECONDS` before Switch takes itself as added.
+        self._switch_added_waits: dict[int, asyncio.Task[None]] = {}
         # The Gateway socket lives on the connection, not the adapter: the
         # socket is per bot token and the adapter is per guild. Intents are
         # built here and handed over, so the socket owner does not decide them.
@@ -1212,6 +1241,7 @@ class DiscordAdapter(PlatformAdapter):
         conn.set_dm_handler(self._handle_message)
         conn.set_interaction_handler(self._make_on_interaction())
         conn.set_channel_update_handler(self.dispatch_channel_update)
+        conn.set_channel_create_handler(self.dispatch_channel_create)
         conn.set_member_change_handler(self._member_changes.add)
         conn.set_permission_change_handler(self._permission_changes.add)
         conn.set_takeback_handlers(
@@ -1275,6 +1305,9 @@ class DiscordAdapter(PlatformAdapter):
         self._member_changes.close()
         self._permission_changes.close()
         self._forget_members()
+        for wait in self._switch_added_waits.values():
+            wait.cancel()
+        self._switch_added_waits.clear()
         logger.info("Discord adapter stopped")
 
     def set_on_attached(self, callback: Callable[[], None]) -> None:
@@ -1335,6 +1368,8 @@ class DiscordAdapter(PlatformAdapter):
         made before the bridge followed renames."""
         if after.guild.id != self._guild_id:
             return
+        if opened_to_bot(before, after):
+            self._switch_added_soon(after.id)
         # Only a rename, or the first word of a channel since this process
         # started, is worth the bridge's lookup; Discord sends an update for
         # every permission or topic change too.
@@ -1463,6 +1498,61 @@ class DiscordAdapter(PlatformAdapter):
             f"{payload.channel_id}:{payload.message_id}",
             content,
         )
+
+    async def dispatch_channel_create(self, channel: discord.abc.GuildChannel) -> None:
+        """A channel created in this bridge's guild that the bot can post in.
+
+        Discord has no "add the app to a channel": the bot is in every channel
+        its roles and the channel's overwrites let it see. So a channel it can
+        post in from the moment it exists, and a private channel opened up to
+        it later (`dispatch_channel_update`), is Switch added there, as adding
+        the app is on other platforms: the channel gets its room and the
+        welcome. Discord does not say who did it."""
+        if self._not_this_guild(channel.guild.id) or not bot_can_post(channel):
+            return
+        self._switch_added_soon(channel.id)
+
+    def _switch_added_soon(self, channel_id: int) -> None:
+        """Take Switch as added to `channel_id` once
+        `SWITCH_ADDED_GRACE_SECONDS` have passed, if the bot can still post
+        there. One wait per channel: a channel that appears and is opened up
+        within the wait is one join."""
+        if channel_id in self._switch_added_waits or self._on_app_joined is None:
+            return
+        wait = asyncio.create_task(self._switch_added_after_grace(channel_id))
+        self._switch_added_waits[channel_id] = wait
+        wait.add_done_callback(
+            lambda _done: self._switch_added_waits.pop(channel_id, None)
+        )
+
+    async def _switch_added_after_grace(self, channel_id: int) -> None:
+        await asyncio.sleep(SWITCH_ADDED_GRACE_SECONDS)
+        try:
+            channel = await self._get_channel(channel_id)
+        except (discord.HTTPException, RuntimeError) as error:
+            logger.warning(
+                "Not taking Switch as added to Discord channel %s: it can no "
+                "longer be read (%s)",
+                channel_id,
+                error,
+            )
+            return
+        if not bot_can_post(channel) or self._on_app_joined is None:
+            return
+        logger.info("Switch was added to Discord channel %s", channel_id)
+        try:
+            await self._on_app_joined(
+                InboundAppJoin(
+                    channel_id=str(channel_id),
+                    channel_type=self._channel_type_of(channel),
+                    channel_name=channel.name,
+                )
+            )
+        except Exception:
+            logger.exception(
+                "Could not connect Discord channel %s that Switch was added to",
+                channel_id,
+            )
 
     async def dispatch_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         if self._not_this_guild(channel.guild.id):

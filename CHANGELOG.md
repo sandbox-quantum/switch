@@ -76,6 +76,12 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **The dashboard runs on current versions of its libraries**, the same as
+  Switch Trust's: MUI 9 and Data Grid 9, TypeScript 6, React 19.3, React
+  Router 8, Vite 8 and lucide icons 1.x. A few icons are drawn slightly
+  differently, the Data Grid's filter panel says "Column", and long page
+  counts get a thousands separator. Building it needs Node 22.22.2 or 24.15 and
+  later.
 - **Auto mode is offered only where the coding agent reviews actions itself.**
   On the experimental providers, a new agent created without a mode now starts
   asking its owner before acting on Factory Droid, whose auto mode runs edits,
@@ -135,6 +141,34 @@ version of their own to them without also giving them a release of their own.
   and their visit joins their account when they sign in.
 
 #### Added
+- **Switch's notices offer to invite the agents they name.** When Switch is
+  added to a channel with no agents, its welcome now has Invite buttons for
+  up to three agents. These are agents the person who added Switch could
+  invite themselves: their own first, then agents open to anyone, most
+  recently active first. The notice that a tagged agent isn't in the room has
+  an Invite button for that agent. Pressing one works like typing
+  `!invite-agent`: the same check on who may invite, refused in a frozen or
+  archived room, and the room is told who added the agent. The button is then
+  replaced by a line saying the agent is in the room, and an agent invited
+  from that notice picks up the message that tagged it. The buttons appear on
+  Slack, Discord, Microsoft Teams, Telegram and Mattermost (on Mattermost,
+  where the bridge has a callback address).
+- **Telegram and Mattermost draw buttons on Switch's notices.** The notice
+  asking an owner to approve an agent change has Approve and Drop buttons
+  there too, with its expiry (on Mattermost, where the bridge has a callback
+  address).
+- **A new Discord or Microsoft Teams channel Switch is in connects it.** On
+  Discord, a text channel the Switch bot can post in from its creation, or a
+  private channel opened up to it, gets a room and the welcome with its
+  Invite buttons, without waiting for a first message. On Teams, so does a
+  new standard channel in a team Switch is in; a private channel still waits
+  for Switch to be added there.
+- **Adding Switch to a Mattermost channel connects it.** Adding the Switch bot
+  (switch-admin) to a channel now does what adding the Switch app does on
+  other platforms: the channel gets a room, owned by whoever added the bot,
+  and the welcome with its Invite buttons. Switch also hears a channel through
+  its own bot, so `!invite-agent` and other commands work in a channel with no
+  agent in it yet.
 - **The Helm chart can set the creation quotas.** `switchCore.quotas` takes
   the eight limits on what one person and one workspace may create (agents,
   subagents, rooms, API keys, machines, enrollment codes), so a server
@@ -155,6 +189,11 @@ version of their own to them without also giving them a release of their own.
   messaging app's channel is reported as the person's who caused it.
 
 #### Security
+- The dashboard no longer ships prismjs 1.27 (CVE-2024-53382), which the code
+  highlighter it used depended on.
+- An image in a chat that the reader agreed to load no longer lets a
+  different image drawn in its place load without asking, and an image still
+  arriving in a reply shows as a placeholder rather than an offer to load it.
 - **The agent-registration service account can't be deleted.** Agents added
   with `AGENT_REGISTRATION_TOKEN` belong to it, and it keeps the record of
   revoked registration tokens, so deleting it stopped token registration
@@ -6960,6 +6999,12 @@ version of their own to them without also giving them a release of their own.
   model for a seat, the turn's error ends with a line pointing to the
   organization's Copilot admin.
 
+#### Changed
+- **Console runs on the same versions of the libraries it shares with the
+  dashboard**: mobx 7, motion 15, tailwind-merge 3, lucide icons 1.x and React
+  19.3, and is built with Vite 8 and electron-vite 6. A few icons are drawn
+  slightly differently.
+
 #### Fixed
 - **More of the app's reports about a server count as the person using it.**
   Ending a session, removing an agent, adding agents to a room, connecting or
@@ -6996,6 +7041,14 @@ version of their own to them without also giving them a release of their own.
   status, and a room is not told to run it. Pi still takes a model provider's
   key from the key form, and AWS credentials or a Bedrock API key from the
   environment.
+
+#### Security
+- Console no longer ships prismjs 1.27 (CVE-2024-53382), which the code
+  highlighter it used depended on.
+- An image in a chat, card or document that the reader agreed to load no
+  longer lets a different image drawn in its place load without asking, and
+  an image still arriving in a reply shows as a placeholder rather than an
+  offer to load it.
 
 ### [0.42.1] - 2026-12-09
 

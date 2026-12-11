@@ -395,8 +395,12 @@ describe('runController in box mode', () => {
     runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(boxDeps(), stop.signal);
+    // The credentials are written before the host launches, so wait for the
+    // launch itself before counting.
     await waitFor(
-      () => runtime.credentials.get('agent-1')?.providerLogin?.revision === '1',
+      () =>
+        runtime.launches('agent-1').at(-1)?.template.start.input.env.CLAUDE_CODE_OAUTH_TOKEN ===
+        'sk-ant-oat-given',
       'the agent on the given login'
     );
     const launches = runtime.launches('agent-1').length;
@@ -442,8 +446,8 @@ describe('runController in box mode', () => {
     // Pi offered (its server's flag on), but signed in on a box only with a key.
     core.offeredProviders = providerRuntimeIds();
     running = runController(boxDeps(), stop.signal);
-    // Asked only once the box has taken up its server's offers, which a status
-    // answer brings: before that it does not run Pi at all, and says so.
+    // Until a status answer names the flagged providers, the box runs none of
+    // them and would refuse Pi for that instead.
     await waitFor(
       () => core.statusReports.some((report) => report.providers.some((p) => p.provider === 'pi')),
       'Pi offered'
