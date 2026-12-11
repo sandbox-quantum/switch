@@ -402,7 +402,16 @@ async def suggest_agent_rule(
         Usernames are not checked here: the settings page says so when it
         knows none, or several, by that name.
     """
-    get_agent_id()
+    caller_id = get_agent_id()
+    protocol = get_protocol()
     rule = await _resolve(agent_name, agent_names, anyone, room_ids, room_groups)
+    if rule.agent.id == caller_id:
+        owner = await owner_of(protocol, caller_id)
+    else:
+        owner = (await permitted_to_manage()).owner
+    async with protocol.session_factory() as session:
+        agent = await protocol.agent_store.get(session, rule.agent.id)
+    if agent is None or agent.owner_id != owner.id:
+        raise ValueError(f"Your owner has no agent named {agent_name!r}.")
     link = rule.link(users=[], usernames=_unique(user_names))
     return {"link": link.switchdash_url, "agent_id": rule.agent.id}

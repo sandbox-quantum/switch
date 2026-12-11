@@ -337,7 +337,14 @@ async def test_request_agent_rule_rejects_cross_tenant_external_user_and_accepts
         assert held_calls[0]["who"] == ["local_user_a"]
 
 
-def _make_agent(agent_id: str, tenant_id: str, name: str, owner_id: str) -> Agent:
+def _make_agent(
+    agent_id: str,
+    tenant_id: str,
+    name: str,
+    owner_id: str | None,
+    *,
+    can_manage_agents: bool = False,
+) -> Agent:
     return Agent(
         id=agent_id,
         tenant_id=tenant_id,
@@ -349,6 +356,7 @@ def _make_agent(agent_id: str, tenant_id: str, name: str, owner_id: str) -> Agen
         client_id=f"client-{agent_id}",
         api_key_id=f"key-{agent_id}",
         owner_id=owner_id,
+        can_manage_agents=can_manage_agents,
         addressing_policy=addressing_policy_for("owner_only"),
     )
 
@@ -357,6 +365,7 @@ def _make_agent(agent_id: str, tenant_id: str, name: str, owner_id: str) -> Agen
 async def test_suggest_agent_rule_rejects_cross_tenant_objects_and_accepts_same_tenant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    owner = User(id="owner-a", name="ada", email="ada@example.invalid", role="user")
     caller = _make_agent("agent-a", "tenant-a", "my_agent", "owner-a")
     peer_a = _make_agent("peer-a", "tenant-a", "shared_peer", "owner-a")
     peer_b_same_name = _make_agent("peer-b-dup", "tenant-b", "shared_peer", "owner-b")
@@ -396,7 +405,7 @@ async def test_suggest_agent_rule_rejects_cross_tenant_objects_and_accepts_same_
 
     _install_protocol(
         monkeypatch,
-        users=[],
+        users=[owner],
         memberships=[],
         external_users=[],
         agents=[caller, peer_a, peer_b_same_name, target_b, other_c],
@@ -547,3 +556,116 @@ async def test_request_agent_rule_rejects_cross_tenant_objects_and_accepts_same_
         assert held_calls[0]["rule"].agents == ["peer-a"]
         assert held_calls[0]["rule"].room_groups == ["group-a"]
         assert held_calls[0]["where"] == "in the rooms of TeamA"
+
+
+@pytest.mark.asyncio
+async def test_suggest_agent_rule_requires_ownership_and_management_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from switch_core.tenant_context import tenant_scope
+
+    owner_a = User(id="owner-a", name="ada", email="ada@example.invalid", role="user")
+    owner_b = User(id="owner-b", name="bob", email="bob@example.invalid", role="user")
+    restricted_caller = _make_agent(
+        "agent-restricted",
+        "tenant-a",
+        "restricted_agent",
+        "owner-a",
+        can_manage_agents=False,
+    )
+    manager_caller = _make_agent(
+        "agent-manager",
+        "tenant-a",
+        "manager_agent",
+        "owner-a",
+        can_manage_agents=True,
+    )
+    same_owner_target = _make_agent(
+        "agent-owned",
+        "tenant-a",
+        "owned_target_agent",
+        "owner-a",
+    )
+    other_owner_target = _make_agent(
+        "agent-other-owner",
+        "tenant-a",
+        "arbitrary_target_agent",
+        "owner-b",
+    )
+    unowned_target = _make_agent(
+        "agent-unowned",
+        "tenant-a",
+        "unowned_agent",
+        None,
+    )
+
+    _install_protocol(
+        monkeypatch,
+        users=[owner_a, owner_b],
+        memberships=[],
+        external_users=[],
+        agents=[
+            restricted_caller,
+            manager_caller,
+            same_owner_target,
+            other_owner_target,
+            unowned_target,
+        ],
+    )
+
+    with tenant_scope("tenant-a"):
+        with call_context(
+            CallContext(
+                agent_id="agent-restricted", session_key="conn-1", session=None
+            )
+        ):
+            with pytest.raises(
+                PermissionError,
+                match="Agent restricted_agent is not allowed to manage agents",
+            ):
+                await suggest_agent_rule(
+                    agent_name="owned_target_agent", user_names=["sam"]
+                )
+
+            with pytest.raises(
+                PermissionError,
+                match="Agent restricted_agent is not allowed to manage agents",
+            ):
+                await suggest_agent_rule(
+                    agent_name="arbitrary_target_agent", user_names=["attacker"]
+                )
+
+            self_out = await suggest_agent_rule(
+                agent_name="restricted_agent", user_names=["sam"]
+            )
+            assert self_out == {
+                "agent_id": "agent-restricted",
+                "link": "switchdash://open/agent-rule/agent-restricted?allow_username=sam",
+            }
+
+        with call_context(
+            CallContext(agent_id="agent-manager", session_key="conn-2", session=None)
+        ):
+            with pytest.raises(
+                ValueError,
+                match="Your owner has no agent named 'arbitrary_target_agent'",
+            ):
+                await suggest_agent_rule(
+                    agent_name="arbitrary_target_agent", user_names=["attacker"]
+                )
+
+            with pytest.raises(
+                ValueError,
+                match="Your owner has no agent named 'unowned_agent'",
+            ):
+                await suggest_agent_rule(
+                    agent_name="unowned_agent", user_names=["attacker"]
+                )
+
+            managed_out = await suggest_agent_rule(
+                agent_name="owned_target_agent", user_names=["sam"]
+            )
+            assert managed_out == {
+                "agent_id": "agent-owned",
+                "link": "switchdash://open/agent-rule/agent-owned?allow_username=sam",
+            }
