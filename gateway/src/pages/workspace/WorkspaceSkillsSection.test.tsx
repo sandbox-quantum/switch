@@ -108,4 +108,27 @@ describe("WorkspaceSkillsSection", () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(state.updateSettings).toHaveBeenCalledWith(false));
   });
+
+  it("shows an error with Retry and no switch when loading settings fails", async () => {
+    state.loadSettings
+      .mockRejectedValueOnce(new Error("Workspace settings failed"))
+      .mockResolvedValueOnce({
+        github_import_enabled: true,
+        workspace_github_import_enabled: true,
+        org_github_import_enabled: true,
+        server_flag_enabled: true,
+        disabled_by: null,
+      });
+
+    render(<WorkspaceSkillsSection />);
+
+    expect(await screen.findByText("Workspace settings failed")).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const toggle = await screen.findByRole("switch", {
+      name: "Allow importing skills from GitHub",
+    });
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+  });
 });

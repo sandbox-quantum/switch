@@ -42,6 +42,8 @@ const ACTION_LABELS: Record<string, string> = {
   "organization.invite_link_created": "Invite link made",
   "organization.invite_link_revoked": "Invite link revoked",
   "organization.member_joined_by_link": "Joined by invite link",
+  "organization.skills_github_import_enabled": "GitHub skill import turned on",
+  "organization.skills_github_import_disabled": "GitHub skill import turned off",
 };
 
 const ROLE_LABELS: Record<string, string> = {

@@ -362,7 +362,7 @@ describe("SkillImportDialog", () => {
     expect(await screen.findByLabelText("GitHub link")).toBeTruthy();
   });
 
-  it("shows the design copy when missing_skill_md is returned", async () => {
+  it("shows the design copy when skill_md_missing is returned", async () => {
     api.loadSettings.mockResolvedValue({
       github_import_enabled: true,
       workspace_github_import_enabled: true,
@@ -373,7 +373,7 @@ describe("SkillImportDialog", () => {
     api.importSkill.mockRejectedValueOnce(
       new ApiError(
         400,
-        { code: "missing_skill_md", message: "No SKILL.md found" },
+        { code: "skill_md_missing", message: "No SKILL.md found" },
         "No SKILL.md found",
       ),
     );

@@ -88,6 +88,8 @@ interface Props {
 
 export default function SkillFilesSection({ mainContent, rows, disabled, onChange }: Props) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
   const [openIds, setOpenIds] = useState<Set<string>>(() => new Set());
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -212,7 +214,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
       }
       validEntries.push([name, text]);
     }
-    applyAddedEntries(validEntries, rows, refused, 0);
+    applyAddedEntries(validEntries, rowsRef.current, refused, 0);
   };
 
   const handleReplaceDecision = (replace: boolean) => {

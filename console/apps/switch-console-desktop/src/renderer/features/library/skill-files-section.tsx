@@ -77,6 +77,8 @@ export function SkillFilesSection({
     refused: SkippedImportFile[];
   } | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
   const [replacePrompt, setReplacePrompt] = useState<{
     name: string;
     content: string;
@@ -175,7 +177,7 @@ export function SkillFilesSection({
       const picked = await rpc.workspaces.pickSkillCompanionFiles();
       if (!picked) return;
       const entries = Object.entries(picked.added);
-      applyAddedEntries(entries, rows, [...picked.refused], 0);
+      applyAddedEntries(entries, rowsRef.current, [...picked.refused], 0);
     } catch (err) {
       setAddError(failureText(err, 'Could not add files.'));
     }

@@ -1,4 +1,5 @@
 import { dialog } from 'electron';
+import { getMainWindow } from '@main/app/window';
 import { managedAgentLocator } from '@main/core/agent-migration/managed-agent-location';
 import { appService } from '@main/core/app/service';
 import { backfillAgentIcons } from '@main/core/switch-servers/backfill-agent-icons';
@@ -1400,20 +1401,24 @@ export const workspacesController = createRPCController({
     ),
 
   pickSkillFolder: async (): Promise<PickedSkillFolder | null> => {
-    const picked = await dialog.showOpenDialog({
-      properties: ['openDirectory'],
+    const win = getMainWindow();
+    const opts = {
+      properties: ['openDirectory'] as 'openDirectory'[],
       title: 'Choose a skill folder',
-    });
+    };
+    const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     if (picked.canceled || picked.filePaths.length === 0) return null;
     return readSkillFolderSafe(picked.filePaths[0]);
   },
 
   pickSkillZip: async (): Promise<PickedSkillZip | null> => {
-    const picked = await dialog.showOpenDialog({
-      properties: ['openFile'],
+    const win = getMainWindow();
+    const opts = {
+      properties: ['openFile'] as 'openFile'[],
       title: 'Choose a skill .zip archive',
       filters: [{ name: 'Zip archives', extensions: ['zip'] }],
-    });
+    };
+    const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     if (picked.canceled || picked.filePaths.length === 0) return null;
     return readPickedSkillZipSafe(picked.filePaths[0]);
   },
@@ -1425,10 +1430,12 @@ export const workspacesController = createRPCController({
   > => readDroppedSkillPath(params.filePath),
 
   pickSkillCompanionFiles: async (): Promise<PickedCompanionFiles | null> => {
-    const picked = await dialog.showOpenDialog({
-      properties: ['openFile', 'multiSelections'],
+    const win = getMainWindow();
+    const opts = {
+      properties: ['openFile', 'multiSelections'] as ('openFile' | 'multiSelections')[],
       title: 'Add files to skill',
-    });
+    };
+    const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     if (picked.canceled || picked.filePaths.length === 0) return null;
     return readCompanionFilesSafe(picked.filePaths);
   },

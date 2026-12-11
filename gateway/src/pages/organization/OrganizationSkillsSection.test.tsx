@@ -58,4 +58,24 @@ describe("OrganizationSkillsSection", () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(state.updateSettings).toHaveBeenCalledWith(true));
   });
+
+  it("shows an error with Retry and no switch when loading settings fails", async () => {
+    state.loadSettings
+      .mockRejectedValueOnce(new Error("Server unavailable"))
+      .mockResolvedValueOnce({
+        github_import_enabled: true,
+        server_flag_enabled: true,
+      });
+
+    render(<OrganizationSkillsSection orgName="Acme Corp" />);
+
+    expect(await screen.findByText("Server unavailable")).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const toggle = await screen.findByRole("switch", {
+      name: "Allow importing skills from GitHub",
+    });
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+  });
 });

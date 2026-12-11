@@ -61,8 +61,7 @@ function extractCandidatePaths(err: unknown): string[] {
 }
 
 function formatImportError(err: unknown, fallback: string): string {
-  const code = extractGatewayCode(err);
-  if (code === 'skill_md_missing' || code === 'missing_skill_md') {
+  if (extractGatewayCode(err) === 'skill_md_missing') {
     return "There's no SKILL.md in that folder.";
   }
   return failureText(err, fallback);
