@@ -35,6 +35,7 @@ import {
 } from '@switch-console/chat-ui/model/connect-messaging-app';
 import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
+import type { RoomAgentSettings } from '@switch-console/chat-ui/model/room-agent-settings';
 import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
 import { z } from 'zod';
 import type { KnownAgentType } from '@main/core/agents/known-agent-type';
@@ -4428,6 +4429,7 @@ type RoomDetailJson = RoomSummaryJson & {
   owner_name?: string | null;
   bridge_id?: string | null;
   agent_statuses?: Record<string, string>;
+  agent_room_settings?: Record<string, RoomAgentSettings>;
   roles?: RoomRoleJson[];
   join_event_listeners?: string[];
   external_channel_id?: string | null;
@@ -4485,6 +4487,7 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     ownerName: r.owner_name ?? null,
     bridgeId: r.bridge_id ?? null,
     agentStatuses: r.agent_statuses ?? {},
+    agentRoomSettings: r.agent_room_settings ?? {},
     roles: (r.roles ?? []).map(mapRoomRole),
     joinEventListeners: r.join_event_listeners ?? [],
     externalChannelId: r.external_channel_id ?? null,

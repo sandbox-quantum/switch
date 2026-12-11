@@ -292,6 +292,10 @@ class RoomDetail(RoomSummary):
     observe_config: dict[str, Any] | None
     agent_ids: list[str]
     agent_statuses: dict[str, str]
+    # What each agent runs with in this room in place of its own settings
+    # (`model`, `advanced_config`, `instructions`, each only when set), by
+    # agent id; an agent that runs here as it does everywhere is left out.
+    agent_room_settings: dict[str, dict[str, Any]] = {}
     roles: list[RoomRoleDetail] = []
     # Agent ids configured to receive `room_join` and `room_leave` events in this room.
     join_event_listeners: list[str] = []

@@ -134,6 +134,7 @@ const ROOM = {
   ownerName: 'Ada',
   bridgeId: 'bridge-1',
   agentStatuses: { 'a-1': 'live' },
+  agentRoomSettings: {},
   roles: [],
   joinEventListeners: [],
   externalChannelId: 'C123',

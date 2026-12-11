@@ -106,6 +106,7 @@ function room(routing: RoomRouting | undefined, access: Access) {
     ownerName: 'Ada',
     bridgeId: null,
     agentStatuses: {},
+    agentRoomSettings: {},
     roles: [],
     joinEventListeners: [],
     externalChannelId: null,

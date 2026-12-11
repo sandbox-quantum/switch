@@ -23,6 +23,7 @@ import type {
   TeamSurvey,
   TeamSurveyAnswers,
 } from "@switch-console/chat-ui/contracts/onboarding";
+import type { RoomAgentSettings } from "@switch-console/chat-ui/model/room-agent-settings";
 import type { DefaultRoutingMode } from "@switch-console/chat-ui/contracts/room-settings";
 import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
@@ -391,6 +392,9 @@ export interface RoomDetail extends RoomSummary {
   observe_config: Record<string, unknown> | null;
   agent_ids: string[];
   agent_statuses: Record<string, string>;
+  // What each agent runs with in this room in place of its own settings, by
+  // agent id; absent from a server that predates it.
+  agent_room_settings?: Record<string, RoomAgentSettings>;
   roles: RoomRoleDetail[];
   // Agent ids configured to receive room_join and room_leave events in this room.
   join_event_listeners: string[];

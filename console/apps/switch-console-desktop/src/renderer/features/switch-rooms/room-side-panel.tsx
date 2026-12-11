@@ -8,6 +8,7 @@ import {
   canAddToChat,
   isConsoleGroupChatSummary,
 } from '@switch-console/chat-ui/model/agent-conversations';
+import { roomSettingsPhrases } from '@switch-console/chat-ui/model/room-agent-settings';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Dialog,
@@ -284,6 +285,7 @@ export const RoomSidePanel = observer(function RoomSidePanel({ roomId }: { roomI
       uniqueName: naming?.uniqueName ?? null,
       mark: <AgentMark agentId={agentId} workspaceId={workspaceId} remoteById={remoteById} />,
       status: room?.agentStatuses[agentId],
+      roomSettings: roomSettingsPhrases(room?.agentRoomSettings[agentId]),
       roles: rolesHeldBy(room?.roles ?? [], remoteById.get(agentId)?.name ?? null),
       open:
         own && serverId

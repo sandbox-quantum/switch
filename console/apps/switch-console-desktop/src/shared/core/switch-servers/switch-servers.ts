@@ -22,6 +22,7 @@ import type {
   RoomRouting,
   RoomRoutingChange,
 } from '@switch-console/chat-ui/contracts/room-settings';
+import type { RoomAgentSettings } from '@switch-console/chat-ui/model/room-agent-settings';
 import { WORKSPACE_PARAM } from './dashboard-pages';
 
 /**
@@ -580,6 +581,9 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
    * `awaiting_manual_poll`, `disconnected` or `no_session`. An agent the server
    * says nothing about is missing rather than guessed at. */
   agentStatuses: Record<string, string>;
+  /** What each member agent runs with in this room in place of its own
+   * settings, by agent id; an agent that runs here as everywhere is missing. */
+  agentRoomSettings: Record<string, RoomAgentSettings>;
   /** The room's assumable roles, with who holds each. */
   roles: RemoteRoomRole[];
   /** Ids of the member agents told when someone joins the room. */

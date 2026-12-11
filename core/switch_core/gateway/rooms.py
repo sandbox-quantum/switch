@@ -297,6 +297,7 @@ async def _build_room_detail(
             group_name = group.name
 
     roles = await _list_room_role_details(session, room.id, protocol)
+    agent_room_settings = await room_store.agent_settings_in_room(session, room.id)
     join_event_listeners = await room_store.get_join_event_listeners(session, room.id)
     owner = await session.get(User, room.owner_id) if room.owner_id else None
     where = await room_admins.standing(session, room_store, room.id, principal.id)
@@ -369,6 +370,7 @@ async def _build_room_detail(
         agent_statuses={
             aid: statuses[aid].value for aid in agent_ids if aid in statuses
         },
+        agent_room_settings=agent_room_settings,
         roles=roles,
         join_event_listeners=join_event_listeners,
         archived_at=str(room.archived_at) if room.archived_at else None,

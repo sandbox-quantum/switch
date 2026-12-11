@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.db.models import TENANT_ZERO_ID, Room, User, room_agents
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.management.errors import ManagementError
 from switch_core.management.room_settings import (
     RoomAgentSettings,
@@ -141,6 +142,12 @@ class TestTheMachineGetsARoomsSettings:
         entry = (await _assigned(client, controller))[agent_id]
         assert entry["definition"]["room_settings"] == {room_id: stored}
         assert other_id not in entry["definition"]["room_settings"]
+        async with harness.session_factory() as session:
+            rooms = RoomStore()
+            assert await rooms.agent_settings_in_room(session, room_id) == {
+                agent_id: stored
+            }
+            assert await rooms.agent_settings_in_room(session, other_id) == {}
         assert entry["revision"] > before[agent_id]["revision"]
         assert (
             await _controller_revision(harness, controller.controller_id)

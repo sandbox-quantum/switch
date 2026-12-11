@@ -1035,6 +1035,18 @@ class RoomStore:
         )
         return result.scalar_one_or_none()
 
+    async def agent_settings_in_room(
+        self, session: AsyncSession, room_id: str
+    ) -> dict[str, dict]:
+        """The own settings of each agent in the room that has any, by agent id."""
+        result = await session.execute(
+            select(room_agents.c.agent_id, room_agents.c.settings).where(
+                room_agents.c.room_id == room_id,
+                room_agents.c.settings.is_not(None),
+            )
+        )
+        return {agent_id: settings for agent_id, settings in result.all()}
+
     async def agent_settings_by_room(
         self, session: AsyncSession, agent_ids: Collection[str]
     ) -> dict[str, dict[str, dict]]:
