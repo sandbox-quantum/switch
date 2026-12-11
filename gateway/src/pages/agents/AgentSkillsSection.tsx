@@ -132,8 +132,7 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
   return (
     <Stack spacing={2} id="skills">
       <Typography variant="body2" color="text.secondary">
-        Skills attached here are installed only for Switch sessions and take effect from the next
-        session.
+        Skills attached here reach the agent from its next message.
       </Typography>
 
       {error && <Alert severity="error">{error}</Alert>}

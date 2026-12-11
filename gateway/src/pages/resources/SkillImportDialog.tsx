@@ -1,0 +1,592 @@
+import { ArrowLeft, FileArchive, FolderOpen } from "lucide-react";
+import {
+  Alert,
+  Box,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  Stack,
+  TextField,
+  Typography,
+} from "@mui/material";
+import { useEffect, useRef, useState } from "react";
+import {
+  type SkillDetail,
+  type SkillImportResponse,
+  type SkillReimportResponse,
+  type SkippedImportFile,
+  type WebSkillImportInput,
+  type WebSkillReimportInput,
+  type WorkspaceSkillsSettings,
+  importSkill,
+  loadSkill,
+  loadWorkspaceSkillsSettings,
+  reimportSkill,
+} from "../../data/api";
+import { MONO_SX } from "../../theme/format";
+import {
+  MAX_ZIP_UPLOAD_BYTES,
+  type PreparedFolderUpload,
+  ZIP_TOO_BIG_MESSAGE,
+  prepareFolderUpload,
+} from "./skillFiles";
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+}
+
+function formatDiffSummary(diff: { changed: number; added: number; removed: number }): string {
+  const changedPart = `${diff.changed} ${diff.changed === 1 ? "file changes" : "files change"}`;
+  const addedPart = `${diff.added} ${diff.added === 1 ? "is new" : "are new"}`;
+  const removedPart = `${diff.removed} ${diff.removed === 1 ? "is removed" : "are removed"}`;
+  return `${changedPart}, ${addedPart} and ${removedPart}.`;
+}
+
+type SourceChoice =
+  | { kind: "folder"; prepared: PreparedFolderUpload }
+  | { kind: "zip"; file: File }
+  | { kind: "github"; url: string };
+
+const MAX_VISIBLE_SKIPPED = 8;
+
+interface Props {
+  open: boolean;
+  reimportTarget?: SkillDetail | null;
+  onClose: () => void;
+  onImported: (skill: SkillDetail) => void;
+}
+
+export default function SkillImportDialog({ open, reimportTarget, onClose, onImported }: Props) {
+  const isReimport = Boolean(reimportTarget);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [settings, setSettings] = useState<WorkspaceSkillsSettings | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [replaceTarget, setReplaceTarget] = useState<SkillDetail | null>(null);
+  const activeReimportTarget = reimportTarget ?? replaceTarget;
+  const [githubUrl, setGithubUrl] = useState(
+    reimportTarget?.source_kind === "github" && reimportTarget.source_url
+      ? reimportTarget.source_url
+      : "",
+  );
+  const [selectedSource, setSelectedSource] = useState<SourceChoice | null>(null);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [importPreview, setImportPreview] = useState<{
+    source: SourceChoice;
+    result: SkillImportResponse;
+  } | null>(null);
+  const [reimportPreview, setReimportPreview] = useState<{
+    source: SourceChoice;
+    result: SkillReimportResponse;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setSettingsLoading(true);
+    loadWorkspaceSkillsSettings()
+      .then((data) => {
+        if (active) setSettings(data);
+      })
+      .catch(() => {
+        if (active) setSettings(null);
+      })
+      .finally(() => {
+        if (active) setSettingsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  const serverFlagOn = settings?.server_flag_enabled ?? false;
+  const githubEnabled = settings?.github_import_enabled ?? false;
+  const disabledBy = settings?.disabled_by ?? null;
+
+  const handleFolderPicked = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setError(null);
+    try {
+      const entries = Array.from(fileList).map((f) => ({
+        relativePath: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
+        size: f.size,
+        readBytes: async () => new Uint8Array(await f.arrayBuffer()),
+      }));
+      const prepared = await prepareFolderUpload(entries);
+      setSelectedSource({ kind: "folder", prepared });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not read that folder.");
+    }
+  };
+
+  const handleZipPicked = (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!file) return;
+    setError(null);
+    if (file.size > MAX_ZIP_UPLOAD_BYTES) {
+      setError(ZIP_TOO_BIG_MESSAGE);
+      return;
+    }
+    setSelectedSource({ kind: "zip", file });
+  };
+
+  const effectiveSource = (): SourceChoice | null => {
+    if (selectedSource) return selectedSource;
+    const trimmed = githubUrl.trim();
+    if (githubEnabled && trimmed) return { kind: "github", url: trimmed };
+    return null;
+  };
+
+  const sourceLabel = (src: SourceChoice): string => {
+    if (src.kind === "github") return src.url;
+    if (src.kind === "zip") return src.file.name;
+    return src.prepared.folderName;
+  };
+
+  const mergeSkipped = (src: SourceChoice, serverSkipped: SkippedImportFile[]): SkippedImportFile[] => {
+    const localSkipped = src.kind === "folder" ? src.prepared.skippedFiles : [];
+    if (localSkipped.length === 0) return serverSkipped;
+    const seen = new Set(serverSkipped.map((s) => s.path));
+    return [...localSkipped.filter((s) => !seen.has(s.path)), ...serverSkipped];
+  };
+
+  const toImportInput = (
+    src: SourceChoice,
+    confirm: boolean,
+    previewSha256?: string,
+  ): WebSkillImportInput => {
+    if (src.kind === "zip") return { source: "zip", file: src.file, confirm, previewSha256 };
+    if (src.kind === "folder") {
+      return {
+        source: "folder",
+        files: src.prepared.files,
+        folderName: src.prepared.folderName,
+        confirm,
+        previewSha256,
+      };
+    }
+    return { source: "github", url: src.url, confirm, previewSha256 };
+  };
+
+  const toReimportInput = (
+    src: SourceChoice,
+    confirm: boolean,
+    previewSha256?: string,
+  ): WebSkillReimportInput => {
+    if (src.kind === "zip") return { source: "zip", file: src.file, confirm, previewSha256 };
+    if (src.kind === "folder") {
+      return {
+        source: "folder",
+        files: src.prepared.files,
+        folderName: src.prepared.folderName,
+        confirm,
+        previewSha256,
+      };
+    }
+    return { source: "github", url: src.url, confirm, previewSha256 };
+  };
+
+  const handleContinue = async () => {
+    const src = effectiveSource();
+    if (!src) return;
+    setError(null);
+    setBusyLabel(src.kind === "github" ? "Fetching from GitHub…" : "Reading files…");
+    try {
+      if (isReimport && reimportTarget) {
+        const res = await reimportSkill(reimportTarget.id, toReimportInput(src, false));
+        setReimportPreview({
+          source: src,
+          result: { ...res, skipped_files: mergeSkipped(src, res.skipped_files) },
+        });
+      } else {
+        const res = await importSkill(toImportInput(src, false));
+        setImportPreview({
+          source: src,
+          result: { ...res, skipped_files: mergeSkipped(src, res.skipped_files) },
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not import skill.");
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  const handleReplaceExisting = async () => {
+    if (!importPreview?.result.existing_skill_id) return;
+    setError(null);
+    setBusyLabel("Checking existing skill…");
+    try {
+      const existing = await loadSkill(importPreview.result.existing_skill_id);
+      const res = await reimportSkill(existing.id, toReimportInput(importPreview.source, false));
+      setReplaceTarget(existing);
+      setReimportPreview({
+        source: importPreview.source,
+        result: { ...res, skipped_files: mergeSkipped(importPreview.source, res.skipped_files) },
+      });
+      setImportPreview(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load existing skill.");
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  const handleConfirm = async () => {
+    setError(null);
+    if (reimportPreview && activeReimportTarget) {
+      setBusyLabel("Replacing skill…");
+      try {
+        const res = await reimportSkill(
+          activeReimportTarget.id,
+          toReimportInput(reimportPreview.source, true, reimportPreview.result.preview_sha256),
+        );
+        if (res.skill) onImported(res.skill);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not replace skill.");
+      } finally {
+        setBusyLabel(null);
+      }
+      return;
+    }
+    if (importPreview) {
+      setBusyLabel("Importing skill…");
+      try {
+        const res = await importSkill(
+          toImportInput(importPreview.source, true, importPreview.result.preview_sha256),
+        );
+        if (res.skill) onImported(res.skill);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not import skill.");
+      } finally {
+        setBusyLabel(null);
+      }
+    }
+  };
+
+  const renderSkipped = (skipped: SkippedImportFile[]) => {
+    if (skipped.length === 0) return null;
+    const shown = skipped.slice(0, MAX_VISIBLE_SKIPPED);
+    const extra = skipped.length - shown.length;
+    return (
+      <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
+        <Typography variant="caption" color="text.secondary" fontWeight={500} display="block" mb={0.5}>
+          {skipped.length} {skipped.length === 1 ? "file" : "files"} will be left out:
+        </Typography>
+        <Stack spacing={0.5}>
+          {shown.map((item) => (
+            <Stack
+              key={`${item.path}-${item.reason}`}
+              direction="row"
+              justifyContent="space-between"
+              spacing={2}
+            >
+              <Typography variant="caption" color="text.secondary" noWrap sx={MONO_SX}>
+                – {item.path}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+                {item.reason}
+              </Typography>
+            </Stack>
+          ))}
+          {extra > 0 && (
+            <Typography variant="caption" color="text.secondary">
+              and {extra} more
+            </Typography>
+          )}
+        </Stack>
+      </Box>
+    );
+  };
+
+  const title =
+    reimportPreview && activeReimportTarget
+      ? `Replace "${activeReimportTarget.title}"?`
+      : importPreview
+        ? `Import "${importPreview.result.slug}"`
+        : isReimport && reimportTarget
+          ? `Re-import "${reimportTarget.title}"`
+          : "Import a skill";
+
+  return (
+    <Dialog open={open} onClose={busyLabel ? undefined : onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{title}</DialogTitle>
+      <DialogContent>
+        <Stack spacing={2} sx={{ pt: 0.5 }}>
+          {!importPreview && !reimportPreview && (
+            <Typography variant="body2" color="text.secondary">
+              {githubEnabled
+                ? "Switch keeps a copy. It remembers where it came from, but never updates by itself."
+                : "Switch keeps a copy of the files."}
+            </Typography>
+          )}
+
+          {error && <Alert severity="error">{error}</Alert>}
+
+          {reimportPreview && activeReimportTarget ? (
+            <Stack spacing={1.5}>
+              <Typography variant="body2">
+                All its files will be replaced with the files from{" "}
+                <Box component="span" sx={MONO_SX}>
+                  {sourceLabel(reimportPreview.source)}
+                </Box>
+                .
+              </Typography>
+              {reimportPreview.result.edited_since_import && (
+                <Alert severity="warning">
+                  This skill was changed after it was imported. Those changes will be lost.
+                </Alert>
+              )}
+              <Typography variant="body2" color="text.secondary">
+                {formatDiffSummary(reimportPreview.result.diff)}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {activeReimportTarget.attached_agents.length > 0
+                  ? `It stays attached to ${activeReimportTarget.attached_agents.map((a) => a.display_name || a.name).join(", ")}.`
+                  : "It isn't attached to any agent."}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                It keeps the short name{" "}
+                <Box component="span" sx={MONO_SX}>
+                  {activeReimportTarget.slug}
+                </Box>
+                .
+                {reimportPreview.result.renamed_from
+                  ? ` The new SKILL.md calls it ${reimportPreview.result.renamed_from}; Switch changes that back.`
+                  : ""}
+              </Typography>
+              {renderSkipped(reimportPreview.result.skipped_files)}
+            </Stack>
+          ) : importPreview ? (
+            <Stack spacing={1.5}>
+              <Typography variant="caption" color="text.secondary" noWrap>
+                From{" "}
+                <Box component="span" sx={MONO_SX}>
+                  {sourceLabel(importPreview.source)}
+                </Box>
+                {importPreview.result.source_kind === "github" ? " · from GitHub" : ""}
+              </Typography>
+              <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
+                <Typography variant="subtitle2">{importPreview.result.title}</Typography>
+                <Typography variant="caption" color="text.secondary" sx={MONO_SX} display="block">
+                  {importPreview.result.slug}
+                </Typography>
+                {importPreview.result.description && (
+                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                    {importPreview.result.description}
+                  </Typography>
+                )}
+              </Box>
+              {importPreview.result.renamed_from && (
+                <Alert severity="info">
+                  You already have a skill called{" "}
+                  <Box component="span" sx={MONO_SX}>
+                    {importPreview.result.renamed_from}
+                  </Box>
+                  , so this one will be{" "}
+                  <Box component="span" sx={MONO_SX}>
+                    {importPreview.result.slug}
+                  </Box>
+                  .
+                  {importPreview.result.existing_skill_id && (
+                    <>
+                      {" "}
+                      <Button
+                        type="button"
+                        size="small"
+                        variant="text"
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => void handleReplaceExisting()}
+                        sx={{ p: 0, minWidth: 0, textTransform: "none", verticalAlign: "baseline" }}
+                      >
+                        Replace mine instead…
+                      </Button>
+                    </>
+                  )}
+                </Alert>
+              )}
+              <Typography variant="body2">
+                {importPreview.result.file_count}{" "}
+                {importPreview.result.file_count === 1 ? "file" : "files"} will be imported.
+                {importPreview.result.skipped_files.length > 0
+                  ? ` ${importPreview.result.skipped_files.length} will be left out.`
+                  : ""}
+              </Typography>
+              {importPreview.result.files && importPreview.result.files.length > 0 && (
+                <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
+                  <Stack spacing={0.5}>
+                    {importPreview.result.files.map((item) => (
+                      <Stack
+                        key={item.path}
+                        direction="row"
+                        justifyContent="space-between"
+                        spacing={2}
+                      >
+                        <Typography variant="caption" noWrap sx={MONO_SX}>
+                          ✓ {item.path}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+                          {formatSize(item.size_bytes)}
+                        </Typography>
+                      </Stack>
+                    ))}
+                  </Stack>
+                </Box>
+              )}
+              {renderSkipped(importPreview.result.skipped_files)}
+            </Stack>
+          ) : (
+            <Stack spacing={2}>
+              <Box
+                sx={{
+                  border: 1,
+                  borderStyle: "dashed",
+                  borderColor: "divider",
+                  borderRadius: 1.5,
+                  p: 3,
+                  textAlign: "center",
+                }}
+              >
+                <Typography variant="body2" mb={1.5}>
+                  {selectedSource?.kind === "folder"
+                    ? `Selected folder: ${selectedSource.prepared.folderName} (${Object.keys(selectedSource.prepared.files).length} files)`
+                    : selectedSource?.kind === "zip"
+                      ? `Selected archive: ${selectedSource.file.name}`
+                      : "Choose a folder or a .zip archive"}
+                </Typography>
+                <Stack direction="row" spacing={1.5} justifyContent="center">
+                  <Button
+                    type="button"
+                    variant="outlined"
+                    size="small"
+                    startIcon={<FolderOpen size="1em" />}
+                    disabled={Boolean(busyLabel)}
+                    onClick={() => folderInputRef.current?.click()}
+                  >
+                    Choose a folder
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outlined"
+                    size="small"
+                    startIcon={<FileArchive size="1em" />}
+                    disabled={Boolean(busyLabel)}
+                    onClick={() => zipInputRef.current?.click()}
+                  >
+                    Choose a zip
+                  </Button>
+                </Stack>
+                <input
+                  ref={folderInputRef}
+                  type="file"
+                  hidden
+                  multiple
+                  {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+                  onChange={(e) => {
+                    void handleFolderPicked(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+                <input
+                  ref={zipInputRef}
+                  type="file"
+                  accept=".zip,application/zip"
+                  hidden
+                  onChange={(e) => {
+                    handleZipPicked(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </Box>
+
+              {settingsLoading ? (
+                <Typography variant="caption" color="text.secondary">
+                  Checking GitHub import settings…
+                </Typography>
+              ) : serverFlagOn && githubEnabled ? (
+                <>
+                  <Divider>or</Divider>
+                  <TextField
+                    label="GitHub link"
+                    placeholder="https://github.com/…"
+                    helperText="A public repo, a folder in one, or a single SKILL.md."
+                    value={githubUrl}
+                    disabled={Boolean(busyLabel)}
+                    onChange={(e) => {
+                      setGithubUrl(e.target.value);
+                      if (e.target.value.trim()) setSelectedSource(null);
+                    }}
+                    fullWidth
+                  />
+                </>
+              ) : serverFlagOn && !githubEnabled && disabledBy === "organization" ? (
+                <Typography variant="body2" color="text.secondary">
+                  Importing from GitHub is turned off for your organization.
+                </Typography>
+              ) : serverFlagOn && !githubEnabled && disabledBy === "workspace" ? (
+                <Typography variant="body2" color="text.secondary">
+                  Importing from GitHub is turned off for this workspace.
+                </Typography>
+              ) : null}
+            </Stack>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ justifyContent: importPreview || reimportPreview ? "space-between" : "flex-end" }}>
+        {(importPreview || reimportPreview) && (
+          <Button
+            startIcon={<ArrowLeft size="1em" />}
+            disabled={Boolean(busyLabel)}
+            onClick={() => {
+              setImportPreview(null);
+              setReimportPreview(null);
+              setReplaceTarget(null);
+            }}
+          >
+            Back
+          </Button>
+        )}
+        <Stack direction="row" spacing={1}>
+          <Button onClick={onClose} disabled={Boolean(busyLabel)}>
+            Cancel
+          </Button>
+          {reimportPreview ? (
+            <Button
+              variant="contained"
+              color="error"
+              disabled={Boolean(busyLabel)}
+              onClick={() => void handleConfirm()}
+            >
+              {busyLabel ?? "Replace skill"}
+            </Button>
+          ) : importPreview ? (
+            <Button
+              variant="contained"
+              disabled={Boolean(busyLabel)}
+              onClick={() => void handleConfirm()}
+            >
+              {busyLabel ??
+                `Import ${importPreview.result.file_count} ${importPreview.result.file_count === 1 ? "file" : "files"}`}
+            </Button>
+          ) : (
+            <Button
+              variant="contained"
+              disabled={!effectiveSource() || Boolean(busyLabel)}
+              onClick={() => void handleContinue()}
+            >
+              {busyLabel ?? "Continue"}
+            </Button>
+          )}
+        </Stack>
+      </DialogActions>
+    </Dialog>
+  );
+}

@@ -18,6 +18,17 @@ import {
   validateSkillDescriptionInput,
   validateSkillNameInput,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
+import SkillFilesSection, {
+  type EditableSkillFile,
+  activeFilesRecord,
+  hasFileValidationErrors,
+} from "./SkillFilesSection";
+import {
+  MAX_SKILL_BYTES,
+  MAX_SKILL_TOTAL_BYTES,
+  skillBundleTotalBytes,
+  utf8ByteLength,
+} from "./skillFiles";
 
 interface Props {
   open: boolean;
@@ -32,16 +43,25 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
   const [description, setDescription] = useState("");
   const [descTouched, setDescTouched] = useState(false);
   const [content, setContent] = useState("");
+  const [fileRows, setFileRows] = useState<EditableSkillFile[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const nameError = slug || slugTouched ? validateSkillNameInput(slug) : null;
   const descriptionError =
     description || descTouched ? validateSkillDescriptionInput(description) : null;
+  const mainBytes = utf8ByteLength(content);
+  const mainOverLimit = mainBytes > MAX_SKILL_BYTES;
+  const totalBytes = skillBundleTotalBytes(content, activeFilesRecord(fileRows));
+  const totalOverLimit = totalBytes > MAX_SKILL_TOTAL_BYTES;
+  const filesInvalid = hasFileValidationErrors(fileRows);
   const formValid =
     !validateSkillNameInput(slug) &&
     !validateSkillDescriptionInput(description) &&
-    Boolean(content.trim());
+    Boolean(content.trim()) &&
+    !mainOverLimit &&
+    !totalOverLimit &&
+    !filesInvalid;
 
   const handleTitleChange = (next: string) => {
     setTitle(next);
@@ -98,6 +118,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
         title: title.trim() || slug.trim(),
         description: description.trim(),
         content,
+        files: activeFilesRecord(fileRows),
       });
       onCreated(created.id);
     } catch (err) {
@@ -187,6 +208,12 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
             multiline
             required
             fullWidth
+            error={mainOverLimit}
+            helperText={
+              mainOverLimit
+                ? `SKILL.md is ${Math.ceil(mainBytes / 1024)} KB. It can be up to 64 KB: move some detail into another file.`
+                : "Up to 64 KB."
+            }
             sx={{
               flex: 1,
               minHeight: 160,
@@ -203,6 +230,12 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
                 overflow: "auto !important",
               },
             }}
+          />
+          <SkillFilesSection
+            mainContent={content}
+            rows={fileRows}
+            disabled={submitting}
+            onChange={setFileRows}
           />
         </Stack>
       </DialogContent>

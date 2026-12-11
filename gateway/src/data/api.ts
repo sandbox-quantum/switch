@@ -3667,6 +3667,7 @@ export interface SkillSummary {
   file_count: number;
   source_url?: string | null;
   source_kind?: string | null;
+  imported_at?: string | null;
   trust_status?: SkillTrustStatus | null;
   trust_note?: string | null;
   created_at: string;
@@ -3714,6 +3715,11 @@ export interface SkippedImportFile {
   reason: string;
 }
 
+export interface PreviewImportFile {
+  path: string;
+  size_bytes: number;
+}
+
 export interface SkillDiff {
   changed: number;
   added: number;
@@ -3726,6 +3732,8 @@ export interface SkillImportResponse {
   title: string;
   description: string;
   renamed_from?: string | null;
+  existing_skill_id?: string | null;
+  files?: PreviewImportFile[];
   skipped_files: SkippedImportFile[];
   file_count: number;
   source_url?: string | null;
@@ -3739,6 +3747,7 @@ export interface SkillReimportResponse {
   diff: SkillDiff;
   edited_since_import: boolean;
   renamed_from?: string | null;
+  files?: PreviewImportFile[];
   skipped_files: SkippedImportFile[];
   source_url?: string | null;
   source_kind: string;

@@ -18,6 +18,7 @@ import OrganizationAuditSection from "./OrganizationAuditSection";
 import { FreeBetaPanel } from "../../components/FreeBeta";
 import OrganizationConnectorsSettings from "./connectors/OrganizationConnectorsSettings";
 import OrganizationIssuesNotice from "./OrganizationIssuesNotice";
+import OrganizationSkillsSection from "./OrganizationSkillsSection";
 import OrganizationDevicesSettings from "./devices/OrganizationDevicesSettings";
 import OrganizationGuardrails from "./guardrails/OrganizationGuardrails";
 import OrganizationUsersSettings from "./users/OrganizationUsersSettings";
@@ -108,6 +109,7 @@ export function OrganizationGeneralPage() {
             }
             validate={organization.members_from_directory ? orgNameProblem : undefined}
           />
+          {organization.administers && <OrganizationSkillsSection orgName={organization.name} />}
         </Stack>
       )}
       <SuccessSnackbar message={notice} onClose={() => setNotice(null)} />
