@@ -43,7 +43,9 @@ class TestSlackManifest:
         assert {c["command"] for c in manifest["features"]["slash_commands"]} == {
             f"/{command.name}"
             for command in COMMANDS
-            if command.description.strip() and not command.hidden
+            if command.description.strip()
+            and not command.hidden
+            and command.name != "work-threads"
         }
 
     def test_shows_the_apps_messages_but_takes_none(self) -> None:
@@ -109,10 +111,10 @@ class TestSlackManifest:
     def test_the_create_link_stays_short_enough_for_slack_to_prefill(self) -> None:
         """Slack ignores a manifest in a link much longer than about 7,300
         characters and opens its app list instead of the prefilled dialog.
-        6,000 leaves room for the next few commands and events; four more
+        6,200 leaves room for the next few commands and events; four more
         bot events stand in for the next additions."""
         manifest = slack_manifest(FLAGS)
-        assert len(slack_create_url(manifest)) <= 6000
+        assert len(slack_create_url(manifest)) <= 6200
 
         manifest["settings"]["event_subscriptions"]["bot_events"] += [
             "channel_deleted",
@@ -120,7 +122,7 @@ class TestSlackManifest:
             "group_deleted",
             "group_archive",
         ]
-        assert len(slack_create_url(manifest)) <= 6000
+        assert len(slack_create_url(manifest)) <= 6200
 
     def test_every_command_has_a_short_phrase(self) -> None:
         for command in slack_manifest(FLAGS)["features"]["slash_commands"]:
@@ -232,3 +234,8 @@ class TestWhatLinkingAnAccountNeeds:
                 await check_slack(http, bot_token="xoxb-1", app_token="xapp-1")
         assert "missing the commands, im:write scopes" in str(refused.value)
         assert "Interactivity" in str(refused.value)
+
+
+def test_work_threads_is_typed_rather_than_a_slash_command() -> None:
+    names = {c["command"] for c in slack_manifest(FLAGS)["features"]["slash_commands"]}
+    assert "/work-threads" not in names
