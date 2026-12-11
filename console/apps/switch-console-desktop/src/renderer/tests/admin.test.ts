@@ -23,6 +23,7 @@ function service(overrides: Partial<WorkspaceService> = {}): WorkspaceService {
     unavailable_reason: null,
     can_change: true,
     organization_locked: false,
+    replaced_by: [],
     ...overrides,
   };
 }
@@ -60,6 +61,10 @@ function entry(slug: string, category: string): ConnectionCatalogEntry {
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     workspace_enabled: true,
     organization_locked: false,
   };

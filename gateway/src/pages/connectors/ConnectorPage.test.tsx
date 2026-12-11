@@ -1161,6 +1161,82 @@ describe("a connector's page", () => {
     );
   });
 
+  it("points a replaced connector at the ones that replace it, and keeps its connection", async () => {
+    signedIn();
+    const old = serviceConnection({
+      slug: "workspace",
+      name: "Workspace",
+      web_sign_in: true,
+      status: "active",
+      consent: "write",
+      can_revoke: true,
+      replaced_by: ["drive", "docs"],
+    });
+    answer({
+      "GET /service-connections": {
+        connections: [
+          old,
+          serviceConnection({ slug: "drive", name: "Drive" }),
+          serviceConnection({ slug: "docs", name: "Docs" }),
+        ],
+      },
+      "GET /agents": [],
+      "GET /agents/avatar-settings": { third_party_avatars_enabled: false },
+      "GET /service-connections/workspace/agents": [],
+    });
+    renderPage("workspace");
+
+    const notice = await screen.findByTestId("replaced-by-notice");
+    expect(within(notice).getByRole("link", { name: "Drive" }).getAttribute("href")).toBe("/connectors/drive");
+    expect(within(notice).getByRole("link", { name: "Docs" }).getAttribute("href")).toBe("/connectors/docs");
+    expect(notice.textContent).toContain("Your Workspace sign-in keeps working until you disconnect it.");
+    expect(screen.queryByRole("button", { name: /^(Connect Workspace|Reconnect)/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+
+    // The product's page starts afresh: nothing of Workspace's, such as its
+    // Disconnect, stays on it while it loads.
+    fireEvent.click(within(notice).getByRole("link", { name: "Docs" }));
+    expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Docs" })).toBeTruthy();
+  });
+
+  it("says a lapsed replaced connection stopped working, and offers no way to reconnect it", async () => {
+    signedIn();
+    const old = serviceConnection({
+      slug: "workspace",
+      name: "Workspace",
+      web_sign_in: true,
+      status: "needs_reauthorization",
+      consent: "write",
+      can_revoke: true,
+      replaced_by: ["drive"],
+    });
+    answer({
+      "GET /service-connections": {
+        connections: [old, serviceConnection({ slug: "drive", name: "Drive" })],
+      },
+      "GET /agents": [],
+      "GET /agents/avatar-settings": { third_party_avatars_enabled: false },
+      "GET /service-connections/workspace/agents": [],
+    });
+    renderPage("workspace");
+
+    const notice = await screen.findByTestId("replaced-by-notice");
+    expect(notice.textContent).toContain("Your Workspace sign-in stopped working, and it can't be reconnected.");
+    expect(notice.textContent).not.toContain("keeps working");
+    expect(screen.queryByText(/Reconnect to/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Connect Workspace|Reconnect)/ })).toBeNull();
+  });
+
+  it("says what a limited connector leaves out", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, access_limit: "Reaches only files created through this connection." }), []);
+    renderPage();
+
+    expect(await screen.findByText("Limited")).toBeTruthy();
+    expect(screen.getByText("Reaches only files created through this connection.")).toBeTruthy();
+  });
+
   it("says when there is no such connector", async () => {
     signedIn();
     server(serviceConnection());
@@ -1196,6 +1272,104 @@ describe("connecting from a connector's page", () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
     expect(calls.map((call) => `${call.method} ${call.path}`)).toContain("POST /service-connections/example/flows/web");
     expect(screen.queryByText("Connect from Switch Console")).toBeNull();
+  });
+
+  it("asks which level to connect at once Connect is pressed, and signs in for the one picked", async () => {
+    signedIn();
+    const calls = server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"] }), [], null, {
+      "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    await screen.findByRole("button", { name: /^Connect / });
+    expect(screen.queryByTestId("connect-level-choice")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Connect / }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    const choice = within(dialog).getByTestId("connect-level-choice");
+    expect(within(choice).getByRole("button", { name: "Read and write" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(choice).getByRole("button", { name: "Read only" }));
+    expect(choice.textContent).toContain("View what you can in Example, without changing it.");
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+    expect(calls.find((call) => call.method === "POST")?.body).toEqual({ choices: {}, level: "read" });
+  });
+
+  it("reconnects starting at the level connected at before", async () => {
+    signedIn();
+    const calls = server(
+      serviceConnection({
+        web_sign_in: true,
+        connect_levels: ["read", "write"],
+        status: "needs_reauthorization",
+        consent: "read",
+      }),
+      [],
+      null,
+      { "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" } },
+    );
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Reconnect/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    const choice = within(dialog).getByTestId("connect-level-choice");
+    expect(within(choice).getByRole("button", { name: "Read only" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(calls.find((call) => call.method === "POST")?.body).toEqual({ choices: {}, level: "read" });
+  });
+
+  it("offers Reconnect on a sign-in that still works", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"], status: "active", consent: "read" }), []);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Reconnect/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    const choice = within(dialog).getByTestId("connect-level-choice");
+    expect(within(choice).getByRole("button", { name: "Read only" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("names the agents that moving a Read connection to Read and write lets write, and says to keep the account", async () => {
+    signedIn();
+    server(
+      serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"], status: "active", consent: "read" }),
+      [agent({ name: "builder", granted: true }), agent({ agent_id: "a2", name: "helper", granted: true }), agent({ agent_id: "a3", name: "idle" })],
+    );
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Reconnect/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    expect(dialog.textContent).toContain("Switching Example accounts disables all agent access until re-enabled.");
+    const choice = within(dialog).getByTestId("connect-level-choice");
+    expect(within(choice).queryByTestId("connect-level-raises")).toBeNull();
+    fireEvent.click(within(choice).getByRole("button", { name: "Read and write" }));
+    expect(within(choice).getByTestId("connect-level-raises").textContent).toBe(
+      "builder and helper will be able to write as you. Turn it off for an agent first if it should only read.",
+    );
+  });
+
+  it("says nothing of keeping the account on a first connect", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, connect_levels: ["read", "write"] }), []);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    expect(dialog.textContent).not.toContain("Switching Example accounts");
+  });
+
+  it("asks no level, and names none, where the connector offers none", async () => {
+    signedIn();
+    const calls = server(serviceConnection({ web_sign_in: true, connect_levels: [] }), [], null, {
+      "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(screen.queryByTestId("connect-level-choice")).toBeNull();
+    expect(calls.find((call) => call.method === "POST")?.body).toEqual({ choices: {} });
   });
 
   it("asks for the site a sign-in needs, starting at the one connected with before", async () => {
@@ -1723,6 +1897,23 @@ describe("connecting by pasting a token in place of a sign-in", () => {
     fireEvent.change(within(dialog).getByLabelText("Personal access token"), { target: { value: "bad" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
     expect(await within(dialog).findByText("Datadog refused the token.")).toBeTruthy();
+  });
+
+  it("offers no sign-in over a working pasted token, which would drop its agents' grants", async () => {
+    signedIn();
+    server(
+      pastedConnector({
+        web_sign_in: true,
+        status: "active",
+        can_revoke: true,
+        method: "token",
+        choices: { site: "datadoghq.com" },
+      }),
+    );
+    renderPage("datadog");
+
+    expect(await screen.findByRole("button", { name: "Replace token" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
   });
 
   it("replaces keys the server no longer takes with a token", async () => {

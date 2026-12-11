@@ -32,7 +32,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -74,6 +76,7 @@ from switch_core.connections.app_credentials import (
     reads_only,
 )
 from switch_core.connections.loader import (
+    CATALOG,
     TOKEN_PLACEHOLDER,
     AccessLevel,
     ChoicesError,
@@ -84,6 +87,8 @@ from switch_core.connections.loader import (
     PasteMethod,
     PasteMethodName,
     TokenPolicy,
+    app_name,
+    app_owner,
     render,
 )
 from switch_core.connections.organization_apps import (
@@ -175,6 +180,13 @@ UNREVOCABLE_UNKNOWN = (
     "expires, but Switch will no longer use it."
 )
 SWITCHED_OFF = "Switched off here."
+# A Google OAuth client id: its Cloud project's number, then the client's own
+# part. Google ends an account's grant to the whole project when any one
+# sign-in through any of the project's clients is revoked.
+_GOOGLE_CLIENT_ID = re.compile(r"(\d+)-[0-9a-z]+\.apps\.googleusercontent\.com")
+# A sign-in as `_shares_grant` compares them: (service, OAuth client, account
+# id, choices).
+_HeldSignIn = tuple[str, str | None, str | None, dict[str, str]]
 # Why a connection needs reconnecting: the operator replaced the app it
 # signed in through.
 CLIENT_REPLACED = "client_replaced"
@@ -429,6 +441,9 @@ class SignIn:
     # How it was made (`oauth`, `token` or `keys`), which decides what the
     # revocation says where the vendor offers none.
     method: str
+    # The vendor's id for the account, to find the connections Switch keeps
+    # that revoking this sign-in would also end.
+    account_id: str
 
 
 @dataclass(frozen=True)
@@ -578,6 +593,11 @@ def _holds_token(secret: ConnectionSecret) -> bool:
     return bool(secret.access_token) or (
         isinstance(refresh_token, str) and bool(refresh_token)
     )
+
+
+def _and_list(names: list[str]) -> str:
+    """ "A", "A and B", "A, B and C"."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _passes_through(entry: Connection) -> bool:
@@ -874,6 +894,13 @@ class ServiceBroker:
         self._disabled = {
             service: reason or SWITCHED_OFF for service, reason in disabled.items()
         }
+        # The operator's DISABLED_SERVICES, written before an entry was
+        # replaced (`replaced_by`), keeps its replacements off too, unless
+        # it names them itself.
+        for slug, entry in catalog.items():
+            for replacement in entry.definition.replaced_by:
+                if slug in self._disabled and replacement not in self._disabled:
+                    self._disabled[replacement] = self._disabled[slug]
         self._store = store
         self._token_retention = token_retention
         self._workspace_services = workspace_services
@@ -897,6 +924,12 @@ class ServiceBroker:
         # The access token being fetched for each connection, by (tenant,
         # owner, service), for callers that ask while it is.
         self._fetching: dict[tuple[str, str, str], asyncio.Task[AccessToken]] = {}
+
+    @property
+    def catalog(self) -> Mapping[str, Connection]:
+        """The catalog as this server offers it: what people are shown and
+        may connect."""
+        return self._catalog
 
     def require_level_enforcement(self, service: str, *, enforces: bool) -> None:
         """Refuse a token for `service` to a session host that does not say it
@@ -947,6 +980,25 @@ class ServiceBroker:
             )
         return definition, choice.adapter
 
+    def require_connectable_anew(self, service: str) -> None:
+        """Refuse a new connection to `service` where other entries replace
+        it (`replaced_by`): its people connect those instead, while the
+        connections it has keep working."""
+        definition = self._entry(service).definition
+        if not definition.replaced_by:
+            return
+        names = [self._entry(slug).definition.name for slug in definition.replaced_by]
+        listed = (
+            names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        )
+        raise ServiceError(
+            403,
+            FORBIDDEN,
+            f"{definition.name} is replaced by {listed}. Connect "
+            f"{'it' if len(names) == 1 else 'those'} instead.",
+            retryable=False,
+        )
+
     def server_switched_off(self, service: str) -> str | None:
         """Why the server switched `service` off for every workspace
         (`DISABLED_SERVICES`), or None where it did not."""
@@ -970,7 +1022,9 @@ class ServiceBroker:
             return
         switch = (
             await self._workspace_services.switches(
-                session, [service], organizations=self._organization_settings
+                session,
+                [service],
+                organizations=self._organization_settings,
             )
         )[service]
         if switch.enabled:
@@ -991,7 +1045,9 @@ class ServiceBroker:
         if not self._workspace_gate:
             return set()
         return await self._workspace_services.disabled_services(
-            session, self._catalog, organizations=self._organization_settings
+            session,
+            self._catalog,
+            organizations=self._organization_settings,
         )
 
     async def workspace_switches(
@@ -1002,7 +1058,9 @@ class ServiceBroker:
         if not self._workspace_gate:
             return None
         return await self._workspace_services.switches(
-            session, self._catalog, organizations=self._organization_settings
+            session,
+            self._catalog,
+            organizations=self._organization_settings,
         )
 
     async def _choose(self, session: AsyncSession, service: str) -> _Choice:
@@ -1935,43 +1993,101 @@ class ServiceBroker:
             connection.oauth_client_id,
             dict(connection.choices),
             connection.method,
+            connection.account_id,
         )
 
-    def _shares_grant(
-        self,
-        service: str,
-        held: tuple[str | None, str, dict[str, str]],
-        revoked: tuple[str | None, str | None, dict[str, str]],
-    ) -> bool:
+    def _shares_grant(self, held: _HeldSignIn, revoked: _HeldSignIn) -> bool:
         """Whether revoking a sign-in would also end the one held: the vendor
         ends every sign-in of an account through a client when one is revoked
-        (`revocation_ends_grant`), and both are the same account's through the
-        same client. Each is (OAuth client, account id, choices); a sign-in
-        from before clients were recorded went through the server's client
-        for its choices. A revoked sign-in whose account is unknown (None) can
-        be the held account's, so it counts as the same account.
+        (`revocation_ends_grant`), and both are the same account's in the same
+        grant (`_grant_of`). Each is (service, OAuth client, account id,
+        choices); a sign-in from before clients were recorded went through the
+        server's client for its choices. A revoked sign-in whose account is
+        unknown (None) can be the held account's, so it counts as the same
+        account.
         """
-        if not self._revocation_ends_grant(service):
-            return False
-        server = self._adapters.get(service)
-        held_client, revoked_client = (
-            sign_in[0]
-            or (None if server is None else server.current_client_id(sign_in[2]))
-            for sign_in in (held, revoked)
+        held_grant, revoked_grant = (
+            self._grant_of(service, client_id, choices)
+            for service, client_id, _, choices in (held, revoked)
         )
         return (
-            held_client is not None
-            and held_client == revoked_client
-            and revoked[1] in (None, held[1])
+            held_grant is not None
+            and held_grant == revoked_grant
+            and revoked[2] in (None, held[2])
         )
 
+    def _grant_of(
+        self, service: str, oauth_client_id: str | None, choices: dict[str, str]
+    ) -> tuple[str, str] | None:
+        """What the vendor revokes as one when it ends a sign-in through this
+        client: the client itself, or for Google the client's whole Cloud
+        project, so two services whose clients share a project share the
+        grant. None where revoking one sign-in ends no other."""
+        if not self._revocation_ends_grant(service):
+            return None
+        server = self._adapters.get(service)
+        client_id = oauth_client_id or (
+            None if server is None else server.current_client_id(choices)
+        )
+        if client_id is None:
+            return None
+        project = _GOOGLE_CLIENT_ID.fullmatch(client_id)
+        if project is not None:
+            return ("google", project.group(1))
+        entry = self._known_entry(service)
+        return (
+            service if entry is None else app_owner(entry.definition),
+            client_id,
+        )
+
+    async def _kept_in_grant(self, service: str, signed_in: SignIn) -> list[str]:
+        """The services of the connections Switch keeps in this workspace
+        that revoking `signed_in` at its vendor would also end: the same
+        account's, in the same grant (`_shares_grant`), whoever holds them.
+        Asked after the sign-in's own row is gone or replaced."""
+        revoked: _HeldSignIn = (
+            service,
+            signed_in.oauth_client_id,
+            signed_in.account_id,
+            signed_in.choices,
+        )
+        if (
+            self._grant_of(service, signed_in.oauth_client_id, signed_in.choices)
+            is None
+        ):
+            return []
+        async with tenant_session(self._session_factory, require_tenant_id()) as own:
+            kept = await self._store.list_account_connections(own, signed_in.account_id)
+            await own.commit()
+        return sorted(
+            {
+                connection.service
+                for connection in kept
+                if self._shares_grant(
+                    (
+                        connection.service,
+                        connection.oauth_client_id,
+                        connection.account_id,
+                        dict(connection.choices),
+                    ),
+                    revoked,
+                )
+            }
+        )
+
+    def _known_entry(self, service: str) -> Connection | None:
+        """`service`'s entry, offered here or not: how a vendor revokes a
+        sign-in doesn't change when a feature flag takes the entry away, and
+        a connection made before then is still revoked that way."""
+        return self._catalog.get(service) or CATALOG.get(service)
+
     def _revocation_ends_tokens(self, service: str) -> bool:
-        entry = self._catalog.get(service)
+        entry = self._known_entry(service)
         oauth = None if entry is None else entry.definition.auth.oauth
         return oauth is not None and oauth.revocation_ends_tokens
 
     def _revocation_ends_grant(self, service: str) -> bool:
-        entry = self._catalog.get(service)
+        entry = self._known_entry(service)
         oauth = None if entry is None else entry.definition.auth.oauth
         return oauth is not None and oauth.revocation_ends_grant
 
@@ -1989,6 +2105,13 @@ class ServiceBroker:
         with what the person can do, when neither is."""
         entry = self._catalog.get(service)
         name = service if entry is None else entry.definition.name
+        if entry is None and oauth_client_id is not None:
+            # A service this server no longer offers whose sign-in went
+            # through a client another entry still signs in through
+            # (`shares_app`): that entry's adapter revokes it.
+            for _, sharing in sorted(self._adapters.items()):
+                if sharing.current_client_id(choices) == oauth_client_id:
+                    return sharing
         # Read in a session of its own: callers revoke after their change has
         # committed, and revoke_pending refuses a session left in a transaction.
         async with tenant_session(self._session_factory, require_tenant_id()) as own:
@@ -2393,7 +2516,12 @@ class ServiceBroker:
             if choice.problem is not None:
                 return Unavailable("organization_app_unusable", choice.problem)
             if kind is not None:
-                return Unavailable("app_not_set_up", not_set_up(name))
+                # Said of the app it signs in through, which may be another
+                # entry's (`shares_app`): that is what gets set up.
+                return Unavailable(
+                    "app_not_set_up",
+                    not_set_up(app_name(self._catalog, entry.definition)),
+                )
             return Unavailable("not_set_up", f"{name} is not set up here.")
         if not adapter.can_issue:
             return Unavailable(
@@ -3151,6 +3279,10 @@ class ServiceBroker:
         elif method_switched:
             # Each grant's tokens go with the old way of connecting.
             await self._store.bump_grants(session, user_id, service)
+        elif previous is not None and previous.consent != consent:
+            # A token an agent host holds was issued at the old level: one
+            # that could write must not outlive a change to read.
+            await self._store.bump_grants(session, user_id, service)
         await record_audit_event(
             session,
             tenant_id=require_tenant_id(),
@@ -3187,12 +3319,9 @@ class ServiceBroker:
             replaced is not None
             and replaced.secret.access_token != secret.access_token
             # At a vendor that revokes whole grants, revoking the same
-            # account's old sign-in would end the new one too.
-            and not self._shares_grant(
-                service,
-                (oauth_client_id, account_id, choices),
-                (replaced.oauth_client_id, replaced_account, replaced.choices),
-            )
+            # account's old sign-in would end the new one too, or another
+            # service's connection in the same grant.
+            and not await self._kept_in_grant(service, replaced)
         ):
             revoker: ServiceAdapter | None
             try:
@@ -3361,9 +3490,13 @@ class ServiceBroker:
             kept is not None
             and account_id is not None
             and self._shares_grant(
-                service,
-                (kept.oauth_client_id, kept.account_id, dict(kept.choices)),
-                (oauth_client_id, account_id, choices),
+                (
+                    kept.service,
+                    kept.oauth_client_id,
+                    kept.account_id,
+                    dict(kept.choices),
+                ),
+                (service, oauth_client_id, account_id, choices),
             )
         )
         await session.rollback()
@@ -4046,9 +4179,49 @@ class ServiceBroker:
         to_do: list[str] = []
         # Services whose revocation here also ended the tokens agents hold.
         ended: set[str] = set()
+        # The grants revoked so far, with their account: a later sign-in in
+        # one of them ended with it.
+        grants_ended: set[tuple[tuple[str, str], str]] = set()
         for service, signed_in in removed:
             entry = self._catalog.get(service)
             name = service if entry is None else entry.definition.name
+            grant = self._grant_of(
+                service, signed_in.oauth_client_id, signed_in.choices
+            )
+            if grant is not None and (grant, signed_in.account_id) in grants_ended:
+                if self._revocation_ends_tokens(service) and _holds_token(
+                    signed_in.secret
+                ):
+                    ended.add(service)
+                continue
+            kept = await self._kept_in_grant(service, signed_in)
+            if kept:
+                logger.warning(
+                    "%s sign-in not revoked: it shares a grant with kept %s "
+                    "connections",
+                    service,
+                    ", ".join(kept),
+                )
+                vendor = (
+                    name
+                    if entry is None
+                    else (entry.definition.publisher or entry.definition.name)
+                )
+                # "Google Docs" reads as "Docs" beside "Your Google sign-in".
+                kept_names = _and_list(
+                    [
+                        slug
+                        if (e := self._known_entry(slug)) is None
+                        else e.definition.name.removeprefix(f"{vendor} ")
+                        for slug in kept
+                    ]
+                )
+                uses, them = ("uses", "it") if len(kept) == 1 else ("use", "them")
+                to_do.append(
+                    f"Your {vendor} sign-in stays active, because {kept_names} "
+                    f"still {uses} it. It ends when you disconnect {them} too."
+                )
+                continue
             try:
                 adapter = await self._revoker(
                     service, signed_in.oauth_client_id, signed_in.choices
@@ -4062,6 +4235,8 @@ class ServiceBroker:
                     revoked = await adapter.revoke_connection(
                         signed_in.secret, signed_in.method
                     )
+                if revoked and grant is not None:
+                    grants_ended.add((grant, signed_in.account_id))
                 if (
                     revoked
                     and self._revocation_ends_tokens(service)
@@ -4156,11 +4331,21 @@ class ServiceBroker:
             names = " and ".join(
                 self._catalog[slug].definition.name for slug in sorted(tokens)
             )
+            vendors = {
+                self._catalog[slug].definition.publisher
+                or self._catalog[slug].definition.name
+                for slug in tokens
+            }
+            side = (
+                f"{next(iter(vendors))}'s side"
+                if len(vendors) == 1
+                else "the vendors' side"
+            )
             until = max(tokens.values()).astimezone(UTC)
             warnings.append(
-                f"Agents no longer have access. Your {names} token remains valid "
-                f"until {until:%b} {until.day}, {until:%H:%M} UTC, but Switch "
-                "will no longer use it."
+                f"The {names} token agents had before this change may stay "
+                f"valid on {side} until {until:%b} {until.day}, "
+                f"{until:%H:%M} UTC. Switch no longer hands it out."
             )
         for slug in sorted(keys):
             # A key that never expires: no date would be true.

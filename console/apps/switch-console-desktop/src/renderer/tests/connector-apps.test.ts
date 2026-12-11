@@ -60,6 +60,7 @@ function app(overrides: Partial<ConnectorApp> = {}): ConnectorApp {
     ],
     needs_public_url: true,
     scopes: [],
+    serves: [],
     setup_blocked: null,
     read_only: false,
     lacks_write: [],
@@ -340,12 +341,15 @@ describe('wording', () => {
       'https://console.cloud.google.com/auth/clients',
       null,
       'https://console.cloud.google.com/apis/library',
+      'https://console.cloud.google.com/auth/scopes',
     ]);
     expect(steps[1]!.text).toMatch(/app name .* support email/);
     expect(steps[4]!.copy).toEqual([NONE.redirect_uri]);
     expect(steps[5]!.text).toBe(
       'Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.'
     );
+    const scopes = ['openid', 'https://www.googleapis.com/auth/documents'];
+    expect(setupInstructions({ ...NONE, scopes }, 'internal', PUBLIC_URL)[6]!.copy).toEqual(scopes);
   });
 
   it("walks GitHub's form from top to bottom, with what to paste", () => {
@@ -792,6 +796,7 @@ const ASANA = app({
   redirect_uri: ASANA_REDIRECTS[0]!,
   redirect_uris: ASANA_REDIRECTS,
   scopes: [],
+  serves: [],
 });
 
 describe('Asana', () => {
