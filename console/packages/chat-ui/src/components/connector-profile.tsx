@@ -124,10 +124,9 @@ export function AppInReviewNotice({ vendor }: { vendor: string }) {
       <AlertTitle>{vendor} will warn that this app isn&apos;t verified</AlertTitle>
       <AlertDescription>
         <div>
-          {vendor} is still reviewing Switch&apos;s app, so it shows a warning page before you sign
-          in. To continue, choose the link that starts <span className="font-medium">Go to</span>{' '}
-          and ends <span className="font-medium">(unsafe)</span>. If you don&apos;t see it, look
-          under <span className="font-medium">Advanced</span>.
+          {vendor} is still reviewing Switch&apos;s app. To continue past its warning, choose{' '}
+          <span className="font-medium">Go to … (unsafe)</span>, which may be under{' '}
+          <span className="font-medium">Advanced</span>.
         </div>
       </AlertDescription>
     </Alert>
