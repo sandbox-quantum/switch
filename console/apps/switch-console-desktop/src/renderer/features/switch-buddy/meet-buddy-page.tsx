@@ -12,6 +12,7 @@ import { observer } from 'mobx-react-lite';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
 import { RunPlaceSwitch } from '@renderer/features/locations/components/run-place-switch';
+import type { RunPlace } from '@renderer/features/locations/run-place';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import {
   FirstRunBackdrop,
@@ -26,7 +27,7 @@ import {
 } from '@shared/core/providers/agent-provider-registry';
 import { findBuddy, firstNameOf } from './buddy-identity';
 import { buddyPerson } from './buddy-person';
-import { type BuddyPlace, buddyPlacement, buddyWhere } from './buddy-placement';
+import { buddyPlacement, buddyWhere } from './buddy-placement';
 import { buddyProviders, startButtons } from './buddy-providers';
 import { reportBuddyStep } from './buddy-telemetry';
 import { CloudBuddySettingUp } from './cloud-buddy-setting-up';
@@ -176,7 +177,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   if (placement.kind === 'cloud' && !placedInCloud) setPlacedInCloud(true);
   const names = cloudBoxNames(flags.switch_cloud);
   // The place the person picked on the location switch, if they did.
-  const [chosen, setChosen] = useState<BuddyPlace | null>(null);
+  const [chosen, setChosen] = useState<RunPlace | null>(null);
   const readyHere = computer.kind === 'failed' ? false : checked ? ready.length > 0 : null;
   const whereNow = agentsKnown
     ? buddyWhere({ placement, chosen, readyHere })
@@ -214,7 +215,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     reportBuddyStep('computer_retry', null, serverId);
     thisComputer.retry();
   };
-  const moveTo = (place: BuddyPlace) => {
+  const moveTo = (place: RunPlace) => {
     setChosen(place);
     setPage({ kind: 'start' });
   };
