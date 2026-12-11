@@ -135,6 +135,7 @@ from switch_core.request_validation import validation_error_response
 from switch_core.room_service import RoomService
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
+from switch_core.trust.client import TrustClient
 from switch_core.trust.connection_check import TrustConnectionCheck
 from switch_core.user_changes import LocalUserChanges
 from switch_core.visibility.audit_routes import router as operator_audit_router
@@ -184,6 +185,7 @@ def create_gateway_app(
     config: SwitchConfig,
     trust_connection_check: TrustConnectionCheck,
     trust_settings_changed: Callable[[str], None] | None = None,
+    trust_client: TrustClient | None = None,
 ) -> FastAPI:
     init_dependencies(
         agent_store=agent_store,
@@ -213,6 +215,7 @@ def create_gateway_app(
         config=config,
         trust_connection_check=trust_connection_check,
         trust_settings_changed=trust_settings_changed,
+        trust_client=trust_client,
     )
 
     app = FastAPI(title="Switch Gateway API")

@@ -50,6 +50,7 @@ from switch_core.room_service import RoomService
 from switch_core.rooms_yaml import RoomYamlService
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.pseudonyms import PersonIds
+from switch_core.trust.client import NullTrustClient, TrustClient
 from switch_core.trust.connection_check import TrustConnectionCheck
 from switch_core.user_changes import LocalUserChanges
 
@@ -87,6 +88,7 @@ def init_dependencies(
     config: SwitchConfig,
     trust_connection_check: TrustConnectionCheck,
     trust_settings_changed: Callable[[str], None] | None = None,
+    trust_client: TrustClient | None = None,
 ) -> None:
     _state["agent_store"] = agent_store
     _state["room_store"] = room_store
@@ -115,6 +117,7 @@ def init_dependencies(
     _state["config"] = config
     _state["trust_settings_changed"] = trust_settings_changed
     _state["trust_connection_check"] = trust_connection_check
+    _state["trust_client"] = trust_client or NullTrustClient()
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
@@ -285,6 +288,10 @@ def trust_settings_changed(organization_id: str) -> None:
 
 def get_trust_connection_check() -> TrustConnectionCheck:
     return _state["trust_connection_check"]  # type: ignore[no-any-return]
+
+
+def get_trust_client() -> TrustClient:
+    return _state.get("trust_client") or NullTrustClient()  # type: ignore[no-any-return]
 
 
 def get_protocol() -> AgentCore:

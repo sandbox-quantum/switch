@@ -623,6 +623,8 @@ async def check_message(
     role: Role,
     content: str,
     room_id: str,
+    target_type: str = "room",
+    target_id: str | None = None,
 ) -> TrustCheckResult:
     """`client.check`, failing open: a Switch Trust outage degrades to
     unchecked messages rather than to no messaging at all. Logged loudly
@@ -687,7 +689,13 @@ async def check_message(
         )
     if result.outcome != "ok":
         await record_verdict(
-            sessions, result, tenant_id=tenant_id, role=role, room_id=room_id
+            sessions,
+            result,
+            tenant_id=tenant_id,
+            role=role,
+            room_id=room_id,
+            target_type=target_type,
+            target_id=target_id,
         )
     return result
 
@@ -708,6 +716,8 @@ async def record_verdict(
     tenant_id: str,
     role: Role,
     room_id: str,
+    target_type: str = "room",
+    target_id: str | None = None,
 ) -> None:
     """A verdict other than `ok` as a security event: the policy, the room,
     the outcome, the sender's role and what each finding was, never the text
@@ -733,14 +743,15 @@ async def record_verdict(
             for finding in result.findings
         ],
     }
+    resolved_target_id = target_id if target_id is not None else room_id
     action = _AUDITED_VERDICTS.get(result.outcome)
     if action is None:
         log_security_event(
             SecuritySignal.TRUST_VERDICT,
             tenant_id=tenant_id,
             actor_user_id=context.user_id,
-            target_type="room",
-            target_id=room_id,
+            target_type=target_type,
+            target_id=resolved_target_id,
             agent_id=context.agent_id,
             room_id=room_id,
             details=details,
@@ -752,8 +763,8 @@ async def record_verdict(
             tenant_id=tenant_id,
             actor_user_id=context.user_id,
             action=action,
-            target_type="room",
-            target_id=room_id,
+            target_type=target_type,
+            target_id=resolved_target_id,
             details={**details, "agent_id": context.agent_id},
         )
         await session.commit()

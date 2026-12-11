@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Protocol
+import base64
+import binascii
+import posixpath
+import re
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Protocol
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -25,20 +39,37 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import (
     get_agent_store,
+    get_config,
     get_session,
+    get_session_factory,
+    get_trust_client,
     get_user_store,
+)
+from switch_core.gateway.skills_settings import require_github_import_enabled
+from switch_core.skill_import import (
+    MAX_FOLDER_UPLOAD_BYTES,
+    MAX_ZIP_UPLOAD_BYTES,
+    ImportedSkillDraft,
+    SkillImportError,
+    extract_folder_skill,
+    extract_zip_skill,
+    fetch_github_skill,
 )
 from switch_core.skill_validation import (
     MAX_SKILLS,
+    compute_skill_diff,
     extract_frontmatter_description,
     extract_frontmatter_name,
     render_skill_markdown,
+    skill_bundle_sha256,
     validate_skill_content,
     validate_skill_description,
     validate_skill_files,
     validate_skill_name,
     validate_skill_total_bytes,
 )
+from switch_core.trust.client import NullTrustClient, TrustClient
+from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
 
 router = APIRouter()
 _skill_store = SkillStore()
@@ -101,6 +132,10 @@ class SkillSummary(BaseModel):
     owner_name: str | None = None
     attached_agents_count: int = 0
     file_count: int = 1
+    source_url: str | None = None
+    source_kind: str | None = None
+    trust_status: str | None = None
+    trust_note: str | None = None
     created_at: str
     updated_at: str
 
@@ -109,6 +144,52 @@ class SkillDetail(SkillSummary):
     content: str
     files: dict[str, str] = Field(default_factory=dict)
     attached_agents: list[SkillAttachedAgent] = Field(default_factory=list)
+    edited_since_import: bool = False
+
+
+class SkippedImportFileOut(BaseModel):
+    path: str
+    reason: str
+
+
+class SkillDiffOut(BaseModel):
+    changed: int
+    added: int
+    removed: int
+
+
+class SkillImportJsonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["github", "folder"] | None = None
+    url: str | None = None
+    files: dict[str, str] | None = None
+    files_base64: dict[str, str] | None = None
+    folder_name: str | None = None
+    confirm: bool = False
+
+
+class SkillImportResponse(BaseModel):
+    status: Literal["imported", "confirmation_required"]
+    slug: str
+    title: str
+    description: str
+    renamed_from: str | None = None
+    skipped_files: list[SkippedImportFileOut] = Field(default_factory=list)
+    file_count: int = 1
+    source_url: str | None = None
+    source_kind: str
+    skill: SkillDetail | None = None
+
+
+class SkillReimportResponse(BaseModel):
+    status: Literal["reimported", "confirmation_required"]
+    diff: SkillDiffOut
+    edited_since_import: bool
+    skipped_files: list[SkippedImportFileOut] = Field(default_factory=list)
+    source_url: str | None = None
+    source_kind: str
+    skill: SkillDetail | None = None
 
 
 class SkillCreateRequest(BaseModel):
@@ -205,6 +286,10 @@ def _to_summary(
         owner_name=owner_name,
         attached_agents_count=attached_agents_count,
         file_count=file_count,
+        source_url=skill.source_url,
+        source_kind=skill.source_kind,
+        trust_status=skill.trust_status,
+        trust_note=skill.trust_note,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
     )
@@ -237,6 +322,13 @@ async def _controller_skill_support(
     }
 
 
+def _is_edited_since_import(bundle: SkillBundle) -> bool:
+    expected = bundle.skill.imported_content_sha256
+    if not expected:
+        return False
+    return skill_bundle_sha256(bundle.content, bundle.files) != expected
+
+
 def _to_detail(
     bundle: SkillBundle,
     *,
@@ -255,6 +347,10 @@ def _to_detail(
         owner_name=owner_name,
         attached_agents_count=len(attached_agents),
         file_count=bundle.file_count,
+        source_url=skill.source_url,
+        source_kind=skill.source_kind,
+        trust_status=skill.trust_status,
+        trust_note=skill.trust_note,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
         content=bundle.content,
@@ -268,6 +364,7 @@ def _to_detail(
             )
             for a in attached_agents
         ],
+        edited_since_import=_is_edited_since_import(bundle),
     )
 
 
@@ -323,6 +420,317 @@ async def list_skills(
     ]
 
 
+_FRONTMATTER_RE = re.compile(r"^---\s*\n.*?\n---\s*(?:\n|$)", re.DOTALL)
+_H1_RE = re.compile(r"^#\s+(.+?)\s*#*\s*$", re.MULTILINE)
+
+
+def _extract_title_from_skill_md(
+    content: str, *, original_frontmatter_name: str, fallback_slug: str
+) -> str:
+    """Derive a human-readable title from SKILL.md H1 heading, frontmatter name, or slug."""
+    body = _FRONTMATTER_RE.sub("", content, count=1)
+    match = _H1_RE.search(body)
+    if match:
+        heading = match.group(1).strip()
+        if heading:
+            return heading[:120]
+    fm_name = original_frontmatter_name.strip()
+    if fm_name:
+        return fm_name[:120]
+    return fallback_slug
+
+
+async def _resolve_unique_slug(
+    session: AsyncSession, store: SkillStore, owner_id: str, desired_slug: str
+) -> tuple[str, str | None]:
+    """Return `(final_slug, renamed_from)` auto-suffixing `-2`, `-3`, ... on collision."""
+    existing = await store.get_by_owner_slug(session, owner_id, desired_slug)
+    if existing is None:
+        return desired_slug, None
+    for idx in range(2, 1000):
+        suffix = f"-{idx}"
+        base = desired_slug[: 64 - len(suffix)].rstrip("-_") or "skill"
+        candidate = validate_skill_name(f"{base}{suffix}")
+        if await store.get_by_owner_slug(session, owner_id, candidate) is None:
+            return candidate, desired_slug
+    raise HTTPException(
+        status_code=409,
+        detail=f"You already have too many skills named '{desired_slug}'",
+    )
+
+
+async def _run_skill_trust_or_422(
+    trust_client: Any,
+    session_factory: Any,
+    *,
+    tenant_id: str,
+    target_id: str,
+    slug: str,
+    title: str,
+    description: str,
+    content: str,
+    files: dict[str, str],
+) -> SkillTrustVerdict:
+    """Run chunked Switch Trust checks and raise 422 `trust_blocked` if refused."""
+    if not hasattr(trust_client, "is_active") or isinstance(
+        trust_client, NullTrustClient
+    ):
+        return SkillTrustVerdict(status=None, note=None, blocked=False)
+    if not callable(session_factory):
+        return SkillTrustVerdict(status=None, note=None, blocked=False)
+    verdict = await check_skill_trust(
+        trust_client,
+        session_factory,
+        tenant_id=tenant_id,
+        target_id=target_id,
+        slug=slug,
+        title=title,
+        description=description,
+        content=content,
+        files=files,
+    )
+    if verdict.blocked:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "trust_blocked",
+                "message": verdict.block_reason or "Switch Trust blocked this skill.",
+            },
+        )
+    return verdict
+
+
+@dataclass(slots=True)
+class _ParsedImportPayload:
+    source: str  # "github" | "zip" | "folder" | ""
+    confirm: bool = False
+    url: str | None = None
+    zip_bytes: bytes | None = None
+    folder_files: list[tuple[str, bytes]] | None = None
+    fallback_name: str = "imported-skill"
+
+
+def _stem_fallback(filename: str | None) -> str:
+    if not filename:
+        return "imported-skill"
+    base = posixpath.basename(filename.replace("\\", "/"))
+    stem = base[:-4] if base.lower().endswith(".zip") else base
+    return stem.strip() or "imported-skill"
+
+
+async def _parse_import_payload(
+    request: Request, *, allow_empty_for_reimport: bool = False
+) -> _ParsedImportPayload:
+    content_type = (request.headers.get("content-type") or "").lower()
+    if content_type.startswith("multipart/form-data"):
+        form = await request.form()
+        confirm = str(form.get("confirm") or "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        source = str(form.get("source") or "").strip().lower()
+        url = str(form.get("url") or "").strip() or None
+        folder_name = str(form.get("folder_name") or "").strip() or None
+
+        zip_file = form.get("file")
+        if isinstance(zip_file, StarletteUploadFile):
+            raw = await zip_file.read(MAX_ZIP_UPLOAD_BYTES + 1)
+            if len(raw) > MAX_ZIP_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail={
+                        "code": "upload_too_large",
+                        "message": f"Zip upload exceeds {MAX_ZIP_UPLOAD_BYTES // (1024 * 1024)} MB limit",
+                    },
+                )
+            return _ParsedImportPayload(
+                source="zip",
+                confirm=confirm,
+                zip_bytes=raw,
+                fallback_name=_stem_fallback(zip_file.filename),
+            )
+
+        raw_uploads = [
+            item
+            for item in form.getlist("files")
+            if isinstance(item, StarletteUploadFile)
+        ]
+        if raw_uploads:
+            raw_paths = [str(p) for p in form.getlist("paths")]
+            folder_files: list[tuple[str, bytes]] = []
+            total = 0
+            for idx, upload in enumerate(raw_uploads):
+                chunk = await upload.read(MAX_FOLDER_UPLOAD_BYTES + 1)
+                total += len(chunk)
+                if total > MAX_FOLDER_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail={
+                            "code": "upload_too_large",
+                            "message": f"Folder upload exceeds {MAX_FOLDER_UPLOAD_BYTES // 1024} KB limit",
+                        },
+                    )
+                rel_path = (
+                    raw_paths[idx]
+                    if idx < len(raw_paths) and raw_paths[idx].strip()
+                    else (upload.filename or "")
+                )
+                folder_files.append((rel_path, chunk))
+            return _ParsedImportPayload(
+                source="folder",
+                confirm=confirm,
+                folder_files=folder_files,
+                fallback_name=folder_name or "imported-skill",
+            )
+
+        if url:
+            return _ParsedImportPayload(source="github", confirm=confirm, url=url)
+        if allow_empty_for_reimport and not source:
+            return _ParsedImportPayload(source="", confirm=confirm)
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "invalid_import_request",
+                "message": "Provide a zip file, folder files, or GitHub URL to import.",
+            },
+        )
+
+    raw_body = await request.body()
+    if not raw_body.strip():
+        if allow_empty_for_reimport:
+            return _ParsedImportPayload(source="", confirm=False)
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "invalid_import_request",
+                "message": "Provide a zip file, folder files, or GitHub URL to import.",
+            },
+        )
+    try:
+        parsed_json = SkillImportJsonRequest.model_validate_json(raw_body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
+    if parsed_json.source == "github" or (
+        parsed_json.source is None and parsed_json.url is not None
+    ):
+        if not parsed_json.url or not parsed_json.url.strip():
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "invalid_github_url",
+                    "message": "GitHub URL is required",
+                },
+            )
+        return _ParsedImportPayload(
+            source="github",
+            confirm=parsed_json.confirm,
+            url=parsed_json.url.strip(),
+        )
+
+    if (
+        parsed_json.source == "folder"
+        or parsed_json.files is not None
+        or parsed_json.files_base64 is not None
+    ):
+        folder_entries: list[tuple[str, bytes]] = []
+        total_bytes = 0
+        for rel_path, text in (parsed_json.files or {}).items():
+            encoded = text.encode("utf-8")
+            total_bytes += len(encoded)
+            if total_bytes > MAX_FOLDER_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail={
+                        "code": "upload_too_large",
+                        "message": f"Folder upload exceeds {MAX_FOLDER_UPLOAD_BYTES // 1024} KB limit",
+                    },
+                )
+            folder_entries.append((rel_path, encoded))
+        for rel_path, b64_text in (parsed_json.files_base64 or {}).items():
+            try:
+                decoded = base64.b64decode(b64_text, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "invalid_import_request",
+                        "message": f"Invalid base64 payload for {rel_path!r}",
+                    },
+                ) from exc
+            total_bytes += len(decoded)
+            if total_bytes > MAX_FOLDER_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail={
+                        "code": "upload_too_large",
+                        "message": f"Folder upload exceeds {MAX_FOLDER_UPLOAD_BYTES // 1024} KB limit",
+                    },
+                )
+            folder_entries.append((rel_path, decoded))
+        if not folder_entries:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "invalid_import_request",
+                    "message": "Folder upload must include at least one file.",
+                },
+            )
+        return _ParsedImportPayload(
+            source="folder",
+            confirm=parsed_json.confirm,
+            folder_files=folder_entries,
+            fallback_name=(parsed_json.folder_name or "").strip() or "imported-skill",
+        )
+
+    if allow_empty_for_reimport:
+        return _ParsedImportPayload(source="", confirm=parsed_json.confirm)
+    raise HTTPException(
+        status_code=400,
+        detail={
+            "code": "invalid_import_request",
+            "message": "Provide a zip file, folder files, or GitHub URL to import.",
+        },
+    )
+
+
+def _raise_import_http_error(exc: SkillImportError) -> None:
+    detail: dict[str, Any] = {"code": exc.code, "message": str(exc)}
+    if exc.candidate_paths:
+        detail["candidate_paths"] = exc.candidate_paths
+    raise HTTPException(status_code=exc.status_code, detail=detail) from exc
+
+
+async def _fetch_draft_from_payload(
+    session: AsyncSession, config: SwitchConfig, payload: _ParsedImportPayload
+) -> ImportedSkillDraft:
+    try:
+        if payload.source == "github":
+            await require_github_import_enabled(session, config)
+            assert payload.url is not None
+            return await fetch_github_skill(payload.url)
+        if payload.source == "zip":
+            assert payload.zip_bytes is not None
+            return await extract_zip_skill(
+                payload.zip_bytes, fallback_name=payload.fallback_name
+            )
+        if payload.source == "folder":
+            assert payload.folder_files is not None
+            return extract_folder_skill(
+                payload.folder_files, fallback_name=payload.fallback_name
+            )
+    except SkillImportError as exc:
+        _raise_import_http_error(exc)
+    raise HTTPException(
+        status_code=400,
+        detail={
+            "code": "invalid_import_request",
+            "message": "Unsupported import source.",
+        },
+    )
+
+
 def _is_duplicate_slug_error(exc: IntegrityError) -> bool:
     orig = exc.orig
     constraint = getattr(orig, "constraint_name", None)
@@ -340,6 +748,8 @@ async def create_skill(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
+    trust_client: TrustClient = Depends(get_trust_client),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
 ) -> SkillDetail:
     assert body.slug is not None
     existing = await store.get_by_owner_slug(session, user.id, body.slug)
@@ -360,12 +770,26 @@ async def create_skill(
         validate_skill_total_bytes(canonical_content, body.files)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    title = (body.title or "").strip() or body.slug
+    verdict = await _run_skill_trust_or_422(
+        trust_client,
+        session_factory,
+        tenant_id=require_tenant_id(),
+        target_id=body.slug,
+        slug=body.slug,
+        title=title,
+        description=description,
+        content=canonical_content,
+        files=body.files,
+    )
     skill = Skill(
         tenant_id=require_tenant_id(),
         slug=body.slug,
-        title=(body.title or "").strip() or body.slug,
+        title=title,
         description=description,
         owner_id=user.id,
+        trust_status=verdict.status,
+        trust_note=verdict.note,
     )
     try:
         created = await store.create_with_files(
@@ -382,6 +806,225 @@ async def create_skill(
             ) from exc
         raise
     return _to_detail(created, owner_name=user.name, attached_agents=[])
+
+
+@router.post("/skills/import", response_model=SkillImportResponse)
+async def import_skill(
+    request: Request,
+    response: Response,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    trust_client: TrustClient = Depends(get_trust_client),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+) -> SkillImportResponse:
+    payload = await _parse_import_payload(request, allow_empty_for_reimport=False)
+    draft = await _fetch_draft_from_payload(session, config, payload)
+    final_slug, renamed_from = await _resolve_unique_slug(
+        session, store, user.id, draft.slug
+    )
+    title = _extract_title_from_skill_md(
+        draft.content,
+        original_frontmatter_name=draft.original_frontmatter_name,
+        fallback_slug=final_slug,
+    )
+    try:
+        canonical_content = render_skill_markdown(
+            final_slug,
+            draft.description,
+            draft.content,
+            fallback_to_frontmatter=not bool(draft.description),
+        )
+        validate_skill_content(canonical_content)
+        validate_skill_total_bytes(canonical_content, draft.files)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    skipped_out = [
+        SkippedImportFileOut(path=item.path, reason=item.reason)
+        for item in draft.skipped_files
+    ]
+    if skipped_out and not payload.confirm:
+        response.status_code = 200
+        return SkillImportResponse(
+            status="confirmation_required",
+            slug=final_slug,
+            title=title,
+            description=draft.description,
+            renamed_from=renamed_from,
+            skipped_files=skipped_out,
+            file_count=1 + len(draft.files),
+            source_url=draft.source_url,
+            source_kind=draft.source_kind,
+            skill=None,
+        )
+
+    verdict = await _run_skill_trust_or_422(
+        trust_client,
+        session_factory,
+        tenant_id=require_tenant_id(),
+        target_id=final_slug,
+        slug=final_slug,
+        title=title,
+        description=draft.description,
+        content=canonical_content,
+        files=draft.files,
+    )
+    skill = Skill(
+        tenant_id=require_tenant_id(),
+        slug=final_slug,
+        title=title,
+        description=draft.description,
+        owner_id=user.id,
+        source_url=draft.source_url,
+        source_kind=draft.source_kind,
+        imported_content_sha256=skill_bundle_sha256(canonical_content, draft.files),
+        trust_status=verdict.status,
+        trust_note=verdict.note,
+    )
+    try:
+        created = await store.create_with_files(
+            session, skill, content=canonical_content, files=draft.files
+        )
+        await session.commit()
+        await session.refresh(created.skill)
+    except IntegrityError as exc:
+        await session.rollback()
+        if _is_duplicate_slug_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail=f"You already have a skill named '{final_slug}'",
+            ) from exc
+        raise
+    response.status_code = 201
+    detail = _to_detail(created, owner_name=user.name, attached_agents=[])
+    return SkillImportResponse(
+        status="imported",
+        slug=detail.slug,
+        title=detail.title,
+        description=detail.description,
+        renamed_from=renamed_from,
+        skipped_files=skipped_out,
+        file_count=detail.file_count,
+        source_url=detail.source_url,
+        source_kind=draft.source_kind,
+        skill=detail,
+    )
+
+
+@router.post("/skills/{skill_id}/reimport", response_model=SkillReimportResponse)
+async def reimport_skill(
+    skill_id: str,
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    trust_client: TrustClient = Depends(get_trust_client),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+) -> SkillReimportResponse:
+    bundle = await _require_owned_bundle(session, store, skill_id, user)
+    skill = bundle.skill
+    payload = await _parse_import_payload(request, allow_empty_for_reimport=True)
+    if not payload.source:
+        if skill.source_kind == "github" and skill.source_url:
+            payload = _ParsedImportPayload(
+                source="github",
+                confirm=payload.confirm,
+                url=skill.source_url,
+            )
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "source_required",
+                    "message": "Provide a zip file, folder, or GitHub URL to re-import this skill.",
+                },
+            )
+
+    draft = await _fetch_draft_from_payload(session, config, payload)
+    next_desc = draft.description if draft.description else skill.description
+    try:
+        canonical_content = render_skill_markdown(
+            skill.slug,
+            next_desc,
+            draft.content,
+            fallback_to_frontmatter=not bool(draft.description),
+        )
+        validate_skill_content(canonical_content)
+        validate_skill_total_bytes(canonical_content, draft.files)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    diff = compute_skill_diff(
+        bundle.content, bundle.files, canonical_content, draft.files
+    )
+    edited_since_import = _is_edited_since_import(bundle)
+    skipped_out = [
+        SkippedImportFileOut(path=item.path, reason=item.reason)
+        for item in draft.skipped_files
+    ]
+    diff_out = SkillDiffOut(
+        changed=diff.changed, added=diff.added, removed=diff.removed
+    )
+    if not payload.confirm:
+        return SkillReimportResponse(
+            status="confirmation_required",
+            diff=diff_out,
+            edited_since_import=edited_since_import,
+            skipped_files=skipped_out,
+            source_url=draft.source_url,
+            source_kind=draft.source_kind,
+            skill=None,
+        )
+
+    next_title = _extract_title_from_skill_md(
+        draft.content,
+        original_frontmatter_name=draft.original_frontmatter_name,
+        fallback_slug=skill.title or skill.slug,
+    )
+    verdict = await _run_skill_trust_or_422(
+        trust_client,
+        session_factory,
+        tenant_id=require_tenant_id(),
+        target_id=skill.id,
+        slug=skill.slug,
+        title=next_title,
+        description=next_desc,
+        content=canonical_content,
+        files=draft.files,
+    )
+    updated = await store.update_fields(
+        session,
+        skill.id,
+        title=next_title,
+        description=next_desc,
+        content=canonical_content,
+        files=draft.files,
+        source_url=draft.source_url,
+        source_kind=draft.source_kind,
+        imported_content_sha256=skill_bundle_sha256(canonical_content, draft.files),
+        trust_status=verdict.status,
+        trust_note=verdict.note,
+    )
+    agents = await store.list_skill_agents(session, updated.skill.id)
+    revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
+    await session.commit()
+    _nudge_after_commit(revisions)
+    support = await _controller_skill_support(session, [a.id for a in agents])
+    detail = _to_detail(
+        updated, owner_name=user.name, attached_agents=agents, skill_support=support
+    )
+    return SkillReimportResponse(
+        status="reimported",
+        diff=diff_out,
+        edited_since_import=False,
+        skipped_files=skipped_out,
+        source_url=detail.source_url,
+        source_kind=draft.source_kind,
+        skill=detail,
+    )
 
 
 @router.get("/skills/{skill_id}", response_model=SkillDetail)
@@ -411,6 +1054,8 @@ async def update_skill(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
+    trust_client: TrustClient = Depends(get_trust_client),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
 ) -> SkillDetail:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     skill = bundle.skill
@@ -482,6 +1127,17 @@ async def update_skill(
                     ),
                 )
     next_title = (body.title.strip() or next_slug) if body.title is not None else None
+    verdict = await _run_skill_trust_or_422(
+        trust_client,
+        session_factory,
+        tenant_id=require_tenant_id(),
+        target_id=skill.id,
+        slug=next_slug,
+        title=next_title if next_title is not None else skill.title,
+        description=next_desc,
+        content=next_content,
+        files=next_files,
+    )
     try:
         updated = await store.update_fields(
             session,
@@ -491,6 +1147,8 @@ async def update_skill(
             description=next_desc if next_desc != skill.description else None,
             content=next_content if content_changed else None,
             files=body.files,
+            trust_status=verdict.status,
+            trust_note=verdict.note,
         )
         agents = await store.list_skill_agents(session, updated.skill.id)
         revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])

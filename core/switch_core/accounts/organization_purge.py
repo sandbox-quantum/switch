@@ -134,6 +134,7 @@ from switch_core.db.tenant_lookup import (
     tenants_of_user,
 )
 from switch_core.tenant_context import tenant_scope
+from switch_core.trust.skills import skills_trust_session_id
 from switch_core.visibility.box_removal import removal_state
 from switch_core.visibility.hosted_migration import moving_refusals
 
@@ -307,6 +308,7 @@ class OrganizationPurge:
                         select(Room.id).where(Room.tenant_id == tenant_id)
                     )
                 )
+                trust_sessions.add(skills_trust_session_id(tenant_id))
                 member_ids.update(
                     await session.scalars(
                         select(TenantMember.user_id).where(

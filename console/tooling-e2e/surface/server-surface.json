@@ -2008,6 +2008,16 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/skills/import",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/reimport",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/support/requests",
       "auth": "session",
       "flags": [

@@ -297,9 +297,11 @@ contracts:
     # Revision 14 adds `files` to `SkillV1` and the Library skills create/update
     # request bodies (`SkillCreateRequest`, `SkillUpdateRequest`).
     #
-    # Revision 15 adds dedicated GitHub skill import settings routes
-    # (`/workspace/skills-settings`, `/organizations/current/skills-settings`)
-    # and `SkillsGitHubImportUpdateRequest`.
+    # Revision 15 adds Library skill import/re-import routes (`/skills/import`,
+    # `/skills/{skill_id}/reimport`), dedicated GitHub import settings routes
+    # (`/workspace/skills-settings`, `/organizations/current/skills-settings`),
+    # `SkillImportJsonRequest`, `SkillsGitHubImportUpdateRequest`, and
+    # source/Trust/edited_since_import fields on skill responses.
     #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until

@@ -218,6 +218,14 @@
       "slug",
       "title"
     ],
+    "switch_core.gateway.skills.SkillImportJsonRequest": [
+      "confirm",
+      "files",
+      "files_base64",
+      "folder_name",
+      "source",
+      "url"
+    ],
     "switch_core.gateway.skills.SkillUpdateRequest": [
       "content",
       "description",

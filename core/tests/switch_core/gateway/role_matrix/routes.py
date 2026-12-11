@@ -213,6 +213,15 @@ ROUTES: dict[str, Case] = {
             "content": "# Matrix",
         },
     ),
+    "POST /gateway/skills/import": post(
+        f"{G}/skills/import",
+        SELF,
+        json={
+            "source": "folder",
+            "files": {"SKILL.md": "---\nname: {skill_slug}\n---\n# Imported\n"},
+            "confirm": True,
+        },
+    ),
     "GET /gateway/skills/{skill_id}": get(
         f"{G}/skills/{{skill}}",
         owner(),
@@ -222,6 +231,16 @@ ROUTES: dict[str, Case] = {
         f"{G}/skills/{{skill}}",
         owner(),
         json={"description": "Updated matrix skill."},
+        why="Skills are private to their owner; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/reimport": post(
+        f"{G}/skills/{{skill}}/reimport",
+        owner(),
+        json={
+            "source": "folder",
+            "files": {"SKILL.md": "---\nname: matrix-skill\n---\n# Updated\n"},
+            "confirm": False,
+        },
         why="Skills are private to their owner; others are told 404.",
     ),
     "DELETE /gateway/skills/{skill_id}": delete(

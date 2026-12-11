@@ -27,6 +27,7 @@ from switch_core.db.stores.skill_blob_store import (
 
 logger = logging.getLogger(__name__)
 SKILL_MAIN_PATH = "SKILL.md"
+_UNSET = object()
 
 
 @dataclass(slots=True)
@@ -197,6 +198,11 @@ class SkillStore:
         description: str | None = None,
         content: str | None = None,
         files: dict[str, str] | None = None,
+        source_url: str | None | object = _UNSET,
+        source_kind: str | None | object = _UNSET,
+        imported_content_sha256: str | None | object = _UNSET,
+        trust_status: str | None | object = _UNSET,
+        trust_note: str | None | object = _UNSET,
     ) -> SkillBundle:
         tenant_id = require_tenant_id()
         bundle = await self.get_bundle(session, skill_id)
@@ -209,6 +215,16 @@ class SkillStore:
             skill.title = title
         if description is not None:
             skill.description = description
+        if source_url is not _UNSET:
+            skill.source_url = source_url  # type: ignore[assignment]
+        if source_kind is not _UNSET:
+            skill.source_kind = source_kind  # type: ignore[assignment]
+        if imported_content_sha256 is not _UNSET:
+            skill.imported_content_sha256 = imported_content_sha256  # type: ignore[assignment]
+        if trust_status is not _UNSET:
+            skill.trust_status = trust_status  # type: ignore[assignment]
+        if trust_note is not _UNSET:
+            skill.trust_note = trust_note  # type: ignore[assignment]
 
         next_content = content if content is not None else bundle.content
         next_files = dict(files) if files is not None else dict(bundle.files)

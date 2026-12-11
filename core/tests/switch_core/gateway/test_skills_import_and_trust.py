@@ -1,0 +1,517 @@
+"""Tests for PR 1 step 3: chunked Switch Trust, skill import, and re-import routes."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.db.models import (
+    AuditEvent,
+    Organization,
+    Tenant,
+    User,
+    require_tenant_id,
+)
+from switch_core.feature_flags import SKILLS_GITHUB_IMPORT
+from switch_core.gateway.auth import get_current_user
+from switch_core.gateway.dependencies import (
+    get_config,
+    get_session,
+    get_session_factory,
+    get_trust_client,
+)
+from switch_core.gateway.skills import router as skills_router
+from switch_core.skill_import import ImportedSkillDraft
+from switch_core.skill_validation import extract_frontmatter_name
+from switch_core.trust.client import (
+    Role,
+    TrustCheckResult,
+    TrustClient,
+    TrustFinding,
+)
+from switch_core.trust.skills import (
+    SKILL_TRUST_CHUNK_OVERLAP,
+    SKILL_TRUST_CHUNK_SIZE,
+    check_skill_trust,
+    chunk_skill_text,
+    skills_trust_session_id,
+)
+from tests.switch_core.gateway.agent_route_harness import add_user
+
+
+class _FakeTrustClient(TrustClient):
+    def __init__(
+        self,
+        *,
+        active: bool = True,
+        outcomes: list[TrustCheckResult] | None = None,
+        block_substring: str | None = None,
+        redact_substring: str | None = None,
+        alert_substring: str | None = None,
+        error_substring: str | None = None,
+    ) -> None:
+        self._active = active
+        self._outcomes = list(outcomes or [])
+        self._block_substring = block_substring
+        self._redact_substring = redact_substring
+        self._alert_substring = alert_substring
+        self._error_substring = error_substring
+        self.calls: list[dict[str, Any]] = []
+
+    async def is_active(self, tenant_id: str) -> bool:
+        return self._active
+
+    async def check(
+        self,
+        *,
+        tenant_id: str,
+        role: Role,
+        content: str,
+        room_id: str,
+    ) -> TrustCheckResult:
+        self.calls.append(
+            {
+                "tenant_id": tenant_id,
+                "role": role,
+                "content": content,
+                "room_id": room_id,
+            }
+        )
+        if self._outcomes:
+            return self._outcomes.pop(0)
+        if self._block_substring and self._block_substring in content:
+            return TrustCheckResult(
+                outcome="blocked",
+                policy_id="pol-1",
+                policy_name="No Secrets",
+                findings=(
+                    TrustFinding(
+                        category="secrets",
+                        detector_name="secret-scan",
+                        severity="high",
+                    ),
+                ),
+            )
+        if self._redact_substring and self._redact_substring in content:
+            return TrustCheckResult(
+                outcome="redacted",
+                policy_id="pol-1",
+                policy_name="No PII",
+                redacted_content="[REDACTED]",
+                findings=(
+                    TrustFinding(
+                        category="pii",
+                        detector_name="pii-scan",
+                        severity="medium",
+                    ),
+                ),
+            )
+        if self._error_substring and self._error_substring in content:
+            return TrustCheckResult(outcome="errored", policy_id=None, policy_name=None)
+        if self._alert_substring and self._alert_substring in content:
+            return TrustCheckResult(
+                outcome="alerted",
+                policy_id="pol-1",
+                policy_name="Review",
+                findings=(
+                    TrustFinding(
+                        category="prompt_injection",
+                        detector_name="pi-scan",
+                        severity="medium",
+                    ),
+                ),
+            )
+        return TrustCheckResult(outcome="ok", policy_id="pol-1", policy_name="Default")
+
+
+def _make_zip(entries: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _build_app(
+    session_factory: async_sessionmaker[AsyncSession],
+    user: User,
+    trust_client: TrustClient,
+    config: Any = None,
+) -> FastAPI:
+    app = FastAPI()
+    app.include_router(skills_router, prefix="/gateway")
+
+    async def _get_session():
+        async with session_factory() as s:
+            yield s
+
+    class _DefaultConfig:
+        feature_flags: dict[str, bool] = {}
+
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_session] = _get_session
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
+    app.dependency_overrides[get_trust_client] = lambda: trust_client
+    app.dependency_overrides[get_config] = lambda: config or _DefaultConfig()
+    return app
+
+
+class TestChunkedSkillTrust:
+    def test_chunk_skill_text_overlaps_at_20k_boundary(self) -> None:
+        secret = "SECRET_TOKEN_AT_BOUNDARY"
+        # Place secret straddling the 20,000-character mark.
+        prefix = "a" * (SKILL_TRUST_CHUNK_SIZE - 10)
+        text = prefix + secret + ("b" * 1000)
+        chunks = chunk_skill_text(text)
+        assert len(chunks) == 2
+        assert len(chunks[0]) == SKILL_TRUST_CHUNK_SIZE
+        # Chunk 2 overlaps by SKILL_TRUST_CHUNK_OVERLAP and contains the whole secret.
+        assert secret in chunks[1]
+        assert (
+            chunks[0][-SKILL_TRUST_CHUNK_OVERLAP:]
+            == chunks[1][:SKILL_TRUST_CHUNK_OVERLAP]
+        )
+
+    @pytest.mark.asyncio
+    async def test_trust_blocks_secret_past_20k_and_audits_as_skill(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        tenant_id = require_tenant_id()
+        client = _FakeTrustClient(block_substring="SUPER_SECRET_PAST_20K")
+        big_content = ("x" * 25_000) + "SUPER_SECRET_PAST_20K"
+        verdict = await check_skill_trust(
+            client,
+            session_factory,
+            tenant_id=tenant_id,
+            target_id="skill-123",
+            slug="big-skill",
+            title="Big Skill",
+            description="desc",
+            content=big_content,
+            files={"notes.md": "clean companion"},
+        )
+        assert verdict.blocked is True
+        assert verdict.status == "blocked"
+        assert all(
+            call["room_id"] == skills_trust_session_id(tenant_id)
+            for call in client.calls
+        )
+
+        async with session_factory() as session:
+            rows = list(
+                await session.scalars(
+                    select(AuditEvent).where(
+                        AuditEvent.tenant_id == tenant_id,
+                        AuditEvent.target_type == "skill",
+                        AuditEvent.target_id == "skill-123",
+                    )
+                )
+            )
+            assert len(rows) == 1
+
+    @pytest.mark.asyncio
+    async def test_trust_errored_chunk_never_marks_clean_and_redacted_blocks(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        tenant_id = require_tenant_id()
+        err_client = _FakeTrustClient(error_substring="TRIGGER_ERR")
+        err_verdict = await check_skill_trust(
+            err_client,
+            session_factory,
+            tenant_id=tenant_id,
+            target_id="skill-err",
+            slug="err-skill",
+            title="Err Skill",
+            description="desc",
+            content="# Clean main",
+            files={"sub.md": "TRIGGER_ERR"},
+        )
+        assert err_verdict.blocked is False
+        assert err_verdict.status == "errored"
+        assert err_verdict.note is not None
+
+        red_client = _FakeTrustClient(redact_substring="SSN-123-45-6789")
+        red_verdict = await check_skill_trust(
+            red_client,
+            session_factory,
+            tenant_id=tenant_id,
+            target_id="skill-red",
+            slug="red-skill",
+            title="Red Skill",
+            description="desc",
+            content="SSN-123-45-6789",
+            files={},
+        )
+        assert red_verdict.blocked is True
+        assert red_verdict.status == "blocked"
+
+
+class TestSkillImportReimportAndTrustRoutes:
+    @pytest.mark.asyncio
+    async def test_create_and_update_enforce_trust_verdicts(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-trust")
+            await session.commit()
+
+        trust = _FakeTrustClient(
+            block_substring="FORBIDDEN_SECRET",
+            alert_substring="FLAG_ME",
+        )
+        app = _build_app(session_factory, alice, trust)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            # Blocked create -> 422 trust_blocked, nothing saved
+            r_block = await http.post(
+                "/gateway/skills",
+                json={
+                    "slug": "blocked-skill",
+                    "content": "# Bad\nFORBIDDEN_SECRET\n",
+                },
+            )
+            assert r_block.status_code == 422
+            assert r_block.json()["detail"]["code"] == "trust_blocked"
+
+            # Alerted create -> 201 with trust_status="alerted"
+            r_alert = await http.post(
+                "/gateway/skills",
+                json={
+                    "slug": "alerted-skill",
+                    "content": "# Flagged\nFLAG_ME\n",
+                },
+            )
+            assert r_alert.status_code == 201
+            body = r_alert.json()
+            assert body["trust_status"] == "alerted"
+            assert "prompt_injection" in (body["trust_note"] or "")
+
+            # Clean update clears alert -> trust_status="clean", trust_note=None
+            r_clean = await http.patch(
+                f"/gateway/skills/{body['id']}",
+                json={"content": "# Clean now\nSafe body.\n"},
+            )
+            assert r_clean.status_code == 200
+            assert r_clean.json()["trust_status"] == "clean"
+            assert r_clean.json()["trust_note"] is None
+
+    @pytest.mark.asyncio
+    async def test_folder_import_rewrites_frontmatter_slug_extracts_title_and_autosuffixes(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-import")
+            await session.commit()
+
+        app = _build_app(session_factory, alice, _FakeTrustClient(active=False))
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            payload = {
+                "source": "folder",
+                "files": {
+                    "SKILL.md": (
+                        "---\nname: Release Checklist\ndescription: Cut a release.\n---\n"
+                        "# Release Checklist Guide\n\nFollow the steps.\n"
+                    ),
+                    "references/guide.md": "# Ref\n",
+                },
+            }
+            r1 = await http.post("/gateway/skills/import", json=payload)
+            assert r1.status_code == 201
+            d1 = r1.json()
+            assert d1["status"] == "imported"
+            assert d1["slug"] == "release-checklist"
+            assert d1["title"] == "Release Checklist Guide"
+            assert d1["renamed_from"] is None
+            assert (
+                extract_frontmatter_name(d1["skill"]["content"]) == "release-checklist"
+            )
+            assert d1["skill"]["edited_since_import"] is False
+
+            # Second import of same slug auto-suffixes -2 and rewrites frontmatter name.
+            r2 = await http.post("/gateway/skills/import", json=payload)
+            assert r2.status_code == 201
+            d2 = r2.json()
+            assert d2["slug"] == "release-checklist-2"
+            assert d2["renamed_from"] == "release-checklist"
+            assert (
+                extract_frontmatter_name(d2["skill"]["content"])
+                == "release-checklist-2"
+            )
+
+    @pytest.mark.asyncio
+    async def test_zip_import_with_skipped_files_requires_confirm(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-zip")
+            await session.commit()
+
+        raw_zip = _make_zip(
+            {
+                "my-skill/SKILL.md": b"---\nname: zip-skill\n---\n# Zip Title\nBody\n",
+                "my-skill/notes.md": b"Keep me",
+                "my-skill/scripts/run.py": b"print('skip')",
+            }
+        )
+        app = _build_app(session_factory, alice, _FakeTrustClient(active=False))
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            r_preview = await http.post(
+                "/gateway/skills/import",
+                files={"file": ("my-skill.zip", raw_zip, "application/zip")},
+                data={"confirm": "false"},
+            )
+            assert r_preview.status_code == 200
+            p_body = r_preview.json()
+            assert p_body["status"] == "confirmation_required"
+            assert p_body["skill"] is None
+            assert [s["path"] for s in p_body["skipped_files"]] == ["scripts/run.py"]
+
+            # Nothing saved yet
+            r_list = await http.get("/gateway/skills")
+            assert r_list.json() == []
+
+            # Confirm saves the skill
+            r_confirm = await http.post(
+                "/gateway/skills/import",
+                files={"file": ("my-skill.zip", raw_zip, "application/zip")},
+                data={"confirm": "true"},
+            )
+            assert r_confirm.status_code == 201
+            c_body = r_confirm.json()
+            assert c_body["status"] == "imported"
+            assert c_body["skill"]["slug"] == "zip-skill"
+            assert c_body["skill"]["files"] == {"notes.md": "Keep me"}
+
+    @pytest.mark.asyncio
+    async def test_reimport_always_confirms_returns_diff_edited_warning_and_gates_by_fetch_source(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        tenant_id = require_tenant_id()
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-reimport")
+            tenant = await session.get(Tenant, tenant_id)
+            assert tenant is not None
+            tenant.skills_github_import_enabled = True
+            if tenant.organization_id:
+                org = await session.get(Organization, tenant.organization_id)
+                if org is not None:
+                    org.skills_github_import_enabled = True
+            await session.commit()
+
+        # Mock feature flag ON initially for GitHub import.
+        from switch_core.gateway import skills as skills_mod
+
+        class _FakeConfig:
+            def __init__(self, flags: dict[str, bool]) -> None:
+                self.feature_flags = flags
+
+        fake_config = _FakeConfig({SKILLS_GITHUB_IMPORT: True})
+
+        gh_draft = ImportedSkillDraft(
+            slug="gh-skill",
+            title="gh-skill",
+            description="From GitHub",
+            content="---\nname: gh-skill\n---\n# GH Skill\nV1\n",
+            files={"a.md": "v1", "old.md": "drop me"},
+            skipped_files=(),
+            source_url="https://github.com/acme/repo/tree/main/gh-skill",
+            source_kind="github",
+            original_frontmatter_name="gh-skill",
+        )
+        monkeypatch.setattr(
+            skills_mod, "fetch_github_skill", AsyncMock(return_value=gh_draft)
+        )
+
+        app = _build_app(
+            session_factory, alice, _FakeTrustClient(active=False), config=fake_config
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            # 1. Import from GitHub succeeds when all 3 gates are on.
+            r_imp = await http.post(
+                "/gateway/skills/import",
+                json={
+                    "source": "github",
+                    "url": "https://github.com/acme/repo/tree/main/gh-skill",
+                },
+            )
+            assert r_imp.status_code == 201
+            skill_id = r_imp.json()["skill"]["id"]
+
+            # 2. Local edit flips edited_since_import to True.
+            r_edit = await http.patch(
+                f"/gateway/skills/{skill_id}",
+                json={"content": "---\nname: gh-skill\n---\n# GH Skill\nLocal edit\n"},
+            )
+            assert r_edit.status_code == 200
+            assert r_edit.json()["edited_since_import"] is True
+
+            # 3. Turn server GitHub flag OFF -> both GitHub import and re-import are refused with 403.
+            fake_config.feature_flags = {SKILLS_GITHUB_IMPORT: False}
+            for confirm_val in (False, True):
+                r_imp_blocked = await http.post(
+                    "/gateway/skills/import",
+                    json={
+                        "source": "github",
+                        "url": "https://github.com/acme/repo/tree/main/gh-skill",
+                        "confirm": confirm_val,
+                    },
+                )
+                assert r_imp_blocked.status_code == 403
+                r_blocked = await http.post(
+                    f"/gateway/skills/{skill_id}/reimport",
+                    json={"confirm": confirm_val},
+                )
+                assert r_blocked.status_code == 403
+
+            # 4. Same GitHub-origin skill CAN be re-imported from a folder upload while GitHub flag is OFF!
+            folder_v2 = {
+                "source": "folder",
+                "files": {
+                    "SKILL.md": "---\nname: different-upstream-name\n---\n# GH Skill V2\nV2\n",
+                    "a.md": "v2",
+                    "new.md": "added",
+                },
+                "confirm": False,
+            }
+            # Even with zero skipped files, re-import ALWAYS requires confirmation first.
+            r_prev = await http.post(
+                f"/gateway/skills/{skill_id}/reimport", json=folder_v2
+            )
+            assert r_prev.status_code == 200
+            prev = r_prev.json()
+            assert prev["status"] == "confirmation_required"
+            assert prev["edited_since_import"] is True
+            assert prev["diff"] == {"changed": 2, "added": 1, "removed": 1}
+            assert prev["skipped_files"] == []
+
+            # 5. Confirm applies update in place, keeps original slug in frontmatter, resets edited_since_import.
+            folder_v2["confirm"] = True
+            r_apply = await http.post(
+                f"/gateway/skills/{skill_id}/reimport", json=folder_v2
+            )
+            assert r_apply.status_code == 200
+            applied = r_apply.json()
+            assert applied["status"] == "reimported"
+            assert applied["edited_since_import"] is False
+            assert applied["skill"]["id"] == skill_id
+            assert applied["skill"]["slug"] == "gh-skill"
+            assert extract_frontmatter_name(applied["skill"]["content"]) == "gh-skill"
+            assert applied["skill"]["files"] == {"a.md": "v2", "new.md": "added"}
+            assert applied["skill"]["edited_since_import"] is False
