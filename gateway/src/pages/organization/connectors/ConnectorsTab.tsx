@@ -17,6 +17,7 @@ import ConfirmDialog from "../../../components/ConfirmDialog";
 import CatalogueGrid from "../../../components/connectors/CatalogueGrid";
 import ConnectorAvailability from "../../../components/connectors/ConnectorAvailability";
 import ConnectorCard from "../../../components/connectors/ConnectorCard";
+import { replacedNote } from "../../../components/connectors/replacedNote";
 import InfoTip from "../../../components/InfoTip";
 import {
   type ConnectorApp,
@@ -194,6 +195,7 @@ export default function ConnectorsTab({
                 connector={service}
                 badges={chip && <Chip size="small" label={chip} />}
                 meta={reachText(service, services.workspaces)}
+                note={replacedNote(service, services.services)}
                 onOpen={() =>
                   navigate(`/connectors/${service.slug}`, {
                     state: { back: { label: "Connectors", to: "/settings/org/connectors" } },

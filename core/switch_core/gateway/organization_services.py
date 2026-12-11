@@ -381,6 +381,9 @@ async def list_organization_services(
                 # The connector whose app it signs in through (`shares_app`),
                 # which is the one an organization sets up for it.
                 "app_slug": app_owner(definition),
+                # The connectors that replace it, each set on its own: its
+                # setting reaches only connections made to it before them.
+                "replaced_by": list(definition.replaced_by),
             }
         )
     return {"workspaces": len(workspaces), "services": services}

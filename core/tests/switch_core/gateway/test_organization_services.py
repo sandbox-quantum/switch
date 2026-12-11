@@ -872,3 +872,11 @@ class TestGoogleWorkspaceAndItsProducts:
         }
         # Each product has its own setting: Google Workspace's isn't carried.
         assert listed["google-docs"]["setting"] is None
+        assert listed["google-workspace"]["replaced_by"] == [
+            "google-drive",
+            "google-docs",
+            "google-sheets",
+            "google-slides",
+            "google-calendar",
+        ]
+        assert listed["google-docs"]["replaced_by"] == []

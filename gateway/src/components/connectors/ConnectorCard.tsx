@@ -27,6 +27,7 @@ export default function ConnectorCard({
   connector,
   badges,
   meta,
+  note,
   onOpen,
   trailing,
 }: {
@@ -34,6 +35,8 @@ export default function ConnectorCard({
   badges?: ReactNode;
   /** One muted line under the description: the category, a vendor, a count. */
   meta?: ReactNode;
+  /** A muted sentence under that line, wrapped rather than cut off. */
+  note?: ReactNode;
   onOpen?: () => void;
   trailing?: ReactNode;
 }) {
@@ -63,6 +66,11 @@ export default function ConnectorCard({
       {meta && (
         <Typography variant="caption" component="p" noWrap sx={{ color: "text.secondary", mt: 1 }}>
           {meta}
+        </Typography>
+      )}
+      {note && (
+        <Typography variant="caption" component="p" sx={{ color: "text.secondary", mt: 0.5 }}>
+          {note}
         </Typography>
       )}
     </>

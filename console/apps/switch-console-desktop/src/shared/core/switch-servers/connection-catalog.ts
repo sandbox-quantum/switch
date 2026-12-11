@@ -435,6 +435,8 @@ export const workspaceServiceSchema = z.object({
   can_change: z.boolean().default(true),
   /** Whether the workspace's organization locked it, out of the workspace admin's reach. */
   organization_locked: z.boolean().default(false),
+  /** The services that replace it, each switched on its own; none from an older server. */
+  replaced_by: z.array(z.string()).default([]),
 });
 export type WorkspaceService = z.infer<typeof workspaceServiceSchema>;
 

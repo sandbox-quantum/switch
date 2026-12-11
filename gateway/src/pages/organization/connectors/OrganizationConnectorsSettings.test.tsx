@@ -127,6 +127,25 @@ describe("Organization settings › Connectors", () => {
     );
   });
 
+  it("says a replaced connector's setting reaches only its own connections", async () => {
+    answer(
+      lists(
+        [
+          service({ slug: "google-workspace", name: "Google Workspace", replaced_by: ["google-sheets"] }),
+          service({ slug: "google-sheets", name: "Google Sheets" }),
+        ],
+        [],
+      ),
+    );
+    renderAt();
+
+    expect(
+      await screen.findByText(
+        "Turning this off affects only existing Google Workspace connections. Turn Google Sheets on or off separately.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("asks before turning a connector off everywhere, then locks it off", async () => {
     const calls = answer({
       ...lists([service()], []),

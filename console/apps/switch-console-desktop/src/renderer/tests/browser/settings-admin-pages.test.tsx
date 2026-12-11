@@ -181,6 +181,7 @@ function service(overrides: Partial<WorkspaceService>): WorkspaceService {
     unavailable_reason: null,
     can_change: true,
     organization_locked: false,
+    replaced_by: [],
     ...overrides,
   };
 }
@@ -346,6 +347,26 @@ it('holds a switch the organization locked, and says so', async () => {
   expect(switchFor(page, 'Atlassian')!.hasAttribute('data-disabled')).toBe(true);
   expect(figma!.textContent).not.toContain('Set by your organization.');
   expect(switchFor(page, 'Figma')!.hasAttribute('data-disabled')).toBe(false);
+});
+
+it("says a replaced service's switch reaches only its own connections", async () => {
+  workspaces.getWorkspaceServices.mockResolvedValue([
+    service({
+      slug: 'google-workspace',
+      name: 'Google Workspace',
+      replaced_by: ['google-drive', 'google-calendar'],
+    }),
+    service({ slug: 'google-drive', name: 'Google Drive' }),
+    service({ slug: 'google-calendar', name: 'Google Calendar' }),
+  ]);
+  const page = await render();
+  await vi.waitFor(() => expect(tiles(page)).not.toBeNull());
+
+  const [workspace, drive] = [...tiles(page)!.children];
+  expect(workspace!.textContent).toContain(
+    'Turning this off affects only existing Google Workspace connections. Turn Google Drive and Calendar on or off separately.'
+  );
+  expect(drive!.textContent).not.toContain('Turning this off');
 });
 
 it('searches the tiles by name', async () => {

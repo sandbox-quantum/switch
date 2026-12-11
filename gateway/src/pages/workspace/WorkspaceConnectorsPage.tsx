@@ -6,6 +6,7 @@ import { useCallback, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
 import CatalogueGrid from "../../components/connectors/CatalogueGrid";
 import ConnectorAvailability from "../../components/connectors/ConnectorAvailability";
+import { replacedNote } from "../../components/connectors/replacedNote";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
@@ -293,6 +294,11 @@ export default function WorkspaceConnectorsPage() {
                         <span className="mt-2 block text-xs text-foreground-muted">
                           {metaText(service, organization)}
                         </span>
+                        {replacedNote(service, data.services) && (
+                          <span className="mt-1 block text-xs text-foreground-muted">
+                            {replacedNote(service, data.services)}
+                          </span>
+                        )}
                       </ConnectorTile>
                     </div>
                   );

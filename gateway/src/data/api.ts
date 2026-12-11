@@ -2533,6 +2533,8 @@ export interface OrganizationService {
    * sets up for it (Google Workspace's, for Google Docs); absent from older
    * servers. */
   app_slug?: string;
+  /** The connectors that replace it, each set on its own; absent from older servers. */
+  replaced_by?: string[];
 }
 
 export interface OrganizationServices {
@@ -4595,6 +4597,8 @@ export interface WorkspaceService {
   /** How many people have connected it and agents are granted it; null for anyone but an admin. */
   connected_members: number | null;
   granted_agents: number | null;
+  /** The connectors that replace it, each switched on its own; absent from older servers. */
+  replaced_by?: string[];
 }
 
 export interface WorkspaceServices {

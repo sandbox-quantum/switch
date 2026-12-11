@@ -223,6 +223,9 @@ async def list_workspace_services(
                     connected.get(definition.slug, 0) if is_admin else None
                 ),
                 "granted_agents": granted.get(definition.slug, 0) if is_admin else None,
+                # The connectors that replace it, each switched on its own: its
+                # switch reaches only connections made to it before them.
+                "replaced_by": list(definition.replaced_by),
             }
         )
     return {
