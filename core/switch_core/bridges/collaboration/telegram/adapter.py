@@ -10,6 +10,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
 from contextvars import ContextVar
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any, ClassVar, Literal, NamedTuple
 from urllib.parse import urlsplit
 
@@ -126,10 +127,12 @@ from switch_core.room_wide_mention import (
 from switch_core.sessions.contract import TURN_ENDED
 from switch_core.ui_spec import (
     ANSWERER_NAME_MAX,
+    UI_ACTION_PREFIX,
     UI_POSITION_PREFIX,
     ButtonProps,
     LinkButtonProps,
     UISpec,
+    button_action,
     card_buttons,
 )
 
@@ -190,6 +193,13 @@ _INTERRUPT_PREFIX = "sx"
 # than the payload allows, so core reads them off the card the press is on.
 _UI_CARD_PREFIX = "su"
 _UI_CARD_ROW = 3
+
+# And what a press on the buttons under one of Switch's own notices
+# (`admin_card`) hands back: the button's id and value, as `button_action`
+# draws them, by which core matches the press to the room's copy of the
+# notice. Not its position: a redraw can take buttons off a notice, which
+# shifts the ones left.
+_ADMIN_CARD_PREFIX = "sa"
 
 # Bot API 9.4 gave an inline button a colour, and `danger` is the red one it
 # reserves for a destructive action. python-telegram-bot did not take the field
@@ -273,10 +283,42 @@ def _parse_interrupt(data: str) -> str | None:
     return turn_id
 
 
+def _admin_card_data(button: ButtonProps) -> str:
+    _action_id, value = button_action(button)
+    return f"{_ADMIN_CARD_PREFIX}:{button.id} {value}"
+
+
+def _parse_admin_card(data: str) -> tuple[str, str] | None:
+    """The action and value a press on an admin card names, as `button_action`
+    draws them, or None if the press is not one.
+
+    A button id has no space in it (`ACTION_ID_PATTERN`), so the first one
+    ends the id and the value is everything after it. Both are claims: core
+    accepts the press only for a button the notice's room message draws.
+    """
+    prefix, separator, rest = data.partition(":")
+    button_id, space, value = rest.partition(" ")
+    if prefix != _ADMIN_CARD_PREFIX or not separator or not button_id or not space:
+        return None
+    return (f"{UI_ACTION_PREFIX}{button_id}", value) if value else None
+
+
 def _settled_line(name: str, label: str) -> str:
     return (
         f"\n✅ {html.escape(name, quote=False)} chose {html.escape(label, quote=False)}"
     )
+
+
+def _style_kwargs(button: ButtonProps) -> dict[str, Any] | None:
+    """The colour a card's button asks for, where Telegram has one (`_DANGER_STYLE`)."""
+    style = button.style if button.style in ("primary", "danger") else None
+    return {"style": style} if style else None
+
+
+def _cut_label(label: str) -> str:
+    if len(label) <= _MAX_BUTTON_LABEL:
+        return label
+    return label[: _MAX_BUTTON_LABEL - 1].rstrip() + "…"
 
 
 def _ui_card_keyboard(
@@ -291,15 +333,19 @@ def _ui_card_keyboard(
 def _press_action(data: str) -> tuple[str, str] | None:
     """The Switch action a press carries and what it names, or None if not ours.
 
-    Three keyboards arrive here and they name different things — a card's
+    Four keyboards arrive here and they name different things — a card's
     button names the card, an agent card's button its position on the card, a
-    stop names the turn — but they leave by the same door, because what happens
-    next is the same for all: hand the press to the shared inbound path, then
-    close the press on the presser's own client with whatever came back.
+    notice's button its id and value, a stop names the turn — but they leave by
+    the same door, because what happens next is the same for all: hand the
+    press to the shared inbound path, then close the press on the presser's own
+    client with whatever came back.
     """
     turn_id = _parse_interrupt(data)
     if turn_id is not None:
         return INTERRUPT_ACTION, turn_id
+    admin_press = _parse_admin_card(data)
+    if admin_press is not None:
+        return admin_press
     prefix, separator, card_position = data.partition(":")
     if prefix == _UI_CARD_PREFIX and separator:
         return f"{UI_POSITION_PREFIX}{card_position}", ""
@@ -319,9 +365,7 @@ def _button_label(control: Control) -> str:
     thing.
     """
     label = control.label.strip() or f"Option {control.position}"
-    if len(label) > _MAX_BUTTON_LABEL:
-        label = label[: _MAX_BUTTON_LABEL - 1].rstrip() + "…"
-    return f"{control.position}. {label}"
+    return f"{control.position}. {_cut_label(label)}"
 
 
 def _prompt_keyboard(prompt: DirectPrompt) -> InlineKeyboardMarkup:
@@ -1381,12 +1425,11 @@ class TelegramAdapter(PlatformAdapter):
                 if not isinstance(button, ButtonProps):
                     row.append(InlineKeyboardButton(text=button.label, url=button.url))
                     continue
-                style = button.style if button.style in ("primary", "danger") else None
                 row.append(
                     InlineKeyboardButton(
                         text=button.label,
                         callback_data=f"{_UI_CARD_PREFIX}:{positions[button.id]}",
-                        api_kwargs={"style": style} if style else None,
+                        api_kwargs=_style_kwargs(button),
                     )
                 )
             rows.append(row)
@@ -1770,6 +1813,164 @@ class TelegramAdapter(PlatformAdapter):
             self._admin_body(self.translate_outbound(content), drawn),
             thread_root_id,
         )
+
+    def _admin_card_text(self, content: str, expires_at: datetime | None) -> str:
+        """An admin card's Switch Markdown as `admin_message` renders it,
+        ending with when it expires. Telegram has no time each reader's client
+        shows in their own zone, so it is written in UTC."""
+        text = self.translate_outbound(content)
+        if expires_at is None:
+            return text
+        return f"{text} · expires at {expires_at.astimezone(UTC):%H:%M} UTC"
+
+    def _admin_card_keyboard(self, spec: UISpec) -> InlineKeyboardMarkup | None:
+        """The buttons of `spec` wrapped as an agent's card wraps them, each
+        press naming its button by id and value (`_admin_card_data`)."""
+        _card, groups = ui_spec_to_html(spec, self.translate_outbound)
+        return _ui_card_keyboard(
+            [
+                [
+                    InlineKeyboardButton(text=_cut_label(button.label), url=button.url)
+                    if isinstance(button, LinkButtonProps)
+                    else InlineKeyboardButton(
+                        text=_cut_label(button.label),
+                        callback_data=_admin_card_data(button),
+                        api_kwargs=_style_kwargs(button),
+                    )
+                    for button in group
+                ]
+                for group in groups
+            ]
+        )
+
+    @staticmethod
+    def _admin_card_unfit(text: str, spec: UISpec | None) -> str | None:
+        """Why an admin card cannot be drawn as one message with the buttons
+        of `spec`, or None when it can."""
+        if len(text) > MAX_MESSAGE:
+            return f"its text is {len(text)} characters of Telegram HTML, over {MAX_MESSAGE}"
+        for button in card_buttons(spec) if spec is not None else ():
+            size = len(_admin_card_data(button).encode())
+            if size > _MAX_CALLBACK_BYTES:
+                return (
+                    f"a press on its {button.id!r} button would carry {size} "
+                    f"bytes, over the {_MAX_CALLBACK_BYTES} Telegram allows"
+                )
+        return None
+
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
+    ) -> str | None:
+        """The notice as `admin_message` posts it, unattributed and anchored
+        the same way, with the card's buttons as an inline keyboard under it
+        and when it expires. A press reaches the bot even in a group where it
+        sees only commands and replies to it.
+
+        Where this bridge would not hear a press, the notice does not fit one
+        message, a press would not fit the payload Telegram carries, or
+        Telegram refuses the post, it goes as `fallback`, which says what to
+        type instead. The reference is the one a press on it names.
+        """
+        text = self._admin_card_text(content, expires_at)
+        unfit = (
+            "this bridge handles no presses"
+            if self._on_interaction is None
+            else self._admin_card_unfit(text, spec)
+        )
+        if unfit is not None:
+            logger.warning(
+                "Posting a notice to Telegram chat %s as its typed text, without "
+                "its buttons: %s",
+                channel_id,
+                unfit,
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        anchor = await self._anchor_kwargs(channel_id, thread_root_id)
+        try:
+            sent = await self._require_bot().send_message(
+                chat_id=self._chat_id(channel_id),
+                text=text,
+                parse_mode=ParseMode.HTML,
+                link_preview_options=_NO_PREVIEW,
+                reply_markup=self._admin_card_keyboard(spec),
+                **anchor,
+            )
+        except (BadRequest, Forbidden, ChatMigrated) as error:
+            logger.warning(
+                "Telegram refused a notice with buttons in chat %s (%s); posting "
+                "its typed text",
+                channel_id,
+                error,
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        except TelegramError as error:
+            # Not reposted: the post may have landed, and the notice would then
+            # be in the chat twice.
+            logger.error(
+                "Failed to send a notice with buttons to Telegram chat %s: %s",
+                channel_id,
+                error,
+            )
+            return None
+        return self._ref(sent)
+
+    def draws_admin_cards(self) -> bool:
+        return self._on_interaction is not None
+
+    async def update_admin_card(
+        self,
+        channel_id: str,
+        message_ref: str,
+        content: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
+    ) -> None:
+        """Rewrite the notice as `content`, with the buttons of `spec` or none,
+        from these arguments alone: the process redrawing it need not be the
+        one that posted it."""
+        text = self._admin_card_text(content, expires_at)
+        chat_id, message_id = self._parse_message_ref(message_ref)
+        unfit = (
+            "its reference names no message"
+            if not message_id.isdecimal()
+            else self._admin_card_unfit(text, spec)
+        )
+        if unfit is not None:
+            logger.warning(
+                "Cannot update the notice %s in Telegram chat %s: %s, so it stays "
+                "as it was",
+                message_ref,
+                channel_id,
+                unfit,
+            )
+            return
+        try:
+            await self._require_bot().edit_message_text(
+                chat_id=self._chat_id(chat_id or channel_id),
+                message_id=int(message_id),
+                text=text,
+                parse_mode=ParseMode.HTML,
+                link_preview_options=_NO_PREVIEW,
+                reply_markup=None if spec is None else self._admin_card_keyboard(spec),
+            )
+        except (TelegramError, RuntimeError) as error:
+            # An edit to what the notice already shows is refused; it is done.
+            if isinstance(error, BadRequest) and "not modified" in str(error).lower():
+                return
+            logger.warning(
+                "Telegram refused to update the notice %s in chat %s (%s), so it "
+                "stays as it was",
+                message_ref,
+                channel_id,
+                error,
+            )
 
     async def notify_privately(
         self,
@@ -3013,7 +3214,8 @@ class TelegramAdapter(PlatformAdapter):
         return keys
 
     async def _handle_callback_query(self, query: Any) -> None:
-        """Someone pressed a button on a card or a status this bridge posted.
+        """Someone pressed a button on a card, a status or a notice this bridge
+        posted.
 
         Who pressed comes from `from_user`, which Telegram fills in and the
         payload cannot: the data in the button says which request and which
