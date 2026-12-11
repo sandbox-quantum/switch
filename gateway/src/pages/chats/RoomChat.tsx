@@ -1,4 +1,3 @@
-import { roomSettingsPhrases } from "@switch-console/chat-ui/model/room-agent-settings";
 import { AddParticipantsPanel } from "@switch-console/chat-ui/components/add-participants-panel";
 import { ChatPanel, useAgentActivities } from "@switch-console/chat-ui/components/chat-panel";
 import { ChatHeaderTitle, ChatHeaderControls } from "@switch-console/chat-ui/components/chat-header";
@@ -235,7 +234,6 @@ const WebRoomRoster = observer(function WebRoomRoster({
         </span>
       ),
       status: detail?.agent_statuses[agentId],
-      roomSettings: roomSettingsPhrases(detail?.agent_room_settings?.[agentId]),
       roles: (detail?.roles ?? [])
         .filter((role) => listed && role.held_by.includes(listed.name))
         .map((role) => role.name),

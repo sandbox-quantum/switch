@@ -1,19 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { roomSettingsPhrases } from './room-agent-settings';
+import { roomSettingsRows } from './room-agent-settings';
 
-describe('roomSettingsPhrases', () => {
-  it('says nothing for an agent that runs in the room as it does everywhere', () => {
-    expect(roomSettingsPhrases(undefined)).toEqual([]);
-    expect(roomSettingsPhrases({})).toEqual([]);
+describe('roomSettingsRows', () => {
+  it('has nothing for an agent that runs in the room as it does everywhere', () => {
+    expect(roomSettingsRows(undefined)).toEqual([]);
+    expect(roomSettingsRows({})).toEqual([]);
   });
 
-  it('names the model, each advanced setting and that there are instructions', () => {
+  it('gives the model, each advanced setting and the instructions, in that order', () => {
     expect(
-      roomSettingsPhrases({
+      roomSettingsRows({
         model: 'opus',
         advanced_config: { effort: 'high', maxTurns: 3 },
         instructions: 'Answer in French.',
       })
-    ).toEqual(['model opus', 'effort high', 'maxTurns 3', 'instructions of its own']);
+    ).toEqual([
+      ['Model', 'opus'],
+      ['Effort', 'high'],
+      ['MaxTurns', '3'],
+      ['Instructions', 'Answer in French.'],
+    ]);
   });
 });

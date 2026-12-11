@@ -185,6 +185,10 @@ function ChatConfigurationTab({ serverId, chat }: { serverId: string; chat: Chat
       }
       canManage={chat.canManage}
       canSync={room?.permissions.canManage ?? false}
+      roomAgents={chat.agents.map((agent) => ({
+        id: agent.id,
+        name: agent.displayName ?? agent.name,
+      }))}
       host={host}
       onLeave={() =>
         confirmLeaveChat(

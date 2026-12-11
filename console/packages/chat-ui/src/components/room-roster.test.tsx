@@ -11,7 +11,6 @@ function agent(overrides: Partial<RosterAgent> = {}): RosterAgent {
     status: 'disconnected',
     roles: [],
     open: null,
-    roomSettings: [],
     joinEvents: null,
     remove: null,
     ...overrides,
@@ -52,17 +51,6 @@ describe('RoomRoster', () => {
     const label = agents.getByText(/Disconnected/);
     expect(label).toHaveClass('sr-only');
     expect(agents.getByTitle('Disconnected')).toContainElement(agents.getByTestId('mark'));
-  });
-
-  it('says what an agent runs with in this room in place of its own settings', () => {
-    renderRoster([agent({ roomSettings: ['model opus', 'effort high'] })]);
-    const agents = within(screen.getByRole('region', { name: 'Agents' }));
-    expect(agents.getByText('In this room: model opus · effort high')).toBeInTheDocument();
-  });
-
-  it('says nothing about the room for an agent that runs there as it does everywhere', () => {
-    renderRoster([agent()]);
-    expect(screen.queryByText(/In this room/)).toBeNull();
   });
 
   it('draws no presence words for an agent that is here', () => {

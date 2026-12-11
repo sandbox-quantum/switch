@@ -10,6 +10,7 @@ import { channelOnDeleteSummary } from '../model/room-delete-wording';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
 import { Textarea } from '../primitives/textarea';
+import { RoomAgentSettingsSection } from './room-agent-settings-section';
 import { RoomRoutingSection } from './room-routing-section';
 import { SchedulesSection } from './room-schedules-section';
 import {
@@ -28,6 +29,7 @@ export function ChatConfiguration({
   readError,
   canManage,
   canSync,
+  roomAgents,
   host,
   onLeave,
 }: {
@@ -38,6 +40,8 @@ export function ChatConfiguration({
   canManage: boolean;
   /** Whether the viewer may name the room after its channel. */
   canSync: boolean;
+  /** The chat's agents, named as this app names them. */
+  roomAgents: { id: string; name: string }[];
   host: RoomSettingsHost;
   onLeave: () => void;
 }) {
@@ -68,6 +72,9 @@ export function ChatConfiguration({
         {readError !== null && <p className="text-xs text-foreground-muted">{readError}</p>}
         {room && (
           <>
+            {room.agentRoomSettings && (
+              <RoomAgentSettingsSection settings={room.agentRoomSettings} agents={roomAgents} />
+            )}
             <RolesSection room={room} permissions={permissions} host={host} />
             <RoomInfoSection room={room} />
           </>
@@ -167,6 +174,9 @@ export function RoomConfiguration({
               canChooseTriage={permissions.canManage || room.viewerIsRoomAdmin}
               host={host}
             />
+          )}
+          {room.agentRoomSettings && (
+            <RoomAgentSettingsSection settings={room.agentRoomSettings} agents={roomAgents} />
           )}
           <RolesSection room={room} permissions={permissions} host={host} />
           <SchedulesSection

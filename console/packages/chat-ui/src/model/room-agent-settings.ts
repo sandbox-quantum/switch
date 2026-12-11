@@ -6,15 +6,19 @@ export type RoomAgentSettings = {
 };
 
 /**
- * An agent's settings of its own in a room, one short phrase each, for the
- * room's roster. Empty for an agent that runs there as it does everywhere.
+ * An agent's settings of its own in a room as labelled values, in the order a
+ * person reads them: the model, each advanced setting, then its instructions
+ * for the room. Empty for an agent that runs there as it does everywhere.
  */
-export function roomSettingsPhrases(settings: RoomAgentSettings | undefined): string[] {
+export function roomSettingsRows(settings: RoomAgentSettings | undefined): [string, string][] {
   if (!settings) return [];
-  const phrases: string[] = [];
-  if (settings.model) phrases.push(`model ${settings.model}`);
+  const rows: [string, string][] = [];
+  if (settings.model) rows.push(['Model', settings.model]);
   for (const [key, value] of Object.entries(settings.advanced_config ?? {}))
-    phrases.push(`${key} ${typeof value === 'string' ? value : JSON.stringify(value)}`);
-  if (settings.instructions) phrases.push('instructions of its own');
-  return phrases;
+    rows.push([
+      key.charAt(0).toUpperCase() + key.slice(1),
+      typeof value === 'string' ? value : JSON.stringify(value),
+    ]);
+  if (settings.instructions) rows.push(['Instructions', settings.instructions]);
+  return rows;
 }

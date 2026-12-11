@@ -60,6 +60,10 @@ const ChatConfiguration = observer(function ChatConfiguration({
       canSync={
         room !== null && workspaceId !== null && switchRoomsStore.canDeleteRoom(workspaceId, room)
       }
+      roomAgents={chat.agents.map((agent) => ({
+        id: agent.id,
+        name: agent.displayName ?? agent.name,
+      }))}
       host={host}
       onLeave={() => confirmLeaveChat(serverId, chat, context, chatHost)}
     />

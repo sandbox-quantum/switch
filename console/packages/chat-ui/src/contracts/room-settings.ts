@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import type { RoomAgentSettings } from '../model/room-agent-settings';
 
 /** `public` lets every member of the workspace in; `private` only the owner (or the operator). */
 export type RoomVisibility = 'public' | 'private';
@@ -113,6 +114,9 @@ export type RoomSettingsRoom = {
   description: string;
   instructions: string | null;
   agentIds: string[];
+  /** What each agent runs with in this room in place of its own settings, by
+   * agent id. Undefined from a server that predates the field. */
+  agentRoomSettings?: Record<string, RoomAgentSettings>;
   bridgeId: string | null;
   bridgeType: string | null;
   bridgeDisplayName: string | null;

@@ -30,8 +30,6 @@ export type RosterAgent = {
   status: string | undefined;
   /** The room's roles it holds. */
   roles: string[];
-  /** What it runs with in this room in place of its own settings (`roomSettingsPhrases`). */
-  roomSettings: string[];
   /** Opens its seat in this room, for the viewer's own agents; null for anyone else's. */
   open: (() => void) | null;
   /** Whether it is told when someone joins, and the way to change it; null where the viewer may not. */
@@ -159,7 +157,6 @@ function AgentRow({
   const [busy, setBusy] = useState(false);
   const presence = agent.status === undefined ? null : roomAgentPresence(agent.status);
   const roles = agent.roles.join(' · ');
-  const roomSettings = agent.roomSettings.join(' · ');
   // The dot alone says how the agent is here; its words are for hovering and screen readers.
   const body = (
     <>
@@ -184,14 +181,6 @@ function AgentRow({
           {presence?.label && <span className="sr-only">, {presence.label}</span>}
         </span>
         {roles && <span className="truncate text-xs text-foreground-muted">{roles}</span>}
-        {roomSettings && (
-          <span
-            className="truncate text-xs text-foreground-muted"
-            title={`In this room: ${roomSettings}`}
-          >
-            In this room: {roomSettings}
-          </span>
-        )}
       </span>
     </>
   );
