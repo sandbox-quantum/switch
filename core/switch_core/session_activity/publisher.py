@@ -105,6 +105,14 @@ from switch_core.session_activity.cards import (
     approval_request,
 )
 from switch_core.session_activity.listener import AgentSessionActivityListener, Change
+from switch_core.session_activity.reply_status import (
+    GRACE,
+    MOVE_AFTER,
+    PICKING_UP_STEER,
+    STARTING_TO_WORK,
+    asked_at_root,
+    latest_reply,
+)
 from switch_core.sessions.contract import DecidedBy, decided
 from switch_core.sessions.presentation import (
     activity_error_summary,
@@ -231,6 +239,21 @@ class _Backoff:
         self.refusals.pop(key, None)
 
 
+@dataclass
+class _OnPosts:
+    """A turn drawn on its agent's posts (`reply_status.py`), as this process
+    last drew it."""
+
+    channel_id: str
+    # The post carrying its status, if any.
+    drawn_on: str | None
+    # A post made in the agent's name because it said nothing in time, when
+    # it was made, and when the message it answers arrived.
+    stand_in: str | None = None
+    stand_in_at: datetime | None = None
+    stand_in_for: datetime | None = None
+
+
 class _ThreadNotMappedYet(Exception):
     pass
 
@@ -250,8 +273,13 @@ class AgentSessionActivityPublisher:
         listener: AgentSessionActivityListener,
         session_factory: async_sessionmaker[AsyncSession],
         agent_online: Callable[[str], bool],
+        progress_follows_reply: bool,
     ) -> None:
         self._adapter = adapter
+        # A turn's status on its agent's posts (`reply_status.py`), where the
+        # platform can draw it there.
+        self._on_replies = progress_follows_reply and adapter.draws_status_on_posts
+        self._on_posts: dict[_Key, _OnPosts] = {}
         self._bridge_id = bridge_id
         self._bridge_type = bridge_type
         self._tenant_id = tenant_id
@@ -1166,6 +1194,9 @@ class AgentSessionActivityPublisher:
     async def _publish_turn(
         self, key: _Key, agent_id: str, session_id: str, turn_id: str
     ) -> None:
+        if self._on_replies:
+            await self._publish_on_posts(key, agent_id, session_id, turn_id)
+            return
         async with tenant_session(self._sessions, self._tenant_id) as db:
             view = turn_view(
                 await self._activity.turn(db, agent_id, session_id, turn_id)
@@ -1300,6 +1331,242 @@ class AgentSessionActivityPublisher:
             for other in unended:
                 self._enqueue(("turn", agent_id, session_id, other), _SOON)
 
+    # ── On the agent's posts (`reply_status.py`) ─────────────────────────────
+
+    def posted_in(self, channel_id: str) -> None:
+        """A post reached `channel_id`: its live turns look again for where
+        their status goes."""
+        for key, drawing in list(self._on_posts.items()):
+            if drawing.channel_id == channel_id:
+                self._enqueue(key, _NOW)
+
+    async def _publish_on_posts(
+        self, key: _Key, agent_id: str, session_id: str, turn_id: str
+    ) -> None:
+        """`_publish_turn` where the status is drawn on the agent's posts: the
+        asking message's marker as ever, a post in the agent's name if it says
+        nothing in time, and the status under its latest post."""
+        async with tenant_session(self._sessions, self._tenant_id) as db:
+            view = turn_view(
+                await self._activity.turn(db, agent_id, session_id, turn_id)
+            )
+            if view is None or view.row.room_id is None:
+                self._forget_turn(key)
+                return
+            target = await self._target(
+                db, key, agent_id, view.row.room_id, view.row.thread_id
+            )
+            if target is None:
+                self._forget_turn(key)
+                return
+            asked_on = (
+                await self._platform_ref(db, target.channel_id, view.row.message_id)
+                or target.thread_ref
+            )
+            steered_refs = {
+                message_id: await self._platform_ref(db, target.channel_id, message_id)
+                for message_id in view.steered_messages
+            }
+            steered_marks = await self._steered_marks_store.of_turn(
+                db, self._bridge_id, agent_id, session_id, turn_id
+            )
+            # `Message.sent_at` is declared `str`, but holds a timestamp.
+            steered_at = (
+                cast(
+                    datetime | None,
+                    await db.scalar(
+                        select(Message.sent_at).where(
+                            Message.transport_event_id == view.steered_messages[-1]
+                        )
+                    ),
+                )
+                if view.steered_messages
+                else None
+            )
+            post = await self._turn_posts.get(
+                db, self._bridge_id, agent_id, session_id, turn_id, for_update=False
+            )
+            now: datetime = (await db.execute(select(func.now()))).scalar_one()
+            unended = [
+                row.turn_id
+                for row in await self._activity.turns_of_session(
+                    db, agent_id, session_id
+                )
+                if row.status in ("queued", "running") and row.turn_id != turn_id
+            ]
+            running = await self._running_turn(db, agent_id, session_id)
+            open_kinds = (
+                set()
+                if view.ended
+                else await self._approvals.open_kinds_for_turn(
+                    db, agent_id, session_id, turn_id
+                )
+            )
+            reply = (
+                await latest_reply(
+                    db,
+                    bridge_id=self._bridge_id,
+                    channel_id=target.channel_id,
+                    agent_client_id=target.agent.client_id,
+                    turn_row=view.row,
+                    ended=view.ended,
+                )
+                if target.agent.client_id
+                else None
+            )
+            db.expunge_all()
+        self._online_seen[agent_id] = self._agent_online(agent_id)
+        channel = target.channel_id
+        drawing = self._on_posts.setdefault(
+            key, _OnPosts(channel, post.external_post_id if post else None)
+        )
+        marked = post
+        if marked is None:
+            marked = self._unposted.get(key)
+            if marked is None or marked.mark is None:
+                marked = self._unposted[key] = self._unposted_turn(
+                    view, target, asked_on
+                )
+        await self._marks(key, marked, view, target, waiting_behind=bool(unended))
+        await self._steered_marks(key, view, target, steered_refs, steered_marks)
+
+        # What the agent owes an answer to: the message that started the turn,
+        # or the latest one steered into it since.
+        since = steered_at or view.started_at
+        said = bool(open_kinds) or (
+            (reply is not None and reply.sent_at >= since)
+            or drawing.stand_in_for == since
+        )
+        if view.turn.status == "running" and not said:
+            if now - since < GRACE:
+                self._enqueue_later(
+                    key, (GRACE - (now - since)).total_seconds() + 0.2, _NOW
+                )
+            else:
+                words = STARTING_TO_WORK if steered_at is None else PICKING_UP_STEER
+                stand_in = await self._adapter.send_message(
+                    channel,
+                    target.agent_name,
+                    words,
+                    None if asked_at_root(view.row) else target.thread_ref,
+                )
+                if stand_in is None:
+                    raise RuntimeError(
+                        f"{self._adapter.platform_name} gave no ref for the "
+                        f"{words!r} post of turn {turn_id}"
+                    )
+                drawing.stand_in, drawing.stand_in_at = stand_in, now
+                drawing.stand_in_for = since
+
+        anchor = (
+            drawing.stand_in
+            if drawing.stand_in is not None
+            and drawing.stand_in_at is not None
+            and (reply is None or reply.sent_at < drawing.stand_in_at)
+            else reply.ref
+            if reply is not None
+            else None
+        )
+        if (
+            reply is not None
+            and anchor == reply.ref
+            and drawing.drawn_on not in (None, anchor)
+            and not view.ended
+            and now - reply.sent_at < MOVE_AFTER
+        ):
+            # The agent may follow it with another at once: the status stays
+            # where it is until the agent has worked on past this one.
+            anchor = drawing.drawn_on
+            self._enqueue_later(
+                key, (MOVE_AFTER - (now - reply.sent_at)).total_seconds() + 0.2, _NOW
+            )
+        if anchor is None:
+            if view.ended:
+                if marked.mark is None:
+                    self._unposted.pop(key, None)
+                self._live_turns.pop(key, None)
+                self._on_posts.pop(key, None)
+            else:
+                self._live_turns[key] = agent_id
+            return
+
+        if post is None:
+            post = marked
+            post.external_post_id = anchor
+            async with (
+                tenant_session(self._sessions, self._tenant_id) as db,
+                db.begin(),
+            ):
+                await self._turn_posts.create(db, post)
+                db.expunge(post)
+            self._unposted.pop(key, None)
+        elif post.external_post_id != anchor:
+            async with (
+                tenant_session(self._sessions, self._tenant_id) as db,
+                db.begin(),
+            ):
+                stored = await self._turn_posts.get(
+                    db, self._bridge_id, agent_id, session_id, turn_id, for_update=True
+                )
+                if stored is not None:
+                    stored.external_post_id = anchor
+        previous = drawing.drawn_on
+        if previous is not None and previous != anchor:
+            drawing.drawn_on = None
+            try:
+                await self._adapter.show_status_on_post(channel, previous, None)
+            except Exception:
+                logger.warning(
+                    "Could not take turn %s's status off %s in %s; it stays there.",
+                    turn_id,
+                    previous,
+                    channel,
+                    exc_info=True,
+                )
+
+        interrupt_turn_id = None if view.ended else running
+        elapsed = view.elapsed_seconds(now)
+        awaiting: Literal["approval", "answer"] | None = (
+            "approval"
+            if "approval" in open_kinds
+            else "answer"
+            if "questions" in open_kinds
+            else None
+        )
+        drawn = self._remembered(key)
+        state = f"{anchor}|" + status_state(
+            view,
+            elapsed_seconds=elapsed,
+            interrupt_turn_id=interrupt_turn_id,
+            clock_redraws=self._adapter.redraws_for_elapsed_time,
+            clock_seconds=self._adapter.clock_redraw_seconds,
+            clock_until=self._adapter.clock_redraws_for_seconds,
+            closed_by_platform=False,
+            awaiting=awaiting,
+        )
+        if drawn.status_state != state or drawing.drawn_on != anchor:
+            await self._adapter.show_status_on_post(
+                channel,
+                anchor,
+                TurnActivity(
+                    view.items,
+                    view.turn,
+                    elapsed,
+                    interrupt_turn_id=interrupt_turn_id,
+                    awaiting=awaiting,
+                ),
+            )
+            drawn.status_state = state
+            drawing.drawn_on = anchor
+            if view.ended:
+                await self._stamp_drawn(post)
+        if view.ended:
+            self._live_turns.pop(key, None)
+            self._on_posts.pop(key, None)
+        else:
+            self._live_turns[key] = agent_id
+            drawn.clock_due = self._redraw_due(drawn, elapsed)
+
     def _redraw_due(self, drawn: _TurnDrawn, elapsed: float | None) -> datetime:
         """When a running turn is next due a redraw with no change of its own."""
         now = datetime.now(UTC)
@@ -1322,6 +1589,7 @@ class AgentSessionActivityPublisher:
     def _forget_turn(self, key: _Key) -> None:
         """Stop watching a turn that is gone, or no longer published here."""
         self._live_turns.pop(key, None)
+        self._on_posts.pop(key, None)
         self._drop_unposted(key)
 
     def _drop_unposted(self, key: _Key) -> None:

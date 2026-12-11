@@ -634,6 +634,10 @@ class PlatformAdapter(ABC):
     #: step, and the approval and question cards a session waits on.
     draws_session_activity: ClassVar[bool] = False
 
+    #: Whether `show_status_on_post` can draw a turn's status on an agent's own
+    #: post, for `progress_follows_reply` (`session_activity/reply_status.py`).
+    draws_status_on_posts: ClassVar[bool] = False
+
     #: Whether a problem somebody has to act on gets a message of its own.
     #:
     #: One durable reply per turn, reused as the problem changes and cleared
@@ -1904,6 +1908,16 @@ class PlatformAdapter(ABC):
                 text=text,
             )
         return ref
+
+    async def show_status_on_post(
+        self, channel_id: str, message_ref: str, activity: TurnActivity | None
+    ) -> None:
+        """Draw a turn's status under an agent's own post at `message_ref`, or,
+        with `activity` None, take it off again, leaving the post as it was
+        posted. Only where `draws_status_on_posts`."""
+        raise NotImplementedError(
+            f"{self.platform_name} does not draw a turn's status on an agent's post"
+        )
 
     async def update_rich(
         self,

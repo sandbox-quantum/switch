@@ -289,6 +289,15 @@ class SwitchConfig(BaseSettings):
     # follow-up to it.
     follow_the_conversation_window_seconds: int = Field(default=300, ge=1, le=3600)
 
+    # Experimental, Slack only (`session_activity/reply_status.py`): a turn's
+    # status (its steps, the stop control, how long it took) is drawn under the
+    # agent's latest post in the conversation rather than in a status message
+    # of its own, and the host's "Starting a session…" line is not posted. An
+    # agent that has said nothing 15 seconds after it was asked, or after a
+    # message was steered in, gets a short post in its name to carry it. Every
+    # other platform keeps its status message.
+    progress_follows_reply: bool = False
+
     # How far one message reaches (`delivery/router.py`). The most agents one
     # message may name, roles and aliases counted by the agents they reach:
     # each is a copy, its decision inside the writer's transaction and a model
