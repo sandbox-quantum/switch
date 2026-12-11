@@ -44,13 +44,18 @@ export function takesBaseUrl(provider: ModelProvider): boolean {
   return provider === 'anthropic' || provider === 'openai';
 }
 
-/** What the key form says to paste, and where it comes from, by model provider. */
-export function modelKeyHint(provider: ModelProvider): string {
+/**
+ * What the key form says to paste, and where it comes from, by model provider;
+ * `endpoint`: whether the form shows an endpoint for it (none on Switch Cloud).
+ */
+export function modelKeyHint(provider: ModelProvider, endpoint: boolean): string {
   switch (provider) {
     case 'anthropic':
       return 'An Anthropic API key, made in the Claude Console (platform.claude.com). A Claude Free, Pro or Max subscription cannot be used.';
     case 'openai':
-      return 'An OpenAI API key, or the key of a service that speaks OpenAI’s API at the endpoint below.';
+      return endpoint
+        ? 'An OpenAI API key, or the key of a service that speaks OpenAI’s API at the endpoint below.'
+        : 'An OpenAI API key, made at platform.openai.com.';
     case 'google':
       return 'A Gemini API key, made in Google AI Studio.';
     case 'openrouter':

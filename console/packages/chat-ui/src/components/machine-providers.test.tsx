@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserSignInState } from '../contracts/machine-logins';
 import { browserSignInAccount } from '../model/buddy-setup';
-import { providerLoginKinds } from '../model/provider-catalogue';
+import { modelKeyOn, providerLoginKinds } from '../model/provider-catalogue';
 import { registeredSupport } from '../model/registered-provider-support.testing';
 import { GiveMachineLogin, type OperationOutcome } from './give-machine-login';
 import {
@@ -494,6 +494,32 @@ describe('GiveMachineLogin', () => {
       baseUrl: '',
       region: '',
     });
+  });
+
+  it('says where an OpenAI key goes by whether the form asks for an endpoint: none on Switch Cloud', () => {
+    const qwen = registeredSupport('qwen');
+    const props = form({
+      provider: 'qwen',
+      providerName: 'Qwen Code',
+      kinds: providerLoginKinds(qwen, true, true),
+      modelKey: modelKeyOn(qwen, true),
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    expect(screen.getByRole('combobox', { name: 'Model provider' })).toHaveTextContent('OpenAI');
+    expect(screen.getByText('An OpenAI API key, made at platform.openai.com.')).toBeVisible();
+    expect(screen.queryByText(/endpoint below/)).toBeNull();
+    expect(screen.queryByLabelText('Endpoint')).toBeNull();
+    cleanup();
+
+    renderWith(
+      <GiveMachineLogin
+        {...props}
+        kinds={providerLoginKinds(qwen, true)}
+        modelKey={modelKeyOn(qwen, false)}
+      />
+    );
+    expect(screen.getByText(/speaks OpenAI’s API at the endpoint below/)).toBeVisible();
+    expect(screen.getByLabelText('Endpoint')).toBeVisible();
   });
 
   it("names a provider's own key and where it comes from", () => {
