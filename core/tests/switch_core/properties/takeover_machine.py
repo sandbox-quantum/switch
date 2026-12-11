@@ -358,15 +358,17 @@ class Takeovers(RuleBasedStateMachine):
                 await socket.next
         await socket.stream.aclose()
 
-    def _fence(self, socket: Socket, how: str, *, heard: bool) -> None:
+    def _fence(
+        self, socket: Socket, how: str, *, heard: bool, was_waiting: bool = False
+    ) -> None:
         if socket.fence is not None:
             return
         socket.why = how
         socket.fence = "pending"
         if heard:
-            self._heard(socket)
+            self._heard(socket, was_waiting=was_waiting)
 
-    def _heard(self, socket: Socket) -> None:
+    def _heard(self, socket: Socket, *, was_waiting: bool = False) -> None:
         socket.fence = "heard"
         socket.frame_in_hand = socket.next is not None and socket.next.done()
         if (
@@ -377,7 +379,7 @@ class Takeovers(RuleBasedStateMachine):
             # A read in flight is a pass under way: it may still deliver up to
             # the heads as they are now.
             socket.in_hand = self.head
-        if socket.waiting:
+        if socket.waiting or was_waiting:
             COVERAGE["took over a socket waiting to be woken"] += 1
         COVERAGE[f"fenced a socket {socket.why}"] += 1
 
@@ -399,6 +401,7 @@ class Takeovers(RuleBasedStateMachine):
     async def _hear(self) -> None:
         """Every process acts on the row: none holds a connection the row says
         another holds, or that the controller has replaced."""
+        waiting = {s.number for s in self.sockets if s.waiting}
         row = await self._row()
 
         def agree(number: int) -> bool:
@@ -417,7 +420,7 @@ class Takeovers(RuleBasedStateMachine):
         )
         for socket in self.sockets:
             if socket.fence == "pending":
-                self._heard(socket)
+                self._heard(socket, was_waiting=socket.number in waiting)
         self.caught_up = set(PROCESSES)
 
     def _number_of(self, process_id: str | None) -> int | None:
@@ -489,12 +492,16 @@ class Takeovers(RuleBasedStateMachine):
                 )
             )
 
+        waiting = {s.number for s in self.sockets if s.waiting}
         self.run(go())
         self.holder = through
         self.caught_up = {through}
         for socket in self.sockets:
             self._fence(
-                socket, "by a newer connection", heard=socket.process == through
+                socket,
+                "by a newer connection",
+                heard=socket.process == through,
+                was_waiting=socket.number in waiting,
             )
 
     @precondition(lambda self: self.opens and len(self.sockets) < MAX_SOCKETS)

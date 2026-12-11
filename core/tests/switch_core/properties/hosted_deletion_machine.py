@@ -209,7 +209,7 @@ class HostedDeletion(HostedMachine):
             raise AssertionError(f"the deletion was refused: {refused}") from None
         self.finished = True
 
-    @rule(revoke=st.sampled_from(["ok", "ok", "fails", "dies"]))
+    @rule(revoke=st.sampled_from(["ok", "fails", "dies", "dies"]))
     def deletion_asks(self, revoke: str) -> None:
         """The deletion is asked (again): the caller retries until it stops
         waiting, and asking once it has finished finishes again. The revoke

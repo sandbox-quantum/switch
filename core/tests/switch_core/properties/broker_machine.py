@@ -656,8 +656,11 @@ class BrokerMachine(RuleBasedStateMachine):
                 )
 
         for stored in self.run(go()):
-            assert "gho_" not in stored and "ghr_" not in stored
-            json.loads(TEST_KEYRING.decrypt(stored))
+            plaintext = json.loads(TEST_KEYRING.decrypt(stored))
+            for key in ("access_token", "refresh_token"):
+                secret = plaintext.get(key)
+                if isinstance(secret, str) and secret:
+                    assert secret not in stored
 
 
 def machine_on(url: str) -> type[BrokerMachine]:

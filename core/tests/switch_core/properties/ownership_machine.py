@@ -296,8 +296,12 @@ class Ownerships(RuleBasedStateMachine):
         gets there, which a run of single steps seldom finds."""
         process = self.processes[number]
         others = [p for p in self.processes.values() if p is not process]
-        if not process.stalled or process.crashed:
+        if process.crashed:
             return
+        if not process.stalled:
+            if KEY not in process.running:
+                return
+            process.stalled = True
         for _ in range(2):
             self.tick(slow=number, fast=others[0].number)
             for other in others:

@@ -156,16 +156,25 @@ async def _keys_of(
     return found
 
 
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
 async def _foreign_ids(
     session_factory: async_sessionmaker[AsyncSession], other_user_id: str
 ) -> list[str]:
-    """What names the other workspace's objects and no one else's: its keys
-    that the first workspace has none of, which the fuzzer's own choices (the
-    same string made in both) are not; and its admin."""
+    """What names the other workspace's objects and no one else's: its UUID
+    keys that the first workspace has none of (excluding plain-word text
+    primary keys like 'messages' or 'registration' that would false-positive
+    as substrings); and its admin."""
     mine = await _keys_of(session_factory, TENANT)
     theirs = await _keys_of(session_factory, OTHER_TENANT)
     return sorted(
-        {key for key in theirs - mine if len(key) >= 8} | {other_user_id, OTHER_TENANT}
+        {key for key in theirs - mine if _is_uuid(key)} | {other_user_id, OTHER_TENANT}
     )
 
 

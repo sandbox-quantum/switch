@@ -214,7 +214,11 @@ class HostedCluster(HostedMachine):
             for name in PEOPLE
         }
         self.enter(
-            hosted_config(hosted_pool_size=2, hosted_launch_capacity=8),
+            hosted_config(
+                hosted_pool_size=2,
+                hosted_launch_capacity=8,
+                hosted_idle_stop_minutes=5,
+            ),
             list(WORKSPACES),
         )
         self.cluster = FakeCluster.deployed(enforce_policies=False)

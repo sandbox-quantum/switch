@@ -82,7 +82,9 @@ const path = extract((state) => state.window.location.pathname);
  */
 const onLoginPage = extract(
   (state) =>
-    state.document.querySelector('form input[type="password"]') !== null &&
+    state.window.location.pathname === '/login' &&
+    state.document.querySelector('form input[type="email"], form input[type="password"]') !==
+      null &&
     state.document.querySelector('nav[aria-label="Main"]') === null
 );
 

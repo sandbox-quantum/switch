@@ -165,11 +165,11 @@ rollout() { # canary-namespace
   local_only
   [ -n "${1:-}" ] || fail "rollout needs the canary box's namespace"
   [ ! -e "$state/rollout.json" ] || fail "a rollout was already applied to this lane; ./lane.sh down and up for another"
-  # Critical, published a day and a minute ago: past its deadline, so Core stops every idle box on the old image at
-  # once, and inside the 15 minutes before it would stop a box mid-turn.
+  # Critical (deadline 0), published a minute ago: past its deadline, so Core stops every idle box on the old image at
+  # once, and inside the 15 minutes (CUT_IN) before it would stop a box mid-turn.
   python3 -I -c '
 import datetime, json, sys
-published = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=24, minutes=1)
+published = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)
 json.dump({"urgency": "critical", "published_at": published.isoformat(), "canary": [sys.argv[1]]}, sys.stdout)
 ' "$1" > "$state/rollout.json"
   say "rolling the boxes to the next stub image (canary $1)"

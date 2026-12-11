@@ -429,8 +429,8 @@ class LeasePresence(RuleBasedStateMachine):
     # ── Steps: leases ────────────────────────────────────────────────────────
 
     @precondition(lambda self: any(p.lease != "stopped" for p in self.processes))
-    @rule(data=st.data())
-    def renew(self, data: st.DataObject) -> None:
+    @rule(data=st.data(), and_reread=st.booleans())
+    def renew(self, data: st.DataObject, and_reread: bool = False) -> None:
         process = data.draw(
             st.sampled_from([p for p in self.processes if p.lease != "stopped"]),
             label="process",
@@ -441,6 +441,10 @@ class LeasePresence(RuleBasedStateMachine):
         if was != "held":
             self._leases_changed(process.number, LEASE_UP)
         self._judge()
+        if and_reread and was != "held":
+            for other in PROCESSES:
+                if other != process.number:
+                    self.reread(other)
 
     @precondition(lambda self: any(p.lease == "held" for p in self.processes))
     @rule(data=st.data())
