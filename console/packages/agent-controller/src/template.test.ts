@@ -19,6 +19,43 @@ const definition = {
 };
 
 describe('buildWatcherTemplate', () => {
+  it.each(PROVIDERS)(
+    "carries a %s agent's definition for each room where it has settings of its own",
+    (provider) => {
+      const template = buildWatcherTemplate({
+        agentId: 'agent-1',
+        provider,
+        definition: {
+          ...definition,
+          model: 'fable',
+          room_settings: {
+            'room-1': { model: 'opus', instructions: 'Review security changes carefully.' },
+          },
+        },
+        cwd: '/work/scout',
+        credentialsPath: '/data/agents/agent-1/credentials.json',
+        binaryPath: `/usr/bin/${provider}`,
+      });
+      expect(sharedConfigSchema.safeParse(template).success).toBe(true);
+      const room = template.rooms?.['room-1'];
+      expect(room?.model?.id).not.toBe(template.start.input.model?.id);
+      expect(room?.instructions).toContain('Review pull requests.');
+      expect(room?.instructions).toContain('Review security changes carefully.');
+    }
+  );
+
+  it('carries no room definitions for an agent with no settings of its own in any room', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'claude',
+      definition,
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/usr/bin/claude',
+    });
+    expect(template).not.toHaveProperty('rooms');
+  });
+
   it.each([
     ['claude', 'steer'],
     ['codex', 'steer'],

@@ -921,6 +921,12 @@ ROUTES: dict[str, Case] = {
         owner_or_operator(refused=404),
         json={"receives_join_events": True},
     ),
+    "PUT /gateway/rooms/{room_id}/agents/{agent_id}/settings": put(
+        f"{G}/rooms/{{room_agent}}/agents/{{agent}}/settings",
+        owner_or_operator(ok=409, refused=404),
+        json={"model": "opus"},
+        why="Past the permission check it is refused here: the agent is not one Switch runs on a machine.",
+    ),
     "DELETE /gateway/rooms/{room_id}/agents/{agent_id}": delete(
         f"{G}/rooms/{{room_agent}}/agents/{{agent}}", owner_or_operator(refused=404)
     ),

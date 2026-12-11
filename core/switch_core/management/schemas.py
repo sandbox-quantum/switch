@@ -780,7 +780,11 @@ def stored_definition(definition: dict[str, Any]) -> dict[str, Any]:
 
 
 def assignment_entry(
-    row: AgentDefinitionRow, agent: Agent, *, workspace_archived: bool
+    row: AgentDefinitionRow,
+    agent: Agent,
+    *,
+    workspace_archived: bool,
+    room_settings: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
@@ -793,7 +797,11 @@ def assignment_entry(
     owner set, and kept: the controller stops it and starts it again once the
     workspace is restored, where leaving it out would have it removed. A
     suspended agent is assigned stopped the same way, until its suspension is
-    lifted (`accounts/suspension.py`)."""
+    lifted (`accounts/suspension.py`).
+
+    `room_settings` are what the agent runs with in particular rooms
+    (`room_settings.py`), by room id, sent only when there are any: a
+    controller from before them drops the field unread."""
     definition = row.definition
     stopped = workspace_archived or agent.suspended_at is not None
     return {
@@ -814,6 +822,7 @@ def assignment_entry(
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),
             "isolation": definition.get("isolation", "shared"),
+            **({"room_settings": room_settings} if room_settings else {}),
         },
     }
 

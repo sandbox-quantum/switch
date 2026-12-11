@@ -247,7 +247,7 @@ export {
 
 export { codexSourceHome, prepareCodexSessionHome } from './codex/home';
 export { readSharedCredentials, sharedConfigSchema } from './host/shared-config';
-export type { SharedHostConfig } from './host/shared-config';
+export type { RoomDefinition, SharedHostConfig } from './host/shared-config';
 
 export {
   consoleLoginCommandOf,

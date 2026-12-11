@@ -7,6 +7,7 @@ import {
   runtimeModeFor,
   sessionInput,
   type ProviderCapabilities,
+  type RoomDefinition,
   type SharedHostConfig,
   sharedConfigSchema,
 } from '@switch-console/agent-providers';
@@ -85,6 +86,47 @@ function launchFor(
   });
 }
 
+type RoomSettings = NonNullable<AgentDefinition['room_settings']>[string];
+
+/**
+ * The agent's definition as it stands in a room where it has settings of its
+ * own: the room's model in place of the agent's, the room's advanced
+ * configuration merged over the agent's, and the room's instructions after
+ * the agent's.
+ */
+export function definitionInRoom<
+  D extends Pick<AgentDefinition, 'name' | 'model' | 'advanced_config' | 'instructions'>,
+>(definition: D, room: RoomSettings): D {
+  const extra = room.instructions?.trim();
+  return {
+    ...definition,
+    model: room.model ?? definition.model,
+    advanced_config: { ...definition.advanced_config, ...room.advanced_config },
+    instructions: extra
+      ? definition.instructions.trim()
+        ? `${definition.instructions.trimEnd()}\n\n${extra}`
+        : extra
+      : definition.instructions,
+  };
+}
+
+/** What the watcher's template carries for one room: its launch, as `buildWatcherTemplate` lays one out. */
+function roomDefinition(launch: ReturnType<typeof launchFor>): RoomDefinition {
+  return {
+    ...(launch.model ? { model: launch.model } : {}),
+    ...(launch.agent
+      ? {
+          agentName: launch.agent.name,
+          agentDefinition: agentLaunchDefinitionSchema.parse(launch.agent.definition),
+        }
+      : {}),
+    codexConfig: launch.codexConfig,
+    skill: launch.skill,
+    context: launch.context,
+    instructions: launch.instructions,
+  };
+}
+
 /**
  * The configuration a managed agent's room watcher runs from: the same
  * `SharedHostConfig` Console's `buildSharedHostConfig` writes for a watcher, so
@@ -102,7 +144,13 @@ export function buildWatcherTemplate(input: {
   provider: Provider;
   definition: Pick<
     AgentDefinition,
-    'name' | 'model' | 'advanced_config' | 'instructions' | 'auto_approve' | 'auto_mode'
+    | 'name'
+    | 'model'
+    | 'advanced_config'
+    | 'instructions'
+    | 'auto_approve'
+    | 'auto_mode'
+    | 'room_settings'
   >;
   cwd: string;
   credentialsPath: string;
@@ -112,6 +160,12 @@ export function buildWatcherTemplate(input: {
   const capabilities = adapterCapabilities(provider, input.binaryPath);
   const sessionId = watcherSessionId(input.agentId);
   const launch = launchFor(provider, input.definition, input.cwd);
+  const rooms = Object.fromEntries(
+    Object.entries(input.definition.room_settings ?? {}).map(([roomId, room]) => [
+      roomId,
+      roomDefinition(launchFor(provider, definitionInRoom(input.definition, room), input.cwd)),
+    ])
+  );
   const runtimeMode = runtimeModeFor({
     autoApprove: input.definition.auto_approve,
     autoMode: input.definition.auto_mode,
@@ -155,6 +209,7 @@ export function buildWatcherTemplate(input: {
       },
     },
     roomConnection: { connectionId: controllerConnectionId(input.agentId) },
+    ...(Object.keys(rooms).length ? { rooms } : {}),
     execution: {
       credentialsPath: input.credentialsPath,
       inheritEnv: [...EXECUTION_INHERIT_ENV],

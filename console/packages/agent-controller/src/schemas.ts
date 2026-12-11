@@ -207,6 +207,27 @@ export const agentDefinitionSchema = z.object({
   directory: z.string().nullable(),
   /** `shared`: the agent host runs in this controller's process; `isolated`: in a process of its own. */
   isolation: receivedEnum(['shared', 'isolated']),
+  /**
+   * What the agent runs with in particular rooms in place of the above, by
+   * room id: a model, advanced configuration merged over the agent's, and
+   * instructions added to the agent's. Absent when it has none, and from
+   * servers older than it.
+   */
+  room_settings: z
+    .record(
+      z.string().min(1),
+      z.object({
+        model: z.string().optional(),
+        advanced_config: z
+          .record(
+            z.string().min(1),
+            z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
+          )
+          .optional(),
+        instructions: z.string().optional(),
+      })
+    )
+    .optional(),
 });
 export type Isolation = 'shared' | 'isolated';
 export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;

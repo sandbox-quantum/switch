@@ -26,6 +26,25 @@ import {
   writeGitHubWrapper,
 } from './service-github';
 
+/**
+ * What an agent's definition makes of a session in one room where the agent
+ * has settings of its own (another model, advanced configuration, extra
+ * instructions): the same pieces a watcher's template carries for the agent
+ * everywhere, worked out by whoever writes the template. A session placed in
+ * that room is started with these in place of the template's
+ * (`forRoom`).
+ */
+export const roomDefinitionSchema = z.strictObject({
+  model: startSchema.shape.input.shape.model,
+  agentName: z.string().optional(),
+  agentDefinition: startSchema.shape.input.shape.agentDefinition,
+  codexConfig: z.string(),
+  skill: z.string(),
+  context: z.string(),
+  instructions: z.string().optional(),
+});
+export type RoomDefinition = z.infer<typeof roomDefinitionSchema>;
+
 export const sharedConfigSchema = z.strictObject({
   session: sessionSchema,
   resumeOperationId: z.string().uuid().optional(),
@@ -48,6 +67,13 @@ export const sharedConfigSchema = z.strictObject({
    * Absent from every other session, and from configurations written before it.
    */
   importHistory: z.boolean().optional(),
+  /**
+   * A watcher template's definitions for the rooms where its agent has
+   * settings of its own, by room id. Written only when there are some, so a
+   * host from before them never reads one. Never part of a session's own
+   * config: a session takes its room's when it starts.
+   */
+  rooms: z.record(z.string().min(1), roomDefinitionSchema).optional(),
   /**
    * Written only by a controller in box mode. The host takes box mode from the box image's marker alone; this can
    * only make a host refuse to start where the marker is missing (`hostBoxMode`), never turn box mode off.

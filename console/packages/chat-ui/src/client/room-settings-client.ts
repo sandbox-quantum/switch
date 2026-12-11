@@ -20,6 +20,7 @@ import type {
   RoomScheduleDraft,
   RoomSettingsDetail,
 } from '../contracts/room-settings';
+import type { RoomAgentSettings, RoomSettingField } from '../model/room-agent-settings';
 
 export type RoomSettingsRequest = { method?: string; body?: unknown };
 
@@ -56,6 +57,9 @@ type RoomJson = {
   description: string;
   instructions?: string | null;
   agent_ids?: string[];
+  agent_room_settings?: Record<string, RoomAgentSettings>;
+  agent_settings_editable?: string[];
+  agent_settings_fields?: Record<string, RoomSettingField[]>;
   bridge_id?: string | null;
   bridge_type?: string | null;
   bridge_display_name: string | null;
@@ -176,6 +180,9 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
     description: json.description,
     instructions: json.instructions ?? null,
     agentIds: json.agent_ids ?? [],
+    agentRoomSettings: json.agent_room_settings,
+    agentSettingsEditable: json.agent_settings_editable,
+    agentSettingsFields: json.agent_settings_fields,
     bridgeId: json.bridge_id ?? null,
     bridgeType: json.bridge_type ?? null,
     bridgeDisplayName: json.bridge_display_name,
@@ -290,6 +297,11 @@ export function createRoomSettingsClient({ call }: RoomSettingsClientDeps) {
       });
     },
     syncRoomName: (roomId: string) => room(`${roomPath(roomId)}/sync-name`, { method: 'POST' }),
+    setAgentRoomSettings: (roomId: string, agentId: string, settings: RoomAgentSettings) =>
+      room(`${roomPath(roomId)}/agents/${encodeURIComponent(agentId)}/settings`, {
+        method: 'PUT',
+        body: settings,
+      }),
     setGroup: (roomId: string, groupId: string | null) =>
       room(`${roomPath(roomId)}/group`, { method: 'PUT', body: { group_id: groupId } }),
     setArchived: (roomId: string, archived: boolean) =>
