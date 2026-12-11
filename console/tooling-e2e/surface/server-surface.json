@@ -987,6 +987,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/service-connections/{service}/client-metadata.json",
+      "auth": "none",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/service-connections/{service}/flows/authorize",
       "auth": "none",
       "flags": []

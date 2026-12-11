@@ -219,8 +219,11 @@ class OAuthClient(BaseModel):
     """How Core has its OAuth client at the vendor, and where a sign-in returns.
 
     `registration`: `static`, a client the operator registers and saves from
-    the dashboard or names in `<client_settings>_CLIENT_CONFIG_PATH`; or `dynamic`, one Core registers
-    itself on first connect and stores. `redirect`: where the browser may come
+    the dashboard or names in `<client_settings>_CLIENT_CONFIG_PATH`; `dynamic`,
+    one Core registers itself on first connect and stores; or `cimd`, a public
+    client identified by Core's HTTPS Client ID Metadata Document URL
+    (`/gateway/service-connections/<slug>/client-metadata.json`), needing no
+    operator app or stored registration. `redirect`: where the browser may come
     back with the code, `core` (Core's own callback) or `loopback` (Switch
     Console's listener on 127.0.0.1). Console's sign-ins come back the first
     way listed unless the server names another; sign-ins started on the web
@@ -310,7 +313,7 @@ class OAuthClient(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    registration: Literal["dynamic", "static"]
+    registration: Literal["dynamic", "static", "cimd"]
     client_settings: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]{0,62}$")
     redirect: list[RedirectMode] = Field(min_length=1)
     loopback_ports: list[Annotated[int, Field(ge=1024, le=65535)]] | None = Field(
@@ -376,11 +379,14 @@ class OAuthClient(BaseModel):
             raise ValueError(
                 "authorization_url and token_url are given together, or discovered"
             )
-        # The registration endpoint is found where the other two are.
-        if self.registration == "dynamic" and self.authorization_url is not None:
+        # The registration endpoint or CIMD support is discovered with the other endpoints.
+        if (
+            self.registration in ("dynamic", "cimd")
+            and self.authorization_url is not None
+        ):
             raise ValueError(
-                "a dynamically registered client discovers its endpoints from the "
-                "MCP server"
+                "a dynamically registered or CIMD client discovers its endpoints from "
+                "the MCP server"
             )
         if self.loopback_ports is not None:
             if "loopback" not in self.redirect:
@@ -1483,9 +1489,9 @@ class ConnectionDefinition(BaseModel):
         # Discovery starts from an MCP server, so without one the catalog names
         # the endpoints, and the client is the operator's.
         if self.mcp is None and oauth is not None:
-            if oauth.registration == "dynamic":
+            if oauth.registration in ("dynamic", "cimd"):
                 raise ValueError(
-                    "a dynamically registered client is found through an MCP "
+                    "a dynamically registered or CIMD client is found through an MCP "
                     "server, and this entry has none"
                 )
             if oauth.authorization_url is None or oauth.revocation_discovered:

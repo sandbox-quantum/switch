@@ -64,6 +64,7 @@ from switch_core.connections.loader import (
 )
 from switch_core.connections.oauth_clients import (
     core_callback,
+    is_https_url,
     loopback_redirect,
     sign_in_mode,
 )
@@ -302,6 +303,7 @@ class ServiceFlows:
             oauth is not None
             and "core" in oauth.redirect
             and self._public_url is not None
+            and (oauth.registration != "cimd" or is_https_url(self._public_url))
         )
 
     def authorize_url(self, service: str, state: str) -> str:

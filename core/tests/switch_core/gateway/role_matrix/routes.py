@@ -1798,6 +1798,10 @@ UNAUTHENTICATED: dict[str, str] = {
     "GET /gateway/service-connections/{service}/flows/callback": (
         "A browser handoff, tied to its flow by the state it carries."
     ),
+    "GET /gateway/service-connections/{service}/client-metadata.json": (
+        "Public OAuth Client ID Metadata Document (MCP CIMD) fetched by "
+        "authorization servers; carries no tenant data or secrets."
+    ),
     "GET /gateway/hosted-controller/machines": (
         "The hosted controller's, with its operator token; no session reaches it."
     ),

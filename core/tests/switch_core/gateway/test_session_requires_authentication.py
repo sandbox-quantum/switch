@@ -121,6 +121,8 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # The same handoff for every other service's sign-in (`connections/flows.py`).
     ("GET", "/service-connections/{service}/flows/authorize"),
     ("GET", "/service-connections/{service}/flows/callback"),
+    # Public OAuth Client ID Metadata Document (MCP CIMD), static config-only JSON.
+    ("GET", "/service-connections/{service}/client-metadata.json"),
     # No caller yet: the sign-in surface and what it hands back.
     ("GET", "/auth/config"),
     # The dashboard's product events, which the sign-in page sends too.

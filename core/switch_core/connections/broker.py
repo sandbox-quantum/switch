@@ -923,6 +923,23 @@ class ServiceBroker:
             return False
         return entry.definition.feature_flag == EXPERIMENTAL_CONNECTORS
 
+    def cimd_definition(self, service: str) -> ConnectionDefinition | None:
+        """The definition of `service` if it is enabled, not switched off on
+        this server, and uses Client ID Metadata Document (`registration: cimd`);
+        otherwise None."""
+        if (
+            not self.is_enabled(service)
+            or self.server_switched_off(service) is not None
+        ):
+            return None
+        entry = self._catalog.get(service)
+        if entry is None:
+            return None
+        oauth = entry.definition.auth.oauth
+        if oauth is None or oauth.registration != "cimd":
+            return None
+        return entry.definition
+
     def require_level_enforcement(
         self,
         service: str,
@@ -2447,6 +2464,14 @@ class ServiceBroker:
             return Unavailable("needs_public_url", needs_public_url(name))
         adapter = choice.adapter
         if adapter is None:
+            if oauth is not None and oauth.registration == "cimd":
+                if self._public_url is None:
+                    return Unavailable("needs_public_url", needs_public_url(name))
+                return Unavailable(
+                    "needs_https",
+                    f"{name} can't be used here: it needs Switch to have a "
+                    "public https address (GATEWAY_PUBLIC_URL).",
+                )
             kind = app_kind(entry.definition)
             if github_needs_https(kind, self._public_url):
                 return Unavailable("needs_https", cannot_work_here(name))

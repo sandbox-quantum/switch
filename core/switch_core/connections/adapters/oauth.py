@@ -185,6 +185,9 @@ class AuthorizationEndpoints:
     # says to omit it.
     resource: str | None
     client_authentication: ClientAuthentication
+    # Whether the authorization server advertises Client ID Metadata Document
+    # support (`client_id_metadata_document_supported: true`).
+    cimd_supported: bool = False
 
 
 def client_fields(
@@ -733,6 +736,8 @@ class OAuthAdapter:
             client_authentication=(
                 "client_secret_basic" if basic_only else "client_secret_post"
             ),
+            cimd_supported=metadata.get("client_id_metadata_document_supported")
+            is True,
         )
 
     def _initialize(self, mcp_url: str, headers: Mapping[str, str]) -> httpx.Request:

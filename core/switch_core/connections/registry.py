@@ -36,8 +36,11 @@ from switch_core.connections.loader import (
     ConnectionDefinition,
 )
 from switch_core.connections.oauth_clients import (
+    CimdClient,
     RegisteredClient,
+    cimd_client_id,
     client_name,
+    is_https_url,
     redirect_uris,
 )
 from switch_core.keys import Keyring
@@ -163,6 +166,19 @@ def build_adapter(
                     ),
                     redirect_uris=uris,
                     scopes=every_scope(definition),
+                ),
+                http,
+            )
+        if oauth.registration == "cimd":
+            if not is_https_url(registration.public_url):
+                return None
+            assert registration.public_url is not None
+            return OAuthAdapter(
+                definition,
+                CimdClient(
+                    service=slug,
+                    name=definition.name,
+                    client_id=cimd_client_id(registration.public_url, slug),
                 ),
                 http,
             )
