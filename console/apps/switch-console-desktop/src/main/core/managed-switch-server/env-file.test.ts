@@ -284,6 +284,11 @@ describe('buildEnvFile', () => {
     expect(composeYaml).toMatch(/^\s+TELEMETRY_ENABLED:\s*$/m);
   });
 
+  it('marks the stack as Console-managed and forwards MANAGED_BY_CONSOLE through compose', () => {
+    expect(vars.MANAGED_BY_CONSOLE).toBe('true');
+    expect(composeYaml).toMatch(/^\s+MANAGED_BY_CONSOLE:\s*$/m);
+  });
+
   it('points the deeplink redirect at the API, not the operator UI', () => {
     // switch-core only rewrites `switchdash://` links into clickable http ones
     // when this is set, and serves the redirect on the agent-bridge app — so

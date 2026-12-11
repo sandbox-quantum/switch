@@ -1,4 +1,3 @@
-import logging
 import os
 import re
 import ssl
@@ -17,6 +16,7 @@ from pydantic import (
     AwareDatetime,
     BaseModel,
     Field,
+    PrivateAttr,
     field_validator,
     model_validator,
 )
@@ -40,8 +40,6 @@ from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
 
 DeploymentKind = Literal["switch_cloud", "managed_by_console", "self_hosted"]
-
-logger = logging.getLogger(__name__)
 
 # The modes DECISION_DEFAULT_ROUTING accepts (`decision/routing.DEFAULT_MODES`).
 DefaultRoutingSetting = Literal["auto_route", "follow_ups", "mentions_only"]
@@ -285,6 +283,7 @@ class SwitchConfig(BaseSettings):
     # Console-managed servers (`MANAGED_BY_CONSOLE=true`) log a warning and drop
     # unknown keys so a newer Console can never stop a pinned core from starting.
     feature_flags_enabled: str = ""
+    _dropped_unknown_feature_flags: tuple[str, ...] = PrivateAttr(default=())
     # Set by Switch Console on a server it runs for someone (MANAGED_BY_CONSOLE),
     # so an agent can tell them apart from Switch Cloud and a self-hosted server.
     managed_by_console: bool = False
@@ -2050,11 +2049,7 @@ class SwitchConfig(BaseSettings):
         unknown = sorted(self._enabled_feature_flags() - KNOWN_FEATURE_FLAGS)
         if unknown:
             if self.deployment_kind == "managed_by_console":
-                logger.warning(
-                    "Ignoring unknown feature flag(s) in FEATURE_FLAGS_ENABLED "
-                    "(MANAGED_BY_CONSOLE=true): %s",
-                    ", ".join(unknown),
-                )
+                self._dropped_unknown_feature_flags = tuple(unknown)
                 known_only = [
                     key.strip()
                     for key in self.feature_flags_enabled.split(",")
@@ -2074,6 +2069,16 @@ class SwitchConfig(BaseSettings):
                     "FEATURE_FLAGS_ENABLED as well."
                 )
         return self
+
+    def feature_flag_warnings(self) -> list[str]:
+        """Startup warnings for unknown flags dropped on Console-managed servers."""
+        if not self._dropped_unknown_feature_flags:
+            return []
+        return [
+            "Ignoring unknown feature flag(s) in FEATURE_FLAGS_ENABLED "
+            "(MANAGED_BY_CONSOLE=true): "
+            f"{', '.join(self._dropped_unknown_feature_flags)}"
+        ]
 
     def _enabled_feature_flags(self) -> set[str]:
         return {

@@ -3026,6 +3026,8 @@ def main() -> None:
     )
     for warning in deprecated_env_names():
         logger.warning(warning)
+    for warning in config.feature_flag_warnings():
+        logger.warning(warning)
     check_sign_in_redirects(CATALOG, config.service_sign_in_redirect)
     for warning in sign_in_redirect_warnings(
         CATALOG, config.service_sign_in_redirect, config.gateway_public_url

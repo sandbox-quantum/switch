@@ -4,7 +4,10 @@ A feature flag is a named on/off switch for the whole deployment. It is set
 when the server is deployed (``FEATURE_FLAGS_ENABLED``, a comma-separated list
 of the flags that are on) and nobody can change it while the server runs.
 Every flag not listed is off. Naming a key that is not registered here is a
-startup error, so a typo cannot silently leave a flag off.
+startup error on self-hosted and Switch Cloud deployments, so a typo cannot
+silently leave a flag off; Console-managed servers (``MANAGED_BY_CONSOLE=true``)
+log a warning and drop unknown keys so a newer Console never stops a pinned
+server from starting.
 
 Core reads them from config. Agents read them at ``GET /agents/feature-flags``,
 and Switch Console and the dashboard at ``GET /gateway/feature-flags``. Console
