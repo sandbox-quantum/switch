@@ -68,19 +68,22 @@ access:
       - change_events.read
       - incident_workflows:instances.write
 tools:
-  # Combine PagerDuty MCP annotations with explicit destructive and never
-  # overrides so incident state changes and workflows are tightly gated.
+  # Follow live-verified PagerDuty MCP tool annotations (18 live tools measured
+  # 2026-12-11 from https://mcp.pagerduty.com/mcp) with explicit destructive and
+  # never overrides so incident mutations are gated and infrastructure mutations
+  # are withheld at both OAuth scope and tool layers.
   mode: classified
   destructive:
-    - resolve_incident
     - manage_incidents
-    - reassign_incident
-    - create_incident
-    - trigger_incident_workflow
-    - delete_schedule_override
+    - manage_schedules
+    - manage_alert_grouping
+    - manage_status_pages
   never:
-    # Account, user, team, service, escalation policy, and webhook mutations
-    # are withheld from every grant.
+    # Account, user, team, service, orchestration, and webhook mutations are
+    # withheld from every grant (defense-in-depth alongside excluded scopes).
+    - manage_services
+    - manage_teams
+    - manage_event_orchestrations
     - delete_service
     - delete_team
     - delete_user
