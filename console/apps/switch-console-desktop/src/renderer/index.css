@@ -7,7 +7,7 @@
 /* The chat UI lives in its own package, outside this app's directory. */
 @source '../../../../packages/chat-ui/src';
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(.dark *, .emdark *));
 @custom-variant dark-black (&:is(.dark-black *));
 @custom-variant emlight (&:is(.emlight *));
 @custom-variant emdark (&:is(.emdark *));

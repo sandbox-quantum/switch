@@ -16,6 +16,8 @@ whose account at the vendor would then be connected as theirs.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
 from html import escape
@@ -88,21 +90,64 @@ def _cookie_path(service: str) -> str:
     return f"/gateway/service-connections/{service}/flows/callback"
 
 
+_PAGE_CSS = (
+    ":root{color-scheme:light dark;--bg:linear-gradient(180deg,#b9d6e5 0%,#cfdfe8 32%,#e6e9ea 64%,#f3ddd3 100%);"
+    "--card:rgba(255,255,255,.68);--border:rgba(255,255,255,.78);--fg:#1b1817;--muted:#57534e;--shadow:0 12px 48px rgba(40,20,10,.12)}"
+    "@media(prefers-color-scheme:dark){:root{--bg:linear-gradient(180deg,#0e3946 0%,#16313b 35%,#22292f 65%,#3a2826 100%);"
+    "--card:rgba(24,24,27,.68);--border:rgba(255,255,255,.14);--fg:#fafafa;--muted:#9f9fa9;--shadow:0 12px 48px rgba(0,0,0,.45)}}"
+    "*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;"
+    "background:var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;-webkit-font-smoothing:antialiased}"
+    "main{width:100%;max-width:420px;padding:32px 28px;border-radius:24px;background:var(--card);border:1px solid var(--border);"
+    "backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);box-shadow:var(--shadow);text-align:center}"
+    ".brand{font-size:13px;font-weight:600;letter-spacing:-.01em;opacity:.75;margin:0 0 18px}"
+    ".badge{width:44px;height:44px;margin:0 auto 14px;border-radius:14px;display:flex;align-items:center;justify-content:center;"
+    "font-size:20px;font-weight:700}"
+    ".badge-ok{background:rgba(0,153,102,.14);color:#007d55}"
+    ".badge-err{background:rgba(213,62,79,.14);color:#ac3943}"
+    "h1{margin:0 0 10px;font-size:20px;font-weight:600;letter-spacing:-.015em}"
+    "p{margin:0;font-size:14px;line-height:1.55;color:var(--muted)}"
+)
+_PAGE_STYLE_HASH = base64.b64encode(
+    hashlib.sha256(_PAGE_CSS.encode("utf-8")).digest()
+).decode("ascii")
+_PAGE_CSP = (
+    f"default-src 'none'; style-src 'sha256-{_PAGE_STYLE_HASH}'; "
+    "form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+)
+
+
 def _page(name: str, message: str, status: int) -> HTMLResponse:
     title = escape(f"Switch · {name}")
+    is_ok = 200 <= status < 300
+    badge_cls = "badge badge-ok" if is_ok else "badge badge-err"
+    badge_symbol = "&#10003;" if is_ok else "!"
+    heading = escape(
+        f"{name} connected"
+        if is_ok
+        else (
+            "Could not complete sign-in"
+            if name == "Connections"
+            else f"Could not connect {name}"
+        )
+    )
+    body = (
+        "<!doctype html><html lang=en><head><meta charset=utf-8>"
+        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        f"<title>{title}</title>"
+        f"<style>{_PAGE_CSS}</style></head><body><main>"
+        "<div class=brand>Switch</div>"
+        f"<div class='{badge_cls}' aria-hidden=true>{badge_symbol}</div>"
+        f"<h1>{heading}</h1>"
+        f"<p>{escape(message)}</p>"
+        "</main></body></html>"
+    )
     return HTMLResponse(
-        "<!doctype html><html lang=en><meta charset=utf-8>"
-        "<meta name=viewport content='width=device-width'>"
-        f"<title>{title}</title><body><main><h1>{title}</h1><p>"
-        + escape(message)
-        + "</p></main></body></html>",
+        body,
         status_code=status,
         headers={
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": (
-                "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
-            ),
+            "Content-Security-Policy": _PAGE_CSP,
         },
     )
 

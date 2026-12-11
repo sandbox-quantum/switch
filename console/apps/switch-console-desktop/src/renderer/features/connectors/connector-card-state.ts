@@ -260,6 +260,7 @@ export function connectorCardView(
     description: entry.description,
     meta: entry.category,
     comingSoon: state.kind === 'coming_soon',
+    experimental: Boolean(entry.experimental),
     blocked: BLOCKED.has(state.kind),
     badge:
       state.kind !== 'connect' && state.kind !== 'connected'

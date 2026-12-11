@@ -1,0 +1,35 @@
+name: Connector Read-Only Drift Probe
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Optional connector slug to probe (leave empty for all enabled OAuth MCP connectors)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  drift-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Sync switch-core dependencies
+        run: uv sync --project core
+      - name: Run Layer 1 connector contract snapshots
+        run: uv run --project core pytest -c core/pyproject.toml core/tests/switch_core/connections/test_wave0_foundation.py
+      - name: Run Layer 3 read-only OAuth discovery drift probe
+        env:
+          SERVICE: ${{ inputs.service }}
+        run: |
+          if [ -n "$SERVICE" ]; then
+            uv run --project core python scripts/connector_drift_probe.py --service "$SERVICE"
+          else
+            uv run --project core python scripts/connector_drift_probe.py
+          fi

@@ -17,7 +17,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -107,6 +107,8 @@ async def _grant_view(
         "access": grant.access,
         "tool_mode": grant.tool_mode,
         "tools": list(grant.tools),
+        "destructive_mode": grant.destructive_mode,
+        "allowed_destructive_tools": list(grant.allowed_destructive_tools),
         "effective_tools": (
             []
             if entry is None
@@ -191,7 +193,8 @@ async def list_service_connections(
                 "mcp_urls": []
                 if definition.mcp is None
                 else [server.url for server in definition.mcp.servers],
-                "enabled": definition.enabled,
+                "enabled": broker.is_enabled(definition.slug),
+                "experimental": broker.is_experimental(definition.slug),
                 "auth_type": definition.auth.type,
                 "connectable": standing.connectable,
                 "configured": unavailable is None,
@@ -273,10 +276,7 @@ async def list_service_connections(
                 ),
                 # The levels follow the vendor's own labels on its tools
                 # (MCP annotations), not lists in Switch, for people to be told.
-                "levels_from_vendor": (
-                    definition.tools is not None
-                    and definition.tools.mode == "vendor_labels"
-                ),
+                "levels_from_vendor": definition.uses_vendor_tool_labels,
                 "token_lifetime": (
                     None if definition.token is None else definition.token.max_lifetime
                 ),
@@ -389,7 +389,7 @@ async def list_service_agents(
 ) -> list[dict[str, Any]]:
     """The person's own agents in this workspace, each with its grant on
     `service` if it has one, and whether others can address it."""
-    _enabled_entry(service)
+    _enabled_entry(service, broker)
     agents = list(
         await session.scalars(
             select(Agent)
@@ -442,16 +442,15 @@ async def get_tool_levels(
     """What each level of the person's connection to `service` offers, where
     the vendor's own tool labels decide: `read`, the tools it marks
     read-only; `write`, the rest; `never`, those no grant is offered."""
-    _enabled_entry(service)
+    _enabled_entry(service, broker)
     try:
         return await broker.tool_levels(session, owner_id=user.id, service=service)
     except ServiceError as error:
         return service_refusal(error)
 
 
-def _enabled_entry(service: str) -> None:
-    entry = CATALOG.get(service)
-    if entry is None or not entry.definition.enabled:
+def _enabled_entry(service: str, broker: ServiceBroker) -> None:
+    if not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
 
 
@@ -465,7 +464,7 @@ async def service_in_workspace(
     """Who in this workspace uses `service`, for its admins: everyone
     connected, with how many of their agents are granted it, and every agent
     granted it, whoever owns it."""
-    _enabled_entry(service)
+    _enabled_entry(service, broker)
     tenant_id = require_tenant_id()
     standing = await broker.standing(session, service)
     granted = {
@@ -834,6 +833,10 @@ class GrantBody(BaseModel):
     access: Literal["read", "write"] | None = None
     tool_mode: Literal["allow", "deny"] | None = None
     tools: list[str] | None = None
+    destructive_mode: Literal["off", "ask", "allow"] | None = None
+    allowed_destructive_tools: (
+        list[Annotated[str, Field(min_length=1, max_length=256)]] | None
+    ) = Field(default=None, max_length=256)
     resources: dict[str, Any]
 
 
@@ -867,6 +870,8 @@ async def set_service_grant(
             tool_mode=body.tool_mode,
             tools=body.tools,
             resources=body.resources,
+            destructive_mode=body.destructive_mode,
+            allowed_destructive_tools=body.allowed_destructive_tools,
         )
     except ServiceError as error:
         return service_refusal(error)

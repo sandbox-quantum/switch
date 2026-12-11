@@ -480,7 +480,7 @@ async def _services(
     entries = []
     for entry in CATALOG.values():
         definition = entry.definition
-        if not definition.enabled:
+        if not broker.is_enabled(definition.slug):
             continue
         standing = await broker.standing(session, definition.slug)
         unavailable = standing.unavailable

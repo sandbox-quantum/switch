@@ -428,6 +428,7 @@ export function connectorCardView(
     description: connection.description,
     meta,
     comingSoon: !connection.enabled,
+    experimental: Boolean(connection.experimental),
     blocked: !connection.workspace_enabled || !connection.connectable,
     busy,
   };

@@ -16,6 +16,7 @@ export function ConnectorTile({
   Icon,
   slug,
   name,
+  badge,
   inert,
   onOpen,
   control,
@@ -24,6 +25,8 @@ export function ConnectorTile({
   Icon: ConnectorIcon;
   slug: string;
   name: string;
+  /** Optional inline badge beside the title (e.g. Experimental). */
+  badge?: ReactNode;
   /** Opening nothing: a service not built yet. Its section and badge say so. */
   inert: boolean;
   /** What the whole tile opens; null for a tile whose control is all it offers. */
@@ -33,7 +36,10 @@ export function ConnectorTile({
 }) {
   const lines = (
     <>
-      <span className="block truncate text-sm font-medium text-foreground">{name}</span>
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="truncate text-sm font-medium text-foreground">{name}</span>
+        {badge}
+      </span>
       {children}
     </>
   );

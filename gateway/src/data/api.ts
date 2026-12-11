@@ -4191,6 +4191,8 @@ export interface ServiceGrant {
   access: "read" | "write";
   tool_mode: "allow" | "deny";
   tools: string[];
+  destructive_mode?: "off" | "ask" | "allow";
+  allowed_destructive_tools?: string[];
   effective_tools: string[];
   resources: Record<string, unknown>;
   /** For a grant that names repositories (GitHub's), each one its owner
@@ -4246,10 +4248,27 @@ export async function fetchServiceGrants(agentId: string): Promise<ServiceGrants
 export async function setServiceGrant(
   agentId: string,
   service: string,
-  grant: { access: "read" | "write" | null; resources: Record<string, unknown> },
+  grant: {
+    access: "read" | "write" | null;
+    resources: Record<string, unknown>;
+    destructive_mode?: "off" | "ask" | "allow";
+    allowed_destructive_tools?: string[];
+  },
 ): Promise<{ grant: ServiceGrant; warning: string | null }> {
   // An on/off grant names no level: Switch gives it the connection's.
-  const body = grant.access === null ? { resources: grant.resources } : grant;
+  const body =
+    grant.access === null
+      ? { resources: grant.resources }
+      : {
+          access: grant.access,
+          resources: grant.resources,
+          ...(grant.destructive_mode !== undefined
+            ? { destructive_mode: grant.destructive_mode }
+            : {}),
+          ...(grant.allowed_destructive_tools !== undefined
+            ? { allowed_destructive_tools: grant.allowed_destructive_tools }
+            : {}),
+        };
   return jsonRequest(`/agents/${agentId}/service-grants/${service}`, "PUT", body);
 }
 
@@ -4296,6 +4315,7 @@ export interface ServiceConnection {
   category: string;
   description: string;
   enabled: boolean;
+  experimental?: boolean;
   connectable: boolean;
   /** Why the service cannot be granted to agents on this server; null when it can. */
   unavailable_reason: string | null;
@@ -4509,7 +4529,7 @@ export async function clearWorkspaceService(service: string): Promise<{ warning:
 }
 
 /** What each level of a service offers, by its vendor's own tool labels. */
-export type ToolLevels = { read: string[]; write: string[]; never: string[] };
+export type ToolLevels = { read: string[]; write: string[]; destructive?: string[]; never: string[] };
 
 export async function fetchToolLevels(service: string): Promise<ToolLevels> {
   return jsonRequest<ToolLevels>(`/service-connections/${encodeURIComponent(service)}/tool-levels`, "GET");

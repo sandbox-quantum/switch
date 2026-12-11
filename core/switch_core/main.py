@@ -2729,6 +2729,7 @@ def build_service_broker(
             oauth_clients=connector_apps.oauth_clients(),
             http=http,
             registration=registration,
+            feature_flags=config.feature_flags,
         ),
         organization_apps=organization_apps,
         disabled=config.disabled_services,
@@ -2738,6 +2739,7 @@ def build_service_broker(
         workspace_gate=True,
         public_url=config.gateway_public_url,
         allow_non_expiring_keys=config.allow_non_expiring_keys,
+        feature_flags=config.feature_flags,
     )
 
 

@@ -1919,11 +1919,15 @@ export const workspacesController = createRPCController({
     service: string;
     access: 'read' | 'write' | null;
     resources: Record<string, unknown>;
+    destructive_mode?: 'off' | 'ask' | 'allow';
+    allowed_destructive_tools?: string[];
   }): Promise<string | null> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       setServiceGrant(server, params.agentId, params.service, {
         access: params.access,
         resources: params.resources,
+        destructive_mode: params.destructive_mode,
+        allowed_destructive_tools: params.allowed_destructive_tools,
       })
     ),
 

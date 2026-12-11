@@ -1,0 +1,21 @@
+{
+  "service": "stripe",
+  "measured_at": "2026-12-08",
+  "tools": [
+    { "name": "stripe_api_read", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "stripe_api_search", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "stripe_api_details", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "stripe_search", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "stripe_analytics", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "get_balance_summary", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "search_stripe_documentation", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "list_available_accounts_or_orgs", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "manage_stripe_accounts", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "send_stripe_feedback", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "stripe_implementation_planner", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "stripe_api_write", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "atlas_company_formation", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "send_money", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "transfer_money", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" }
+  ]
+}

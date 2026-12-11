@@ -113,6 +113,13 @@ ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 # can name one; an agent already defined on one keeps running.
 ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 
+# Experimental service connectors: new connectors incubating in the catalog
+# (`feature_flag: experimental_connectors` in `connection.yaml`). With it off
+# (default in prod), those entries appear as Coming soon and cannot be
+# connected or granted. With it on (dev/staging), they become connectable with
+# an Experimental badge while still respecting org/workspace switches.
+EXPERIMENTAL_CONNECTORS = "experimental_connectors"
+
 # Flags that need another flag on: the server refuses a configuration with
 # the key on and any of its values off, and tools that turn flags off one at a
 # time (scripts/e2e_surface.py) turn the dependants off with it.
@@ -181,5 +188,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
+        EXPERIMENTAL_CONNECTORS,
     }
 )

@@ -3340,7 +3340,7 @@ def test_an_oauth_entry_takes_its_levels_from_the_vendors_labels(catalog_copy):
         ),
         (
             "tools: { mode: listed, read: [list_items], write: [], never: [x] }",
-            "only vendor_labels tools name tools never offered",
+            "only vendor_labels or classified tools name tools never offered",
         ),
     ],
 )

@@ -369,6 +369,8 @@ class ServiceConnectionStore:
         chosen_resources: dict[str, Any],
         account_id: str,
         created_by: str,
+        destructive_mode: str = "ask",
+        allowed_destructive_tools: list[str] | None = None,
     ) -> ServiceGrant:
         """Create the agent's grant for the service, or replace it in place."""
         values: dict[str, Any] = {
@@ -376,6 +378,8 @@ class ServiceConnectionStore:
             "access": access,
             "tool_mode": tool_mode,
             "tools": tools,
+            "destructive_mode": destructive_mode,
+            "allowed_destructive_tools": sorted(set(allowed_destructive_tools or ())),
             "resources": resources,
             "chosen_resources": chosen_resources,
             "reach_checked_at": func.now() if chosen_resources else None,

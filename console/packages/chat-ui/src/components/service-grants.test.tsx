@@ -33,6 +33,7 @@ const READ: ServiceGrant = {
 const LEVELS: ToolLevels = {
   read: ['stripe_api_read', 'stripe_search'],
   write: ['stripe_api_write'],
+  destructive: ['delete_customer'],
   never: ['send_money'],
 };
 
@@ -58,42 +59,83 @@ function card(
 
 afterEach(cleanup);
 
-describe('OnOffGrant, levels by the vendor’s labels', () => {
-  it('reads the tools only when the list is opened, then shows each group', async () => {
+describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
+  it('loads tool tiers inline inside Read, Write, and Destructive cards and grays out Write & Destructive at Read', async () => {
     const read = vi.fn(async () => LEVELS);
-    card(read);
-    const toggle = screen.getByRole('button', { name: /Available tools/ });
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(read).not.toHaveBeenCalled();
-
-    await userEvent.click(toggle);
+    const onTurnOn = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={STRIPE}
+          grant={READ}
+          agentName="helper"
+          busy={false}
+          hideTitle
+          onTurnOn={onTurnOn}
+          onTurnOff={() => {}}
+          onSetDestructive={() => {}}
+          readToolLevels={read}
+        />
+      </QueryClientProvider>
+    );
 
     expect(await screen.findByText('stripe_api_read')).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Tools Stripe marks as read-only.')).toBeTruthy();
-    expect(document.body.textContent).toContain(
-      'Tool classifications follow Stripe-provided metadata'
-    );
-    expect(screen.getByText('Read and write adds')).toBeTruthy();
-    expect(screen.getByText('Tools blocked by Switch.')).toBeTruthy();
-    expect(screen.getByText('send_money').className).toContain('line-through');
-    // At Read, what Read and write adds is shown as not offered.
+    // Write tool is shown dimmed at Read; Destructive requires Write
     expect(screen.getByText('stripe_api_write').className).toContain('text-foreground-passive');
+    expect(screen.getByText('Requires Write access above.')).toBeTruthy();
+    // Restricted (`never`) tools stay collapsed until clicked
+    expect(screen.queryByText('send_money')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /restricted tool/i }));
+    expect(screen.getByText('send_money').className).toContain('line-through');
+
+    // Toggling Write switches access to write
+    await userEvent.click(screen.getByRole('switch', { name: 'Write access for Stripe' }));
+    expect(onTurnOn).toHaveBeenCalledWith('write');
   });
 
   it('says so when the tools cannot be read', async () => {
     card(async () => {
       throw new Error('Switch could not read Stripe’s tools.');
     });
-    await userEvent.click(screen.getByRole('button', { name: /Available tools/ }));
     expect((await screen.findByRole('alert')).textContent).toContain('could not read');
   });
 
-  it('offers no list where the levels are Switch’s own, or nothing can read them', () => {
+  it('renders simple Read / Read and write segmented control where levels are not vendor-labeled', () => {
     card(async () => LEVELS, { ...STRIPE, levels_from_vendor: false });
-    expect(screen.queryByRole('button', { name: /Available tools/ })).toBeNull();
-    cleanup();
-    card(null);
-    expect(screen.queryByRole('button', { name: /Available tools/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Read and write' })).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Write access for Stripe' })).toBeNull();
+  });
+
+  it('requires a second confirmation listing destructive tools before saving Allow', async () => {
+    const onSetDestructive = vi.fn();
+    const read = vi.fn(async () => LEVELS);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={STRIPE}
+          grant={{ ...READ, access: 'write', destructive_mode: 'ask' }}
+          agentName="helper"
+          busy={false}
+          onTurnOn={() => {}}
+          onTurnOff={() => {}}
+          onSetDestructive={onSetDestructive}
+          readToolLevels={read}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('delete_customer')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    expect(onSetDestructive).not.toHaveBeenCalled();
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('delete_customer');
+
+    await userEvent.click(screen.getByRole('button', { name: /Allow 1 tool/ }));
+    expect(onSetDestructive).toHaveBeenCalledWith('allow', ['delete_customer']);
   });
 });

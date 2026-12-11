@@ -185,6 +185,7 @@ def build_adapters(
     oauth_clients: Mapping[str, OAuthClientCredentials],
     http: httpx.AsyncClient,
     registration: ClientRegistration,
+    feature_flags: Mapping[str, bool] | None = None,
 ) -> dict[str, ServiceAdapter]:
     """An adapter for each enabled entry this server is set up for.
 
@@ -192,9 +193,13 @@ def build_adapters(
     `http` is how OAuth/MCP adapters reach their vendors: one client, held to
     the server's outbound policy.
     """
+    flags = feature_flags or {}
     adapters: dict[str, ServiceAdapter] = {}
     for slug, entry in catalog.items():
         if not entry.definition.enabled:
+            continue
+        flag = entry.definition.feature_flag
+        if flag is not None and not flags.get(flag, False):
             continue
         adapter = build_adapter(
             slug,
