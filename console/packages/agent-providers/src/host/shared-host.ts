@@ -1044,6 +1044,9 @@ export async function runSharedHost(
     };
     /** Turn each room message handed over into the command it amounts to, in order. */
     const admitRoomMessages = async (inbox: SharedRoomInbox): Promise<void> => {
+      // Which attachments the session takes is read from its snapshot, which
+      // an event still being written to disk has not reached yet.
+      if (inbox.pending().length) await host!.published();
       for (const event of inbox.pending()) {
         const message = roomMessageSchema.safeParse(event.event);
         if (!message.success) {
