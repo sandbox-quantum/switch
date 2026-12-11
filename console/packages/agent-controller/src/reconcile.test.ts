@@ -143,6 +143,68 @@ describe('reconcile', () => {
     });
   });
 
+  it("gives an agent a key given from Console's key form in the variables its CLI reads", async () => {
+    givenLogin = {
+      status: 'connected',
+      provider: 'droid',
+      revision: '3',
+      kind: 'api-key',
+      credential: 'factory-key-placeholder',
+    };
+    await reconcile(assignment(agent({}, { provider: 'droid' })), deps());
+    expect(runtime.launches()[0]!.template.start.input.env).toMatchObject({
+      FACTORY_API_KEY: 'factory-key-placeholder',
+    });
+  });
+
+  it('gives an agent a model provider key as its provider, model and key', async () => {
+    givenLogin = {
+      status: 'connected',
+      provider: 'goose',
+      revision: '4',
+      kind: 'model-key',
+      credential: JSON.stringify({
+        v: 1,
+        provider: 'amazon-bedrock',
+        key: 'bedrock-key-placeholder',
+        model: 'eu.anthropic.claude-sonnet-5',
+        region: 'eu-central-1',
+      }),
+    };
+    await reconcile(assignment(agent({}, { provider: 'goose' })), deps());
+    const [launch] = runtime.launches();
+    expect(launch!.options.isolation).toBe('isolated');
+    expect(launch!.template.start.input.env).toMatchObject({
+      GOOSE_PROVIDER: 'aws_bedrock',
+      GOOSE_MODEL: 'eu.anthropic.claude-sonnet-5',
+      GOOSE_DISABLE_KEYRING: '1',
+      AWS_BEARER_TOKEN_BEDROCK: 'bedrock-key-placeholder',
+      AWS_REGION: 'eu-central-1',
+    });
+  });
+
+  it('gives each Qwen Code agent a memory folder of its own, under its state root', async () => {
+    await reconcile(
+      assignment(
+        agent({ agent_id: 'agent-1' }, { provider: 'qwen', name: 'one' }),
+        agent({ agent_id: 'agent-2' }, { provider: 'qwen', name: 'two' })
+      ),
+      deps()
+    );
+    const memory = runtime
+      .launches()
+      .map((launch) => launch.template.start.input.env.QWEN_CODE_MEMORY_BASE_DIR);
+    expect(memory).toEqual([
+      '/data/watchers/agent-1/provider-memory',
+      '/data/watchers/agent-2/provider-memory',
+    ]);
+  });
+
+  it('gives an agent on a provider that keeps nothing once per machine no such folder', async () => {
+    await reconcile(assignment(agent()), deps());
+    expect(runtime.launches()[0]!.template.start.input.env).toEqual({});
+  });
+
   it('does nothing more once the revision is applied and running', async () => {
     await reconcile(assignment(agent()), deps());
     runtime.calls.length = 0;
@@ -557,12 +619,12 @@ describe('planReconcile', () => {
 
 describe('the providers offered', () => {
   it('refuses an agent of a provider this controller does not offer, as box mode does', () => {
-    const pi = agent({}, { provider: 'pi' });
+    const kiro = agent({}, { provider: 'kiro' });
     const base = { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy };
-    expect(definitionProblem(pi, base)).toBeNull();
-    expect(definitionProblem(pi, { ...base, offered: PROVIDERS })).toBeNull();
-    expect(definitionProblem(pi, { ...base, offered: BOX_PROVIDERS })).toBe(
-      "This controller does not run the provider 'pi'."
+    expect(definitionProblem(kiro, base)).toBeNull();
+    expect(definitionProblem(kiro, { ...base, offered: PROVIDERS })).toBeNull();
+    expect(definitionProblem(kiro, { ...base, offered: BOX_PROVIDERS })).toBe(
+      "This controller does not run the provider 'kiro'."
     );
     expect(definitionProblem(agent(), { ...base, offered: BOX_PROVIDERS })).toBeNull();
   });

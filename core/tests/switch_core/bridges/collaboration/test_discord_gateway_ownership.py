@@ -73,6 +73,9 @@ class _Connection:
     def set_channel_update_handler(self, handler: Any) -> None:
         pass
 
+    def set_channel_create_handler(self, handler: Any) -> None:
+        pass
+
     def set_member_change_handler(self, handler: Any) -> None:
         pass
 

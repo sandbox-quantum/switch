@@ -11,7 +11,8 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setGrokBuildEnabled } from '@switch-console/shared';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { prepareCodexSessionHome } from '../codex/home';
 import {
   AUTHORIZED_USER_FIXTURE,
@@ -123,6 +124,71 @@ it("writes an OpenCode Go key as OpenCode's own login, in no variable", async ()
   if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
   // Withdrawn with the rest of the login files.
   expect(await clearHostedProvider(root, null)).toContain(path);
+});
+
+it("gives every key to Cursor's variable while grok_build is off, as before", async () => {
+  const cursor = { ...credential(''), provider: 'cursor' as const, kind: 'api-key' as const };
+  const env: Record<string, string> = { CURSOR_API_KEY: 'inherited', XAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(root, env, { ...cursor, credential: 'xai-fixture' }, 'agent');
+  expect(env).toEqual({ CURSOR_API_KEY: 'xai-fixture', XAI_API_KEY: 'inherited' });
+});
+
+it("gives Grok Build an xAI key in XAI_API_KEY and a Cursor key in Cursor's, never both", async () => {
+  setGrokBuildEnabled(true);
+  onTestFinished(() => {
+    setGrokBuildEnabled(false);
+  });
+  const cursor = { ...credential(''), provider: 'cursor' as const, kind: 'api-key' as const };
+  const xai: Record<string, string> = { CURSOR_API_KEY: 'inherited', XAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(root, xai, { ...cursor, credential: 'xai-fixture' }, 'grok');
+  expect(xai).toEqual({ XAI_API_KEY: 'xai-fixture' });
+  const old: Record<string, string> = { XAI_API_KEY: 'inherited' };
+  await materializeHostedProvider(root, old, { ...cursor, credential: 'key_fixture' }, 'agent');
+  expect(old).toEqual({ CURSOR_API_KEY: 'key_fixture' });
+});
+
+it("puts another provider's given key in the variable its runtime names, and writes no file", async () => {
+  for (const [provider, expected] of [
+    ['copilot', { COPILOT_GITHUB_TOKEN: 'fixture-key' }],
+    ['droid', { FACTORY_API_KEY: 'fixture-key' }],
+    // On Cline's own provider, whatever provider the machine names for Cline.
+    ['cline', { CLINE_API_KEY: 'fixture-key', CLINE_PROVIDER: 'cline', CLINE_MODEL: '' }],
+    ['junie', { JUNIE_API_KEY: 'fixture-key' }],
+  ] as const) {
+    const env: Record<string, string> = {};
+    await materializeHostedProvider(
+      root,
+      env,
+      { ...credential('fixture-key'), provider, kind: 'api-key' },
+      'fixture-cli'
+    );
+    expect(env, provider).toEqual(expected);
+  }
+  expect(await readdir(root)).toEqual([]);
+});
+
+it('refuses a given key for a provider Switch gives none to', async () => {
+  await expect(
+    materializeHostedProvider(
+      root,
+      {},
+      { ...credential('fixture-key'), provider: 'hermes', kind: 'api-key' },
+      'fixture-cli'
+    )
+  ).rejects.toThrow(/native authentication file/);
+});
+
+it('refuses a key for Antigravity, which takes none, as before', async () => {
+  // Antigravity has a login environment (for its sign-in file and Vertex AI),
+  // but no API key it can be given.
+  await expect(
+    materializeHostedProvider(
+      root,
+      {},
+      { ...credential('fixture-key'), provider: 'antigravity', kind: 'api-key' },
+      'fixture-cli'
+    )
+  ).rejects.toThrow(/native authentication file/);
 });
 
 it('refuses an Antigravity ACP token for agy, which would never read it', async () => {

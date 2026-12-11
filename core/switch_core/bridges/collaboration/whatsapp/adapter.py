@@ -1,26 +1,42 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
+import math
 import mimetypes
-from collections.abc import Awaitable, Callable
-from typing import Any, ClassVar
+import re
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Mapping
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from typing import Any, ClassVar, NamedTuple, TypeVar
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field, ValidationInfo, field_validator
 
 from switch_core.bridges.collaboration.adapter import (
+    UNSENT_HTTPX_ERRORS,
     ActivityMark,
     ActivityMarkRefused,
     AgentIdentity,
+    CardRejectedError,
+    ChannelNotBindable,
     MessagePartlySent,
     PlatformAdapter,
+    PrivateNoticeRefused,
+    RefusalKind,
+    RequestCard,
     RichContent,
     RichContentFailed,
+    RichContentThrottled,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.agent_marks import agent_marker
+from switch_core.bridges.collaboration.inbound_files import too_large
 from switch_core.bridges.collaboration.install import (
     InboundWebhook,
     WebhookAuthenticityError,
@@ -32,49 +48,128 @@ from switch_core.bridges.collaboration.models import (
     AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeOperationError,
     ChannelCreationUnsupported,
     ChannelType,
     CreatedChannel,
+    DirectMessageUnavailable,
+    DirectPrompt,
     FailureReason,
     InboundAgentJoin,
     InboundAppJoin,
     InboundCommand,
+    InboundInteraction,
     InboundMessage,
     InboundUserJoin,
+    KnownUserLabel,
+    PendingFile,
+    PrivateNoticeDelivery,
 )
-from switch_core.bridges.collaboration.session.renderers import Markup
-from switch_core.bridges.collaboration.session.renderers.neutral import turn_status
+from switch_core.bridges.collaboration.session.renderers import (
+    Control,
+    Drawn,
+    Markup,
+    numbered_label,
+    offered_controls,
+    option_press_id,
+    parse_option_press_id,
+    position_action,
+)
+from switch_core.bridges.collaboration.session.renderers.neutral import (
+    render_request,
+    turn_status,
+)
 from switch_core.bridges.collaboration.whatsapp.chunking import (
     MAX_CAPTION,
     MAX_MESSAGE,
     chunk_message,
 )
 from switch_core.bridges.collaboration.whatsapp.client import (
-    REENGAGEMENT_REQUIRED,
-    TOKEN_INVALID,
-    MediaTooLarge,
     WhatsAppGraphClient,
     WhatsAppGraphError,
+)
+from switch_core.bridges.collaboration.whatsapp.errors import (
+    LEGACY_CHAT,
+    TOKEN_CODES,
+    FailureKind,
+    SendFailure,
+    WhatsAppRefused,
+    WhatsAppStillBusy,
+    delivery_failure_reason,
+    send_failure,
 )
 from switch_core.bridges.collaboration.whatsapp.formatting import (
     to_markdown,
     to_whatsapp,
 )
+from switch_core.bridges.collaboration.whatsapp.interactive import (
+    MAX_BODY,
+    MAX_ROWS,
+    Choice,
+    choices_message,
+    link_message,
+    tapped,
+    title_limit,
+)
+from switch_core.bridges.collaboration.whatsapp.memory import PhoneBook, remember
 from switch_core.outbound import OutboundPolicy
+from switch_core.room_wide_mention import (
+    CODE_AND_URLS,
+    defuse_mass_mention_words_in_prose,
+)
+from switch_core.ui_spec import (
+    UI_POSITION_PREFIX,
+    UISpec,
+    button_press_id,
+    card_buttons,
+    card_link_buttons,
+    parse_button_press_id,
+    to_text,
+)
 
 logger = logging.getLogger(__name__)
 
 SIGNATURE_HEADER = "x-hub-signature-256"
 
-#: Said wherever a reply is refused for the 24-hour customer-service window.
-WINDOW_CLOSED = (
-    "WhatsApp refused this reply: a business can only send free-form messages "
-    "within 24 hours of the person's last message to it, and their last "
-    "message is older than that. It will go through once they write again. "
-    "Switch does not send WhatsApp template messages, which are the only thing "
-    "WhatsApp allows outside that window."
+_T = TypeVar("_T")
+
+#: How long one send waits out a short throttle or WhatsApp's own outage, in
+#: all, before it is handed back to be sent later (`WhatsAppStillBusy`). Long
+#: enough for a burst to pass, short enough not to hold the room's other
+#: messages behind it for long.
+_SEND_WAIT = 30.0
+_FIRST_RETRY_DELAY = 1.0
+_MAX_RETRY_DELAY = 15.0
+#: How long a message handed back waits before it is sent again: a rate limit
+#: on the whole account is measured in minutes, a throttle or an outage that
+#: outlasted `_SEND_WAIT` in less.
+_SEND_AGAIN_AFTER: Mapping[FailureKind, float] = {
+    "defer": 60.0,
+    "wait": 30.0,
+    "outage": 30.0,
+}
+#: How many split messages' later parts are kept for the bridge to map
+#: (`take_further_refs`), and how many sends no room message stands for are
+#: remembered (`_remember_unrelayed`). Bounded, since a ref nobody asks about
+#: is never taken.
+_REFS_KEPT = 256
+#: How many people's names and phone numbers are kept: those heard from most
+#: recently. Bounded, since anyone may write to the number.
+_PEOPLE_KEPT = 10_000
+
+# The tap being handled, while it is: a link prompt is answered with a reply
+# in the chat it was tapped in, and `settle_direct_prompt` is given only the
+# prompt's id.
+_PRESS: ContextVar[InboundInteraction | None] = ContextVar(
+    "switch_whatsapp_press", default=None
 )
+# What the button that opens a list says, on a request card and a link prompt.
+_CARD_OPENER = "Choose an answer"
+_PROMPT_OPENER = "Choose your number"
+# Said when WhatsApp Web delivers a tap on one of Switch's buttons with
+# nothing in it, which it is known to do, ahead of what to type instead.
+_EMPTY_TAP = "WhatsApp didn't pass on what you tapped."
 
 # The Cloud API's media limits, by the message type a file is sent as. A type
 # WhatsApp does not play inline is sent as a document, which carries any file.
@@ -93,7 +188,19 @@ _MEDIA_TYPES = ("image", "video", "audio", "document", "sticker")
 # Marks the message an agent is working on, as Slack and Telegram do.
 _WORKING_REACTION = "\U0001f440"
 
-_TURN_REF_PREFIX = "turn:"
+# A business-scoped user id: the country code, a dot, then letters or digits.
+_USER_ID = re.compile(r"[A-Z]{2}\.\w+")
+
+# A command: `!`, a name starting with a letter, and its arguments. Anything
+# else that starts with `!` (`!!!`, `! look`) is an ordinary message.
+_COMMAND = re.compile(r"^!([A-Za-z][\w-]*)(?:\s+(.*))?$", re.DOTALL)
+
+# Stands in for a star in an agent's name, which would end its bold early.
+_ASTERISK_OPERATOR = "\u2217"
+
+# Where Graph's media URLs point. The access token goes with a download, so it
+# is sent nowhere else.
+_MEDIA_HOST_DOMAIN = "fbsbx.com"
 
 
 def _media_kind(mimetype: str) -> tuple[str, int]:
@@ -138,9 +245,10 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
         description=(
             "A permanent token for a system user of your Meta business, with "
             "the whatsapp_business_messaging and whatsapp_business_management "
-            "permissions. Business settings → Users → System users → Generate "
-            "new token. The temporary token on the app's API Setup page also "
-            "works, but expires after 24 hours."
+            "permissions. Business settings → Users → System users: add an "
+            "Admin system user, assign it the app, then Generate token with "
+            "expiry Never. The temporary token on the app's API Setup page "
+            "also works, but expires within hours."
         ),
     )
     app_id: str = Field(
@@ -154,7 +262,8 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
         title="Phone number ID",
         description=(
             "The numeric ID of the business phone number, not the number "
-            "itself. App dashboard → WhatsApp → API Setup, under the 'From' "
+            "itself. App dashboard → Use cases → Connect with customers "
+            "through WhatsApp → Customize → API Setup, under the 'From' "
             "number."
         ),
     )
@@ -170,8 +279,9 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
         title="Verify token",
         description=(
             "Any string you choose. Enter the same string as the Verify token "
-            "in the app's WhatsApp → Configuration → Webhook settings; Meta "
-            "sends it back when it checks the webhook address."
+            "in the webhook settings of the app's WhatsApp use case "
+            "(Customize → Configuration); Meta sends it back when it checks "
+            "the webhook address."
         ),
     )
 
@@ -191,7 +301,7 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
         if not value.isdigit():
             raise ValueError(
                 "phone_number_id is the numeric ID shown under the 'From' "
-                "number on the app's WhatsApp → API Setup page, not the phone "
+                "number on the app's WhatsApp API Setup page, not the phone "
                 "number itself."
             )
         return value
@@ -210,9 +320,11 @@ class WhatsAppAdapter(PlatformAdapter):
     """WhatsApp collaboration bridge adapter, on the WhatsApp Business Cloud API.
 
     One business phone number, on the operator's own Meta app. Every chat is
-    one person writing to that number: WhatsApp gives a business no way to
-    start a chat or create a group from the API, so a chat's room is made when
-    the person first writes. Group messages are not bridged.
+    one person writing to that number, and WhatsApp gives a business no way to
+    start a chat, so every chat is the lobby, as a direct chat with the bot is
+    on Telegram: a person whose WhatsApp account is linked to Switch gets a
+    room with their switch-buddy on their first message, and anyone else is
+    told how to link and gets no room. Group messages are not bridged.
 
     Single identity: every agent posts as the business number, which WhatsApp
     shows under the business profile's name, so the agent's name is written at
@@ -226,10 +338,12 @@ class WhatsAppAdapter(PlatformAdapter):
 
     - No threads. A reply sent under a thread quotes the message it answers,
       and a person's quote-reply arrives with the quoted message as its root.
-    - No edits or deletes of a sent message, so a turn is not drawn as a
-      message at all: the person sees a 👀 reaction and the typing indicator
-      on their message while the agent works, then the agent's reply. A
-      request card is posted once and not redrawn when it is answered.
+    - No edits or deletes of a sent message (`edits_messages` False), so a
+      turn is not drawn as a message at all: the person sees a 👀 reaction
+      and the typing indicator on their message while the agent works, then
+      the agent's reply. Each new problem gets a message of its own, and a
+      request card, which cannot be redrawn as answered, gets one reply under
+      it saying how it was settled.
     - Free-form replies only within 24 hours of the person's last message.
       Outside it WhatsApp refuses the send, and the refusal says why.
     """
@@ -239,12 +353,23 @@ class WhatsAppAdapter(PlatformAdapter):
     receives_webhooks: ClassVar[bool] = True
     # The person starts the chat; a business cannot.
     supports_channel_creation: ClassVar[bool] = False
+    supports_private_channels: ClassVar[bool] = False
+    # Opens nothing: every event arrives by webhook, at whichever process
+    # Meta reaches.
+    keeps_quiet_unless_listening: ClassVar[bool] = True
+    #: Every chat is the person's own with the business number.
+    private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
     # The business only knows the people who have written to it.
     supports_directory_search: ClassVar[bool] = False
     # WhatsApp links only a bare http(s) URL.
     renders_custom_url_schemes: ClassVar[bool] = False
 
     draws_session_activity: ClassVar[bool] = True
+
+    #: Nothing sent on WhatsApp can be edited or deleted, so the core never
+    #: asks this adapter to.
+    edits_messages: ClassVar[bool] = False
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
 
     #: A problem somebody has to act on gets its own message, because no
     #: message here can be edited to say so.
@@ -269,6 +394,29 @@ class WhatsAppAdapter(PlatformAdapter):
             app_secret=config.app_secret,
             phone_number_id=config.phone_number_id,
         )
+        # The business number's digits, for its `wa.me` link: from the
+        # webhook's metadata, or asked of Graph the first time it is needed.
+        self._business_number: str | None = None
+        # The later parts of each split message, by its first part's id,
+        # until the bridge takes them to map (`take_further_refs`).
+        self._further_refs: OrderedDict[str, list[str]] = OrderedDict()
+        # How each person is shown where an `@handle` names them, since
+        # WhatsApp has no mentions (`to_whatsapp`): by handle. Someone
+        # forgotten is shown by the handle without its id.
+        self._people: OrderedDict[str, str] = OrderedDict()
+        # Each person's phone number, as their messages carry it. Replies go
+        # to the number when it is known: a test number's list of allowed
+        # recipients matches phone numbers only, and refuses a user id with
+        # 131030 even for someone on it. In memory, so until a person writes
+        # again after a restart, replies go by user id.
+        self._phone_book = PhoneBook(_PEOPLE_KEPT)
+        # Sends no room message stands for (the working reaction, a private
+        # notice, the note that a message was cut short), so a late failure
+        # of one is logged rather than looked for in a room.
+        self._unrelayed_refs: OrderedDict[str, None] = OrderedDict()
+        # What to type or do instead of tapping, by the id of each message
+        # this bridge drew buttons on, for a tap WhatsApp delivers empty.
+        self._tap_hints: OrderedDict[str, str] = OrderedDict()
 
     # ── Declarations ─────────────────────────────────────────────────────────
 
@@ -345,12 +493,109 @@ class WhatsAppAdapter(PlatformAdapter):
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
         if isinstance(exc, WhatsAppGraphError):
-            if exc.code == TOKEN_INVALID or exc.status == 401:
+            if exc.code in TOKEN_CODES or exc.status == 401:
                 return "auth_failed"
             return "platform_error"
         if isinstance(exc, httpx.RequestError):
             return "network"
         return None
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """Read Meta's code, which says more than its status: nearly every
+        refusal is a 400. A refusal that shuts the chat (a closed window, a
+        blocked person, the account's billing) is `forbidden`, as Telegram's
+        blocked bot is; one of a single message is left to the shared rules."""
+        if isinstance(exc, WhatsAppStillBusy):
+            return "platform_error" if exc.kind == "outage" else "rate_limited"
+        if isinstance(exc, WhatsAppRefused):
+            if exc.code in TOKEN_CODES or exc.status == 401:
+                return "auth"
+            return None if exc.channel_reachable else "forbidden"
+        if isinstance(exc, WhatsAppGraphError):
+            if exc.code in TOKEN_CODES or exc.status == 401:
+                return "auth"
+            kind = send_failure(exc).kind
+            if kind == "chat":
+                return "forbidden"
+            if kind in ("wait", "defer"):
+                return "rate_limited"
+            if kind == "outage":
+                return "platform_error"
+        return None
+
+    @classmethod
+    def classify_refusal(cls, exc: BaseException) -> RefusalKind:
+        """Read WhatsApp's refusal out of the chain. A refusal of the chat
+        can clear on its own (the person writes again, an admin fixes the
+        account), so it is "bounded"; a refusal of the message itself is
+        "permanent"; a throttle, an outage or a lost answer is "transient"."""
+        seen: BaseException | None = exc
+        while seen is not None:
+            if isinstance(seen, RichContentThrottled | WhatsAppStillBusy):
+                return "transient"
+            if isinstance(seen, WhatsAppRefused):
+                return "bounded" if not seen.channel_reachable else "permanent"
+            seen = seen.__cause__
+        return "transient"
+
+    def is_placeholder_username(self, username: str) -> bool:
+        """A business-scoped id stands in for a person who wrote with no
+        profile name, and an all-digit name is a phone number recorded before
+        people were known by their business-scoped id. Either is repaired the
+        next time they write with a name."""
+        return _is_user_id(username) or username.isdigit()
+
+    def known_user_label(
+        self, external_user_id: str, external_username: str
+    ) -> KnownUserLabel:
+        """A person is shown by what their handle was made from, their
+        WhatsApp username or profile name, without the id Switch appended to
+        it. Never by a phone number or an id: the account search is seen by
+        the whole workspace. Every handle here is one Switch made up
+        (`_handle`), so none is shown as the person's own."""
+        stem = external_username.removesuffix(f"_{external_user_id}")
+        if self.is_placeholder_username(stem):
+            return KnownUserLabel(
+                display_name="WhatsApp user (no profile name)", has_handle=False
+            )
+        return KnownUserLabel(display_name=stem, has_handle=False)
+
+    @classmethod
+    def link_code_instructions(
+        cls, code: str, connection_config: Mapping[str, object]
+    ) -> str:
+        command = cls.typed_command("link-account", code, connection_config)
+        return (
+            f"Send `{command}` from that WhatsApp account to this connection's "
+            "WhatsApp Business number, in your chat with it."
+        )
+
+    @classmethod
+    def unlink_account_instructions(
+        cls, name: str, connection_config: Mapping[str, object]
+    ) -> str:
+        command = cls.typed_command("unlink-account", name, connection_config)
+        return f"send `{command}` from this account in your WhatsApp chat with Switch"
+
+    def lobby_notice(self, command: str) -> str:
+        """What a command that runs in no room is answered with, the hello
+        for a person opening the chat (`start`) included.
+
+        The chat is where the person's switch-buddy answers, so the hello
+        says so rather than pointing at a group. It cannot tell a linked
+        person from a stranger, so it covers both."""
+        settings = (
+            f"[link it in Switch]({self.gateway_public_url.rstrip('/')}"
+            "/settings/messaging-apps)"
+            if self.gateway_public_url
+            else "link it in Switch, under Settings → Messaging apps"
+        )
+        return (
+            "👋 Hi, I'm Switch. Write here and your switch-buddy answers. If "
+            f"this WhatsApp account isn't linked to your Switch account yet, "
+            f"{settings} first."
+        )
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -426,15 +671,19 @@ class WhatsAppAdapter(PlatformAdapter):
         messages = [m for v in values for m in v.get("messages") or []]
         statuses = [s for v in values for s in v.get("statuses") or []]
         errors = [e for v in values for e in v.get("errors") or []]
-        if messages or statuses:
-            envelope_type = "message" if messages else "status"
-            event_id = _batch_id(messages, statuses)
+        # Only a body carrying messages is kept as a receipt. A status is
+        # sent for every message going out, delivered and read, and a repeat
+        # of one changes nothing; a failed one is told once by the bridge,
+        # which keeps its own receipt per room message.
+        event_id = _batch_id(messages) if messages else None
+        if messages:
+            envelope_type = "message"
+        elif statuses:
+            envelope_type = "status"
         elif errors:
             envelope_type = "error"
-            event_id = None
         else:
             envelope_type = "unhandled"
-            event_id = None
         return InboundWebhook(
             envelope_type=envelope_type,
             payload=payload,
@@ -447,7 +696,13 @@ class WhatsAppAdapter(PlatformAdapter):
     async def dispatch_event(
         self, *, envelope_type: str, payload: dict[str, Any]
     ) -> None:
-        """Relay the messages a webhook carries and log its statuses and errors.
+        """Relay the messages a webhook carries, tell the room of each send
+        WhatsApp has since failed, and log its errors.
+
+        Messages go first: telling the room of a failure can wait for the
+        send to be recorded (`report_post_refused`), and a message in the
+        same body should not wait behind it. Meta has had its answer by now
+        (the route hands a webhook on after replying), so neither holds it.
 
         A webhook for a field this bridge does not read is answered and
         ignored with a warning rather than refused: Meta retries a refused
@@ -474,9 +729,9 @@ class WhatsAppAdapter(PlatformAdapter):
                 continue
             for error in value.get("errors") or []:
                 logger.error("WhatsApp reported an error: %s", _describe_error(error))
-            for status in value.get("statuses") or []:
-                self._log_status(status)
             business_number = _digits(str(metadata.get("display_phone_number", "")))
+            if business_number:
+                self._business_number = business_number
             contacts = value.get("contacts") or []
             # The body is taken once, as a whole: a message that fails is not
             # delivered again, so it must not take the rest of the batch with it.
@@ -488,35 +743,55 @@ class WhatsAppAdapter(PlatformAdapter):
                         "Failed to relay WhatsApp message %s; it is not retried",
                         message.get("id"),
                     )
+            for status in value.get("statuses") or []:
+                try:
+                    await self._report_status(status)
+                except Exception:
+                    logger.exception(
+                        "Failed to tell the room WhatsApp gave up on message %s",
+                        status.get("id"),
+                    )
 
-    def _log_status(self, status: dict[str, Any]) -> None:
-        """Say when WhatsApp could not deliver something this bridge sent.
+    async def _report_status(self, status: dict[str, Any]) -> None:
+        """Tell the room when WhatsApp gives up on a message it accepted.
 
-        WhatsApp often accepts a send and refuses it afterwards, in a status
-        callback. The room has no message to attach that to, so it is said
-        here, at error, with WhatsApp's reason.
+        WhatsApp often takes a send and fails it afterwards, in a status
+        update: a closed 24-hour window, a person who can't receive it. The
+        bridge finds the room message the send carried, or the one a later
+        part of it belongs to, and tells the room once. A send no room message
+        stands for is only logged. Sent, delivered and read are not news.
         """
         if status.get("status") != "failed":
             logger.debug(
                 "WhatsApp message %s is %s", status.get("id"), status.get("status")
             )
             return
-        recipient = status.get("recipient_id") or status.get("recipient_user_id")
-        for error in status.get("errors") or [{}]:
-            if error.get("code") == REENGAGEMENT_REQUIRED:
-                logger.error(
-                    "WhatsApp message %s to %s was not delivered. %s",
-                    status.get("id"),
-                    recipient,
-                    WINDOW_CLOSED,
-                )
-                continue
+        message_ref = _required_str(status, "id", "status")
+        errors = [e for e in status.get("errors") or [] if isinstance(e, dict)]
+        reason = delivery_failure_reason(errors[0] if errors else {})
+        for error in errors[1:]:
             logger.error(
-                "WhatsApp message %s to %s was not delivered: %s",
-                status.get("id"),
-                recipient,
+                "WhatsApp also gave for message %s: %s",
+                message_ref,
                 _describe_error(error),
             )
+        # The chat when the status names it; else the bridge goes by its
+        # record of the post, since the phone number a status may name
+        # instead is known only to the process that heard the person.
+        named = status.get("recipient_user_id") or self._user_id_of(
+            status.get("recipient_id")
+        )
+        channel_id = named if isinstance(named, str) else None
+        if message_ref in self._unrelayed_refs:
+            logger.error(
+                "WhatsApp gave up on message %s to %s, which no room message "
+                "stands for: %s",
+                message_ref,
+                channel_id or "a person it named by number",
+                reason,
+            )
+            return
+        await self.report_post_refused(channel_id, message_ref, reason=reason)
 
     async def _dispatch_message(
         self,
@@ -524,15 +799,14 @@ class WhatsAppAdapter(PlatformAdapter):
         contacts: list[dict[str, Any]],
         business_number: str,
     ) -> None:
-        sender = message.get("from") or message.get("from_user_id")
         wamid = message.get("id")
-        if not sender or not wamid:
-            logger.warning(
-                "Ignoring a WhatsApp message with no sender or id (type %s)",
-                message.get("type"),
-            )
+        kind = str(message.get("type", ""))
+        if not wamid:
+            logger.warning("Ignoring a WhatsApp %s message with no id", kind)
             return
-        sender = str(sender)
+        if kind == "system":
+            _log_system_message(message)
+            return
         if message.get("group_id"):
             logger.warning(
                 "Ignoring WhatsApp message %s from a group: this bridge relays "
@@ -544,24 +818,64 @@ class WhatsAppAdapter(PlatformAdapter):
             business_number
         ):
             return
-        kind = str(message.get("type", ""))
-        if kind in ("reaction", "system", "request_welcome"):
-            logger.debug("Not relaying WhatsApp %s message %s", kind, wamid)
+        sender_id = message.get("from_user_id")
+        if not sender_id:
+            logger.error(
+                "Not relaying WhatsApp message %s: it carries no business-scoped "
+                "user id (from_user_id), which is how Switch tells people "
+                "apart. WhatsApp sends one with every message, so the webhook "
+                "is not from the WhatsApp Business Cloud API as Switch expects.",
+                wamid,
+            )
+            return
+        sender = str(sender_id)
+        self._note_phone_number(sender, message, contacts)
+        if kind == "reaction":
+            await self._report_reaction(sender, message)
+            return
+        if kind == "edit":
+            await self._report_edit(sender, message)
+            return
+        if kind == "revoke":
+            await self._report_revoke(sender, message)
             return
 
-        profile_name = _profile_name(contacts, message)
-        sender_name = _handle(profile_name, sender)
-        root_id = (message.get("context") or {}).get("id")
+        profile = _profile(contacts, sender)
+        profile_name = profile.name or profile.username
+        sender_name = _handle(profile, sender)
+        remember(
+            self._people,
+            sender_name,
+            f"@{profile.username}"
+            if profile.username
+            else profile.name or "WhatsApp user",
+            _PEOPLE_KEPT,
+        )
+        if kind == "request_welcome":
+            await self._welcome(sender, sender_name, profile_name)
+            return
+        if kind == "interactive" and await self._dispatch_tap(
+            message, sender, sender_name, profile_name
+        ):
+            return
+        if (
+            kind in ("interactive", "unsupported")
+            and tapped(message) is None
+            and await self._answer_empty_tap(message, sender)
+        ):
+            return
+        context = message.get("context") or {}
+        root_id = context.get("id")
         text = self._text_of(message, kind)
 
-        if kind == "text" and text.strip().startswith("!"):
+        if kind == "text":
             parsed = _parse_command(text.strip())
             if parsed is not None and self._on_command is not None:
                 name, args = parsed
                 await self._on_command(
                     InboundCommand(
                         channel_id=sender,
-                        channel_type="direct",
+                        channel_type="lobby",
                         sender_id=sender,
                         sender_name=sender_name,
                         command=name,
@@ -571,7 +885,6 @@ class WhatsAppAdapter(PlatformAdapter):
                         channel_name=profile_name,
                     )
                 )
-                await self._mark_read(str(wamid), typing=False)
                 return
 
         if self._on_message is None:
@@ -581,22 +894,129 @@ class WhatsAppAdapter(PlatformAdapter):
                 wamid,
             )
             return
-        attachments, failures = await self._fetch_attachments(message, kind)
+        pending, failures = _pending_files(message, kind)
         await self._on_message(
             InboundMessage(
                 channel_id=sender,
-                channel_type="direct",
+                channel_type="lobby",
                 sender_id=sender,
                 sender_name=sender_name,
                 content=text,
                 message_ref=str(wamid),
                 root_id=str(root_id) if root_id else None,
                 channel_name=profile_name,
-                attachments=attachments,
+                pending_files=pending,
                 attachment_failures=failures,
+                replies_to_app=bool(business_number)
+                and _digits(str(context.get("from", ""))) == business_number,
             )
         )
-        await self._mark_read(str(wamid), typing=False)
+
+    async def _dispatch_tap(
+        self,
+        message: dict[str, Any],
+        sender: str,
+        sender_name: str,
+        profile_name: str | None,
+    ) -> bool:
+        """Hand a tap on one of this bridge's buttons to the bridge core as a
+        press, as a Telegram button press is handed on, and True; False for a
+        tap on anything else, which is relayed as what it says.
+
+        Who tapped is who WhatsApp says sent the message; the button says only
+        which card and which option, which the core checks against its record.
+        The press names the message the button was on, the one the tap quotes.
+        """
+        choice = tapped(message)
+        action = _press_action(choice.reply_id) if choice is not None else None
+        if action is None:
+            return False
+        wamid = str(message["id"])
+        card_ref = (message.get("context") or {}).get("id")
+        if not isinstance(card_ref, str):
+            logger.warning(
+                "WhatsApp tap %s names no message it was on, so it can't be "
+                "matched to a card",
+                wamid,
+            )
+            await self._reply_quietly(
+                sender,
+                "WhatsApp didn't say which message you tapped, so your answer "
+                "wasn't taken. Please type it instead.",
+                None,
+            )
+            return True
+        if self._on_interaction is None:
+            logger.error(
+                "WhatsApp tap %s arrived before the bridge started; it is not "
+                "answered.",
+                wamid,
+            )
+            return True
+        action_id, value = action
+        interaction = InboundInteraction(
+            channel_id=sender,
+            sender_id=sender,
+            sender_name=sender_name,
+            sender_display_name=profile_name or sender_name,
+            action_id=action_id,
+            value=value,
+            message_ref=card_ref,
+            thread_ref=card_ref,
+            interaction_id=wamid,
+        )
+        held = _PRESS.set(interaction)
+        try:
+            await self._on_interaction(interaction)
+        finally:
+            _PRESS.reset(held)
+        await self._mark_read(wamid, typing=False)
+        return True
+
+    async def _answer_empty_tap(self, message: dict[str, Any], sender: str) -> bool:
+        """WhatsApp Web can deliver a tap on a button with nothing in it,
+        as an unsupported message or as an interactive one carrying only an
+        error. When it quotes a message this bridge drew buttons on, tell the
+        person what to do instead, and True; otherwise False, and it is
+        relayed as any such message is."""
+        card_ref = (message.get("context") or {}).get("id")
+        hint = self._tap_hints.get(card_ref) if isinstance(card_ref, str) else None
+        if hint is None:
+            return False
+        logger.warning(
+            "WhatsApp delivered tap %s on %s with nothing in it; telling the "
+            "person what to type instead",
+            message.get("id"),
+            card_ref,
+        )
+        await self._reply_quietly(sender, f"{_EMPTY_TAP} {hint}", card_ref)
+        return True
+
+    async def _welcome(
+        self, sender: str, sender_name: str, profile_name: str | None
+    ) -> None:
+        """Answer a person opening the chat for the first time, as Telegram's
+        Start is answered: the bridge core says hello and comes to know them.
+        The event is no message the person sees, so the hello quotes nothing."""
+        if self._on_command is None:
+            logger.error(
+                "A WhatsApp chat was opened before the bridge started; it is "
+                "not answered."
+            )
+            return
+        await self._on_command(
+            InboundCommand(
+                channel_id=sender,
+                channel_type="lobby",
+                sender_id=sender,
+                sender_name=sender_name,
+                command="start",
+                args="",
+                message_ref=None,
+                root_id=None,
+                channel_name=profile_name,
+            )
+        )
 
     def _text_of(self, message: dict[str, Any], kind: str) -> str:
         """What a message says, in WhatsApp's markup as the person wrote it;
@@ -653,46 +1073,81 @@ class WhatsAppAdapter(PlatformAdapter):
         )
         return f"_sent a WhatsApp {kind or 'unknown'} message that Switch cannot show_"
 
-    async def _fetch_attachments(
-        self, message: dict[str, Any], kind: str
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """Download a message's file, or say why it could not be relayed.
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Fetch a received file in the Cloud API's two steps.
 
-        Two steps, as the Cloud API has it: the media id gives a short-lived
-        URL, and the URL gives the bytes, both with the access token."""
-        if kind not in _MEDIA_TYPES:
-            return [], []
-        media = message.get(kind) or {}
-        media_id = media.get("id")
-        mimetype = str(media.get("mime_type") or "application/octet-stream")
-        filename = str(
-            media.get("filename")
-            or f"{kind}_{media_id}{mimetypes.guess_extension(mimetype.split(';')[0]) or ''}"
-        )
-        if not media_id:
-            return [], [
-                AttachmentFailure(filename=filename, reason="WhatsApp sent no media id")
-            ]
+        The media id gives a URL that expires after about five minutes, so it
+        is asked for now, once the message is admitted, rather than when it
+        arrived; the URL gives the bytes, read no further than the size
+        limit. The URL is read out of Graph's answer, so it is checked to be
+        Meta's media host before the access token is sent with it."""
+        info = await self._client.media_info(file.source)
         cap = self._max_attachment_bytes
-        try:
-            info = await self._client.media_info(str(media_id))
-            size = info.get("file_size")
-            if isinstance(size, int) and size > cap:
-                logger.warning(
-                    "WhatsApp attachment %s is %d bytes, over the %d cap",
-                    filename,
-                    size,
-                    cap,
-                )
-                return [], [AttachmentFailure.too_large(filename, cap)]
-            data = await self._client.download(str(info["url"]), max_bytes=cap)
-        except MediaTooLarge as exc:
-            logger.warning("WhatsApp attachment %s: %s", filename, exc)
-            return [], [AttachmentFailure.too_large(filename, exc.limit)]
-        except (WhatsAppGraphError, httpx.HTTPError, KeyError):
-            logger.exception("Failed to download WhatsApp attachment %s", filename)
-            return [], [AttachmentFailure.not_downloaded(filename, "WhatsApp")]
-        return [Attachment(filename=filename, mimetype=mimetype, data=data)], []
+        size = _int_or_none(info.get("file_size"))
+        if size is not None and size > cap:
+            raise too_large(size, cap)
+        url = str(info.get("url") or "")
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or not (
+            host == _MEDIA_HOST_DOMAIN or host.endswith(f".{_MEDIA_HOST_DOMAIN}")
+        ):
+            raise ValueError(
+                f"Graph gave {url!r} for WhatsApp media {file.source}, which is "
+                "not Meta's media host, so the access token is not sent to it"
+            )
+        data = await self._client.download(url, max_bytes=cap)
+        return Attachment(filename=file.filename, mimetype=file.mimetype, data=data)
+
+    async def _report_reaction(self, sender: str, message: dict[str, Any]) -> None:
+        """Report a reaction for usage telemetry. WhatsApp names the emoji
+        put on, but a reaction taken off arrives with none, so a removal is
+        not reported: there is nothing to say which reaction it was."""
+        reaction = message.get("reaction") or {}
+        target = reaction.get("message_id")
+        emoji = str(reaction.get("emoji") or "")
+        if not target or not emoji:
+            logger.debug(
+                "Not reporting WhatsApp reaction %s: it names no message or emoji",
+                message.get("id"),
+            )
+            return
+        await self.report_reaction(
+            sender,
+            str(target),
+            sender_id=sender,
+            reaction=emoji,
+            custom=False,
+            added=True,
+        )
+
+    async def _report_edit(self, sender: str, message: dict[str, Any]) -> None:
+        """A person changed a message they sent. WhatsApp tells a business
+        only on a number it shares with the WhatsApp Business app."""
+        edit = message.get("edit") or {}
+        original = edit.get("original_message_id")
+        edited = edit.get("message")
+        if not original or not isinstance(edited, dict) or not edited:
+            logger.warning(
+                "Not relaying WhatsApp edit %s: it names no original message or "
+                "new content",
+                message.get("id"),
+            )
+            return
+        content = self._text_of(edited, str(edited.get("type", "")))
+        await self.report_message_edited(sender, str(original), content)
+
+    async def _report_revoke(self, sender: str, message: dict[str, Any]) -> None:
+        """A person deleted a message they sent, which WhatsApp tells a
+        business only on a number it shares with the WhatsApp Business app."""
+        original = (message.get("revoke") or {}).get("original_message_id")
+        if not original:
+            logger.warning(
+                "Not relaying WhatsApp deletion %s: it names no original message",
+                message.get("id"),
+            )
+            return
+        await self.report_message_deleted(sender, str(original))
 
     async def _mark_read(self, message_id: str, *, typing: bool) -> None:
         """Best effort: a read receipt that fails costs the person a blue tick,
@@ -724,28 +1179,42 @@ class WhatsAppAdapter(PlatformAdapter):
         """
         agent = await self.agent_rendering(sender_name)
         return await self._send_text(
-            channel_id, _attribute(agent.body_label, content), thread_root_id
+            channel_id,
+            _attribute(sender_name, agent.body_label, content),
+            thread_root_id,
+            relayed=True,
         )
 
     async def _send_text(
-        self, channel_id: str, body: str, thread_root_id: str | None
+        self,
+        channel_id: str,
+        body: str,
+        thread_root_id: str | None,
+        *,
+        relayed: bool,
     ) -> str:
         """Send `body` in as many messages as it takes, returning the first's id.
 
-        A part after the first that fails leaves what went out in the chat, a
-        notice saying the rest is missing, and `MessagePartlySent`, so the
-        caller records the message as sent rather than sending it all again.
+        The first part's failure is raised as `_send` raises it, and nothing
+        is in the chat. Once it is out the message is never handed back to be
+        sent later, which would send it twice: a later part is waited for in
+        place, and one that still fails leaves what went out, a note in the
+        chat saying the rest is missing, and `MessagePartlySent`.
+
+        `relayed` is whether a room message stands for this one. Its later
+        parts are then kept for the bridge to map (`take_further_refs`), so a
+        quote of part two threads and a late failure of it is told; otherwise
+        every part is remembered as standing for nothing.
         """
         chunks = chunk_message(body)
-        first: str | None = None
-        for index, chunk in enumerate(chunks):
+        first = await self._send(channel_id, _text(chunks[0]), thread_root_id)
+        if not relayed:
+            self._remember_unrelayed(first)
+        further: list[str] = []
+        for index, chunk in enumerate(chunks[1:], start=1):
             try:
-                ref = await self._send(
-                    channel_id, _text(chunk), thread_root_id if first is None else None
-                )
-            except (WhatsAppGraphError, BridgeOperationError, httpx.HTTPError) as exc:
-                if first is None:
-                    raise
+                ref = await self._send(channel_id, _text(chunk), None)
+            except (WhatsAppRefused, WhatsAppStillBusy, httpx.TransportError) as exc:
                 logger.error(
                     "Failed to send part %d of %d to WhatsApp chat %s: %s",
                     index + 1,
@@ -760,29 +1229,124 @@ class WhatsAppAdapter(PlatformAdapter):
                     delivered=index,
                     total=len(chunks),
                 ) from exc
-            first = first or ref
-        assert first is not None
+            if relayed:
+                further.append(ref)
+                self._keep_further_refs(first, further)
+            else:
+                self._remember_unrelayed(ref)
         return first
 
     async def _note_truncation(
         self, channel_id: str, delivered: int, total: int
     ) -> None:
         try:
-            await self._send(
+            ref = await self._send(
                 channel_id,
                 _text(
-                    f"⚠️ Only {delivered} of {total} parts of this message could "
-                    "be delivered — WhatsApp refused the rest."
+                    f"⚠️ Only {delivered} of {total} parts of this message "
+                    "reached WhatsApp. The whole message is in Switch."
                 ),
                 None,
             )
-        except (WhatsAppGraphError, BridgeOperationError, httpx.HTTPError):
+        except (WhatsAppRefused, WhatsAppStillBusy, httpx.TransportError):
             logger.exception(
                 "Failed to post the WhatsApp notice that a message is missing its "
                 "last %d parts; nothing in chat %s says it is cut short",
                 total - delivered,
                 channel_id,
             )
+            return
+        self._remember_unrelayed(ref)
+
+    def _keep_further_refs(self, first_ref: str, further: list[str]) -> None:
+        remember(self._further_refs, first_ref, list(further), _REFS_KEPT)
+
+    def take_further_refs(self, message_ref: str) -> list[str]:
+        """Every message after the first of one sent in parts, or of a file
+        sent after its own caption, so a quote of any of them threads and a
+        late failure of any is told about the message."""
+        return self._further_refs.pop(message_ref, [])
+
+    def _remember_unrelayed(self, message_ref: str) -> None:
+        remember(self._unrelayed_refs, message_ref, None, _REFS_KEPT)
+
+    def _remember_hint(self, message_ref: str, hint: str) -> None:
+        remember(self._tap_hints, message_ref, hint, _REFS_KEPT)
+
+    async def _reply_quietly(
+        self, channel_id: str, text: str, quoting: str | None
+    ) -> None:
+        """Send `text`, already in WhatsApp's markup, as Switch, quoting
+        `quoting`. A failure is logged, not raised: this answers something
+        the person did, which has been dealt with either way."""
+        try:
+            await self._send_text(channel_id, text, quoting, relayed=False)
+        except (
+            WhatsAppRefused,
+            WhatsAppStillBusy,
+            MessagePartlySent,
+            httpx.HTTPError,
+        ) as exc:
+            logger.warning(
+                "Could not reply in WhatsApp chat %s: %s. The reply was: %s",
+                channel_id,
+                exc,
+                text,
+            )
+
+    def _user_id_of(self, number: Any) -> str | None:
+        """The user id of the person with phone number `number`, if known."""
+        return self._phone_book.user_id_of(number) if isinstance(number, str) else None
+
+    def _note_phone_number(
+        self,
+        user_id: str,
+        message: dict[str, Any],
+        contacts: list[dict[str, Any]],
+    ) -> None:
+        """Remember the phone number `message` or its contact gives for
+        `user_id`. WhatsApp leaves it out for someone who has a username, and
+        only ever digits count, never a user id in its place."""
+        candidates = [message.get("from")] + [
+            contact.get("wa_id")
+            for contact in contacts
+            if contact.get("user_id") == user_id
+        ]
+        for number in candidates:
+            if isinstance(number, str) and number.isdigit():
+                self._phone_book.note(user_id, number)
+                return
+
+    def _addressed(
+        self, channel_id: str, payload: dict[str, Any], thread_root_id: str | None
+    ) -> dict[str, Any]:
+        """`payload` addressed to the chat, quoting `thread_root_id` when it is
+        a WhatsApp message."""
+        addressed = {**self._address(channel_id), **payload}
+        if thread_root_id and thread_root_id.startswith("wamid."):
+            addressed["context"] = {"message_id": thread_root_id}
+        return addressed
+
+    def _address(self, channel_id: str) -> dict[str, str]:
+        """Who a message goes to: the person's phone number when it is known,
+        else their business-scoped user id. The API takes the two in
+        different fields.
+
+        A chat is named by the person's user id. One named by a phone number
+        was linked to its room by an earlier release, and is refused rather
+        than written to: its person now reaches Switch on a chat of their
+        own, which their next message makes."""
+        if channel_id.isdigit():
+            raise WhatsAppRefused(
+                f"WhatsApp chat {channel_id} is named by a phone number",
+                SendFailure("chat", LEGACY_CHAT),
+                code=None,
+                status=None,
+            )
+        number = self._phone_book.number_of(channel_id)
+        if number:
+            return {"recipient_type": "individual", "to": number}
+        return {"recipient_type": "individual", "recipient": channel_id}
 
     async def _send(
         self,
@@ -791,18 +1355,56 @@ class WhatsAppAdapter(PlatformAdapter):
         thread_root_id: str | None,
     ) -> str:
         """Send one message to a chat, quoting `thread_root_id` when it is a
-        WhatsApp message. Raises `BridgeOperationError` with the reason when
-        the 24-hour window is closed, and `WhatsAppGraphError` for any other
-        refusal."""
-        addressed = {**_address(channel_id), **payload}
-        if thread_root_id and thread_root_id.startswith("wamid."):
-            addressed["context"] = {"message_id": thread_root_id}
-        try:
-            return await self._client.send(addressed)
-        except WhatsAppGraphError as exc:
-            if exc.code == REENGAGEMENT_REQUIRED:
-                raise BridgeOperationError(WINDOW_CLOSED) from exc
-            raise
+        WhatsApp message, and return its id. Fails as `_waiting_out` says."""
+        addressed = self._addressed(channel_id, payload, thread_root_id)
+        return await self._waiting_out(
+            channel_id, "a message", lambda: self._client.send(addressed)
+        )
+
+    async def _waiting_out(
+        self, channel_id: str, what: str, call: Callable[[], Awaitable[_T]]
+    ) -> _T:
+        """`call`, waiting out a short throttle or WhatsApp's own outage, or
+        a request that never reached Meta, for up to `_SEND_WAIT` in all.
+
+        Raises `WhatsAppRefused` where WhatsApp said no, for the reason
+        `send_failure` gives; `WhatsAppStillBusy` where it would have to wait
+        longer, or for a rate limit too long to wait out at all, so the
+        message is sent later; and the transport error itself where the
+        request went and no answer came, since the message may exist.
+        """
+        waited = 0.0
+        delay = _FIRST_RETRY_DELAY
+        while True:
+            busy: Exception
+            try:
+                return await call()
+            except WhatsAppGraphError as error:
+                failure = send_failure(error)
+                if failure.kind in ("chat", "post"):
+                    raise WhatsAppRefused.from_graph(error, failure) from error
+                busy = error
+            except UNSENT_HTTPX_ERRORS as error:
+                failure = SendFailure("outage", "WhatsApp couldn't be reached.")
+                busy = error
+            if failure.kind == "defer" or waited + delay > _SEND_WAIT:
+                raise WhatsAppStillBusy(
+                    f"{failure.reason} Sending {what} to WhatsApp chat "
+                    f"{channel_id} later: {busy}",
+                    kind=failure.kind,
+                    retry_after=_SEND_AGAIN_AFTER[failure.kind],
+                ) from busy
+            logger.warning(
+                "%s Trying %s to WhatsApp chat %s again in %.0fs: %s",
+                failure.reason,
+                what,
+                channel_id,
+                delay,
+                busy,
+            )
+            await asyncio.sleep(delay)
+            waited += delay
+            delay = min(delay * 2, _MAX_RETRY_DELAY)
 
     async def send_attachment(
         self,
@@ -816,11 +1418,19 @@ class WhatsAppAdapter(PlatformAdapter):
     ) -> str | None:
         """Upload a file and send it as WhatsApp's own media message.
 
-        A file over WhatsApp's limit for its kind, or one WhatsApp refuses, is
-        replaced by a message in the chat saying which file and why, so it is
-        never dropped silently. A caption WhatsApp cannot carry — over its
-        limit, or on audio, which takes none — is sent as a message of its own
-        just before the file.
+        A file over WhatsApp's limit for its kind, or one WhatsApp refuses on
+        its own account, is replaced by a message in the chat saying which
+        file and why, so it is never dropped silently. A caption WhatsApp
+        cannot carry (over its limit, or on audio, which takes none) is sent
+        as a message of its own just before the file, and the file's id is
+        kept as a later part of it.
+
+        A refusal of the chat (a closed window) or a throttle fails the send
+        as a text reply's would, so the room is told or the file is sent
+        later. Once the caption is out, the file can no longer be sent later
+        without sending the caption twice, so it is `MessagePartlySent`; and
+        so is a file sent after a caption that was itself cut short, which
+        counts the caption's parts and the file as the parts of one message.
         """
         kind, limit = _media_kind(mimetype)
         if len(data) > limit:
@@ -845,23 +1455,32 @@ class WhatsAppAdapter(PlatformAdapter):
 
         agent = await self.agent_rendering(sender_name)
         attributed = _attribute(
-            agent.body_label, self.translate_outbound(caption or "")
+            sender_name, agent.body_label, self.translate_outbound(caption or "")
         )
         overflow_ref: str | None = None
+        # Of the caption sent on its own: how many of its parts went out, of
+        # how many.
+        caption_parts = (0, 0)
         if kind == "audio" or len(attributed) > MAX_CAPTION:
             try:
                 overflow_ref = await self._send_text(
-                    channel_id, attributed, thread_root_id
+                    channel_id, attributed, thread_root_id, relayed=True
                 )
+                sent = 1 + len(self._further_refs.get(overflow_ref, []))
+                caption_parts = (sent, sent)
             except MessagePartlySent as partial:
                 # The chat already says the caption is cut short; the file
                 # still goes, rather than being lost with the caption's tail.
-                logger.error("Caption for %s sent in part: %s", filename, partial)
                 overflow_ref = partial.first_ref
+                caption_parts = (partial.delivered, partial.total)
             attributed = ""
         try:
-            media_id = await self._client.upload_media(
-                filename=filename, mimetype=mimetype, data=data
+            media_id = await self._waiting_out(
+                channel_id,
+                f"the upload of {filename}",
+                lambda: self._client.upload_media(
+                    filename=filename, mimetype=mimetype, data=data
+                ),
             )
             media: dict[str, Any] = {"id": media_id}
             if attributed:
@@ -873,22 +1492,95 @@ class WhatsAppAdapter(PlatformAdapter):
                 {"type": kind, kind: media},
                 None if overflow_ref else thread_root_id,
             )
-        except WhatsAppGraphError as exc:
+        except WhatsAppRefused as refused:
             logger.error(
                 "WhatsApp refused attachment %s for chat %s: %s",
                 filename,
                 channel_id,
-                exc,
+                refused,
             )
-            return await self._refuse_attachment(
-                channel_id,
-                sender_name,
-                filename,
-                None if overflow_ref else caption,
-                thread_root_id,
-                f"WhatsApp refused it: {exc.message}",
+            if not refused.channel_reachable:
+                self._raise_if_caption_sent(overflow_ref, caption_parts, refused)
+                raise
+            reason = refused.reason.rstrip(".")
+            if overflow_ref is None:
+                return await self._refuse_attachment(
+                    channel_id, sender_name, filename, caption, thread_root_id, reason
+                )
+            ref = await self._refuse_after_caption(
+                channel_id, sender_name, filename, reason, overflow_ref, caption_parts
             )
-        return overflow_ref or ref
+        except (WhatsAppStillBusy, httpx.TransportError) as failed:
+            self._raise_if_caption_sent(overflow_ref, caption_parts, failed)
+            raise
+        if overflow_ref is None:
+            return ref
+        self._keep_further_refs(
+            overflow_ref,
+            [
+                *self._further_refs.get(overflow_ref, []),
+                ref,
+                *self._further_refs.pop(ref, []),
+            ],
+        )
+        delivered, total = caption_parts
+        if delivered < total:
+            raise MessagePartlySent(
+                platform="WhatsApp",
+                first_ref=overflow_ref,
+                delivered=delivered + 1,
+                total=total + 1,
+            )
+        return overflow_ref
+
+    @staticmethod
+    def _raise_if_caption_sent(
+        overflow_ref: str | None, caption_parts: tuple[int, int], failure: Exception
+    ) -> None:
+        """Raise `MessagePartlySent` for a file that failed after its caption
+        went out on its own, so the caption is not sent again with it."""
+        if overflow_ref is not None:
+            delivered, total = caption_parts
+            raise MessagePartlySent(
+                platform="WhatsApp",
+                first_ref=overflow_ref,
+                delivered=delivered,
+                total=total + 1,
+            ) from failure
+
+    async def _refuse_after_caption(
+        self,
+        channel_id: str,
+        sender_name: str,
+        filename: str,
+        reason: str,
+        overflow_ref: str,
+        caption_parts: tuple[int, int],
+    ) -> str:
+        """`_refuse_attachment` for a file whose caption already went out on
+        its own: the note follows the caption, unquoted, as a later part of
+        the same message, and a note that doesn't go out leaves the caption
+        as what reached WhatsApp (`MessagePartlySent`)."""
+        try:
+            note = await self._refuse_attachment(
+                channel_id, sender_name, filename, None, None, reason
+            )
+        except (
+            WhatsAppRefused,
+            WhatsAppStillBusy,
+            MessagePartlySent,
+            httpx.TransportError,
+        ) as failed:
+            self._raise_if_caption_sent(overflow_ref, caption_parts, failed)
+            raise
+        if note is None:
+            raise MessagePartlySent(
+                platform="WhatsApp",
+                first_ref=overflow_ref,
+                delivered=caption_parts[0],
+                total=caption_parts[1] + 1,
+            )
+        return note
 
     async def _refuse_attachment(
         self,
@@ -899,30 +1591,93 @@ class WhatsAppAdapter(PlatformAdapter):
         thread_root_id: str | None,
         reason: str,
     ) -> str | None:
-        note = f"_sent an attachment that couldn't be relayed: {filename} ({reason})_"
+        """Post the caption with a note naming the file that did not go out
+        and why. The filename is the sender's and the reason partly Meta's,
+        so both are defused like a label and kept out of the italics, where
+        an underscore in either would end them."""
+        note = (
+            "_sent an attachment that couldn't be relayed:_ "
+            f"{self.escape_label_for_body(filename)} "
+            f"({self.escape_label_for_body(reason)})"
+        )
         body = f"{caption}\n{note}" if caption else note
         return await self.send_message(
             channel_id, sender_name, self.translate_outbound(body), thread_root_id
         )
 
+    async def admin_message(
+        self,
+        channel_id: str,
+        content: str,
+        thread_root_id: str | None = None,
+        *,
+        message_type: str | None = None,
+        drawn: str | None = None,
+    ) -> str | None:
+        """Post a notice unattributed, as Telegram's adapter does, so it reads
+        as Switch speaking rather than as one of the agents. WhatsApp shows
+        the business profile's name over it."""
+        return await self._send_text(
+            channel_id,
+            self._admin_body(self.translate_outbound(content), drawn),
+            thread_root_id,
+            relayed=True,
+        )
+
+    def defuse_mass_mentions(self, text: str) -> str:
+        """Defuse the words as prose only: WhatsApp has no channel-wide
+        mention, and every chat is one person, so leaving code and links
+        exact matters more."""
+        return defuse_mass_mention_words_in_prose(text, keep=CODE_AND_URLS)
+
+    async def notify_privately(
+        self,
+        *,
+        channel_id: str,
+        channel_name: str | None,
+        user_id: str,
+        content: str,
+        thread_root_id: str | None,
+    ) -> None:
+        """A message in the person's chat with the business number, quoting
+        theirs. Every chat here is that private chat, so it needs no word of
+        where the message was.
+
+        WhatsApp's refusal to reach them, such as the 24-hour window having
+        closed, is raised as `PrivateNoticeRefused`. A notice that got only
+        part of the way is left as it is: the chat says the rest is missing,
+        and the bridge's fallback, posting it in the chat, would send it to
+        the same chat again."""
+        try:
+            await self._send_text(
+                user_id,
+                self._admin_body(self.translate_outbound(content), None),
+                thread_root_id,
+                relayed=False,
+            )
+        except WhatsAppRefused as refused:
+            raise PrivateNoticeRefused(refused.reason) from refused
+        except MessagePartlySent as partial:
+            logger.error(
+                "A notice to WhatsApp chat %s was sent in part: %s", user_id, partial
+            )
+
     async def update_message(
         self, channel_id: str, message_ref: str, new_content: str
     ) -> None:
-        """The Cloud API cannot edit a sent message, so the original stands."""
-        logger.warning(
-            "Not editing WhatsApp message %s in %s: WhatsApp cannot edit a sent "
-            "message, so the original stays as it was.",
-            message_ref,
-            channel_id,
+        """Never called: the Cloud API cannot edit a sent message, and the
+        core asks no platform that says so (`edits_messages`)."""
+        raise NotImplementedError(
+            f"WhatsApp cannot edit message {message_ref} in {channel_id}: "
+            "nothing it has sent can be edited (edits_messages is False)"
         )
 
     async def delete_message(self, channel_id: str, message_ref: str) -> None:
-        """The Cloud API cannot delete a sent message, so it stays."""
-        logger.warning(
-            "Not deleting WhatsApp message %s in %s: WhatsApp cannot delete a "
-            "sent message, so it stays in the chat.",
-            message_ref,
-            channel_id,
+        """Never called: the Cloud API cannot delete a sent message, and the
+        core asks no platform that says so (`edits_messages`)."""
+        raise NotImplementedError(
+            f"WhatsApp cannot delete message {message_ref} in {channel_id}: "
+            "nothing it has sent can be deleted (edits_messages is False)"
         )
 
     async def send_typing(
@@ -949,34 +1704,34 @@ class WhatsAppAdapter(PlatformAdapter):
         seconds.
         """
         if not message_ref.startswith("wamid."):
-            logger.warning(
-                "Cannot mark %s as being worked on: not a WhatsApp message id.",
-                message_ref,
-            )
-            return
-        try:
-            await self._send(
-                channel_id,
-                {
-                    "type": "reaction",
-                    "reaction": {
-                        "message_id": message_ref,
-                        "emoji": _WORKING_REACTION if on else "",
-                    },
-                },
-                None,
-            )
-        except BridgeOperationError as exc:
             raise ActivityMarkRefused(
-                f"WhatsApp will not react to {message_ref}: {exc}"
-            ) from exc
+                f"Cannot mark {message_ref} as being worked on: it is not a "
+                "WhatsApp message id"
+            )
+        # Sent once, not waited out: a mark is worth less than holding the
+        # turn's other updates behind it, and the publisher tries again.
+        try:
+            ref = await self._client.send(
+                self._addressed(
+                    channel_id,
+                    {
+                        "type": "reaction",
+                        "reaction": {
+                            "message_id": message_ref,
+                            "emoji": _WORKING_REACTION if on else "",
+                        },
+                    },
+                    None,
+                )
+            )
         except WhatsAppGraphError as exc:
-            if exc.transient:
+            if send_failure(exc).kind not in ("chat", "post"):
                 raise
             raise ActivityMarkRefused(
                 f"WhatsApp will not {'add' if on else 'remove'} the working "
                 f"reaction on {message_ref}: {exc}"
             ) from exc
+        self._remember_unrelayed(ref)
         if on:
             await self._mark_read(message_ref, typing=True)
 
@@ -1011,38 +1766,469 @@ class WhatsAppAdapter(PlatformAdapter):
         content: RichContent,
         thread_root_id: str | None = None,
     ) -> str:
-        """Post a request card or an attention message; a turn is not posted.
+        """Post a request card or an attention message.
 
-        A turn's message would be redrawn as the turn moves, and nothing sent
-        on WhatsApp can be. Its working state is the reaction and typing
-        indicator on the asking message (`mark_activity`), and the agent's
-        reply arrives as a message of its own. The reference returned for a
-        turn names the turn, never a WhatsApp message, and nothing is quoted
-        or reacted to with it.
-        """
+        A card that can be answered with one tap gets a button for each
+        option (`_post_card`); any other goes as text, answered by typing.
+        A refusal is `RichContentFailed`, a throttle or outage outlasting
+        `_SEND_WAIT` is `RichContentThrottled`, and a request whose answer
+        never came is raised as itself, so the card is never posted twice.
+        A turn's own message is never asked for: it would be redrawn as the
+        turn moves, and nothing sent on WhatsApp can be (`edits_messages`).
+        Its working state is the reaction and typing indicator on the asking
+        message (`mark_activity`).
+
+        No room message stands for a card, so a later failure of one is
+        logged rather than looked for in a room."""
         if isinstance(content, TurnActivity) and not content.status_only:
-            return f"{_TURN_REF_PREFIX}{content.turn.turn_id}"
-        text = self.rich_fallback_text(content)
+            raise ValueError(
+                f"WhatsApp draws no message for turn {content.turn.turn_id}: it "
+                "cannot edit one as the turn moves (edits_messages is False)"
+            )
         agent = await self.agent_rendering(agent_name)
+        if isinstance(content, RequestCard) and self._on_interaction is not None:
+            controls = offered_controls(content.request)
+            if 0 < len(controls) <= MAX_ROWS:
+                posted = await self._post_card(
+                    channel_id,
+                    agent_name,
+                    agent.body_label,
+                    content,
+                    controls,
+                    thread_root_id,
+                )
+                if posted is not None:
+                    return posted
+        text = self.rich_fallback_text(content)
+        return await self._post_rich_text(
+            channel_id,
+            _attribute(agent_name, agent.body_label, text),
+            thread_root_id,
+            fallback=text,
+        )
+
+    async def _post_rich_text(
+        self,
+        channel_id: str,
+        body: str,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+    ) -> str:
+        """Send a publication's text, failing as `post_rich` says; `fallback`
+        is the text a failure carries."""
         try:
             return await self._send_text(
-                channel_id, _attribute(agent.body_label, text), thread_root_id
+                channel_id, body, thread_root_id, relayed=False
             )
         except MessagePartlySent as partial:
             # Settled, not failed: a failure is posted again, and the parts
             # already in the chat would show twice.
             logger.error(
-                "Card for %s in WhatsApp chat %s sent in part: %s",
-                agent_name,
-                channel_id,
-                partial,
+                "A card in WhatsApp chat %s was sent in part: %s", channel_id, partial
             )
             return partial.first_ref
-        except (WhatsAppGraphError, BridgeOperationError, httpx.HTTPError) as error:
+        except WhatsAppRefused as refused:
             raise RichContentFailed(
-                f"WhatsApp could not send the message in chat {channel_id}: {error}",
-                text=text,
-            ) from error
+                f"WhatsApp refused the message in chat {channel_id}: {refused}",
+                text=fallback,
+            ) from refused
+        except WhatsAppStillBusy as busy:
+            # A lost answer (a transport error) is left to raise as itself:
+            # the card may be in the chat, and failing it would post it again.
+            raise RichContentThrottled(
+                retry_after=busy.retry_after, text=fallback
+            ) from busy
+
+    async def _post_card(
+        self,
+        channel_id: str,
+        agent_name: str,
+        label: str,
+        card: RequestCard,
+        controls: list[Control],
+        thread_root_id: str | None,
+    ) -> str | None:
+        """Post a request card with a button for each of its options: reply
+        buttons for up to three, a list for up to ten, each numbered as the
+        body numbers them, so typing the number still answers it. None where
+        it is to go as text instead: a drawing that can't be answered where
+        it shows, or buttons WhatsApp refused before anything was sent.
+
+        A tap names the message its button was on, and the core matches that
+        against the card's post, so the message with the buttons is the one
+        returned. WhatsApp takes at most `MAX_BODY` characters above buttons:
+        a longer card goes out as text first, every option numbered in it,
+        and the buttons follow under a line naming the card. Should they then
+        fail, the text is the card, answered by typing."""
+        limit = title_limit(len(controls)) - len(f"{len(controls)}. ")
+        token, handle = card.reference.token, card.reference.handle
+        choices = [
+            Choice(option_press_id(token, c.position), numbered_label(c, limit))
+            for c in controls
+        ]
+        markup = self.rich_markup()
+        hint = (
+            f"Type {markup.code(handle)} and the option's number instead, e.g. "
+            f"{markup.code(f'{handle} 1')}."
+        )
+        drawn = self._draw_card(card, agent_name, label, label_limit=limit)
+        if not drawn.answerable:
+            return None
+        if len(drawn.text) <= MAX_BODY:
+            try:
+                return await self._send_choices(
+                    channel_id,
+                    drawn.text,
+                    choices,
+                    thread_root_id,
+                    opener=_CARD_OPENER,
+                    hint=hint,
+                )
+            except WhatsAppRefused as refused:
+                if not refused.channel_reachable:
+                    raise RichContentFailed(
+                        f"WhatsApp refused card {handle} in chat {channel_id}: "
+                        f"{refused}",
+                        text=self.rich_fallback_text(card),
+                    ) from refused
+                logger.warning(
+                    "WhatsApp refused the buttons on card %s in chat %s, so it "
+                    "goes as text: %s",
+                    handle,
+                    channel_id,
+                    refused,
+                )
+                return None
+            except WhatsAppStillBusy as busy:
+                raise RichContentThrottled(
+                    retry_after=busy.retry_after, text=self.rich_fallback_text(card)
+                ) from busy
+            except ValueError as unfit:
+                logger.warning(
+                    "The buttons on card %s don't fit a WhatsApp message, so it "
+                    "goes as text: %s",
+                    handle,
+                    unfit,
+                )
+                return None
+        whole = self._draw_card(card, agent_name, label, label_limit=None)
+        if not whole.answerable:
+            return None
+        first = await self._post_rich_text(
+            channel_id,
+            whole.text,
+            thread_root_id,
+            fallback=self.rich_fallback_text(card),
+        )
+        try:
+            return await self._send_choices(
+                channel_id,
+                f"Answer {markup.code(handle)}:",
+                choices,
+                None,
+                opener=_CARD_OPENER,
+                hint=hint,
+            )
+        except (
+            WhatsAppRefused,
+            WhatsAppStillBusy,
+            httpx.TransportError,
+            ValueError,
+        ) as exc:
+            logger.error(
+                "The buttons for card %s didn't reach WhatsApp chat %s, so it is "
+                "answered by typing: %s",
+                handle,
+                channel_id,
+                exc,
+            )
+            return first
+
+    def _draw_card(
+        self,
+        card: RequestCard,
+        agent_name: str,
+        label: str,
+        *,
+        label_limit: int | None,
+    ) -> Drawn:
+        """The card under its agent's name, in one message's worth. An option
+        a button shows whole (its label within `label_limit`) is left to the
+        button; None draws every option in the text."""
+        name = _attribute(agent_name, label, "")
+        drawn = render_request(
+            card.request,
+            card.reference,
+            escape=self._rich_escape,
+            limit=max(1, MAX_MESSAGE - len(name) - 2),
+            markup=self.rich_markup(),
+            responder=None,
+            unavailable_reason=card.unavailable_reason,
+            control_label_limit=label_limit,
+            tick_menu=False,
+        )
+        return Drawn(
+            text=_attribute(agent_name, label, drawn.text),
+            answerable=drawn.answerable,
+        )
+
+    async def _send_choices(
+        self,
+        channel_id: str,
+        body: str,
+        choices: list[Choice],
+        thread_root_id: str | None,
+        *,
+        opener: str,
+        hint: str,
+    ) -> str:
+        """Send `body` with `choices` to tap (`choices_message`), and keep
+        `hint`, what to do instead, for a tap on them that arrives empty."""
+        ref = await self._send(
+            channel_id,
+            choices_message(body, choices, opener=opener),
+            thread_root_id,
+        )
+        self._remember_unrelayed(ref)
+        self._remember_hint(ref, hint)
+        return ref
+
+    async def send_ui_message(
+        self,
+        channel_id: str,
+        sender_name: str,
+        spec: UISpec,
+        fallback_text: str,
+        thread_root_id: str | None,
+        *,
+        room_wide_mention: bool,
+    ) -> str | None:
+        """The card as text with its controls under it: a reply button for
+        each of up to three buttons, a list for up to ten, or a link button
+        where its one control is a link. Any other links are written into the
+        text. A tap names its button by position on the card
+        (`card_buttons`), as on Telegram, and the core reads the button off
+        the card.
+
+        WhatsApp takes at most `MAX_BODY` characters above controls. A longer
+        card goes as text, and its controls follow in a message of their own,
+        which is the card's post, since a tap names the message it was on;
+        the text is kept as its further parts. If they then fail, the text is
+        what reached WhatsApp (`MessagePartlySent`). More than ten buttons,
+        or a card WhatsApp refuses before anything is sent, is
+        `CardRejectedError`, so the core sends `fallback_text`; but a refusal
+        of the chat itself, such as a closed 24-hour window, is raised as it
+        is, since the text would be refused too."""
+        buttons = card_buttons(spec)
+        links = card_link_buttons(spec)
+        if len(buttons) > MAX_ROWS:
+            raise CardRejectedError(
+                f"The card has {len(buttons)} buttons, and WhatsApp draws at most "
+                f"{MAX_ROWS} on a message"
+            )
+        link = links[0] if not buttons and len(links) == 1 else None
+        written = [f"[{b.label}]({b.url})" for b in links if b is not link]
+        agent = await self.agent_rendering(sender_name)
+        card = "\n".join([to_text(spec, with_buttons=False), *written])
+        text = _attribute(
+            sender_name,
+            agent.body_label,
+            self.defuse_mass_mentions(self.translate_outbound(card)),
+        )
+        if not buttons and link is None:
+            return await self._send_text(channel_id, text, thread_root_id, relayed=True)
+
+        def controls(body: str) -> dict[str, Any]:
+            if link is not None:
+                return link_message(body, link.label, link.url)
+            return choices_message(
+                body,
+                [
+                    Choice(f"{UI_POSITION_PREFIX}{position}", button.label)
+                    for position, button in enumerate(buttons, start=1)
+                ],
+                opener="Choose an option",
+            )
+
+        if len(text) <= MAX_BODY:
+            try:
+                ref = await self._send(channel_id, controls(text), thread_root_id)
+            except WhatsAppRefused as refused:
+                if not refused.channel_reachable:
+                    raise
+                raise CardRejectedError(str(refused)) from refused
+            except ValueError as invalid:
+                raise CardRejectedError(str(invalid)) from invalid
+        else:
+            try:
+                under_text = controls("Choose an option:")
+            except ValueError as invalid:
+                raise CardRejectedError(str(invalid)) from invalid
+            first = await self._send_text(
+                channel_id, text, thread_root_id, relayed=True
+            )
+            try:
+                ref = await self._send(channel_id, under_text, None)
+            except (WhatsAppRefused, WhatsAppStillBusy, httpx.TransportError) as exc:
+                sent = 1 + len(self._further_refs.get(first, []))
+                logger.error(
+                    "The buttons of a card didn't reach WhatsApp chat %s after "
+                    "its text: %s",
+                    channel_id,
+                    exc,
+                )
+                await self._note_truncation(channel_id, sent, sent + 1)
+                raise MessagePartlySent(
+                    platform="WhatsApp",
+                    first_ref=first,
+                    delivered=sent,
+                    total=sent + 1,
+                ) from exc
+            self._keep_further_refs(ref, [first, *self._further_refs.pop(first, [])])
+        if buttons:
+            self._remember_hint(
+                ref, "Reply to the card with what you'd have tapped instead."
+            )
+        return ref
+
+    async def settle_card_press(
+        self,
+        interaction: InboundInteraction,
+        label: str,
+        *,
+        author: str,
+        spec: UISpec,
+        body: str,
+    ) -> None:
+        """Reply to the card with what was chosen. WhatsApp can't take its
+        buttons off, so the reply is what says the card was answered."""
+        bold = self.rich_markup().bold(self._rich_escape(label))
+        await self._reply_quietly(
+            interaction.channel_id, f"✅ You chose {bold}", interaction.message_ref
+        )
+
+    def draws_admin_cards(self) -> bool:
+        return True
+
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
+    ) -> str | None:
+        """The notice with its buttons (Approve and Drop) under it. Each
+        carries its whole action and value, which is how the core matches a
+        press on a notice. WhatsApp can't take them off or count down to the
+        expiry, so the notice says how long they last from now, and the
+        message the core posts once it is answered says what happened.
+        Where they don't fit, or WhatsApp refuses them, it is `fallback`,
+        which says what to type."""
+        body = self.translate_outbound(content) + _expiry(expires_at)
+        choices = [Choice(button_press_id(b), b.label) for b in card_buttons(spec)]
+        try:
+            payload = choices_message(body, choices, opener="Choose an answer")
+        except ValueError as unfit:
+            logger.warning(
+                "The buttons on a notice in WhatsApp chat %s don't fit a "
+                "message (%s); sending what to type instead",
+                channel_id,
+                unfit,
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        try:
+            ref = await self._send(channel_id, payload, thread_root_id)
+        except WhatsAppRefused as refused:
+            if not refused.channel_reachable:
+                raise
+            logger.warning(
+                "WhatsApp refused the buttons on a notice in chat %s (%s); "
+                "sending what to type instead",
+                channel_id,
+                refused,
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        self._remember_hint(ref, self.translate_outbound(fallback))
+        return ref
+
+    def direct_prompt_unavailable(self) -> str | None:
+        return None
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        """A list in the person's chat with the business number: the numbers
+        to tap, then the one that declines. A list because a prompt offers
+        four choices and WhatsApp draws at most three buttons.
+
+        WhatsApp lets the number write to someone only within 24 hours of
+        their last message to it; its refusal, and any other, is
+        `DirectMessageUnavailable`, so the person is shown the code."""
+        choices = [
+            Choice(option_press_id(prompt.token, position), label)
+            for position, label in enumerate(prompt.labels, start=1)
+        ]
+        try:
+            return await self._send_choices(
+                external_user_id,
+                self.translate_outbound(prompt.text),
+                choices,
+                None,
+                opener=_PROMPT_OPENER,
+                hint="Send the code Switch showed you instead.",
+            )
+        except WhatsAppRefused as refused:
+            raise DirectMessageUnavailable(
+                f"Switch couldn't message that WhatsApp account: {refused.reason} "
+                "Use the code instead."
+            ) from refused
+
+    def direct_prompt_link(self, message_ref: str) -> str | None:
+        """The chat with the business number, once a webhook has named it.
+        WhatsApp has no link to one message."""
+        if self._business_number is None:
+            return None
+        return f"https://wa.me/{self._business_number}"
+
+    async def settle_direct_prompt(self, message_ref: str, text: str) -> None:
+        """Reply to the prompt with what became of it, since WhatsApp can't
+        take its list away. Asked only while the tap on it is handled, which
+        says the chat to reply in."""
+        press = _PRESS.get()
+        if press is None or press.message_ref != message_ref:
+            logger.warning(
+                "Cannot reply to WhatsApp prompt %s: it was not answered by a "
+                "tap here. It was answered: %s",
+                message_ref,
+                text,
+            )
+            return
+        await self._reply_quietly(
+            press.channel_id, self.translate_outbound(text), message_ref
+        )
+
+    async def tell_actor(
+        self,
+        channel_id: str,
+        actor_ref: str,
+        actor_name: str,
+        thread_ref: str | None,
+        text: str,
+    ) -> None:
+        """Reply in the person's chat, quoting the card they answered. Every
+        chat here is one person and the business number, so the notice is
+        theirs alone already and needs no name on it."""
+        await self._reply_quietly(channel_id, self._rich_escape(text), thread_ref)
+
+    def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
+        """ "you" for the person whose chat it is. Every chat here is one person
+        and the business number, so they are the only one who can answer a
+        card in it from WhatsApp."""
+        return "you" if external_user_id == channel_id else None
 
     async def update_rich(
         self,
@@ -1052,17 +2238,12 @@ class WhatsAppAdapter(PlatformAdapter):
         content: RichContent,
         thread_root_id: str | None,
     ) -> None:
-        """Nothing is redrawn: WhatsApp cannot edit a sent message.
-
-        A request card stays as it was posted. An answer typed to it after it
-        was decided is refused with a reply saying so, which is the honest
-        signal a stale card can give. Reposting it instead would post it again
-        on every redraw, and after every restart.
-        """
-        logger.debug(
-            "Not redrawing %s in WhatsApp chat %s: WhatsApp cannot edit it",
-            message_ref,
-            channel_id,
+        """Never called: nothing sent on WhatsApp can be redrawn, and the core
+        asks no platform that says so (`edits_messages`). A settled request
+        card gets a reply under it instead (`post_request_outcome`)."""
+        raise NotImplementedError(
+            f"WhatsApp cannot redraw message {message_ref} in {channel_id}: "
+            "nothing it has sent can be edited (edits_messages is False)"
         )
 
     # ── Channels and identity ────────────────────────────────────────────────
@@ -1081,7 +2262,51 @@ class WhatsAppAdapter(PlatformAdapter):
         )
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
-        return "direct"
+        return "lobby"
+
+    async def home_deeplink(self) -> str | None:
+        """`https://wa.me/<number>`, which opens a chat with the business
+        number: the way to a person's switch-buddy here. The number is the
+        one the last webhook named, or read from Graph when none has arrived
+        yet; None, with a warning, when Graph cannot say."""
+        if self._business_number is None:
+            try:
+                info = await self._client.phone_number()
+            except (WhatsAppGraphError, httpx.HTTPError) as exc:
+                logger.warning(
+                    "No wa.me link for WhatsApp phone number %s: Graph would "
+                    "not give its display number (%s)",
+                    self._config.phone_number_id,
+                    exc,
+                )
+                return None
+            number = _digits(str(info.get("display_phone_number", "")))
+            if not number:
+                logger.warning(
+                    "No wa.me link for WhatsApp phone number %s: Graph gave no "
+                    "display number for it",
+                    self._config.phone_number_id,
+                )
+                return None
+            self._business_number = number
+        return f"https://wa.me/{self._business_number}"
+
+    def channel_ids_refused(self) -> str | None:
+        """Every id: a WhatsApp chat reaches Switch only by a person writing
+        to the business number, and its room is theirs with their
+        switch-buddy. Bound to some other room by hand, a stranger would be
+        handed that room's agents."""
+        return (
+            "A WhatsApp chat gets its room when the person writes to the "
+            "business number: a room with their switch-buddy, once their "
+            "WhatsApp account is linked to Switch. A chat cannot be linked to "
+            "a room by its id."
+        )
+
+    async def require_bindable_channel(self, channel_id: str) -> None:
+        refusal = self.channel_ids_refused()
+        if refusal is not None:
+            raise ChannelNotBindable(refusal)
 
     async def add_agents_to_channel(
         self, channel_id: str, agent_names: list[str]
@@ -1110,33 +2335,74 @@ class WhatsAppAdapter(PlatformAdapter):
     # ── Markup ───────────────────────────────────────────────────────────────
 
     def _render_outbound(self, content: str) -> str:
-        return to_whatsapp(content)
+        return to_whatsapp(content, self._people)
+
+    def prime_mention_targets(self, targets: dict[str, str]) -> None:
+        """Learn how to show each known person when an `@handle` names them.
+        A name seen on a message they sent (`_dispatch_message`) is kept over
+        the one rebuilt here from the handle, which has lost its spaces."""
+        for handle, user_id in targets.items():
+            if handle not in self._people:
+                remember(
+                    self._people,
+                    handle,
+                    self._shown_name(handle, user_id),
+                    _PEOPLE_KEPT,
+                )
+
+    def _shown_name(self, handle: str, user_id: str) -> str:
+        if self.is_placeholder_username(handle):
+            return "WhatsApp user"
+        return self.known_user_label(user_id, handle).display_name
 
     def translate_inbound(self, raw_message: str) -> str:
         return to_markdown(raw_message)
 
 
-def _attribute(label: str, content: str) -> str:
-    """Put the agent's name at the head of the body, as Telegram's adapter
-    does: one number posts for every agent, so without it a reader cannot tell
-    them apart. `label` is the escaped body label."""
-    name = f"*{label}*"
+def _attribute(sender_name: str, label: str, content: str) -> str:
+    """Put the agent's mark and name at the head of the body, as Telegram's
+    adapter does: one number posts for every agent, so without them a reader
+    cannot tell agents apart. The mark comes from `sender_name`, the
+    identifier, which a display name cannot imitate (`agent_marker`).
+
+    `label` is the escaped body label. A star in it would close the bold
+    early and leave the rest of the name, and a stray star, in the text, so
+    it is drawn as the asterisk operator instead, which looks the same and
+    is not WhatsApp markup."""
+    name = f"{agent_marker(sender_name)} *{label.replace('*', _ASTERISK_OPERATOR)}*"
     if not content:
         return name
     return f"{name}\n{content}" if "\n" in content else f"{name}: {content}"
 
 
+def _press_action(reply_id: str) -> tuple[str, str] | None:
+    """The Switch action a tap carries and what it names, or None if the
+    button was not one of this bridge's: an agent card's button by its
+    position on the card, a notice's button by its action and value, or a
+    request card's option or a link prompt's number by its token and
+    position, which the core tells apart by the token."""
+    if reply_id.startswith(UI_POSITION_PREFIX):
+        return reply_id, ""
+    button = parse_button_press_id(reply_id)
+    if button is not None:
+        return button
+    option = parse_option_press_id(reply_id)
+    if option is None:
+        return None
+    token, position = option
+    return position_action(position), token
+
+
+def _expiry(expires_at: datetime | None) -> str:
+    """How long a notice's buttons last, counted from now, as it is sent."""
+    if expires_at is None:
+        return ""
+    minutes = max(1, math.ceil((expires_at - datetime.now(UTC)).total_seconds() / 60))
+    return f" · expires in {minutes} minute{'' if minutes == 1 else 's'}"
+
+
 def _text(body: str) -> dict[str, Any]:
     return {"type": "text", "text": {"body": body, "preview_url": False}}
-
-
-def _address(channel_id: str) -> dict[str, str]:
-    """Who a message goes to. A chat is named by the person's phone number,
-    or by the business-scoped user id WhatsApp sends instead for someone who
-    has a username, and the API takes the two in different fields."""
-    if channel_id.isdigit():
-        return {"recipient_type": "individual", "to": channel_id}
-    return {"recipient_type": "individual", "recipient": channel_id}
 
 
 def _change_values(payload: Any) -> list[dict[str, Any]]:
@@ -1171,17 +2437,11 @@ def _change_fields(payload: dict[str, Any]) -> list[str]:
     ]
 
 
-def _batch_id(messages: list[Any], statuses: list[Any]) -> str:
-    """The receipt key for one webhook body: every message and status it
-    carries, not just the first, so a body holding a message already seen
-    alongside a new one is not taken for a repeat."""
-    parts = sorted(
-        [_required_str(m, "id", "message") for m in messages]
-        + [
-            f"{_required_str(s, 'id', 'status')}:{_required_str(s, 'status', 'status')}"
-            for s in statuses
-        ]
-    )
+def _batch_id(messages: list[Any]) -> str:
+    """The receipt key for one webhook body: every message it carries, not
+    just the first, so a body holding a message already seen alongside a new
+    one is not taken for a repeat."""
+    parts = sorted(_required_str(m, "id", "message") for m in messages)
     if len(parts) == 1:
         return parts[0]
     return "batch:" + hashlib.sha256("\n".join(parts).encode()).hexdigest()
@@ -1204,34 +2464,101 @@ def _digits(text: str) -> str:
     return "".join(c for c in text if c.isdigit())
 
 
-def _profile_name(
-    contacts: list[dict[str, Any]], message: dict[str, Any]
-) -> str | None:
-    """The name the person gave their WhatsApp profile, if WhatsApp sent it."""
-    ids = {message.get("from"), message.get("from_user_id")} - {None}
+class _Profile(NamedTuple):
+    #: The name the person gave their WhatsApp profile: free text, not unique.
+    name: str | None
+    #: The WhatsApp username they chose, unique on WhatsApp, when they have one.
+    username: str | None
+
+
+def _profile(contacts: list[dict[str, Any]], user_id: str) -> _Profile:
+    """What WhatsApp says about the person with business-scoped id `user_id`."""
     for contact in contacts:
-        if contact.get("wa_id") in ids or contact.get("user_id") in ids:
-            profile = contact.get("profile") or {}
-            name = profile.get("name") or profile.get("username")
-            return str(name).lstrip("@") if name else None
-    return None
+        if contact.get("user_id") != user_id:
+            continue
+        profile = contact.get("profile") or {}
+        name = str(profile.get("name") or "").strip()
+        username = str(profile.get("username") or "").strip().lstrip("@")
+        return _Profile(name=name or None, username=username or None)
+    return _Profile(name=None, username=None)
 
 
-def _handle(profile_name: str | None, sender: str) -> str:
-    """The handle Switch addresses this person by.
+def _handle(profile: _Profile, user_id: str) -> str:
+    """The handle Switch addresses this person by: their WhatsApp username,
+    or else their profile name joined up to survive being written as `@name`,
+    with their id appended either way.
 
-    A profile name is free text and not unique, so it is joined up to survive
-    being written as `@name` and the sender's id is appended, as Telegram's
-    adapter does: two people sharing a handle would share a room identity.
+    The id keeps two people with the same profile name apart, and keeps a
+    username from being an agent's name, which Switch would take for that
+    agent and refuse. It is the business-scoped id, never the phone number,
+    which would otherwise be shown wherever the handle is.
     """
-    joined = "".join((profile_name or "").split())
-    return f"{joined}_{sender}" if joined else sender
+    stem = profile.username or "".join((profile.name or "").split())
+    return f"{stem}_{user_id}" if stem else user_id
+
+
+def _is_user_id(text: str) -> bool:
+    """Whether `text` is a business-scoped user id (`US.13491208655302741918`)."""
+    return _USER_ID.fullmatch(text) is not None
+
+
+def _log_system_message(message: dict[str, Any]) -> None:
+    """Say that a person's WhatsApp identity changed.
+
+    A number change gives the person a new business-scoped id, so their next
+    message arrives as someone Switch has not met: it is told to link its
+    account, and linking again is how they carry on. Nothing is sent from
+    here. The system message's own text names both phone numbers, so it is
+    not logged."""
+    system = message.get("system") or {}
+    logger.warning(
+        "WhatsApp reports %s for user %s (previously %s). Their next message "
+        "is from a new WhatsApp id, so they have to link their Switch account "
+        "again.",
+        system.get("type") or "an identity change",
+        system.get("user_id") or "unknown",
+        system.get("previous_user_id") or "unknown",
+    )
 
 
 def _parse_command(text: str) -> tuple[str, str] | None:
-    """Split a `!command args` message, the way Switch's own prefix reads."""
-    parts = text.split(None, 1)
-    name = parts[0][1:]
-    if not name:
+    """Split a `!command args` message, or None for one that is not a command
+    (`_COMMAND`)."""
+    command = _COMMAND.match(text)
+    if command is None:
         return None
-    return name, parts[1].strip() if len(parts) > 1 else ""
+    return command.group(1), (command.group(2) or "").strip()
+
+
+def _pending_files(
+    message: dict[str, Any], kind: str
+) -> tuple[list[PendingFile], list[AttachmentFailure]]:
+    """The file a message carries, to download once it is admitted
+    (`download_inbound_file`), or why it cannot be."""
+    if kind not in _MEDIA_TYPES:
+        return [], []
+    media = message.get(kind) or {}
+    media_id = media.get("id")
+    mimetype = str(media.get("mime_type") or "application/octet-stream")
+    filename = str(
+        media.get("filename")
+        or f"{kind}_{media_id}{mimetypes.guess_extension(mimetype.split(';')[0]) or ''}"
+    )
+    if not media_id:
+        return [], [
+            AttachmentFailure(filename=filename, reason="WhatsApp sent no media id")
+        ]
+    return [
+        PendingFile(
+            filename=filename, mimetype=mimetype, size=None, source=str(media_id)
+        )
+    ], []
+
+
+def _int_or_none(value: Any) -> int | None:
+    """A size Graph gave as a number or as a string of digits."""
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None

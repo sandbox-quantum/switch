@@ -319,6 +319,7 @@ async def list_bridge_types(
     collab_lifecycle: Annotated[
         CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
     ],
+    config: Annotated[SwitchConfig, Depends(get_config)],
     _user: Annotated[User, Depends(get_current_user)],
 ) -> list[BridgeTypeInfo]:
     types: list[BridgeTypeInfo] = []
@@ -334,6 +335,11 @@ async def list_bridge_types(
                 docs_slug=platform.docs_slug,
                 icon_svg=platform.icon_svg,
                 receives_webhooks=adapter_cls.receives_webhooks,
+                public_address=(
+                    bool(config.messaging_public_url)
+                    if adapter_cls.receives_webhooks
+                    else None
+                ),
                 config_schema=collab_lifecycle.get_config_schema(t),
                 channel_creation_supported=adapter_cls.supports_channel_creation,
                 directory_search_supported=adapter_cls.supports_directory_search,
@@ -1543,6 +1549,7 @@ async def verify_identity_with_session(
     # it was linked into the person's account.
     with as_person(
         caller_id,
+        on_behalf=False,
         chat_account=chat_account_key(bridge_id, external_user.external_user_id),
     ):
         emit_after_commit(
@@ -1719,11 +1726,14 @@ async def release_bridge_identity(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
     user_id: str | None = None,
 ) -> ExternalUserSummary:
     """Drop a claim on a platform account, and any link to it still waiting to
     be confirmed — your own, or someone else's if you are an admin. Anyone
-    else's claim on the same account is left standing."""
+    else's claim on the same account is left standing. Its owner's chat with
+    their switch-buddy from that account stops reaching the buddy's room
+    (`RoomService.unbridge_buddy_chats`)."""
     viewer = caller_principal(user, is_admin)
     if await bridge_store.get(session, bridge_id) is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -1767,7 +1777,13 @@ async def release_bridge_identity(
         target_id=external_user.id,
         details={"bridge_id": bridge_id, "user_id": target_user_id},
     )
+    unbridged = (
+        await room_service.unbridge_buddy_chats(session, external_user, target_user_id)
+        if released.claim
+        else []
+    )
     await session.commit()
+    room_service.buddy_chats_unbridged(bridge_id, unbridged)
     return await _identity_summary(
         session,
         external_user_store,

@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import {
   isSafeId,
   machineCap,
+  providerAgentEnvironment,
   providerLoginEnvironment,
   providerUnsupportedReason,
   runtimeModeFor,
@@ -513,6 +514,12 @@ export async function startAgent(
       credentialsPath: deps.runtime.credentialsPath(agentId, provider),
       binaryPath,
     });
+    // What the CLI keeps once per machine that must stay this agent's own
+    // (Qwen Code's saved memory): folders under the agent's state root.
+    template.start.input.env = {
+      ...template.start.input.env,
+      ...providerAgentEnvironment(provider, deps.runtime.agentStateRoot(agentId)),
+    };
     // A login Switch gave the machine: its environment goes in the agent's
     // configuration, and its files are written by the agent host, which then
     // runs in a process of its own.

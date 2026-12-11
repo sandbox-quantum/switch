@@ -98,7 +98,7 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
         : null,
     types: typesQuery,
     offers: installableQuery,
-    teamsUnreachable: server !== null && unreachableFromInternet(server),
+    serverUnreachable: server !== null && unreachableFromInternet(server),
     platformLabel: bridgePlatformLabel,
     docsUrl: bridgeSetupDocsUrl,
     icons: { BridgeIcon, hasBridgeIcon },

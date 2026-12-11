@@ -553,6 +553,8 @@ export type TelemetryEventMap = {
     agent_type: TelemetryAgentType;
     location: TelemetryLocationKind;
     outcome: 'normal';
+    /** The server the session's agent is on, or `unknown`. */
+    server_kind: TelemetryServerKind;
   };
   /**
    * A server was added to this install.
@@ -623,6 +625,8 @@ export type TelemetryEventMap = {
     method: TelemetryBridgeMethod;
     outcome: TelemetryOutcome;
     failure_reason: TelemetryBridgeFailure;
+    /** The server the bridge is on, or `unknown`. */
+    server_kind: TelemetryServerKind;
   };
   /**
    * A messaging platform was disconnected from a server.
@@ -634,11 +638,15 @@ export type TelemetryEventMap = {
   bridge_disconnected: {
     bridge_platform: TelemetryBridgePlatform;
     outcome: TelemetryOutcome;
+    /** The server the bridge was on, or `unknown`. */
+    server_kind: TelemetryServerKind;
   };
   /** Someone linked their account on a messaging platform to their Switch user. */
   bridge_identity_claimed: {
     bridge_platform: TelemetryBridgePlatform;
     outcome: TelemetryIdentityClaimOutcome;
+    /** The server the bridge is on, or `unknown`. */
+    server_kind: TelemetryServerKind;
   };
   /**
    * A link was confirmed by posting its one-time code from the account. Only
@@ -648,6 +656,8 @@ export type TelemetryEventMap = {
   bridge_identity_confirmed: {
     bridge_platform: TelemetryBridgePlatform;
     link_kind: TelemetryIdentityLinkKind;
+    /** The server the bridge is on, or `unknown`. */
+    server_kind: TelemetryServerKind;
   };
   /**
    * An agent was removed. `delete_in_switch` says whether its identity on the
@@ -661,6 +671,8 @@ export type TelemetryEventMap = {
     trigger: TelemetryAgentRemoveTrigger | 'unknown';
     outcome: TelemetryOutcome;
     failure_reason: TelemetryAgentRemoveFailure;
+    /** The server the agent was on, or `unknown` for one that was linked to none. */
+    server_kind: TelemetryServerKind;
   };
   /**
    * An agent its Switch server no longer has was removed from this app by the
@@ -751,6 +763,8 @@ export type TelemetryEventMap = {
     direction: TelemetryRoomAgentsDirection | 'unknown';
     outcome: TelemetryOutcome;
     failure_reason: TelemetryRoomAgentsAddFailure;
+    /** The server the room is on, or `unknown`. */
+    server_kind: TelemetryServerKind;
   };
   /** Someone signed in to a server. */
   server_sign_in: {
@@ -1052,17 +1066,17 @@ export const TELEMETRY_EVENT_PROPERTIES = {
     'server_kind',
   ],
   session_discovered: ['agent_type', 'location'],
-  session_ended: ['agent_type', 'location', 'outcome'],
+  session_ended: ['agent_type', 'location', 'outcome', 'server_kind'],
   server_added: ['server_kind', 'outcome', 'failure_reason'],
   update_check_requested: ['result'],
   update_checked: ['trigger', 'result'],
   update_download_started: [],
   update_downloaded: ['outcome'],
   update_install_started: ['outcome'],
-  bridge_connected: ['bridge_platform', 'method', 'outcome', 'failure_reason'],
-  bridge_disconnected: ['bridge_platform', 'outcome'],
-  bridge_identity_claimed: ['bridge_platform', 'outcome'],
-  bridge_identity_confirmed: ['bridge_platform', 'link_kind'],
+  bridge_connected: ['bridge_platform', 'method', 'outcome', 'failure_reason', 'server_kind'],
+  bridge_disconnected: ['bridge_platform', 'outcome', 'server_kind'],
+  bridge_identity_claimed: ['bridge_platform', 'outcome', 'server_kind'],
+  bridge_identity_confirmed: ['bridge_platform', 'link_kind', 'server_kind'],
   agent_removed: [
     'agent_type',
     'location',
@@ -1070,6 +1084,7 @@ export const TELEMETRY_EVENT_PROPERTIES = {
     'trigger',
     'outcome',
     'failure_reason',
+    'server_kind',
   ],
   agent_pruned: ['agent_type', 'location', 'cause', 'outcome'],
   server_removed: ['server_kind'],
@@ -1096,7 +1111,7 @@ export const TELEMETRY_EVENT_PROPERTIES = {
     'source',
   ],
   room_deleted: ['server_kind', 'outcome'],
-  room_agents_added: ['agent_count', 'direction', 'outcome', 'failure_reason'],
+  room_agents_added: ['agent_count', 'direction', 'outcome', 'failure_reason', 'server_kind'],
   chat_created: [
     'server_kind',
     'kind',

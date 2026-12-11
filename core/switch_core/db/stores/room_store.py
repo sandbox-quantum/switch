@@ -724,6 +724,23 @@ class RoomStore:
         )
         return list(result.scalars().all())
 
+    async def direct_rooms_reached_from(
+        self, session: AsyncSession, *, bridge_id: str, client_id: str, owner_id: str
+    ) -> list[Room]:
+        """The direct rooms on `bridge_id` that `owner_id` owns and the chat
+        account whose client is `client_id` is in."""
+        result = await session.execute(
+            select(Room)
+            .join(ClientRoom, ClientRoom.room_id == Room.id)
+            .where(
+                Room.bridge_id == bridge_id,
+                Room.channel_type == "direct",
+                Room.owner_id == owner_id,
+                ClientRoom.client_id == client_id,
+            )
+        )
+        return list(result.scalars())
+
     async def clear_bridge(self, session: AsyncSession, room_id: str) -> None:
         room = await session.get(Room, room_id)
         if room is None:

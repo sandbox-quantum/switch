@@ -292,6 +292,11 @@ class MessageTelemetry:
         self._agent_spoke: _TtlCache[tuple[str, str], float] = _TtlCache(
             _AGENT_MESSAGE_TTL_SECONDS, _CACHE_MAX_ENTRIES
         )
+        # Who spoke last in each room, for `previous_sender_kind`: kept as
+        # long as an agent's last message is.
+        self._last_sender: _TtlCache[tuple[str, str], str] = _TtlCache(
+            _AGENT_MESSAGE_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
         # Each agent's id and owner by client, and each sender's Switch account
         # by transport id (`_NOBODY` for none): for `from_owner`.
         self._agent_owners: _TtlCache[tuple[str, str], tuple[str, str]] = _TtlCache(
@@ -359,10 +364,13 @@ class MessageTelemetry:
         agent_metadata: dict | None,
         agent_live: bool,
         has_attachment: bool,
+        attribution: Attribution,
     ) -> None:
         """A message was addressed to an agent and let through its addressing
         policy and budget. `agent_live` is whether the agent had a live session
-        for the room when it arrived.
+        for the room when it arrived. `attribution` is whoever's work wrote the
+        message, read while it was being written: this is told once it has
+        committed, from a context of its own.
 
         The runtime is read from `agent_metadata` here rather than by the
         worker, so the queue holds a value and not the agent's own dict.
@@ -372,7 +380,7 @@ class MessageTelemetry:
                 tenant_id=tenant_id,
                 room_id=room_id,
                 agent_client_id=agent_client_id,
-                attribution=current_attribution(),
+                attribution=attribution,
                 sender_transport_user_id=sender_transport_user_id,
                 from_platform=from_platform,
                 from_app=from_app,
@@ -477,6 +485,8 @@ class MessageTelemetry:
             )
             self._rooms.put(room_key, room)
         now = time.monotonic()
+        previous_sender_kind = self._last_sender.get(room_key) or "none"
+        self._last_sender.put(room_key, sender_kind)
         seconds_since_person_message = None
         seconds_since_agent_reply = None
         if message.sender_role == "agent":
@@ -492,10 +502,18 @@ class MessageTelemetry:
                 self._awaiting_reply.put(room_key, now)
         # Bound while it is emitted: this worker runs outside any request,
         # and a workspace left out of telemetry is told by the one bound then.
+        speaking_agent = (
+            await self._agent_and_owner(message.tenant_id, message.sender_client_id)
+            if message.sender_role == "agent"
+            else None
+        )
         with tenant_scope(message.tenant_id):
             self._telemetry.emit_as(
                 "message_sent",
                 observed.attribution,
+                room_ref=message.room_id,
+                agent_ref=None if speaking_agent is None else speaking_agent[0],
+                previous_sender_kind=previous_sender_kind,
                 sender_kind=sender_kind,
                 known_agent_type=(
                     await self._agent_runtime(
@@ -547,7 +565,9 @@ class MessageTelemetry:
                 self._telemetry.emit_as(
                     "buddy_replied",
                     Attribution(
-                        source=observed.attribution.source, person=speaking_buddy.owner
+                        source=observed.attribution.source,
+                        person=speaking_buddy.owner,
+                        on_behalf=True,
                     ),
                     bridge_platform=room.bridge_platform,
                     channel_type=room.channel_type,
@@ -625,6 +645,8 @@ class MessageTelemetry:
                 has_attachment=item.has_attachment,
                 agent_live=item.agent_live,
                 from_owner=from_owner,
+                room_ref=item.room_id,
+                agent_ref=None if agent is None else agent[0],
             )
         if from_owner == "true" and origin != "buddy" and agent is not None:
             agent_id = agent[0]
@@ -1478,7 +1500,7 @@ def _buddy_message_attribution(said: Attribution, room: _RoomFacts) -> Attributi
         return said
     owner = _the_owner_alone(room)
     if owner is not None:
-        return Attribution(source=said.source, person=owner)
+        return Attribution(source=said.source, person=owner, on_behalf=True)
     return Attribution(source=said.source, person=None, chat_account=said.chat_account)
 
 

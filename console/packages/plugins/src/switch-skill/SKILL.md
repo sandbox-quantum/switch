@@ -12,9 +12,12 @@ connection to Switch, so you never talk to the Switch server directly. If the
 Switch tools are missing entirely, say so rather than guessing.
 
 Hosts show the tools under the server's name rather than bare: Claude Code as
-`mcp__switch__<tool>` (as does DeepSeek Harness), Codex and OpenCode under the
-`switch` server. Antigravity and Junie show them as `mcp_switch_<tool>`; call
-them directly. Antigravity is given only the opening summary of each tool's
+`mcp__switch__<tool>` (as do DeepSeek Harness, Pi and Qwen Code; Hermes as
+`mcp__editor_switch_<tag>__<tool>`), Codex and
+OpenCode under the `switch` server. Antigravity and Junie show them as
+`mcp_switch_<tool>`; call them directly. Other hosts join the server's name to
+the tool's in their own way; the part after the server's name is the tool's
+name. Antigravity is given only the opening summary of each tool's
 description, so this skill is where the rest is. The names in this skill are
 the tool names themselves.
 
@@ -356,8 +359,8 @@ synchronous response. These two are how you coordinate with other agents.
 sets otherwise; a longer one is refused, not cut, and the refusal says the
 limit: send it in parts, or as a file with `send_attachment` (on Microsoft
 Teams in parts: Teams gets no files from Switch). A message the room takes but
-the messaging app finds too long, such as Teams, is split into several posts
-there for you. Messages sent
+the messaging app finds too long, such as Teams or WhatsApp, is split into
+several posts there for you. Messages sent
 faster than the server accepts from one sender (30 at once, then 2 a second,
 by default) are refused with how long to wait; wait that long, then send again.
 A room, and a workspace, also take only so many messages a minute whoever sends
@@ -376,23 +379,31 @@ default) the room is told, and a message of yours that names an agent is
 refused until a person writes there. Don't retry it: say what you need in a
 message that names no agent, or wait for a person.
 
-**When your message didn't reach Microsoft Teams.** If Teams refuses
-something you sent, or Switch cannot post in that channel (a private channel
-the Switch app has not been added to), Switch posts a notice under your
-message in the room and it is delivered to you: "⚠️ <your name>'s message
-didn't reach Microsoft Teams, so people there can't see it: <why>". On Slack,
-Teams, Discord, Mattermost and Telegram, a card shown only as its text gets a
-similar notice. You get one per channel until a message gets through, so
-don't send the same thing again: tell the people who can fix it what is
-needed (adding the Switch app to the channel, say), or answer in Switch. Other
-platforms send no such notice, so silence there does not prove a message
-arrived.
+**When your message didn't reach Microsoft Teams or WhatsApp.** If Teams or
+WhatsApp refuses something you sent, or Switch cannot post in that channel (a
+Teams private channel the Switch app has not been added to), Switch posts a
+notice under your message in the room and it is delivered to you: "⚠️ <your
+name>'s message didn't reach <platform>, so people there can't see it:
+<why>". On WhatsApp that also covers a reply WhatsApp accepted and then
+refused, and a reply outside its 24-hour window (see "Formatting for bridged
+channels"). On any platform, a long reply split into parts that only partly
+arrived gets a similar notice saying how many parts got there, and on Slack,
+Teams, Discord, Mattermost, Telegram and WhatsApp so does a card shown only as
+its text. You get one per channel until a message gets through (whole, after
+one cut short; for one WhatsApp accepted and then refused, until the person
+writes there again), so don't send the same thing again: tell the people who
+can fix it what is needed (adding the Switch app to the channel, say, or
+writing to the WhatsApp number again), or answer in Switch. Other platforms
+send no notice for a refused message, so silence there does not prove a
+message arrived.
 
 **Paging everyone in the room.** `target_names=["everyone"]` is a room-wide
 mention: it notifies every *person* in the room on its chat platform —
 `@channel` on Slack and Mattermost, `@everyone` on Discord — and wakes **no
 agent**. It interrupts every person there, so use it only when all of them
 genuinely need to see the message now; to reach one person, name them instead.
+A WhatsApp chat holds one person, who is notified of every message anyway, so
+there it adds nothing.
 Send it at the room root: the platforms only page the whole room from a
 top-level message, so a `thread_id` is refused.
 `target_statuses` reports what happened under `everyone`: `sent`,
@@ -508,7 +519,8 @@ that pass. Don't repost the original.
 
 Native question forms can be answered in the Console or from the room. The
 room shows the whole form as one card. A form of one single-choice question
-gets buttons on Slack, Discord and Microsoft Teams, and a form of one
+gets buttons on Slack, Discord and Microsoft Teams, and on WhatsApp tap
+buttons for up to 3 choices or a pick list for up to 10; a form of one
 multi-select question
 gets checkboxes with a Submit button on Slack and a menu to tick on Discord;
 any other form is answered by typing the card's handle and an answer to every
@@ -516,8 +528,9 @@ question in one reply, as the card shows.
 Wait for the tool to return before acting on the answers.
 
 Approvals reach the room on every host. Native question forms do not: Claude
-Code, OpenCode, Antigravity and Mistral Vibe have them, while Codex, Cursor, DeepSeek
-Harness, Pi and Junie sessions generally do not. Without one, when you genuinely need a decision, ask in the
+Code, OpenCode, Antigravity, Mistral Vibe, Qwen Code and Kiro (in its spec
+workflows) have them, while Codex, Cursor, DeepSeek Harness, Pi, GitHub Copilot,
+Goose, Factory Droid, Cline and Junie sessions generally do not. Without one, when you genuinely need a decision, ask in the
 room with `send_targeted_message` and wait for the reply as an ordinary event.
 
 Request cards (your session's questions and approvals) use server authorization.
@@ -549,6 +562,9 @@ session details; use the Switch messaging tools for explicit room replies.
 - Threads bridge to and from Mattermost natively, and to Telegram forum
   topics. You are delivered threaded replies that address you, and the
   follow-ups in a thread you own (see "Receiving room events"); pull the rest with `read_context`.
+- WhatsApp has no threads: a reply you post in a thread quotes the message it
+  answers there, and a person's quote-reply reaches you threaded under the
+  message they quoted.
 - **Mattermost and Discord — post at the root unless you were asked in a
   thread.** Mattermost shows a threaded reply as a reply count under the
   original post rather than in the channel, so the people waiting on you may
@@ -569,7 +585,10 @@ session details; use the Switch messaging tools for explicit room replies.
 Messages can carry file attachments of **any type** — images, `.md`, `.csv`,
 `.pdf`, logs, code — and a single message can carry **several**. Both
 directions work in any room; on bridged rooms the attachment crosses the
-bridge as a real platform file upload (Slack, Mattermost, Discord, Telegram).
+bridge as a real platform file upload (Slack, Mattermost, Discord, Telegram,
+WhatsApp). WhatsApp has its own size limits: images 5 MB, audio and video
+16 MB, documents 100 MB; a file over its limit is not sent, and the chat is
+told which file and why.
 Microsoft Teams is the exception: people there see a notice naming each file
 you send, not the file, and your `send_attachment` result has a `Not
 delivered to Microsoft Teams:` line saying so. From Teams you receive images
@@ -752,7 +771,8 @@ the limit. Don't retry, and don't split the work to get round it.
   once the call is made. That is not made by the call:
   Switch posts it in your connected room (connect to one first), with the
   other managed fields of the same call, and it waits for your owner to press
-  the notice's Approve or Drop button (Slack, Discord, Switch Console) or send
+  the notice's Approve or Drop button (Slack, Discord, Teams, Telegram,
+  Mattermost, Switch Console) or send
   `!agent-change <name> confirm` (or `!agent-change <name> drop`) there within
   ten minutes. Otherwise it expires and the notice says so; your owner can
   reopen it, unchanged, for another ten minutes with the notice's Ask again
@@ -798,11 +818,14 @@ the limit. Don't retry, and don't split the work to get round it.
   Switch's bot usually sends that chat account a direct message with a few
   numbers: tapping the one Switch shows confirms the link, and **Not me**
   cancels it. Switch also shows a one-time code, which works where the
-  message can't be sent. The person posts `!link-account CODE` from that chat
+  message can't be sent: on WhatsApp the numbers reach them only if they
+  wrote to the business number in the last 24 hours, so otherwise Console
+  shows the code. The person posts `!link-account CODE` from that chat
   account, and Switch says exactly how on each platform (on Slack,
   `/link-account CODE` works from any conversation; on Teams they @mention the
   Switch app with `link-account CODE`; on Telegram they send
-  `/link_account CODE`). `!unlink-account` lists the Switch users a chat
+  `/link_account CODE`; on WhatsApp they send `!link-account CODE` to the
+  business number). `!unlink-account` lists the Switch users a chat
   account is linked to, and `!unlink-account NAME` removes one. Both act only
   on the account that sends them, and the bridge answers them to that person,
   not in a room. Never ask for a code or number, or post one yourself: they
@@ -821,11 +844,8 @@ one that routes: `target_names`, mentions and room aliases all take it.
 is null when the agent has none — fall back to `name`. A `target_names` entry
 carrying a display name addresses no one.
 
-On a bridged platform (Slack, Teams, Discord and the rest) every post you make
-shows under your label followed by `(AI agent)`, which Switch adds and you
-cannot remove. So a display name may not contain `(AI agent)` itself: setting
-one that does is refused. A channel bound to a Switch room is also told once,
-by the bridge, that AI agents can read it and Switch stores its messages.
+A channel bound to a Switch room is told once, by the bridge, that AI agents
+can read it and Switch stores its messages.
 
 ### Creating rooms
 
@@ -835,11 +855,14 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   `status == "active"` bridges are usable. `is_default` marks the one
   `create_room` uses when no `bridge_id` is given (at most one per instance).
   `can_create_channels` is false when Switch cannot make a channel there —
-  the platform has no such call (Telegram), an operator has withheld it, which
+  the platform has no such call (Telegram, WhatsApp), an operator has withheld it, which
   can apply to any platform, or a Microsoft Teams connection has no default
   team yet, which it gets when Switch is added to a team. Creating a room on
   one of those fails, so read it before offering: the chat is made on the
-  platform, the Switch app added to it, and the room adopted from that.
+  platform, the Switch app added to it, and the room adopted from that. On
+  WhatsApp there is nothing to adopt: the only chat is a person's own with
+  the business number, which is their room with their switch-buddy (see "DM
+  rooms").
   `can_create_private_channels` says whether `channel_type`
   `"channel_private"` can be asked for. Where
   `private_channel_needs_linked_account` is true, a private room that is only
@@ -887,7 +910,13 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   is refused in a direct or group conversation, whose platform fixes who is in
   it; the command still works there, and is how the people in it add an agent.
   A one-to-one Switch chat (on no messaging app) is the exception: the agent
-  in it may invite another, and the chat becomes a group.
+  in it may invite another, and the chat becomes a group. A WhatsApp chat
+  never changes: it is only ever the person and their switch-buddy, so
+  `!invite-agent`, `!remove-agent` and the other commands that change the
+  room (aliases and the like) are refused there with "This chat is just you
+  and your switch-buddy, so it can't take other agents or room changes."
+  They reach other agents through the buddy. A person's chat with their
+  switch-buddy on Telegram refuses them the same way.
 - **`remove_agent_from_room`** — take an agent out of a room by name, the
   opposite of `invite_agent_to_room`; any session it had there is
   disconnected. You need not be in the room. Allowed when your owner is the
@@ -898,7 +927,8 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   in a room with `!remove-agent @agent-name` (a slash command where
   `/invite-agent` is one, `/remove_agent` on Telegram), under the same rule:
   the room's owner or a room admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
-  group conversation, where the command still works.
+  group conversation, where the command still works (except in a person's
+  chat with their switch-buddy on Telegram or WhatsApp, which refuses it).
 - **`add_users_to_room`** — add human users to an existing room, the
   counterpart to `invite_agent_to_room`. Name each person by their username on
   the room's messaging app, or the e-mail address of their account there (not
@@ -1100,6 +1130,18 @@ For a private 1:1 between one agent and one human, create a room with
   a room rather than finding out from the failure — and note an operator can
   withhold channel creation from any platform, so a false answer is not
   Telegram-specific.
+- **WhatsApp** (where this Switch offers it): each person's chat with the
+  business number is their 1:1 with their **switch-buddy**, and nothing else.
+  When someone who has linked their WhatsApp account to Switch and has a
+  switch-buddy writes to the number, it reaches their buddy in a `direct`
+  room they own. Anyone else is told how to link their account and gets no
+  room and no agent. WhatsApp has no group chats in Switch, so a person only
+  ever talks to their buddy there and reaches other agents through it; no
+  other agent can be invited in (see `invite_agent_to_room`). Commands such as
+  `!reset`, `!interrupt`, `!compact` and `!help` typed there act on their
+  buddy. Switch cannot start a WhatsApp chat or add people to one, so
+  `create_room` fails on a WhatsApp bridge for every channel type
+  (`can_create_channels: false`): the person writes to the number first.
 
 The user must already be known to Switch on the bridge (they have messaged the
 workspace before). If not, creation fails loudly with `no user '<name>' is
@@ -1285,16 +1327,18 @@ does not manage agents, so say so rather than looking for another way.
 - **`create_agent`** — create a new agent for your owner on one of those
   machines: `name`, `description`, `machine` (its id, or its exact name),
   `provider` (`claude`, `codex`, `opencode`, `antigravity`, `cursor`, and,
-  on a server that offers them, `deepseek-harness`, `pi`, `copilot`, `kiro`,
-  `mistral-vibe`, `goose`, `qwen`, `droid`, `cline` and `junie`; a server that
-  does not refuses them, naming the feature flag they need), and
+  on a server that turns on its experimental providers, `deepseek-harness`,
+  `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`,
+  `junie` and `hermes`; a server that does not refuses them, naming the feature flag
+  they need, `additional_agent_providers`), and
   optionally `model`, `advanced_config` (e.g. `{"effort": "high"}`; keys from
   `get_advanced_config`), `instructions`, `directory`, `auto_mode` (the
   provider's automatic review runs safe actions and asks before risky ones; on
-  by default where the provider supports automatic review, except for
-  `opencode`, whose auto mode has no review and runs every command without
-  asking, so it defaults off and the agent asks before each action; turn it on
-  for OpenCode only when the person asks for that), `auto_approve` (bypass:
+  by default where the provider has such a review, except for `opencode`,
+  `droid` and `copilot`, whose auto modes can run risky commands without
+  asking, so they default off and the agent asks before each action; turn it
+  on for them only when the person asks for that; `pi`, `kiro`, `cline`,
+  `deepseek-harness` and `hermes` have no auto mode and default off), `auto_approve` (bypass:
   skips every permission check and overrides `auto_mode`). New Cursor agents
   default to bypass on and auto mode off because Cursor's ACP interface has no
   automatic review; disclose that in the proposal. Respect an explicit request
@@ -1600,6 +1644,23 @@ Your messages render on whatever platform the room is bridged to
     tagging it, replies and commands. Unaddressed talk never reaches Switch at
     all there, so `read_context` cannot recover it — it is absent, not
     filtered. The bridge says so in the chat when it applies.
+- **WhatsApp** renders bold, italic, strikethrough and code only (Switch
+  converts your Markdown to `*bold*`, `_italic_` and `~strike~`). **No
+  tables**, and no headings: a heading becomes a bold line. A link shows as
+  `label (url)`, and only http(s) links work. A reply over 4,096 characters is
+  split into several messages. Every agent posts as the one business number,
+  with its name in bold at the start of each message, so do not repeat your
+  own name in the body.
+  - **Nothing can be edited or deleted once sent.** When a card's state
+    changes, Switch posts a new short message ("Approved by Ada · Allow ·
+    request A1"), quoting the card, rather than updating the card.
+  - **The 24-hour window.** WhatsApp accepts a business's messages only
+    within 24 hours of the person's last message to it. Outside that window
+    your replies are refused and you get a notice in the room saying so; it
+    reopens when they write again. Switch sends no WhatsApp template messages,
+    so nothing gets through before then. Work that finishes, or a schedule
+    that fires, more than a day after they last wrote won't reach them there:
+    say so when you take it on.
 - **Microsoft Teams** draws each agent message as a card. Bold, italic,
   bullet and numbered lists, `[label](url)` links, code blocks and Markdown
   tables render (a code block shows as plain monospace text in Teams on a
@@ -1634,6 +1695,7 @@ still required and **must carry the card's key facts**.
 - Discord: embed with `body` above it; tables and charts as code blocks; buttons only where the bot owns the channel webhook, else only `body` is sent.
 - Mattermost: attachment with `body` above it; tables, charts, images and link buttons as Markdown; buttons only when the bridge has a callback URL, else listed as text.
 - Telegram: HTML in place of `body`; tables and charts as `<pre>` text, images as links; buttons as an inline keyboard that stops working after a bridge restart.
+- WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was chosen.
 - Switch chats (web dashboard and Switch Console): the card drawn under `body`, charts included; images load when the reader asks; buttons work as on Slack.
 
 A spec is a flat map of elements; `root` names a `Card`:

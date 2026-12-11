@@ -98,6 +98,9 @@ describe('browser lane', () => {
         // it puts back the operator's choice of workspace, which every later
         // scenario signs in with, as well as removing what this one made.
         try {
+          if (failure !== null) {
+            for (const line of await ui.diagnose()) log(`stuck on: ${line}`);
+          }
           if ((failure !== null || problems.length > 0) && env.outputDir !== null) {
             const dir = path.join(env.outputDir, 'screenshots');
             mkdirSync(dir, { recursive: true });
@@ -116,7 +119,11 @@ describe('browser lane', () => {
       }
       for (const line of leftovers) log(`teardown: ${line}`);
       const serverErrors = observer.errors(failure, log);
-      if (failure !== null) throw failure;
+      if (failure !== null) {
+        // What the pages did wrong often says why the scenario failed.
+        for (const line of problems) log(`page problem: ${line}`);
+        throw failure;
+      }
       expect(problems, `the pages went wrong:\n  ${problems.join('\n  ')}\n`).toEqual([]);
       if (!env.keepArtifacts) expect(leftovers, 'teardown left artefacts behind').toEqual([]);
       expectNoServerErrors(serverErrors, observer.tag, 'while this ran');

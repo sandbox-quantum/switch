@@ -26,12 +26,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.member_belongings import belongings_in, owns_agents_refusal
+from switch_core.accounts.service_account import admin_refusal, removal_refusal
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, archived_since
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
-from switch_core.bridges.agent.registration_bootstrap import (
-    SERVICE_ACCOUNT_ADMIN_REFUSAL,
-    is_bootstrap_owner,
-)
+from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.config import SwitchConfig
 from switch_core.connections.broker import (
     ServiceBroker,
@@ -341,8 +339,9 @@ async def add_organization_member_to_workspace(
             )
         person = await user_store.get(bound, req.user_id)
         assert person is not None
-        if req.role == "admin" and is_bootstrap_owner(person):
-            raise HTTPException(status_code=409, detail=SERVICE_ACCOUNT_ADMIN_REFUSAL)
+        refusal = admin_refusal(person)
+        if req.role == "admin" and refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
         await user_store.add_membership(
             bound,
             tenant_id=workspace_id,
@@ -381,7 +380,11 @@ async def add_organization_member_to_workspace(
             },
         )
         added = OrganizationMemberWorkspace(
-            id=tenant.id, name=tenant.name, role=req.role, archived=False
+            id=tenant.id,
+            name=tenant.name,
+            role=req.role,
+            archived=False,
+            remove_blocked_reason=removal_refusal(person, tenant.id),
         )
         await bound.commit()
     return added
@@ -421,11 +424,15 @@ async def change_organization_workspace_member_role(
             await _record_workspace_role_change(
                 bound, acting, tenant, user_id, previous=previous, role=role
             )
+        person = await user_store.get(bound, user_id)
+        if person is None:
+            raise RuntimeError(f"Workspace member {user_id} has no user")
         changed = OrganizationMemberWorkspace(
             id=tenant.id,
             name=tenant.name,
             role=membership.role,
             archived=tenant.archived_at is not None,
+            remove_blocked_reason=removal_refusal(person, tenant.id),
         )
         await bound.commit()
     return changed

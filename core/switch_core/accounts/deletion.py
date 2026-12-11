@@ -21,9 +21,15 @@ ahead would strand something nobody else could reach:
 
 - the server's own administrator account, which the server recreates on every
   start anyway;
+- the agent-registration service account (`service_account.deletion_refusal`).
+  `AccountDeletion.delete` and `delete_account_rows`, where every account
+  deletion ends, refuse it too, with the same `AccountDeletionRefused`, so a
+  path that skips the refusal is stopped before it deletes anything;
 - a workspace with other people in it whose only admin is this person;
 - an organization with other people in it whose only `org_admin` is this
-  person;
+  person. The service account is nobody to hand either to where it can be
+  neither made an admin nor removed: the default workspace and its
+  organization;
 - a cloud machine, whose teardown is driven from its row;
 - an active messaging app installed in a workspace nobody else is in, which
   would keep receiving messages for no one.
@@ -53,7 +59,7 @@ a user cannot be added without saying what happens to it here.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -61,6 +67,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from sqlalchemy import Select, case, delete, exists, func, or_, select, update
 from sqlalchemy.orm import InstrumentedAttribute
 
+from switch_core.accounts.service_account import deletion_refusal, removal_refusal
 from switch_core.accounts.workspace_deletion import (
     WorkspaceDeletionRefused,
     delete_workspace,
@@ -80,6 +87,7 @@ from switch_core.db.audit import (
 )
 from switch_core.db.base import Base
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     AgentController,
     AgentControllerEnrollmentCode,
     AgentControllerOperation,
@@ -309,7 +317,10 @@ async def delete_account_rows(
     """Delete the `users` row and what only it holds outside every
     workspace, once no workspace row names the account any more. Invitations
     to its address go in every workspace, in their own transactions; the rest
-    is on `session`, which the caller commits."""
+    is on `session`, which the caller commits. Raises
+    `AccountDeletionRefused`, before anything is deleted, for an account no
+    path may delete (`refuse_undeletable`)."""
+    refuse_undeletable(user)
     for tenant_id in sorted(await all_tenant_ids(session_factory)):
         async with (
             tenant_session(session_factory, tenant_id) as own,
@@ -455,6 +466,65 @@ class ControllerRevoker(Protocol):
 class AccountDeletionRefused(Exception):
     """Deleting the account would strand something; the message says what to
     do first, in words for the person."""
+
+
+def _alone(
+    members: Sequence[tuple[User, TenantMember]], user_id: str, tenant_id: str
+) -> bool:
+    """Whether nobody but `user_id` is among `members` of `tenant_id` to hand
+    the workspace to. A member who can't be removed from it
+    (`service_account.removal_refusal`) can't be made an admin either, so is
+    nobody to hand it to."""
+    return all(
+        member.id == user_id or removal_refusal(member, tenant_id) is not None
+        for member, _ in members
+    )
+
+
+async def _default_organization_id(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> str | None:
+    """The organization the default workspace belongs to. Read before any
+    lock is taken, on a session of its own."""
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        return await session.scalar(
+            select(Tenant.organization_id).where(Tenant.id == TENANT_ZERO_ID)
+        )
+
+
+async def _others_in_organization(
+    session: AsyncSession,
+    organization_id: str,
+    user_id: str,
+    default_organization_id: str | None,
+) -> list[str]:
+    """The roles of everyone in `organization_id` but `user_id` it could be
+    handed to. In the default workspace's organization the service account is
+    not one: it can be neither made an `org_admin` nor removed there
+    (`service_account.removal_refusal`)."""
+    rows = await session.execute(
+        select(OrganizationMember.role, User)
+        .join(User, User.id == OrganizationMember.user_id)
+        .where(
+            OrganizationMember.organization_id == organization_id,
+            OrganizationMember.user_id != user_id,
+        )
+    )
+    return [
+        role
+        for role, other in rows.tuples()
+        if organization_id != default_organization_id
+        or removal_refusal(other, TENANT_ZERO_ID) is None
+    ]
+
+
+def refuse_undeletable(user: User) -> None:
+    """Raise `AccountDeletionRefused` for an account no path may delete
+    (`service_account.deletion_refusal`): the guard every deletion path runs
+    before it changes anything, whether or not it asked `refusal` first."""
+    refusal = deletion_refusal(user)
+    if refusal is not None:
+        raise AccountDeletionRefused(refusal)
 
 
 #: What a deletion or reset waiting on its cloud machines says: no ids, so a
@@ -753,6 +823,9 @@ class AccountDeletion:
                 "This is Switch's administrator account, which can't be "
                 "deleted. Switch recreates it every time it starts."
             )
+        refusal = deletion_refusal(user)
+        if refusal is not None:
+            return refusal
         if user.role == "admin":
             async with self.session_factory() as session:
                 others = await operators_besides(session, user.id)
@@ -777,8 +850,8 @@ class AccountDeletion:
             members = await self.users.list_tenant_members(session)
             # A former member is never alone in a workspace: what they left
             # there is handed over or cleared like anything else they left.
-            alone = workspace.role != FORMER_MEMBER and all(
-                member.id == user.id for member, _ in members
+            alone = workspace.role != FORMER_MEMBER and _alone(
+                members, user.id, workspace.id
             )
             # Counted without a lock, which would end with this session anyway:
             # the deletion counts again with the rows locked before it removes
@@ -822,11 +895,11 @@ class AccountDeletion:
         organization = await session.get(Organization, tenant.organization_id)
         assert organization is not None
         roles = set(
-            await session.scalars(
-                select(OrganizationMember.role).where(
-                    OrganizationMember.organization_id == organization.id,
-                    OrganizationMember.user_id != user.id,
-                )
+            await _others_in_organization(
+                session,
+                organization.id,
+                user.id,
+                await _default_organization_id(self.session_factory),
             )
         )
         if not roles or ORGANIZATION_ADMIN_ROLE in roles:
@@ -863,9 +936,11 @@ class AccountDeletion:
         partway carries its own (`AccountDeletionIncomplete.admin_changes`),
         which the caller sends too.
 
-        Raises `AccountDeletionRefused` before anything is changed if an
+        Raises `AccountDeletionRefused` before anything is changed for an
+        account no path may delete (`refuse_undeletable`), or if an
         organization's last `org_admin` check no longer holds, and
         `AccountDeletionIncomplete` when it fails partway."""
+        refuse_undeletable(user)
         user_id = user.id
         target = Person(user.id, user.name, user.email)
         actor = target if actor_id == user.id else await self._person(actor_id)
@@ -938,6 +1013,7 @@ class AccountDeletion:
         organizations = await self.organizations_administered(user.id, workspaces)
         if not organizations:
             return []
+        default_organization_id = await _default_organization_id(self.session_factory)
         async with AsyncExitStack() as stack:
             held = []
             for organization_id in sorted(organizations):
@@ -950,13 +1026,8 @@ class AccountDeletion:
                     await self.organizations.role(session, organization_id, user.id)
                     == ORGANIZATION_ADMIN_ROLE
                 )
-                others = await session.scalar(
-                    select(func.count())
-                    .select_from(OrganizationMember)
-                    .where(
-                        OrganizationMember.organization_id == organization_id,
-                        OrganizationMember.user_id != user.id,
-                    )
+                others = await _others_in_organization(
+                    session, organization_id, user.id, default_organization_id
                 )
                 if still_admin and admins <= 1 and others:
                     organization = await session.get(Organization, organization_id)
@@ -1351,7 +1422,7 @@ class AccountDeletion:
         if await self.users.tenant_role(session, workspace.id, user_id) != "admin":
             return
         members = await self.users.list_tenant_members(session)
-        if all(member.id == user_id for member, _ in members):
+        if _alone(members, user_id, workspace.id):
             return
         if await self.users.lock_admins(session) <= 1:
             raise RuntimeError(

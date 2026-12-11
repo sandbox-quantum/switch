@@ -60,7 +60,13 @@ import {
 } from './gateway-logins';
 import { heldGatewayProxy, signInProxyEnv } from './gateway-proxy';
 import { boxHubValve } from './hub-valve';
-import { forgetKeptLogin, isKeptLoginProvider, writeKeptLogin } from './kept-logins';
+import {
+  forgetKeptLogin,
+  isKeptLoginProvider,
+  keptGivenLogin,
+  keptLoginEnvironment,
+  writeKeptLogin,
+} from './kept-logins';
 import type { LauncherLink, LinkState } from './launcher-link';
 import type { LauncherMeasure } from './launcher-measure';
 import type { LauncherRunner } from './launcher-runner';
@@ -182,16 +188,22 @@ export type BoxContext = {
 };
 
 /**
- * Whether the provider gateway can front a given login. One it can't even read
- * (a malformed Vertex AI login) counts as frontable here, so the usual sign-in
- * check meets it and says what is wrong, as before.
+ * Whether a box can use a given login: the provider gateway fronts it, or it
+ * is a key the provider's agents hold on the box (`keptGivenLogin`). One the
+ * gateway can't even read (a malformed Vertex AI login) counts as usable
+ * here, so the usual sign-in check meets it and says what is wrong, as before.
  */
 export function frontable(login: GivenLogin, gateway: LoginCaches): boolean {
+  if (keptGivenLogin(login)) return true;
   try {
     return gatewayPlanFor(login, gateway) !== null;
   } catch {
     return true;
   }
+}
+
+function sameGivenLogin(a: GivenLogin, b: GivenLogin): boolean {
+  return a.provider === b.provider && a.kind === b.kind && a.revision === b.revision;
 }
 
 export class BoxController {
@@ -435,7 +447,12 @@ export class BoxController {
     const split = this.split;
     if (split) {
       const fronting = this.gateway;
-      split.setProbeEnv?.(async (_provider, login) => gatewayProbe(randomUUID(), login, fronting));
+      split.setProbeEnv?.(async (_provider, login) => {
+        // A kept key is checked as its agents hold it: in the check's environment.
+        const kept = keptLoginEnvironment('', login);
+        if (kept) return { env: kept, done: () => {} };
+        return gatewayProbe(randomUUID(), login, fronting);
+      });
     }
   }
 
@@ -541,7 +558,8 @@ export class BoxController {
    * - `proxy`: asks the proxy the CLI will use for a tunnel to the provider's
    *   sign-in host. Squid learns a new box's login only when its password file
    *   is next read, up to a minute after the box starts, and refuses it (407)
-   *   until then, so the sign-in waits for it.
+   *   until then, and the host (403) for a few seconds after, so the sign-in
+   *   waits for both.
    */
   browserSignIn(): {
     env: Record<string, string>;
@@ -555,8 +573,11 @@ export class BoxController {
     return {
       env: signInProxyEnv(heldGatewayProxy()),
       proxy: {
-        answer: (provider) =>
-          tunnelAnswer(new URL(`https://${SIGN_IN_PROXY_HOSTS[provider]}/`), SIGN_IN_PROXY_ASK_MS),
+        answer: (provider) => {
+          const host = SIGN_IN_PROXY_HOSTS[provider];
+          if (!host) throw new Error(`Switch Cloud has no sign-in host for ${provider}.`);
+          return tunnelAnswer(new URL(`https://${host}/`), SIGN_IN_PROXY_ASK_MS);
+        },
         retryEveryMs: SIGN_IN_PROXY_RETRY_MS,
         waitAtMostMs: SIGN_IN_PROXY_WAIT_MS,
       },
@@ -654,8 +675,17 @@ export class BoxController {
       credentialRestarts: this.credentialRestarts,
       ...(gateway
         ? {
-            gatewayEnv: async (agentId: string, login: GivenLogin) =>
-              gatewayEnvironment(login, (await runtime.readCredentials(agentId))?.gateway, gateway),
+            gatewayEnv: async (agentId: string, login: GivenLogin) => {
+              const credentials = await runtime.readCredentials(agentId);
+              // A kept key goes in the agents' environment, once the agent's
+              // file holds it (`resolveGateway` took it for this agent).
+              const held = credentials?.providerLogin;
+              if (held && sameGivenLogin(held, login)) {
+                const env = keptLoginEnvironment(runtime.agentStateRoot(agentId), login);
+                if (env) return { env, codexConfig: null };
+              }
+              return gatewayEnvironment(login, credentials?.gateway, gateway);
+            },
           }
         : {}),
       removal: { layout: this.layout, log: this.log, leftovers: this.leftovers },

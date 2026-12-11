@@ -11,6 +11,7 @@ import {
   randomBytes,
 } from 'node:crypto';
 import { z } from 'zod';
+import { parseModelKeyLogin } from './model-key-login';
 import { parseVertexLogin } from './vertex-login';
 
 /**
@@ -44,14 +45,18 @@ export type SealedLogin = z.infer<typeof sealedLoginSchema>;
 
 /**
  * What is sealed: a login as Switch's provider connections hold one. A
- * `vertex` login (Claude or Antigravity) holds a `VertexLogin` as JSON.
+ * `vertex` login (Claude or Antigravity) holds a `VertexLogin` as JSON, and a
+ * `model-key` login a `ModelKeyLogin`.
  */
 export const providerLoginSchema = z
   .strictObject({
-    kind: z.enum(['api-key', 'setup-token', 'auth-json', 'vertex']),
+    kind: z.enum(['api-key', 'setup-token', 'auth-json', 'vertex', 'model-key']),
     credential: z.string().min(1).max(16384),
   })
-  .superRefine(refineVertexCredential);
+  .superRefine((login, context) => {
+    refineVertexCredential(login, context);
+    refineModelKeyCredential(login, context);
+  });
 export type ProviderLogin = z.infer<typeof providerLoginSchema>;
 
 /** A controller's keypair, each half the raw 32 bytes in base64. */
@@ -160,6 +165,23 @@ export function refineVertexCredential(
   if (login.kind !== 'vertex') return;
   try {
     parseVertexLogin(login.credential);
+  } catch (error) {
+    context.addIssue({
+      code: 'custom',
+      path: ['credential'],
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/** Refuses a `model-key` login whose credential is not a model provider login. */
+export function refineModelKeyCredential(
+  login: { kind: string; credential: string },
+  context: z.core.$RefinementCtx
+): void {
+  if (login.kind !== 'model-key') return;
+  try {
+    parseModelKeyLogin(login.credential);
   } catch (error) {
     context.addIssue({
       code: 'custom',
