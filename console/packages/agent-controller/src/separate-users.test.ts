@@ -220,7 +220,12 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
         '/srv/builder',
       ])
     ).toBe('/usr/local/bin:/usr/bin');
+    expect(agentPath('/root/:/home/.:/srv/builder/:/usr/bin', ['/srv/builder'])).toBe('/usr/bin');
     expect(homeRootOf('/srv/builder/bin/claude', ['/srv/builder'])).toBe('/srv/builder');
+    expect(homeRootOf('/srv/builder/', ['/srv/builder'])).toBe('/srv/builder');
+    expect(homeRootOf('/home/', [])).toBe('/home');
+    expect(homeRootOf('/root/.', [])).toBe('/root');
+    expect(homeRootOf('/run/user/', [])).toBe('/run/user');
     expect(homeRootOf('/home/builder/.local/bin/claude', [])).toBe('/home');
     expect(homeRootOf('/usr/local/bin/claude', [])).toBeNull();
     expect(homeRootOf('/homestead/bin', [])).toBeNull();
