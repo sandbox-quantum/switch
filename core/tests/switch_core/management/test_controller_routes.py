@@ -51,6 +51,7 @@ from switch_core.management.schemas import (
     ControllerDescription,
     CreateManagedAgentRequest,
 )
+from switch_core.providers.registry import agent_providers
 from tests.switch_core.management.harness import (
     SERVER_URL,
     EnrolledController,
@@ -725,6 +726,7 @@ class TestStatus:
             # No `wait_limit_seconds`: a v2 box's only (sweep row 6).
             "controller_release": None,
             "feature_flags": {"grok_build": False},
+            "offered_providers": [p.id for p in agent_providers()],
         }
         assert online.json()[0]["release"] is None
         assert online.json()[0]["state"] == "online"
@@ -764,6 +766,7 @@ class TestStatus:
             "report_within_s": 60,
             "controller_release": None,
             "feature_flags": {"grok_build": False},
+            "offered_providers": [p.id for p in agent_providers()],
         }
         # The same row version: the report did not rewrite the row.
         assert after_unchanged == settled

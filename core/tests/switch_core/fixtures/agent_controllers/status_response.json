@@ -8,5 +8,12 @@
   },
   "feature_flags": {
     "grok_build": false
-  }
+  },
+  "offered_providers": [
+    "claude",
+    "codex",
+    "opencode",
+    "antigravity",
+    "cursor"
+  ]
 }

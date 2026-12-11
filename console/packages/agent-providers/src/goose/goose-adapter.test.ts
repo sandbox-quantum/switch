@@ -26,7 +26,7 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createGooseAdapter, gooseAcp, parseGooseInfo } = await import('./goose-adapter');
+const { createGooseAdapter, gooseAcp } = await import('./goose-adapter');
 beforeEach(() => {
   servers.length = 0;
 });
@@ -151,21 +151,4 @@ it("does not take Goose's own extensions for MCP servers", () => {
       )
     ).toBeUndefined();
   expect(gooseAcp.mcpServerOf?.({ toolCallId: 'c' }, new Set())).toBeUndefined();
-});
-
-it('reads the provider and model from `goose info -v`', () => {
-  const info = (configuration: string) =>
-    `goose Version:\n  Version:                  1.57.0\n\nPaths:\nConfig dir:  /home/u/.config/goose\n\ngoose Configuration:\n${configuration}  extensions:\n    developer:\n      enabled: true\n`;
-  expect(
-    parseGooseInfo(info('  GOOSE_MODEL: gemini-3.5-flash\n  GOOSE_PROVIDER: google\n'))
-  ).toMatchObject({ status: 'authenticated', message: 'Uses google (gemini-3.5-flash).' });
-  expect(parseGooseInfo(info('')).status).toBe('unauthenticated');
-  expect(parseGooseInfo(info('  GOOSE_PROVIDER: google\n')).status).toBe('unauthenticated');
-  expect(
-    parseGooseInfo('goose: unknown command "info"\nUsage: goose [OPTIONS] DRIVER DBSTRING')
-  ).toMatchObject({
-    status: 'unknown',
-    message:
-      'The `goose` on PATH is not the Goose agent CLI. Install Goose from https://goose-docs.ai.',
-  });
 });

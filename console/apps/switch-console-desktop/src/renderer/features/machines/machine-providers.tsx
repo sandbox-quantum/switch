@@ -22,8 +22,10 @@ import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-manage
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { reportedHeadline } from '@renderer/lib/components/reported-provider';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type {
   MachineDetail,
   MachineProviderDetail,
@@ -67,6 +69,7 @@ export function MachineProviders({
     refetchInterval: 5_000,
   });
   const access = useMachineAccess(serverId, machine);
+  const flags = useFeatureFlags(serverId);
 
   return (
     <Card title={title}>
@@ -75,7 +78,7 @@ export function MachineProviders({
         machineName={machine.name}
         access={access}
         rows={machine.providers.map((provider) =>
-          providerRow(provider, machine, now, given.data ?? [])
+          providerRow(provider, machine, now, given.data ?? [], flags)
         )}
         host={{
           queryKey: [MANAGED_AGENTS_KEY, serverId],
@@ -175,7 +178,8 @@ function providerRow(
   provider: MachineProviderDetail,
   machine: MachineDetail,
   now: Date,
-  given: readonly string[]
+  given: readonly string[],
+  flags: FeatureFlags
 ): MachineProviderRow {
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
@@ -216,7 +220,7 @@ function providerRow(
       !provider.ready &&
       !given.includes(provider.provider) &&
       machine.acceptsLogins &&
-      machineLoginKinds(machine, known).kinds.length > 0,
+      machineLoginKinds(machine, known, flags).kinds.length > 0,
     canRecheck: known !== null && installed,
     canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
   };

@@ -52,7 +52,49 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **Everything new for the experimental providers stays behind
+  `additional_agent_providers`.** With the flag off, a machine can't be given a
+  login for one or asked to check one, and GitHub Copilot's and Kiro's browser
+  sign-in is refused as before they had one. A controller's status answer
+  names the providers the deployment's flags offer (`offered_providers`), so a
+  Switch Cloud box offers an experimental provider only where the flag is on.
+  The hosted egress lists open the hosts of Copilot, Factory Droid, Cline and
+  Junie to a box's agents only where the egress-lists deployment names the
+  flag in `FEATURE_FLAGS_ENABLED`.
+- **DeepSeek Harness takes a login given through Switch:** a DeepSeek API key,
+  or a model provider's key of your own (Anthropic or OpenAI, each maybe at
+  another endpoint, or an Amazon Bedrock API key) with the model to use. It
+  stays off Switch Cloud while it is a 0.x preview, and its Switch Cloud card
+  says it runs on your own computer.
+- **Sign in with browser is offered for GitHub Copilot on a device of your
+  own**, through GitHub's device flow, with your GitHub account. Not on a
+  Switch Cloud box, where Copilot still takes a GitHub token.
+- **Dev box images on every merge.** A new workflow builds and signs the box
+  images on each merge to `main` that touches the box or its workers, tagged
+  `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
+  `switch-box-v` releases for pilot and production are unchanged.
+
 #### Changed
+- **Auto mode is offered only where the coding agent reviews actions itself.**
+  On the experimental providers, a new agent created without a mode now starts
+  asking its owner before acting on Factory Droid, whose auto mode runs edits,
+  installs, builds and git pushes by a risk level rather than a review, and on
+  Pi, Kiro, Cline, DeepSeek Harness and Hermes, which have no review for auto
+  mode to turn on and no longer offer it. GitHub Copilot's auto mode is now its Assisted
+  permissions review, which can let a risky command through, so a new Copilot
+  agent starts with it off too. The providers list serves
+  `new_agent_auto_approve`, true for Cursor alone, which starts new agents
+  with bypass on.
+- **The template guide agents read names every coding agent.** Kiro, Goose,
+  Qwen Code, Factory Droid and Cline were missing from `get_template_guide`;
+  it now lists the five every server offers, then the ten experimental ones a
+  server offers only with `additional_agent_providers` on.
+- **An offline Pi agent no longer tells its owner to run `pi`.** Pi's own
+  sign-in offers a Claude Pro or Max subscription, which Anthropic does not
+  allow through a third-party tool, so Pi has no sign-in command
+  (`sign_in_command` is `None`), and the reply says to sign it in from
+  Settings → AI providers in Switch Console instead.
 - **A critical box update reaches every box straight away.** The box operator
   now knows the update's urgency (`rollout.urgency`, the same word Core gets in
   `HOSTED_BOX_UPDATE`; `low` when unset). A critical update moves every asleep
@@ -6889,6 +6931,35 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **Everything new for the experimental providers shows only where a server
+  turns on `additional_agent_providers`:** the key form on This computer and
+  Meet switch-buddy, a login given to This computer (its controller is given
+  a sealing key only then), Give login and Sign in with browser for an
+  experimental provider a machine reports, and its warning beside "Signed in".
+  With the flag off on every server, Console behaves as before.
+- **DeepSeek Harness signs in without a terminal.** `dsh web` serves its Web UI
+  until stopped, so Console offers the key form instead: a DeepSeek API key,
+  or a model provider's key and model, which then runs DeepSeek Harness on
+  that model provider. A login given or rechecked is tried with one request,
+  with the key the sessions would use.
+- **DeepSeek Harness says when Node is too old for it.** It asks for Node 24.9
+  or later; below that, the sign-in check says so beside the sign-in, and
+  where dsh does not start at all on that Node (it prints nothing, as on Node
+  22.17), the check and a starting agent say that instead of failing silently.
+
+- **GitHub Copilot signs in without a terminal, and says why when it can't.**
+  Sign in on its card runs Copilot's device flow (`copilot login
+  --device-code`); when GitHub refuses the first request for a code, as it now
+  and then does, it asks once more. A sign-in that ends with Copilot keeping no
+  token (no system keychain it could use, or its keychain prompt cancelled) is
+  shown as failed, with what to do, instead of looking done. Copilot also
+  takes a GitHub token in the key form.
+- **A failure an organization's Copilot policy causes says whom to ask.** When
+  a Business or Enterprise policy turns off Copilot CLI, MCP servers or a
+  model for a seat, the turn's error ends with a line pointing to the
+  organization's Copilot admin.
+
 #### Fixed
 - **More of the app's reports about a server count as the person using it.**
   Ending a session, removing an agent, adding agents to a room, connecting or
@@ -6896,6 +6967,35 @@ version of their own to them without also giving them a release of their own.
   of server they concern, so they carry that server's id for the signed-in
   person like the rest. Signing out of a server is reported before the app
   forgets that id, so it carries it too.
+- **Each Qwen Code agent keeps its saved memory to itself.** Qwen Code keeps
+  the memory it saves once per machine, so every Qwen agent on a computer read
+  what the others had saved. Each agent's sessions now keep it in a folder
+  under that agent's own state (`QWEN_CODE_MEMORY_BASE_DIR`), here or on its
+  SSH host. Qwen's settings, provider setup and sessions stay where they were.
+- **Copilot's saved login reads as signed in when Copilot keeps its token in
+  its own `config.json`** (`storeTokenPlaintext`), where its sign-in check read
+  it as "could not confirm". Copilot CLI 1.0.124 keeps it under `authTokens`.
+
+#### Changed
+- **DeepSeek Harness installs 0.2.2-rc.5**, npm's latest (it has no release
+  that is not a release candidate yet), in place of 0.2.1-rc.5. Switch's
+  approval gate is verified on it and still accepts 0.2.1-rc.5.
+- **Auto mode is offered only where the coding agent reviews actions itself.**
+  GitHub Copilot's auto mode now runs on Copilot's own Assisted permissions:
+  its review lets what it judges safe run and asks about the rest, where
+  before it asked about everything. It can let a risky command through, so a
+  new Copilot agent starts with auto mode off, as new Factory Droid and
+  OpenCode agents do. Pi, Kiro, Cline, DeepSeek Harness and Hermes have no
+  review for auto mode to turn on, so New agent no longer offers it for them,
+  and their new agents ask before acting. The auto mode warning now reads "With this on,
+  <provider> can run risky commands without asking you."
+- **Pi signs in only with a key.** Its own sign-in, `/login` inside `pi`,
+  offers a Claude Pro or Max subscription, which Anthropic does not allow
+  through a third-party tool, so Console no longer offers "run `pi` in a
+  terminal" on Pi's cards, its status on Settings → Agents or the session
+  status, and a room is not told to run it. Pi still takes a model provider's
+  key from the key form, and AWS credentials or a Bedrock API key from the
+  environment.
 
 ### [0.42.1] - 2026-12-09
 
@@ -10156,6 +10256,36 @@ tags; see RELEASING.md.
 
 ### [Unreleased]
 
+#### Added
+- **A Switch Cloud box offers the experimental providers only where its server
+  turns on `additional_agent_providers`.** The box image carries GitHub
+  Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi, but the box
+  checks, reports and runs one, and takes up a login for it, only once its
+  server's status answer names it (`offered_providers`). Until then, and with a
+  server that predates saying, it offers Claude Code, Codex, OpenCode, Cursor
+  and Antigravity, as before.
+- **A given login's warning shows beside "Signed in".** What a provider's
+  check warns of with the login Switch gave (a key saved on the machine used
+  instead of the given one, a Node older than the CLI asks for) is now
+  reported, as it already was for the machine's own login, and a test prompt
+  that passes no longer hides it.
+- **A check that says signing in would not help keeps its words** on a
+  machine with no login given, instead of "No login has been given to this
+  machine".
+- **Sign in with browser signs GitHub Copilot in on a machine nobody sits
+  at.** The controller runs Copilot's device flow in a Copilot home of its
+  own, set to keep the token in a file rather than a keychain the machine
+  hasn't got, and gives the machine the token it ends with, as a GitHub token
+  pasted would be. A request for a code GitHub refuses is asked once more.
+
+#### Fixed
+- **Each Qwen Code agent keeps its saved memory to itself.** Qwen Code keeps
+  the memory it saves once per machine, so every Qwen agent on a machine read
+  what the others had saved. Each agent's sessions now keep it in
+  `provider-memory` under the agent's state root (`watchers/<agent id>`),
+  removed with the agent. Qwen's settings, provider setup and sessions stay
+  where they were.
+
 #### Security
 - **An agent id must be a plain file name before it names a directory.**
   Running agents as users of their own, the controller set aside and gave back
@@ -10253,6 +10383,10 @@ tags; see RELEASING.md.
   can run (16 by default).
 
 #### Changed
+- **`doctor` names every provider's CLI when none is ready.** Its hint left out
+  GitHub Copilot, Kiro, Goose, Qwen Code, Factory Droid and Cline, and called
+  Mistral Vibe's binary `mistral-vibe` where it is `vibe-acp`. It now names
+  each by the binary to install, the experimental ones apart.
 - **Points to the dashboard's Devices page.** Its messages, installer and
   README sent people to the Machines page, which the dashboard now calls
   Devices.

@@ -1,3 +1,5 @@
+import type { ModelKeySupport, ModelProvider } from './model-key-login';
+
 /**
  * The AI providers an app offers, as one list both apps draw from: which
  * providers there are (the server's list on the web, the provider registry in
@@ -12,11 +14,12 @@ export type LoginKind =
   | 'api-key'
   | 'auth-json'
   | 'this-computer'
-  | 'vertex';
+  | 'vertex'
+  | 'model-key';
 export type LoginKindOption = { value: LoginKind; label: string };
 
 /** A kind of login Switch can give a machine, sealed to it: switch-core's `LoginKind`. */
-export type GivenLoginKind = 'setup-token' | 'api-key' | 'auth-json' | 'vertex';
+export type GivenLoginKind = 'setup-token' | 'api-key' | 'auth-json' | 'vertex' | 'model-key';
 
 /**
  * What Switch can do for a provider beyond running it, as both apps read it:
@@ -34,6 +37,8 @@ export type ProviderSupport = {
   loginKinds: readonly GivenLoginKind[];
   /** Whether Console can send a machine this computer's own sign-in for it (`auth-json`). */
   localSignIn: boolean;
+  /** How it takes a model provider's key (`model-key` in `loginKinds`); null where it takes none. */
+  modelKey: ModelKeySupport | null;
   /** Its browser sign-in on a machine, with whose account it is; null where it has none. */
   browserSignIn: { account: string } | null;
   /**
@@ -41,12 +46,14 @@ export type ProviderSupport = {
    * `login`: `gateway` where the box's provider gateway holds its login,
    * `kept` where the box keeps it in its agents' home, signed out by
    * removing it. `loginKinds`: the fewer logins a box takes, only those the
-   * gateway fronts, beside the browser sign-in.
+   * gateway fronts, beside the browser sign-in. `modelProviders`: for a
+   * model provider key, the model providers whose key a box takes.
    */
   cloud: {
     login: 'gateway' | 'kept';
     browserSignIn: boolean;
     loginKinds: readonly GivenLoginKind[];
+    modelProviders: readonly ModelProvider[];
   } | null;
 };
 
@@ -55,11 +62,18 @@ export type ServedProviderSupport = {
   id: string;
   login_kinds: readonly GivenLoginKind[];
   local_sign_in: boolean;
+  model_key: {
+    providers: readonly ModelProvider[];
+    model: 'required' | 'optional' | 'none';
+    base_url: boolean;
+  } | null;
   browser_sign_in: { account: string } | null;
   cloud: {
     login: 'gateway' | 'kept';
     browser_sign_in: boolean;
     login_kinds: readonly GivenLoginKind[];
+    /** Absent from a server older than model keys on a box. */
+    model_providers?: readonly ModelProvider[];
   } | null;
 };
 
@@ -68,18 +82,45 @@ export function providerSupportFromServer(served: ServedProviderSupport): Provid
     id: served.id,
     loginKinds: served.login_kinds,
     localSignIn: served.local_sign_in,
+    modelKey: served.model_key && {
+      providers: served.model_key.providers,
+      model: served.model_key.model,
+      baseUrl: served.model_key.base_url,
+    },
     browserSignIn: served.browser_sign_in,
     cloud: served.cloud && {
       login: served.cloud.login,
       browserSignIn: served.cloud.browser_sign_in,
       loginKinds: served.cloud.login_kinds,
+      modelProviders: served.cloud.model_providers ?? [],
     },
   };
 }
 
+/**
+ * How a machine takes a model provider key for `provider`: as its CLI does,
+ * or on a Switch Cloud box (`cloud`) only for the model providers the box
+ * takes, with no endpoint of the person's own. Null where it takes none.
+ */
+export function modelKeyOn(provider: ProviderSupport, cloud: boolean): ModelKeySupport | null {
+  const { modelKey } = provider;
+  if (!modelKey || !cloud) return modelKey;
+  const providers = modelKey.providers.filter((each) =>
+    provider.cloud?.modelProviders.includes(each)
+  );
+  return providers.length > 0 ? { ...modelKey, providers, baseUrl: false } : null;
+}
+
 /** A provider Switch only runs, or one an app's list does not name: no login to give, no browser sign-in, not on Switch Cloud. */
 export function noProviderSupport(id: string): ProviderSupport {
-  return { id, loginKinds: [], localSignIn: false, browserSignIn: null, cloud: null };
+  return {
+    id,
+    loginKinds: [],
+    localSignIn: false,
+    modelKey: null,
+    browserSignIn: null,
+    cloud: null,
+  };
 }
 
 /** The support `list` names for `id`, or none where it doesn't name it. */
@@ -95,6 +136,53 @@ const SIGN_IN_FILES: Record<string, string> = {
     'Pick the sign-in file OpenCode writes when you sign in (`opencode auth login`): `~/.local/share/opencode/auth.json`.',
   antigravity:
     'Pick the sign-in file Antigravity writes when Switch Console signs it in: `~/.local/state/switch/antigravity-acp/antigravity-acp/acp_token.json`.',
+};
+
+/** What a provider's own API key is called, where "API key" alone would not say whose. */
+const API_KEY_LABELS: Record<string, string> = {
+  opencode: 'OpenCode Go API key',
+  droid: 'Factory API key',
+  'mistral-vibe': 'Mistral API key',
+  junie: 'Junie API key',
+  copilot: 'GitHub token',
+  cline: 'Cline API key',
+  kiro: 'Kiro API key',
+  'deepseek-harness': 'DeepSeek API key',
+};
+
+/** Where a provider's own API key comes from, where a person would not guess. */
+const API_KEY_HINTS: Record<string, string> = {
+  codex: 'Paste an OpenAI API key.',
+  droid:
+    'Paste a Factory API key (fk-…), made in your Factory account under Settings → API keys. Droid needs one even to use a model key of your own.',
+  'mistral-vibe': 'Paste a Mistral API key, made in Mistral’s console under API keys.',
+  junie: 'Paste a Junie API key, made at junie.jetbrains.com/cli. Its use is billed to that key.',
+  copilot:
+    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
+  cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
+  kiro: 'Paste a Kiro API key (ksk_…), made at app.kiro.dev. Only paid Kiro plans (Pro, Pro+, Pro Max and Power) have API keys. A Kiro login already stored on the machine is used instead of the key: run kiro-cli logout there first.',
+  'deepseek-harness':
+    'Paste a DeepSeek API key (sk-…), made on platform.deepseek.com under API keys. A key already saved in DeepSeek Harness on the machine (from dsh web) is used instead of this one.',
+};
+
+/** What a provider's model provider key form says above its fields, where it needs saying. */
+const MODEL_KEY_HINTS: Record<string, string> = {
+  pi: 'Pi signs in to the model provider you pick with that provider’s own API key, billed by them. Claude Free, Pro and Max subscriptions cannot be used.',
+  goose: 'Goose runs on the model provider and model you pick, with that provider’s own API key.',
+  qwen: 'Qwen Code runs on the model provider you pick, with that provider’s own API key. Qwen OAuth cannot be used: its free tier has ended.',
+  'deepseek-harness':
+    'DeepSeek Harness runs on the model provider and model you pick instead of DeepSeek’s own, with that provider’s own API key.',
+  cline:
+    'Cline runs on the model provider you pick, with that provider’s own API key. Name a model as Cline lists it for that provider, or leave it blank for Cline’s default: Cline runs a model it does not list on its default instead, and the sign-in check says so.',
+};
+
+/**
+ * Said after a provider's model provider key hint where the form takes an
+ * endpoint (`ModelKeySupport.baseUrl`), for the services its own models are
+ * on. Qwen's are on OpenAI-compatible endpoints (Qwen Code's own list).
+ */
+const MODEL_KEY_ENDPOINT_HINTS: Record<string, string> = {
+  qwen: 'For Qwen models, pick OpenAI and give an Alibaba Cloud Model Studio or QwenCloud key with that service’s endpoint, such as https://dashscope-intl.aliyuncs.com/compatible-mode/v1 or https://maas.qwencloudapi.com/compatible-mode/v1.',
 };
 
 /**
@@ -113,12 +201,8 @@ export function providerLoginKinds(
   return kinds.flatMap((kind): LoginKindOption[] => {
     if (kind === 'setup-token') return [{ value: 'setup-token', label: 'Setup token' }];
     if (kind === 'api-key')
-      return [
-        {
-          value: 'api-key',
-          label: provider.id === 'opencode' ? 'OpenCode Go API key' : 'API key',
-        },
-      ];
+      return [{ value: 'api-key', label: API_KEY_LABELS[provider.id] ?? 'API key' }];
+    if (kind === 'model-key') return [{ value: 'model-key', label: 'Model provider key' }];
     if (kind === 'vertex') return [{ value: 'vertex', label: 'Vertex AI' }];
     if (!thisComputer) return [{ value: 'auth-json', label: 'Sign-in file' }];
     return provider.localSignIn
@@ -128,12 +212,29 @@ export function providerLoginKinds(
 }
 
 /**
- * Whether a Switch Cloud device keeps the provider's sign-in itself (Cursor's
- * and Antigravity's, in its agents' home) rather than being given it through
- * Switch: removing it signs the provider out on the device.
+ * What a Switch Cloud card says, in place of "Coming soon", of a provider no
+ * box runs and none is planned to for now: Kiro, and DeepSeek Harness while
+ * it is a 0.x preview, which stay on people's own computers.
+ */
+const OFF_CLOUD: Record<string, string> = {
+  kiro: 'Runs on your own computer',
+  'deepseek-harness': 'Runs on your own computer',
+};
+
+/** The Switch Cloud card's words for a provider kept off Switch Cloud (`OFF_CLOUD`); else null. */
+export function offCloudTag(provider: ProviderSupport): string | null {
+  return provider.cloud === null ? (OFF_CLOUD[provider.id] ?? null) : null;
+}
+
+/**
+ * Whether a Switch Cloud device keeps the provider's browser sign-in itself
+ * (Cursor's and Antigravity's, in its agents' home) rather than being given it
+ * through Switch: removing it signs the provider out on the device. A key a
+ * device keeps for its agents (Copilot's, Droid's…) is given through Switch,
+ * and removed like any given login.
  */
 export function keptOnCloudDevice(provider: ProviderSupport): boolean {
-  return provider.cloud?.login === 'kept';
+  return provider.cloud?.login === 'kept' && provider.cloud.browserSignIn;
 }
 
 /** What a browser sign-in asks of the person, by provider, once the machine shows its page. */
@@ -148,6 +249,9 @@ const BROWSER_HINTS: Record<string, string> = {
     'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
   antigravity:
     'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine, where its agents use it.',
+  kiro: 'Sign in with your AWS Builder ID on a page that opens in a new tab, and type in the code shown here. The sign-in stays on the machine, where its agents use it. A Kiro account made with Google, GitHub or IAM Identity Center signs in on the machine itself, or with a Kiro API key.',
+  copilot:
+    'Sign in with your GitHub account on a page that opens in a new tab, and type in the code shown here. Copilot then uses your own Copilot plan.',
 };
 
 /**
@@ -223,12 +327,17 @@ export function browserSignInOffer(
   return machineCan ? { kind, note: null } : { kind: null, note: BROWSER_SIGN_IN_UPDATE_NOTE };
 }
 
-/** What to give for a login of `kind`, for the provider called `name`. */
+/**
+ * What to give for a login of `kind`, for the provider called `name`. A model
+ * provider key says where the provider's own models are when the form takes
+ * an endpoint for it (`endpoint`, `ModelKeySupport.baseUrl`).
+ */
 export function loginHint(
   provider: string,
   name: string,
   kind: LoginKind,
-  vertexFrom: 'key' | 'this-computer'
+  vertexFrom: 'key' | 'this-computer',
+  endpoint = false
 ): string {
   if (kind === 'vertex')
     return vertexFrom === 'key'
@@ -245,7 +354,14 @@ export function loginHint(
     return SIGN_IN_FILES[provider] ?? `Pick the sign-in file ${name} writes when you sign in.`;
   if (kind === 'this-computer')
     return `The ${name} sign-in on this computer is sent, sealed for the machine.`;
-  if (provider === 'codex') return 'Paste an OpenAI API key.';
+  if (kind === 'model-key') {
+    const hint =
+      MODEL_KEY_HINTS[provider] ??
+      `${name} runs on the model provider you pick, with that provider’s own API key.`;
+    const where = endpoint ? MODEL_KEY_ENDPOINT_HINTS[provider] : undefined;
+    return where ? `${hint} ${where}` : hint;
+  }
+  if (API_KEY_HINTS[provider]) return API_KEY_HINTS[provider];
   if (provider === 'opencode')
     return 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.';
   if (namedGrokBuild(provider, name))

@@ -107,8 +107,8 @@ ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 
 # Agent providers beyond Claude Code, Codex, OpenCode, Cursor and Antigravity:
 # DeepSeek Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code,
-# Factory Droid, Cline and Junie (`providers/registry.py` names each one's
-# flag). With it off they are missing from the provider list and the
+# Factory Droid, Cline, Junie and Hermes Agent (`providers/registry.py`
+# names each one's flag). With it off they are missing from the provider list and the
 # known-agent types, a template does not pick them, and no new managed agent
 # can name one; an agent already defined on one keeps running.
 ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"

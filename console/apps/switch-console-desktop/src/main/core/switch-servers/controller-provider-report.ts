@@ -3,7 +3,8 @@ export type ControllerProviderReport = {
   /** The Switch definition provider id (`claude`, `codex`, …). */
   provider: string;
   installed: boolean;
-  auth: 'ok' | 'expired' | 'missing' | 'unknown';
+  /** `unconfirmed`: a login kept where the controller's check can't read it (an OS keychain). */
+  auth: 'ok' | 'expired' | 'missing' | 'unconfirmed' | 'unknown';
   /** Why its login does not work, in the controller's words; null when it said nothing. */
   problem: string | null;
   /** False when signing in with the provider's login command would not fix `problem`. */
@@ -14,6 +15,7 @@ const PROVIDER_AUTH_STATES: readonly ControllerProviderReport['auth'][] = [
   'ok',
   'expired',
   'missing',
+  'unconfirmed',
   'unknown',
 ];
 

@@ -38,6 +38,7 @@ from switch_core.providers.registry import (
     UnknownProvider,
     agent_provider,
     agent_providers,
+    new_agent_auto_approve,
     new_agent_auto_mode,
     offered_provider_ids,
     offered_providers,
@@ -90,6 +91,7 @@ def test_the_stored_identifiers_of_existing_providers_are_unchanged() -> None:
         "droid": ("droid", "Droid CLI"),
         "cline": ("cline", "Cline CLI"),
         "junie": ("junie", "Junie CLI"),
+        "hermes": ("hermes", "Hermes CLI"),
     }
 
 
@@ -108,18 +110,23 @@ _CONSOLE_SIGN_IN = {
         "deepseek-harness/deepseek-harness-acp.ts",
         r"DSH_LOGIN = '([^']+)'",
     ),
-    "pi": ("pi/sign-in.ts", r"PI_LOGIN = '([^']+)'"),
-    "copilot": ("copilot/copilot-acp.ts", r"COPILOT_LOGIN = '([^']+)'"),
+    # None offered: Pi's own sign-in offers a Claude subscription.
+    "pi": (
+        "providers/registry.ts",
+        r"id: 'pi',(?:\s*//[^\n]*)*\s*loginCommand: (null)",
+    ),
+    "copilot": ("copilot/sign-in.ts", r"COPILOT_LOGIN = '([^']+)'"),
     "kiro": ("kiro/kiro-acp.ts", r"KIRO_LOGIN = '([^']+)'"),
     "mistral-vibe": (
         "mistral-vibe/mistral-vibe-acp.ts",
         r"MISTRAL_VIBE_LOGIN = '([^']+)'",
     ),
-    "goose": ("goose/goose-adapter.ts", r"GOOSE_LOGIN = '([^']+)'"),
+    "goose": ("goose/sign-in.ts", r"GOOSE_LOGIN = '([^']+)'"),
     "qwen": ("qwen/qwen-acp.ts", r"QWEN_LOGIN = '([^']+)'"),
     "droid": ("droid/droid-adapter.ts", r"DROID_LOGIN = '([^']+)'"),
     "cline": ("cline/cline-adapter.ts", r"CLINE_LOGIN = '([^']+)'"),
     "junie": ("junie/junie-adapter.ts", r"JUNIE_LOGIN = '([^']+)'"),
+    "hermes": ("hermes/hermes-acp.ts", r"HERMES_LOGIN = '([^']+)'"),
 }
 
 
@@ -131,7 +138,8 @@ def test_each_sign_in_command_is_the_one_switch_console_runs() -> None:
         path, pattern = _CONSOLE_SIGN_IN[provider.id]
         found = re.search(pattern, (_AGENT_PROVIDERS_SRC / path).read_text())
         assert found is not None, provider.id
-        assert provider.sign_in_command == found.group(1), provider.id
+        expected = provider.sign_in_command or "null"
+        assert found.group(1) == expected, provider.id
 
 
 def test_each_variant_sign_in_command_is_the_one_switch_console_runs() -> None:
@@ -183,7 +191,8 @@ def test_an_unknown_provider_is_refused_with_the_ones_there_are() -> None:
         agent_provider("gemini")
     assert str(raised.value) == (
         "unknown provider 'gemini'; one of claude, codex, opencode, antigravity, cursor, "
-        "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie"
+        "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie, "
+        "hermes"
     )
 
 
@@ -222,6 +231,7 @@ class TestANewProvider:
         assert new_provider.browser_sign_in is None
         assert new_provider.cloud is None
         assert new_provider.local_sign_in is False
+        assert new_provider.model_key is None
         assert provider_ids()[-1] == "newcli"
 
     async def test_it_is_served_in_the_provider_list(
@@ -245,11 +255,13 @@ class TestANewProvider:
             "advanced_fields": [],
             "supports_auto_mode": True,
             "new_agent_auto_mode": True,
+            "new_agent_auto_approve": False,
             # A provider opts into each of these by setting its field.
             "login_kinds": [],
             "browser_sign_in": None,
             "cloud": None,
             "local_sign_in": False,
+            "model_key": None,
         }
         assert advanced.json()["providers"]["newcli"] == {"fields": []}
 
@@ -318,6 +330,7 @@ ADDITIONAL = {
     "droid",
     "cline",
     "junie",
+    "hermes",
 }
 
 
@@ -361,6 +374,19 @@ class TestTheAdditionalProvidersFlag:
         assert known_agents()["goose"].connector_type == "Goose CLI"
 
 
+def test_mistral_vibe_lists_its_native_tools() -> None:
+    assert [tool.name for tool in known_agents()["mistral-vibe"].tools] == [
+        "bash",
+        "read_file",
+        "write_file",
+        "edit",
+        "grep",
+        "web_fetch",
+        "task",
+        "todo",
+    ]
+
+
 _CONSOLE_PROVIDER_REGISTRY = (
     Path(__file__).resolve().parents[4]
     / "console/apps/switch-console-desktop/src/shared/core/providers/agent-provider-registry.ts"
@@ -375,20 +401,92 @@ def test_switch_console_gates_the_same_providers_behind_the_same_flags() -> None
     assert console == {p.id: p.flag for p in agent_providers() if p.flag is not None}
 
 
+_CONTROLLER_PROVIDERS = (
+    Path(__file__).resolve().parents[4]
+    / "console/packages/agent-controller/src/providers.ts"
+)
+
+
+def test_the_box_controller_holds_back_the_same_providers_behind_the_same_flags() -> (
+    None
+):
+    # A Switch Cloud box offers a flagged provider only once its server's
+    # status answer names it (`offered_providers`), so its list of which are
+    # flagged must be core's.
+    text = _CONTROLLER_PROVIDERS.read_text()
+    block = re.search(r"PROVIDER_FLAGS[^=]*= \{(.*?)\};", text, re.DOTALL)
+    assert block is not None
+    controller = dict(re.findall(r"'?([a-z-]+)'?: '([a-z_.]+)'", block.group(1)))
+    assert controller == {p.id: p.flag for p in agent_providers() if p.flag is not None}
+
+
 def test_a_new_opencode_agent_is_not_in_auto_mode() -> None:
     # OpenCode's auto mode answers every permission ask itself, so nothing
     # reviews a command before it runs.
     assert new_agent_auto_mode("opencode") is False
-    assert {p.id for p in agent_providers() if not p.new_agent_auto_mode} == {
-        "opencode"
-    }
     with pytest.raises(UnknownProvider):
         new_agent_auto_mode("nope")
 
 
+def test_auto_mode_is_offered_only_where_the_provider_reviews_actions() -> None:
+    # The auto-mode review: auto mode is offered as the provider's own review
+    # only where one stands behind it. Where it runs commands no review has
+    # seen, a new agent starts asking; where there is no review to turn on,
+    # auto mode is not offered.
+    reviewed = {
+        p.id
+        for p in agent_providers()
+        if p.supports_auto_mode and p.new_agent_auto_mode
+    }
+    unreviewed = {
+        p.id
+        for p in agent_providers()
+        if p.supports_auto_mode and not p.new_agent_auto_mode
+    }
+    without = {p.id for p in agent_providers() if not p.supports_auto_mode}
+    assert reviewed == {
+        "claude",
+        "codex",
+        "antigravity",
+        "mistral-vibe",
+        "goose",
+        "qwen",
+        "junie",
+    }
+    assert unreviewed == {"opencode", "droid", "copilot"}
+    assert without == {"cursor", "deepseek-harness", "pi", "kiro", "cline", "hermes"}
+    assert {p.id for p in agent_providers() if new_agent_auto_mode(p.id)} == reviewed
+
+
+def test_a_new_agent_starts_with_bypass_on_only_on_cursor() -> None:
+    assert {p.id for p in agent_providers() if new_agent_auto_approve(p.id)} == {
+        "cursor"
+    }
+    with pytest.raises(UnknownProvider):
+        new_agent_auto_approve("nope")
+
+
+def test_only_a_provider_without_auto_mode_starts_new_agents_with_bypass_on() -> None:
+    with pytest.raises(ValueError, match="only a provider with no auto mode"):
+        AgentProvider(
+            id="newcli",
+            label="New CLI",
+            sign_in_command="newcli login",
+            flag=None,
+            new_agent_auto_approve=True,
+        )
+
+
 @pytest.mark.parametrize(
     ("provider_id", "expected"),
-    [("claude", True), ("codex", True), ("opencode", False)],
+    [
+        ("claude", True),
+        ("codex", True),
+        ("opencode", False),
+        ("droid", False),
+        ("pi", False),
+        ("copilot", False),
+    ],
 )
 def test_a_definition_without_auto_mode_takes_the_providers_default(
     provider_id: str, expected: bool
@@ -406,24 +504,3 @@ def test_a_definition_with_an_unknown_provider_is_refused_for_the_provider() -> 
     with pytest.raises(ValidationError) as refused:
         DefinitionV1.model_validate({"provider": "nope"})
     assert [error["loc"] for error in refused.value.errors()] == [("provider",)]
-
-
-_CONSOLE_PROVIDER_RUNTIMES = (
-    Path(__file__).resolve().parents[4]
-    / "console/packages/agent-providers/src/providers/registry.ts"
-)
-
-
-def test_switch_console_starts_the_same_providers_new_agents_outside_auto_mode() -> (
-    None
-):
-    text = _CONSOLE_PROVIDER_RUNTIMES.read_text()
-    block = re.search(r"PROVIDER_RUNTIMES[^=]*= \[(.*?)\n\];", text, re.DOTALL)
-    assert block is not None
-    console = set(
-        re.findall(
-            r"id: '([a-z-]+)',(?:(?!\bid: ')[\s\S])*?newAgentAutoMode: false",
-            block.group(1),
-        )
-    )
-    assert console == {p.id for p in agent_providers() if not p.new_agent_auto_mode}

@@ -109,8 +109,12 @@ Add hooks only for what really differs:
 |---|---|
 | `launch` (required) | The binary, its arguments and its environment. It may prepare the host first, as Antigravity does with its profile directory. The environment is complete and not merged with anything, so add to `env`, never to `process.env`. It is told the session's runtime mode, for an agent whose permission policy is set at launch (DeepSeek Harness). |
 | `loginCommand` (required) | The command a person runs on the execution machine to sign in. It is shown whenever the CLI is signed out. |
-| `checkSignIn` | Answers "is this CLI signed in?" **without signing it in**. Use the `handshake()` it's given (and `request()` for a read-only call over the same connection, as Mistral Vibe does with `_auth/status`), the `connection()` that opened for anything more (Junie reads the account an empty session reports), or the CLI's own status command. Without it, the check runs the handshake and reports the sign-in as unknown. |
+| `deviceLoginCommand` | A sign-in that needs no terminal: it prints a page and a one-time code, waits, and exits once the person signed in (Copilot's `copilot login --device-code`, Kiro's `kiro-cli login --use-device-flow`). Console runs it in place of `loginCommand`. `deviceLoginCommandFor` picks it by the executable found, where that matters (Grok Build's `grok`). |
+| `terminalLogin` | `loginCommand` is a terminal app (a wizard, an account screen: a bare `qwen`, `droid`, `junie`, `goose configure`, `vibe-acp --setup`) that cannot run without a terminal. Console then does not run it: it offers the device flow, or the key form, and says to run the command in a terminal. |
+| `checkSignIn` | Answers "is this CLI signed in?" **without signing it in**, or `unconfirmed` for a login it can't read. Use the `handshake()` it's given (and `request()` for a read-only call over the same connection, as Mistral Vibe does with `_auth/status`), the `connection()` that opened for anything more (Junie reads the account an empty session reports), or the CLI's own status command. Without it, the check runs the handshake and reports the sign-in as unknown. |
+| `verifySignIn` | One small real request with the login `checkSignIn` found, for a CLI whose check can't tell whether it works (see Sign-in checks). Run only when a login is given or rechecked. |
 | `mcpServersAtLaunch` | The agent ignores the MCP servers sent in `session/new` and reads its own configuration instead (Cline). `launch` is given the session's servers in `mcpServers` and writes them where the agent reads them, returning a `cleanup` that removes what it wrote; `session/new` is then sent an empty list. |
+| `agentEnvironment` | Variables naming folders under the agent's own state root, for something the CLI otherwise keeps once per machine that one agent must not see of another. Qwen Code's saved memory is the example: `QWEN_CODE_MEMORY_BASE_DIR` goes to `<root>/provider-memory`. The agent controller and Console put these in every agent's configuration (`providerAgentEnvironment`). |
 | `inheritEnv` | Environment variables the CLI reads, such as its API key, that the session host should pass through from the machine. The common vendor keys (`OPENAI_API_KEY`, `GEMINI_API_KEY`, proxies…) are already passed through. |
 | `authMethodId` | The `authenticate` method to send when a session starts, given its environment and the method ids the agent's `initialize` lists; return undefined when that environment already signs the CLI in (Cursor with `CURSOR_API_KEY`), or the agent picks its own (Grok Build). Omit it for an agent that needs none. |
 | `sessionMode` | The ACP mode for each Switch runtime mode, when the agent's modes are permission levels. |
@@ -127,6 +131,7 @@ Add hooks only for what really differs:
 | `clientCapabilities` | Client capabilities to announce in `initialize` beyond the protocol's own, for requests your `extensions` answer. An agent that asks its questions as ACP form elicitations needs only `FORM_ELICITATION_CAPABILITIES` here and `answerFormElicitations` as `extensions`, both from `src/acp/elicitation.ts`, as Antigravity and Mistral Vibe use them. |
 | `nativeSessionIdPrefix` | Only when an earlier, non-ACP runtime of the same provider stored session ids that must not be resumed. |
 | `conversationMissing` | How the agent says it has no conversation to resume (OpenCode answers `session/load` with "session not found"). The session then starts a fresh conversation instead of failing to start. |
+| `stopWaitsForCancelMs` | How long stopping a session waits, after cancelling its running turn, for the turn to end before the process is stopped. For an agent whose turns run in a daemon that outlives the process (Hermes' gateway), which otherwise loses the cancel and runs the turn on. |
 | `steerMethod` | The vendor request that adds a message to the running turn (OpenCode's `_session/steering`). Set `capabilities.steering` with it. A message that changes the model, or would pass messages already waiting, is queued instead. |
 | `compaction` | The prompt that compacts the conversation and how a session update reports its progress, for an agent Switch can compact (OpenCode's `/compact`). |
 | `thoughtTokensSeparate` | The agent's `outputTokens` leaves out its `thoughtTokens`, so a turn's usage adds them (OpenCode). |
@@ -144,6 +149,20 @@ A sign-in check must never be what changes its answer. Don't call
 `authenticate` from it: for most agents that's the sign-in itself, and it can
 open a browser on the machine. The check runs whenever Console or the agent
 controller asks about the provider, including on remote and headless machines.
+
+The check spends nothing, so it often can't tell whether a login works: a key
+in the environment is taken as given, and a login kept in the OS keychain
+can't be read at all. Report the second as `unconfirmed`, never as signed in.
+Where a login can be tried, add `verifySignIn`: one small real request (a
+one-word prompt, or a free status call such as `droid doctor` with its
+connectivity checks), parsed from the CLI's machine-readable output. The
+agent controller runs it only when a login is given or rechecked, never on its
+periodic check, and keeps its verdict until the CLI's own check says something
+different. (Claude Code's runtime alone also sets `verifyOnStart`, so its login
+is tried once on the controller's first check after it starts; leave it off for
+a new provider.) Return null when there is nothing to try. Test each parser against
+output captured from the CLI's tested version, in
+`agent-providers/src/testing/fixtures/sign-in/` and `sign-in-fixtures.test.ts`.
 
 ## 2. The plugin
 
@@ -196,6 +215,15 @@ server really needs it:
   can be given, browser sign-in, Switch Cloud and this computer's sign-in are
   each a field, set with the runtime's matching field
   ([5](#5-what-switch-can-do-beyond-running-it)).
+- **Auto mode:** offered, and on for a new agent, by default. Auto mode means
+  the provider's own review lets safe actions run and asks before risky ones,
+  so map Switch's `auto` runtime mode to that review in the hooks
+  (`sessionMode` or `sessionConfigOptions`). Where the CLI's auto mode can
+  run a risky command unasked, set `new_agent_auto_mode=False` (OpenCode,
+  Droid, Copilot); where it has no review to turn on, set `supports_auto_mode=False`
+  (Pi, Kiro, Cline). Set the runtime to match: `acpProviderRuntime(<id>Acp,
+  …, OPT_IN_AUTO_MODE)` or `NO_AUTO_MODE`, and the provider's three auto
+  mode values in `support.json`, which holds the two to each other.
 
 The server validates agent definitions, the gateway's provider list and
 `get_advanced_config` from this table, and no migration is needed.
@@ -266,6 +294,7 @@ and core's fields default to empty.
 | Capability | Console runtime (`ProviderSupport`) | Core (`AgentProvider`) |
 |---|---|---|
 | Logins Switch can give a machine | `loginKinds`, `loginEnvironment` | `login_kinds` |
+| A model provider's key (`model-key`) | `modelKey` | `model_key=ModelKeySupport(…)` |
 | This computer's sign-in | `localSignIn` | `local_sign_in` |
 | Browser sign-in on a machine nobody sits at | `browserSignIn: { account }` | `browser_sign_in=BrowserSignIn(account=…)` |
 | Switch Cloud | `box: { login, browserSignIn, loginKinds, signInProxyHost }` | `cloud=CloudSupport(login=…, browser_sign_in=…, login_kinds=…, egress_hosts=…)` |
@@ -300,18 +329,39 @@ Put `EXAMPLE_SUPPORT` in `support.ts` beside the GA five's.
 
 ### Sign-in from Console on this computer
 
-Console runs the provider's `loginCommand` itself
-(`apps/switch-console-desktop/src/main/core/providers/provider-login.ts`). It
-pipes stdin and stdout, with no terminal, and relays each line it prints to
-the Sign in card in Meet switch-buddy and in Settings → AI providers. The
-person can paste a code back. If the command fails, the card tells them to run
-it in a terminal.
+Console runs the provider's sign-in itself
+(`apps/switch-console-desktop/src/main/core/providers/provider-login.ts`): its
+`deviceLoginCommand` where it has one, else its `loginCommand`
+(`consoleLoginCommandOf`). It pipes stdin and stdout, with no terminal, and
+relays each line it prints to the Sign in card in Meet switch-buddy, with a
+button for each page it prints and the one-time code it reads (`deviceCodeIn`
+in `plugins/src/provider-login/output.ts`). The person can paste a code back.
+Every card keeps "Or run `<loginCommand>` in a terminal" as the fallback,
+except where the runtime's `loginCommand` is null: Switch offers no sign-in
+command there, and no card, hint or room message names one. Pi is the only
+such provider. Its own sign-in, `/login` inside a bare `pi`, offers a Claude
+Pro or Max subscription, which Anthropic does not allow through a third-party
+tool, so Pi signs in only with a key it is given (`model-key`) or with AWS
+credentials or a Bedrock API key in its environment. Core's `sign_in_command`
+is `None` for it to match.
 
 This works for a command that prints a link or a device code and exits:
-`claude auth login`, `codex login`, `agent login`. It cannot work for a
-terminal app with no device flow (a bare `pi`, `qwen`, `droid`, `junie`,
-`goose configure`). For those, `loginCommand` stays as the terminal fallback,
-and giving a login through Switch (below) is the way to sign in without one.
+`claude auth login`, `codex login`, `agent login`, `copilot login
+--device-code`. It cannot work for a terminal app. Mark such a provider
+`terminalLogin: true`, and give it a way in without one:
+
+- a device flow (`deviceLoginCommand`), where the CLI has one; or
+- a key it is given (`loginKinds` with `api-key` or `model-key`, below). The
+  key form on the card in Meet switch-buddy and in Settings → AI providers
+  gives this computer's own agent controller the login, sealed to its key as
+  Give login seals one to any machine, and its sessions get it in the
+  variables the CLI reads (`loginEnvironment`). Nothing is written to the
+  CLI's own files. Console keeps this computer's sealing keypair in its
+  encrypted secrets store and hands it to the controller with its credential
+  (`--sealing-key-stdin`).
+
+`console-login.test.ts` in agent-providers lists the providers whose only
+sign-in is a terminal app; each must take a key.
 
 ### Giving a machine a login (Give login)
 
@@ -321,8 +371,9 @@ that machine's key in the browser or in Console, and Switch only passes it on.
 
 1. **Core:** set `login_kinds` to the kinds it takes, in the order the form
    offers them. A kind is one of `api-key`, `setup-token` (Claude only),
-   `auth-json` (the CLI's own sign-in file) and `vertex` (Claude and
-   Antigravity only, through `vertex-login.ts`).
+   `auth-json` (the CLI's own sign-in file), `vertex` (Claude and
+   Antigravity only, through `vertex-login.ts`) and `model-key` (a model
+   provider's key, below).
 2. **Console runtime:** set the same `loginKinds`, and a `loginEnvironment`
    that returns the variables a session needs to use the login. For an API key
    that is usually one variable:
@@ -339,10 +390,15 @@ that machine's key in the browser or in Console, and Switch only passes it on.
    two together: kinds without an environment, or an environment without
    kinds, fails.
 3. **The agent host:** `applyHostedProvider` and `materializeHostedProvider` in
-   `src/host/hosted-provider.ts` still name the variable each provider's key
-   goes in, and the file each sign-in file is written to. Add your provider's
-   there. Otherwise a session started with the login refuses it ("This
-   provider requires its native authentication file").
+   `src/host/hosted-provider.ts` name the variable each GA provider's key
+   goes in, and the file each sign-in file is written to. Any other
+   provider's `api-key` and every `model-key` login go where its
+   `loginEnvironment` says, so an API key needs nothing there. A sign-in file
+   still does: add where it is written. Every variable a `loginEnvironment`
+   hands a key or a setting in must be in `GIVEN_LOGIN_VARIABLES`
+   (`support.ts`), which the controller strips from an agent's saved
+   configuration when the login is withdrawn; `support.test.ts` holds each
+   provider to it.
 4. **Wording (optional):** `loginHint` in
    `console/packages/chat-ui/src/model/provider-catalogue.ts` says what to
    paste. Its fallback is "Paste a <name> API key.", and "Pick the sign-in file
@@ -352,6 +408,46 @@ that machine's key in the browser or in Console, and Switch only passes it on.
    in place, through the provider's `checkSignIn`. Make sure the check sees the
    variable `loginEnvironment` sets. Where it can't tell whether a key works,
    add a `verifySignIn`, as Claude Code has.
+
+#### A model provider's key (`model-key`)
+
+For a CLI that signs in to a model provider rather than to an account of its
+own (Goose, and the bring-your-own-key paths of Pi, Qwen Code, Junie, Cline
+and DeepSeek Harness). The login is JSON, sealed like any other:
+
+```json
+{"v": 1, "provider": "anthropic", "key": "…", "model": "…", "baseUrl": "…", "region": "…"}
+```
+
+- `provider` is one of `MODEL_PROVIDERS` (`agent-providers/src/model-key-login.ts`;
+  core's `ModelProvider`): `anthropic`, `openai`, `google`, `openrouter`,
+  `amazon-bedrock`. A Claude subscription is never one.
+- `model` is optional; `baseUrl` is only for `anthropic` and `openai` (a
+  gateway, a proxy, an OpenAI-compatible server); `region` is required for
+  `amazon-bedrock` and refused for the rest. For Bedrock, `key` is a Bedrock
+  API key (the bearer token), never IAM access keys.
+
+Set `modelKey` on the runtime (core: `model_key`) to say which model providers
+the CLI takes, whether it needs the model (`required`), picks one itself
+(`optional`) or takes it from the agent's own setting (`none`), and whether it
+can be pointed at another endpoint (`baseUrl`). The agent host refuses a login
+the CLI cannot use (`modelKeyRefusal`), and so do the forms. Then turn the
+login into the CLI's variables in `loginEnvironment`, with `parseModelKeyLogin`,
+as `GOOSE_SUPPORT` does (`GOOSE_PROVIDER`, `GOOSE_MODEL`, that provider's key).
+Blank the variables of the model providers not chosen, so a key the sessions
+inherit from the machine is not used instead. A CLI that takes its model
+provider and model only from its own configuration, never from the
+environment, gets the route in a variable of Switch's own, which its `launch`
+(and its `verifySignIn`) turn into the overlay the CLI reads, rather than
+Switch writing the person's files: DeepSeek Harness's `SWITCH_DSH_LOGIN_ROUTE`
+becomes a `--patch` file (`agent-providers/src/deepseek-harness/login-route.ts`).
+Add that variable to the runtime's `inheritEnv` and to `GIVEN_LOGIN_VARIABLES`.
+Where a CLI reads the provider
+and the key from variables of its own instead, set those over whatever the
+machine has, as `CLINE_SUPPORT` does (`CLINE_PROVIDER`, `CLINE_MODEL` and
+`CLINE_API_KEY`). A CLI that may quietly run on another model than the one
+the login names (Cline does, for a model it does not list) should say so from
+its `verifySignIn`.
 
 The web form and Console's form then offer the kinds. A device row whose
 provider is installed and signed out shows "Give login". Once the machine
@@ -399,26 +495,50 @@ of these are needed:
 1. **The image.** In `deploy/hosted/box/image/Dockerfile`, add a version
    `ARG` (and a checksum for a tarball), install the CLI under
    `/opt/switch/providers`, run its `--version` at build time, and turn its
-   self-update off in the image's `ENV`.
+   self-update off in the image's `ENV`. `agent-controller/src/box/box-support.test.ts`
+   holds the `ARG` to the plugin's pinned version and the `ENV` to the
+   runtime's `selfUpdateOffEnv`: add the provider's line there. Check its
+   `--version` as the agents' user (uid 2000) with `HOME` set elsewhere than
+   `/data/home`, as on a split box: a CLI that follows the home
+   `/etc/passwd` names instead (Junie) needs its own state folder set.
 2. **How it signs in on a box (`box.login`):**
    - `gateway`: the controller's provider gateway holds the login, and the
      agents' CLI gets only a base URL on the gateway and an opaque token. Only
      a provider whose API the gateway already forwards can be fronted
      (`agent-controller/src/box/provider-gateway.ts`). Add its plan to
      `gatewayPlanFor` in `box/gateway-logins.ts`, one per login kind in
-     `box.loginKinds`. A test in `gateway-logins.test.ts` holds each of those
+     `box.loginKinds`. A `model-key` login needs no plan of its own when the
+     CLI can be pointed at an endpoint (`modelKey.baseUrl`): set
+     `box.modelProviders` to the model providers the gateway fronts
+     (Anthropic, OpenAI), and the gateway hands the CLI what its own
+     `loginEnvironment` makes of the gateway as the endpoint and the agent's
+     token as the key, as for Goose, Qwen Code and Pi. Check first that the CLI
+     really calls that endpoint: Pi reads none from its environment, so its
+     `loginEnvironment` names one for the Switch extension its sessions load,
+     which registers it as the provider's base URL. A test in `gateway-logins.test.ts` holds each of those
      kinds to a plan, and every provider that is not `gateway` to none. Add
      words for a login the box can't use, and for a key the provider refused,
      to `unusableLoginMessage` and `loginRejected` in
      `agent-controller/src/status.ts`, where the generic ones don't fit.
-   - `kept`: the CLI reads a login only from its own files, so the box keeps
-     its browser sign-in in the agents' home, where its agents could read it.
-     That risk is accepted for Cursor and Antigravity, because a box is one
-     person's. Name the files the sign-in writes in `KEPT_LOGIN_FILES`
-     (`plugins/src/provider-login/browser-sign-in.ts`), and have
-     `startBrowserSignIn` write them under its own home with `keepLoginFiles`.
-     The controller refuses to start if a kept provider has no files there.
-     Removing the login signs the provider out on the box.
+   - `kept`: the gateway can't front the CLI's API, so its agents hold the
+     login themselves, where they could read it. That risk is accepted
+     because a box is one person's and the login is that person's own. It
+     takes one of two forms, or both:
+     - **A given key** (Copilot, Droid, Cline, Junie): set `box.loginKinds`
+       to the kinds a box takes, only the person's own key (never a
+       subscription or a shared login), and nothing else is needed. The box
+       hands the key to the agents' environment through the runtime's
+       `loginEnvironment` (`keptLoginEnvironment` in
+       `agent-controller/src/box/kept-logins.ts`), and lets it into a split
+       box's agents container only in the variables that function sets
+       (`keptLoginVariables`). Removing it withdraws it like any given login.
+     - **A browser sign-in kept in files** (Cursor, Antigravity): name the
+       files the sign-in writes in `KEPT_LOGIN_FILES`
+       (`plugins/src/provider-login/browser-sign-in.ts`), and have
+       `startBrowserSignIn` write them under its own home with
+       `keepLoginFiles`. The controller refuses to start if a provider a box
+       signs in that way has no files there. Removing the login signs the
+       provider out on the box.
 3. **What a box offers:** `box.browserSignIn`, and `box.loginKinds` for the
    logins a box may be given. For a `gateway` provider, those are only the
    kinds the gateway fronts. `box.signInProxyHost` is a host its browser
@@ -428,13 +548,17 @@ of these are needed:
    sign-in reach from a box, including `signInProxyHost`. Each must be on a part
    every box has in
    `deploy/hosted/controller/src/switch_hosted_controller/egress_lists.py`.
-   That means `ai-providers` for a host only the gateway calls, or
-   `provider-clis` for one the agents' CLI calls itself. `test_provider_support.py`
-   holds every provider's hosts to those parts.
+   That means `ai-providers` for a host only the gateway calls, or, for one
+   the agents' CLI calls itself, `provider-clis` (a kept browser sign-in) or
+   a `provider-<id>` part of its own (a kept key: add it to `PROVIDER_PARTS`
+   there). `test_provider_support.py` holds every provider's hosts to those
+   parts. `box.signInProxyHost` is null for a provider a box doesn't sign in
+   through a browser.
 
 Hosted metrics still count box providers from their own list,
 `PROVIDERS` in `core/switch_core/observability/hosted.py`. Add the provider
-there too, or its counts land in `other`.
+there too, or its counts land in `other`; `test_provider_support.py` fails
+until it is.
 
 ### Onboarding: Get started and Meet switch-buddy
 

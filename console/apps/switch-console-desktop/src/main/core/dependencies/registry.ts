@@ -58,6 +58,7 @@ export function buildDescriptorFromProvider(
     },
     skipVersionProbe: hostDep.skipVersionProbe,
     versionArgs: hostDep.versionArgs,
+    versionEnv: hostDep.versionEnv,
     get docUrl() {
       return metadata.websiteUrl;
     },

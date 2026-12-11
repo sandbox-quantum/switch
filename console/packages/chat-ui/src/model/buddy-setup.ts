@@ -1,6 +1,13 @@
 import type { SetupStageState } from '../components/setup-checklist';
 import type { BrowserSignInState } from '../contracts/machine-logins';
-import type { LoginKindOption, MachineProviderOption, ProviderSupport } from './provider-catalogue';
+import type { ModelKeySupport } from './model-key-login';
+import {
+  type LoginKindOption,
+  type MachineProviderOption,
+  modelKeyOn,
+  offCloudTag,
+  type ProviderSupport,
+} from './provider-catalogue';
 
 /**
  * Setting switch-buddy up on a machine the person does not sit at (their
@@ -50,6 +57,8 @@ export type ProviderChoice = {
   browserNote: string | null;
   /** Whose account its browser sign-in is with (`browserSignInAccount`). */
   account: string;
+  /** How it takes a model provider key on the machine (`modelKeyOn`), where `logins` offers one; else null. */
+  modelKey: ModelKeySupport | null;
 };
 
 /**
@@ -73,7 +82,14 @@ export function providerChoices(input: {
   return input.options.map(({ id, name, ready, problem }) => {
     const { kinds: logins, browserNote } = input.logins(id);
     const support = input.support(id);
-    const card = { id, name, logins, browserNote, account: browserSignInAccount(support, name) };
+    const card = {
+      id,
+      name,
+      logins,
+      browserNote,
+      account: browserSignInAccount(support, name),
+      modelKey: modelKeyOn(support, cloud),
+    };
     if (ready)
       return {
         ...card,
@@ -81,6 +97,8 @@ export function providerChoices(input: {
         tone: 'ready',
         disabled: false,
       } as const;
+    const offCloud = cloud ? offCloudTag(support) : null;
+    if (offCloud) return { ...card, tag: offCloud, tone: 'plain', disabled: true } as const;
     if (cloud && (problem === 'not installed' || problem === 'not available'))
       return { ...card, tag: 'Coming soon', tone: 'plain', disabled: true } as const;
     if (problem === 'not installed')
@@ -107,6 +125,9 @@ export function providerChoices(input: {
             tone: 'plain',
             disabled: true,
           } as const);
+    // A login kept where the machine's check can't read it (an OS keychain).
+    if (problem === 'sign-in not confirmed' || problem === 'login not confirmed')
+      return { ...card, tag: 'Sign-in not confirmed', tone: 'plain', disabled: false } as const;
     if (logins.length === 0)
       return {
         ...card,

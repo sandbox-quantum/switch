@@ -15,13 +15,22 @@ import { BOX_PROVIDERS, PROVIDERS } from './providers';
  * each as it was.
  */
 describe('the GA five, as before provider capabilities became data', () => {
-  it('a box offers the same providers', () => {
+  it('a box offers the same providers, and those put on Switch Cloud since', () => {
+    // Cline, Copilot, Droid and Junie run on a box with their own API key, kept there;
+    // Goose, Qwen Code and Pi with an Anthropic or OpenAI key, through the gateway.
     expect([...BOX_PROVIDERS].sort()).toEqual([
       'antigravity',
       'claude',
+      'cline',
       'codex',
+      'copilot',
       'cursor',
+      'droid',
+      'goose',
+      'junie',
       'opencode',
+      'pi',
+      'qwen',
     ]);
   });
 
@@ -56,13 +65,19 @@ describe('the GA five, as before provider capabilities became data', () => {
     expect(takes('forget-login')).toEqual(['antigravity', 'cursor']);
   });
 
-  it('a machine signs the same providers in through a browser', () => {
-    expect([...BROWSER_SIGN_IN_PROVIDERS].sort()).toEqual([
+  it('a machine signs the same providers in through a browser, and Copilot and Kiro by their device flows', () => {
+    const ga = ['claude', 'codex', 'opencode', 'antigravity', 'cursor'];
+    expect(BROWSER_SIGN_IN_PROVIDERS.filter((id) => ga.includes(id)).sort()).toEqual([
       'antigravity',
       'claude',
       'codex',
       'cursor',
       'opencode',
+    ]);
+    // Flagged providers signed in through a browser since.
+    expect(BROWSER_SIGN_IN_PROVIDERS.filter((id) => !ga.includes(id)).sort()).toEqual([
+      'copilot',
+      'kiro',
     ]);
   });
 });

@@ -4,6 +4,8 @@ import { MACHINE_REST_BADGE, cloudRest, deviceRest } from "@switch-console/chat-
 import { Link as RouterLink } from "react-router";
 import PageBanner from "../../components/PageBanner";
 import PageHeader from "../../components/PageHeader";
+import { useAuth } from "../../data/AuthContext";
+import { ADDITIONAL_AGENT_PROVIDERS } from "../../data/featureFlags";
 import { type CloudMachine, fetchProviders, providerLabel, providerSupport } from "../../data/management";
 import { fetchHostedMachines } from "../get-started/onboarding";
 import { GET_STARTED } from "../get-started/paths";
@@ -38,6 +40,8 @@ export default function AIProvidersPage() {
 }
 
 function AIProviders() {
+  const { capabilities } = useAuth();
+  const signedInWarnings = capabilities.features[ADDITIONAL_AGENT_PROVIDERS];
   const devices = useOwnDevices();
   const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "list"], queryFn: fetchProviders });
   const hosted = useQuery({
@@ -105,7 +109,7 @@ function AIProviders() {
                   {shown}
                 </Typography>
               </Stack>
-              <DeviceProviders device={device} label={label} support={support} />
+              <DeviceProviders device={device} label={label} support={support} signedInWarnings={signedInWarnings} />
             </Card>
           );
         })}

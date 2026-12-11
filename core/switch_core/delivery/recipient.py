@@ -359,7 +359,7 @@ def _passive_message(owner_handle: str | None, asker_handle: str) -> str:
 def _start_from_console_message(
     agent_name: str,
     room_name: str,
-    sign_in_command: str,
+    sign_in_command: str | None,
     owner_handle: str | None,
     asker_handle: str,
     other_room_names: list[str] | None,
@@ -373,8 +373,9 @@ def _start_from_console_message(
     what the reply says, naming the room to connect the session to. A CLI
     started by hand in a terminal gets none of the Switch tools, which is why
     no terminal command is offered; the provider's sign-in command is, since a
-    signed-out CLI is the usual reason Console cannot start one. The owner is
-    named where the action is, and called "you" when they are the one asking.
+    signed-out CLI is the usual reason Console cannot start one. A provider
+    with none offered (Pi) is signed in from Switch Console instead. The owner
+    is named where the action is, and called "you" when they are the one asking.
     """
     actor = _owner_actor(owner_handle, asker_handle)
     sentence_actor = actor if actor.startswith("@") else actor.capitalize()
@@ -382,6 +383,9 @@ def _start_from_console_message(
     sign_in = (
         "If Switch Console says I'm signed out, sign me in first with "
         f"`{sign_in_command}` on the device I run on."
+        if sign_in_command is not None
+        else "If Switch Console says I'm signed out, sign me in first from "
+        "Settings → AI providers in Switch Console."
     )
     if connected_not_live:
         return (

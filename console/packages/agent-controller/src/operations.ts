@@ -2,7 +2,6 @@ import {
   type BrowserSignInProvider,
   isBrowserSignInProvider,
 } from '@switch-console/plugins/browser-sign-in';
-import { grokBuildEnabled } from '@switch-console/shared';
 import { ControllerApiError, type ControllerClient, isRevoked } from './api';
 import { errorMessage, type Logger } from './log';
 import {
@@ -65,8 +64,24 @@ export type OperationDeps = {
    * cannot (nothing would start it again), or null.
    */
   restartController: () => { reason: string; detail: string } | null;
+  /**
+   * Whether this controller offers the provider now: on a box, a flagged one
+   * only where its server's flags offer it (`offeredOnBox`). A provider
+   * operation naming one it doesn't offer is refused like an unknown
+   * provider, and runs nothing. Absent: every registered provider.
+   */
+  offered?: (provider: Provider) => boolean;
   log: Logger;
 };
+
+/** Whether `provider` names a provider this controller runs and offers now. */
+function runs(provider: unknown, deps: OperationDeps): provider is Provider {
+  return (
+    typeof provider === 'string' &&
+    isProvider(provider) &&
+    (deps.offered === undefined || deps.offered(provider))
+  );
+}
 
 function failed(code: string, message: string): OperationResult {
   return { outcome: 'failed', error: { code, message } };
@@ -109,7 +124,7 @@ export async function executeOperation(
     }
     case 'provider.recheck': {
       const provider = operation.params.provider;
-      if (typeof provider !== 'string' || !isProvider(provider))
+      if (!runs(provider, deps))
         return failed(
           'validation_error',
           `provider.recheck needs params.provider set to a provider this controller runs; got ${JSON.stringify(provider)}.`
@@ -119,7 +134,7 @@ export async function executeOperation(
     }
     case 'provider.login': {
       const { provider, method } = operation.params;
-      if (typeof provider !== 'string' || !isProvider(provider))
+      if (!runs(provider, deps))
         return failed(
           'validation_error',
           `provider.login needs params.provider set to a provider this controller runs; got ${JSON.stringify(provider)}.`
@@ -128,7 +143,7 @@ export async function executeOperation(
         if (!isBrowserSignInProvider(provider))
           return failed(
             'operation_unsupported',
-            `This controller signs only Claude Code, Codex, ${grokBuildEnabled() ? 'Grok Build' : 'Cursor'}, Antigravity and OpenCode in through a browser, not ${provider}.`
+            `This controller does not sign ${provider} in through a browser. Give it a key instead, or update the controller.`
           );
         return deps.signInWithBrowser(operation.id, provider);
       }
@@ -146,7 +161,7 @@ export async function executeOperation(
     }
     case 'provider.check_login': {
       const { provider, sealed } = operation.params;
-      if (typeof provider !== 'string' || !isProvider(provider))
+      if (!runs(provider, deps))
         return failed(
           'validation_error',
           `provider.check_login needs params.provider set to a provider this controller runs; got ${JSON.stringify(provider)}.`
@@ -171,7 +186,7 @@ export async function executeOperation(
     }
     case 'provider.sign_out': {
       const provider = operation.params.provider;
-      if (typeof provider !== 'string' || !isProvider(provider))
+      if (!runs(provider, deps))
         return failed(
           'validation_error',
           `provider.sign_out needs params.provider set to a provider this controller runs; got ${JSON.stringify(provider)}.`

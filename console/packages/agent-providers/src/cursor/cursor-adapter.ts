@@ -366,6 +366,10 @@ export const cursorAcp: AcpProviderHooks = {
     return grokBuildEnabled() ? GROK_BUILD_LOGIN : CURSOR_LOGIN;
   },
   loginCommandFor: grokBuildLoginCommand,
+  // Grok Build's `grok` signs in by device code without a terminal; Cursor's
+  // `agent login` already prints its page and waits.
+  deviceLoginCommandFor: (binaryPath) =>
+    /^grok(\.exe)?$/i.test(win32.basename(binaryPath)) ? 'grok login --device-code' : undefined,
   checkSignIn: async ({ binaryPath, cwd, env }) => {
     if (grokBuildEnabled() && isGrokBuildBinary(binaryPath))
       return checkGrokBuildSignIn({ binaryPath, cwd, env });

@@ -4,8 +4,11 @@ import {
   BROWSER_SIGN_IN_UPDATE_NOTE,
   browserSignInKind,
   browserSignInOffer,
+  keptOnCloudDevice,
   loginHint,
+  modelKeyOn,
   machineProviderOptions,
+  offCloudTag,
   providerLoginKinds,
   providerReportSettled,
   providerSupportFromServer,
@@ -22,7 +25,13 @@ describe('providerLoginKinds', () => {
     expect(browser('cursor')).toEqual(['api-key']);
     expect(browser('opencode')).toEqual(['api-key', 'auth-json']);
     expect(browser('antigravity')).toEqual(['auth-json', 'vertex']);
-    expect(browser('pi')).toEqual([]);
+    expect(browser('pi')).toEqual(['model-key']);
+    expect(browser('droid')).toEqual(['api-key']);
+    expect(browser('kiro')).toEqual(['api-key']);
+    expect(browser('hermes')).toEqual([]);
+    expect(browser('copilot')).toEqual(['api-key']);
+    // A Cline API key, or a model provider's key.
+    expect(browser('cline')).toEqual(['api-key', 'model-key']);
   });
 
   it("offers Console this computer's sign-in where a browser picks the file", () => {
@@ -42,8 +51,9 @@ describe('a provider whose support is its own', () => {
     id: 'newcli',
     loginKinds: ['api-key', 'auth-json'],
     localSignIn: false,
+    modelKey: null,
     browserSignIn: { account: 'New' },
-    cloud: { login: 'kept', browserSignIn: false, loginKinds: [] },
+    cloud: { login: 'kept', browserSignIn: false, loginKinds: [], modelProviders: [] },
   } as const;
 
   it('is offered what its support says, by the same names', () => {
@@ -65,6 +75,7 @@ describe('a provider whose support is its own', () => {
         id: 'newcli',
         login_kinds: ['api-key', 'auth-json'],
         local_sign_in: false,
+        model_key: null,
         browser_sign_in: { account: 'New' },
         cloud: { login: 'kept', browser_sign_in: false, login_kinds: [] },
       })
@@ -76,6 +87,7 @@ describe('a provider whose support is its own', () => {
       id: 'other',
       loginKinds: [],
       localSignIn: false,
+      modelKey: null,
       browserSignIn: null,
       cloud: null,
     });
@@ -104,8 +116,13 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       ]);
   });
 
+  it('offers a provider kept off Switch Cloud nothing there', () => {
+    for (const thisComputer of [true, false])
+      expect(providerLoginKinds(s('kiro'), thisComputer, true)).toEqual([]);
+  });
+
   it("leaves every other provider's logins as they are", () => {
-    for (const provider of ['claude', 'pi'])
+    for (const provider of ['claude', 'hermes'])
       for (const thisComputer of [true, false])
         expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual(
           providerLoginKinds(s(provider), thisComputer)
@@ -113,11 +130,79 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
   });
 });
 
+describe('a flagged provider given only its own API key', () => {
+  it('is offered that key on a device and on a Switch Cloud box, by its own name, and no browser but Copilot on a device', () => {
+    for (const cloud of [false, true]) {
+      expect(providerLoginKinds(s('copilot'), true, cloud)).toEqual([
+        { value: 'api-key', label: 'GitHub token' },
+      ]);
+      expect(providerLoginKinds(s('droid'), false, cloud)).toEqual([
+        { value: 'api-key', label: 'Factory API key' },
+      ]);
+      // Junie's own model provider key is for a device: a box takes only its Junie API key.
+      expect(providerLoginKinds(s('junie'), false, cloud).map((kind) => kind.value)).toEqual(
+        cloud ? ['api-key'] : ['api-key', 'model-key']
+      );
+      // So is Cline's: on a box the gateway can't point it at itself.
+      expect(providerLoginKinds(s('cline'), false, cloud).map((kind) => kind.value)).toEqual(
+        cloud ? ['api-key'] : ['api-key', 'model-key']
+      );
+      for (const provider of ['droid', 'cline', 'junie'])
+        expect(browserSignInKind(s(provider), cloud), provider).toBeNull();
+      // Copilot signs in through GitHub's device flow on a machine of your own, not on a box.
+      expect(browserSignInKind(s('copilot'), cloud)?.value ?? null).toBe(cloud ? null : 'browser');
+    }
+  });
+
+  it('is told where its key comes from', () => {
+    expect(loginHint('copilot', 'GitHub Copilot', 'api-key', 'key')).toContain(
+      'Copilot Requests permission'
+    );
+    expect(loginHint('droid', 'Factory Droid', 'api-key', 'key')).toContain('Factory API key');
+    expect(loginHint('cline', 'Cline CLI', 'api-key', 'key')).toContain('Cline API key');
+    expect(loginHint('cline', 'Cline CLI', 'model-key', 'key')).toContain(
+      'Cline runs a model it does not list on its default instead'
+    );
+    expect(loginHint('junie', 'Junie', 'api-key', 'key')).toContain('junie.jetbrains.com/cli');
+  });
+
+  it('is removed from a Switch Cloud device like any given login, not signed out there', () => {
+    for (const provider of ['copilot', 'droid', 'cline', 'junie'])
+      expect(keptOnCloudDevice(s(provider)), provider).toBe(false);
+    for (const provider of ['cursor', 'antigravity'])
+      expect(keptOnCloudDevice(s(provider)), provider).toBe(true);
+  });
+});
+
+describe('modelKeyOn', () => {
+  it('offers a CLI its model providers on a device, and on a box only those the box takes, with no endpoint', () => {
+    expect(modelKeyOn(s('goose'), false)).toEqual(s('goose').modelKey);
+    expect(modelKeyOn(s('goose'), true)).toEqual({
+      providers: ['anthropic', 'openai'],
+      model: 'required',
+      baseUrl: false,
+    });
+    expect(modelKeyOn(s('qwen'), true)?.providers).toEqual(['openai', 'anthropic']);
+    expect(modelKeyOn(s('pi'), true)).toEqual({
+      providers: ['anthropic', 'openai'],
+      model: 'optional',
+      baseUrl: false,
+    });
+    // Junie takes model keys on a device, but not on a box.
+    expect(modelKeyOn(s('junie'), true)).toBeNull();
+    expect(providerLoginKinds(s('goose'), false, true).map((kind) => kind.value)).toEqual([
+      'model-key',
+    ]);
+    expect(providerLoginKinds(s('pi'), false, true).map((kind) => kind.value)).toEqual([
+      'model-key',
+    ]);
+  });
+});
+
 describe('loginHint', () => {
   it("asks Codex for an OpenAI API key, by OpenAI's name", () => {
     expect(loginHint('codex', 'Codex', 'api-key', 'key')).toBe('Paste an OpenAI API key.');
     expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe('Paste a Cursor CLI API key.');
-    expect(loginHint('kiro', 'Kiro CLI', 'api-key', 'key')).toBe('Paste a Kiro CLI API key.');
   });
 
   it('asks Grok Build for an xAI API key, or a Cursor one for the older CLI', () => {
@@ -139,12 +224,58 @@ describe('loginHint', () => {
     expect(loginHint('opencode', 'OpenCode', 'api-key', 'key')).toContain('OpenCode Go API key');
   });
 
+  it('asks Kiro for a Kiro API key, saying only paid plans have one', () => {
+    expect(providerLoginKinds(s('kiro'), true)).toEqual([
+      { value: 'api-key', label: 'Kiro API key' },
+    ]);
+    const hint = loginHint('kiro', 'Kiro CLI', 'api-key', 'key');
+    expect(hint).toContain('app.kiro.dev');
+    expect(hint).toContain('Only paid Kiro plans');
+    expect(hint).toContain('kiro-cli logout');
+  });
+
+  it('asks DeepSeek Harness for a DeepSeek API key or a model provider key, saying a saved key wins', () => {
+    expect(providerLoginKinds(s('deepseek-harness'), true)).toEqual([
+      { value: 'api-key', label: 'DeepSeek API key' },
+      { value: 'model-key', label: 'Model provider key' },
+    ]);
+    expect(providerLoginKinds(s('deepseek-harness'), false, true)).toEqual([]);
+    const hint = loginHint('deepseek-harness', 'DeepSeek Harness', 'api-key', 'key');
+    expect(hint).toContain('platform.deepseek.com');
+    expect(hint).toContain('used instead of this one');
+    expect(loginHint('deepseek-harness', 'DeepSeek Harness', 'model-key', 'key')).toContain(
+      'instead of DeepSeek’s own'
+    );
+  });
+
   it("names each provider's own sign-in file", () => {
     expect(loginHint('codex', 'Codex', 'auth-json', 'key')).toContain('~/.codex/auth.json');
     expect(loginHint('opencode', 'OpenCode', 'auth-json', 'key')).toContain(
       '~/.local/share/opencode/auth.json'
     );
     expect(loginHint('antigravity', 'Antigravity', 'auth-json', 'key')).toContain('acp_token.json');
+  });
+
+  it("tells Qwen Code's key form Qwen OAuth has ended, and where Qwen models are when it takes an endpoint", () => {
+    const onBox = loginHint('qwen', 'Qwen Code', 'model-key', 'key', false);
+    expect(onBox).toContain('Qwen OAuth cannot be used: its free tier has ended.');
+    expect(onBox).not.toContain('dashscope');
+    const withEndpoint = loginHint('qwen', 'Qwen Code', 'model-key', 'key', true);
+    expect(withEndpoint).toContain('Alibaba Cloud Model Studio or QwenCloud');
+    expect(withEndpoint).toContain('https://dashscope-intl.aliyuncs.com/compatible-mode/v1');
+    // Only Qwen names services of its own.
+    expect(loginHint('goose', 'Goose', 'model-key', 'key', true)).toBe(
+      loginHint('goose', 'Goose', 'model-key', 'key', false)
+    );
+  });
+});
+
+describe('offCloudTag', () => {
+  it('says Kiro and DeepSeek Harness run on your own computer, and leaves the rest to their usual words', () => {
+    expect(offCloudTag(s('kiro'))).toBe('Runs on your own computer');
+    expect(offCloudTag(s('deepseek-harness'))).toBe('Runs on your own computer');
+    expect(offCloudTag(s('pi'))).toBeNull();
+    expect(offCloudTag(s('claude'))).toBeNull();
   });
 });
 
@@ -235,10 +366,17 @@ describe('browserSignInKind', () => {
     expect(browserSignInKind(s('pi'), true)).toBeNull();
   });
 
+  it('signs Kiro in by device flow on a machine of your own, never on Switch Cloud', () => {
+    expect(browserSignInKind(s('kiro'), false)?.value).toBe('browser');
+    expect(browserSignInKind(s('kiro'), true)).toBeNull();
+    expect(loginHint('kiro', 'Kiro CLI', 'browser', 'key')).toContain('AWS Builder ID');
+  });
+
   it('says what each browser sign-in asks, and what to paste back', () => {
     expect(loginHint('opencode', 'OpenCode', 'browser', 'key')).toContain('ChatGPT');
     expect(loginHint('cursor', 'Cursor', 'browser', 'key')).toContain('notices by itself');
     expect(loginHint('antigravity', 'Antigravity', 'browser', 'key')).toContain('Google');
+    expect(loginHint('copilot', 'GitHub Copilot', 'browser', 'key')).toContain('GitHub account');
     expect(browserCodePrompt('antigravity')).toContain('full address');
     expect(browserCodePrompt('claude')).not.toContain('address');
   });

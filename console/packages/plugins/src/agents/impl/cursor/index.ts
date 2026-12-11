@@ -62,7 +62,6 @@ export const plugin = definePlugin(
     get cliLabel() {
       return variant('Cursor CLI', 'Grok Build (formerly Cursor)');
     },
-    supportsAutoMode: false,
   },
   {
     autoApprove: {

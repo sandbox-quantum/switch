@@ -33,6 +33,17 @@ describe('startFailure', () => {
     );
   });
 
+  it('offers no command for Pi, whose own sign-in offers a Claude subscription', () => {
+    const { message } = startFailure(
+      new Error('Not signed in'),
+      { provider: 'pi', loginCommand: null },
+      false
+    );
+    expect(message).toBe(
+      `Pi isn't signed in on the computer I run on. Sign it in from Settings → [AI providers](${AI_PROVIDERS_LINK}).`
+    );
+  });
+
   it('on Switch Cloud, never offers a command nobody can run there', () => {
     const { message } = startFailure(codexSignedOut, codex, true);
     expect(message).toBe(

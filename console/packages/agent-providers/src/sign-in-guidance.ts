@@ -27,6 +27,7 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   'deepseek-harness': 'DeepSeek Harness',
   droid: 'Factory Droid',
   goose: 'Goose',
+  hermes: 'Hermes Agent',
   junie: 'Junie',
   kiro: 'Kiro',
   'mistral-vibe': 'Mistral Vibe',
@@ -63,15 +64,18 @@ export function notSignedInOnCloud(provider: string): string {
 /**
  * Why a session could not start, said in a room: the provider is not signed
  * in where the agent runs, and where to sign it in. `loginCommand` is offered
- * as well off Switch Cloud, where the person can run it.
+ * as well off Switch Cloud, where the person can run it, for a provider that
+ * has one Switch offers (not Pi).
  */
 export function notSignedInForRoom(
   provider: string,
-  where: { cloud: true } | { cloud: false; loginCommand: string }
+  where: { cloud: true } | { cloud: false; loginCommand: string | null }
 ): string {
   const name = providerName(provider);
-  return where.cloud
-    ? `${name} isn't signed in on Switch Cloud. Sign it in from ${AI_PROVIDERS_PAGE}.`
+  if (where.cloud)
+    return `${name} isn't signed in on Switch Cloud. Sign it in from ${AI_PROVIDERS_PAGE}.`;
+  return where.loginCommand === null
+    ? `${name} isn't signed in on the computer I run on. Sign it in from ${AI_PROVIDERS_PAGE}.`
     : `${name} isn't signed in on the computer I run on. Sign it in from ${AI_PROVIDERS_PAGE}, or run \`${where.loginCommand}\` on that computer.`;
 }
 
@@ -97,7 +101,7 @@ export function withoutTerminalCodes(text: string): string {
  */
 export function startFailure(
   error: unknown,
-  hosted: { provider: string; loginCommand: string } | null,
+  hosted: { provider: string; loginCommand: string | null } | null,
   onCloud: boolean
 ): { message: string; signedOut: boolean } {
   const message = error instanceof Error ? error.message : String(error);
