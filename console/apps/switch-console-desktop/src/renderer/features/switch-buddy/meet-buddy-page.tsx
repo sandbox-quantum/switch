@@ -28,7 +28,7 @@ import {
 import { findBuddy, firstNameOf } from './buddy-identity';
 import { buddyPerson } from './buddy-person';
 import { buddyPlacement, buddyWhere } from './buddy-placement';
-import { buddyProviders, startButtons } from './buddy-providers';
+import { buddyProviders, readyHere, startButtons } from './buddy-providers';
 import { reportBuddyStep } from './buddy-telemetry';
 import { CloudBuddySettingUp } from './cloud-buddy-setting-up';
 import { cloudBoxNames, CloudProviderChoice } from './cloud-buddy-start';
@@ -178,9 +178,12 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   const names = cloudBoxNames(flags.switch_cloud);
   // The place the person picked on the location switch, if they did.
   const [chosen, setChosen] = useState<RunPlace | null>(null);
-  const readyHere = computer.kind === 'failed' ? false : checked ? ready.length > 0 : null;
+  const readyHereNow = computer.kind === 'failed' ? false : readyHere(providers, outOfPatience);
+  // Decided once: the switch does not move under the person as checks come back.
+  const [firstReadyHere, setFirstReadyHere] = useState<boolean | null>(null);
+  if (firstReadyHere === null && readyHereNow !== null) setFirstReadyHere(readyHereNow);
   const whereNow = agentsKnown
-    ? buddyWhere({ placement, chosen, readyHere })
+    ? buddyWhere({ placement, chosen, readyHere: firstReadyHere })
     : ({ kind: 'checking' } as const);
   const where = whereNow.kind;
   const switchable =
