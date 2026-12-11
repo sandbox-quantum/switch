@@ -69,7 +69,7 @@ export default function WorkspaceSkillsSection() {
         >
           <Box>
             <Typography variant="subtitle2">Allow importing skills from GitHub</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
               {orgOff
                 ? `Turned off for every workspace in ${settings?.organization_name || "this organization"} by an organization admin. Uploading a folder or zip isn't affected. Skills already imported stay.`
                 : "People in this workspace can copy skills from public GitHub repos. Uploading a folder or zip isn't affected. Skills already imported stay."}

@@ -264,7 +264,7 @@ export default function SkillDetailPage() {
             </Stack>
           }
         />
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
           Private skill · Updated {formatDateTime(skill.updated_at)}
           {skill.source_url && (
             <>
@@ -361,7 +361,7 @@ export default function SkillDetailPage() {
           />
           <Stack direction="row" spacing={2} sx={{ alignItems: "center", justifyContent: "flex-end" }}>
             {saved && (
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 Saved
               </Typography>
             )}
@@ -383,7 +383,7 @@ export default function SkillDetailPage() {
           Attached agents ({skill.attached_agents.length})
         </Typography>
         {skill.attached_agents.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Not attached to any agent yet. Open one of your agents to attach this skill.
           </Typography>
         ) : (

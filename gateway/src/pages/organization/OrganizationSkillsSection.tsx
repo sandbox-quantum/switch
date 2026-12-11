@@ -71,13 +71,13 @@ export default function OrganizationSkillsSection({ orgName }: Props) {
         >
           <Box>
             <Typography variant="subtitle2">Allow importing skills from GitHub</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
               {checked
                 ? "On: each workspace decides for itself. Uploading a folder or zip isn't affected. Skills already imported stay."
                 : `Off: no workspace in ${orgName} can import skills from GitHub, whatever its own setting. Uploading a folder or zip isn't affected. Skills already imported stay.`}
             </Typography>
             {!checked && (
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
                 Turning it on again lets each workspace decide for itself.
               </Typography>
             )}

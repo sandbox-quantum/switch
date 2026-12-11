@@ -323,14 +323,14 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
       </Stack>
 
       {rows.length === 0 ? (
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
           None yet. Add reference notes, templates or examples the agent can read when it needs
           them.
         </Typography>
       ) : (
         <Typography
           variant="caption"
-          color={isFull ? "error" : isWarning ? "warning.main" : "text.secondary"}
+          sx={{ color: isFull ? "error.main" : isWarning ? "warning.main" : "text.secondary" }}
         >
           Other files the agent can read when it needs them. {fileCount} of {MAX_SKILL_EXTRA_FILES}{" "}
           · {formatKb(totalBytes)} of 256 KB in total
@@ -477,7 +477,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
 
                   {row.removed ? (
                     <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-                      <Typography variant="caption" color="text.secondary">
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
                         Removed when you save.
                       </Typography>
                       <Button
@@ -493,8 +493,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                     <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                       <Typography
                         variant="caption"
-                        color="text.secondary"
-                        sx={{ display: { xs: "none", sm: "inline" } }}
+                        sx={{ color: "text.secondary", display: { xs: "none", sm: "inline" } }}
                       >
                         {formatKb(utf8ByteLength(row.content))}
                       </Typography>
@@ -543,7 +542,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                 </Stack>
 
                 {isRenaming && (
-                  <Typography variant="caption" color="text.secondary" sx={{ px: 4, pb: 0.5, display: "block" }}>
+                  <Typography variant="caption" sx={{ color: "text.secondary", px: 4, pb: 0.5, display: "block" }}>
                     Use &quot;/&quot; for folders. Text files only, such as .md, .txt, .json, .yaml
                     or .csv.
                   </Typography>

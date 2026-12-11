@@ -389,8 +389,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
       <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
         <Typography
           variant="caption"
-          color="text.secondary"
-          sx={{ fontWeight: 500, display: "block", mb: 0.5 }}
+          sx={{ color: "text.secondary", fontWeight: 500, display: "block", mb: 0.5 }}
         >
           {skipped.length} {skipped.length === 1 ? "file" : "files"} will be left out:
         </Typography>
@@ -402,16 +401,16 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
               spacing={2}
               sx={{ justifyContent: "space-between" }}
             >
-              <Typography variant="caption" color="text.secondary" noWrap sx={MONO_SX}>
+              <Typography variant="caption" noWrap sx={{ ...MONO_SX, color: "text.secondary" }}>
                 – {item.path}
               </Typography>
-              <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+              <Typography variant="caption" sx={{ color: "text.secondary", flexShrink: 0 }}>
                 {item.reason}
               </Typography>
             </Stack>
           ))}
           {extra > 0 && (
-            <Typography variant="caption" color="text.secondary">
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
               and {extra} more
             </Typography>
           )}
@@ -435,7 +434,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 0.5 }}>
           {!importPreview && !reimportPreview && (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               {githubEnabled
                 ? "Switch keeps a copy. It remembers where it came from, but never updates by itself."
                 : "Switch keeps a copy of the files."}
@@ -460,15 +459,15 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                   This skill was changed after it was imported. Those changes will be lost.
                 </Alert>
               )}
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {formatDiffSummary(reimportPreview.result.diff)}
               </Typography>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {activeReimportTarget.attached_agents.length > 0
                   ? `It stays attached to ${activeReimportTarget.attached_agents.map((a) => a.display_name || a.name).join(", ")}.`
                   : "It isn't attached to any agent."}
               </Typography>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 It keeps the short name{" "}
                 <Box component="span" sx={MONO_SX}>
                   {activeReimportTarget.slug}
@@ -491,7 +490,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                         <Typography variant="caption" noWrap sx={MONO_SX}>
                           ✓ {item.path}
                         </Typography>
-                        <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+                        <Typography variant="caption" sx={{ color: "text.secondary", flexShrink: 0 }}>
                           {formatSize(item.size_bytes)}
                         </Typography>
                       </Stack>
@@ -503,7 +502,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
             </Stack>
           ) : importPreview ? (
             <Stack spacing={1.5}>
-              <Typography variant="caption" color="text.secondary" noWrap>
+              <Typography variant="caption" sx={{ color: "text.secondary" }} noWrap>
                 From{" "}
                 <Box component="span" sx={MONO_SX}>
                   {displaySource(importPreview.result.source_url, importPreview.source)}
@@ -514,13 +513,12 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                 <Typography variant="subtitle2">{importPreview.result.title}</Typography>
                 <Typography
                   variant="caption"
-                  color="text.secondary"
-                  sx={{ ...MONO_SX, display: "block" }}
+                  sx={{ color: "text.secondary", ...MONO_SX, display: "block" }}
                 >
                   {importPreview.result.slug}
                 </Typography>
                 {importPreview.result.description && (
-                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                  <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
                     {importPreview.result.description}
                   </Typography>
                 )}
@@ -573,7 +571,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                         <Typography variant="caption" noWrap sx={MONO_SX}>
                           ✓ {item.path}
                         </Typography>
-                        <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+                        <Typography variant="caption" sx={{ color: "text.secondary", flexShrink: 0 }}>
                           {formatSize(item.size_bytes)}
                         </Typography>
                       </Stack>
@@ -656,7 +654,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
               </Box>
 
               {settingsLoading ? (
-                <Typography variant="caption" color="text.secondary">
+                <Typography variant="caption" sx={{ color: "text.secondary" }}>
                   Checking GitHub import settings…
                 </Typography>
               ) : serverFlagOn && githubEnabled ? (
@@ -682,11 +680,11 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                   />
                 </>
               ) : serverFlagOn && !githubEnabled && disabledBy === "organization" ? (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   Importing from GitHub is turned off for your organization.
                 </Typography>
               ) : serverFlagOn && !githubEnabled && disabledBy === "workspace" ? (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   Importing from GitHub is turned off for this workspace.
                 </Typography>
               ) : null}
