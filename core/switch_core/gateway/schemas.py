@@ -2139,8 +2139,9 @@ class MemberDetail(BaseModel):
     # What the caller may do with this member (`authz.can_change_workspace_member`):
     # an admin of the workspace, their own row included, never on an
     # organization admin's; and not the workspace's last admin, nor making the
-    # registration service account an admin. That someone still owning agents
-    # can't be removed is checked when it is asked.
+    # registration service account an admin, nor removing it from the
+    # default workspace. That someone still owning agents can't be removed is
+    # checked when it is asked.
     can_change_role: bool
     # Why not, set only when the caller administers the workspace and the
     # flag beside it is false for one of the reasons above.
@@ -2179,6 +2180,9 @@ class OrganizationMemberWorkspace(BaseModel):
     name: str
     role: str
     archived: bool
+    # Why they can't be removed from it, whoever asks: set only for the
+    # agent-registration service account in the default workspace.
+    remove_blocked_reason: str | None
 
 
 class OrganizationMemberAddRequest(BaseModel):

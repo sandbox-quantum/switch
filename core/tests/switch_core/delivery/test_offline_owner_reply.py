@@ -202,11 +202,13 @@ class TestUnavailableReplyRouting:
             "antigravity": "agy acp --login",
             "cursor": "agent login",
             "deepseek-harness": "dsh web",
-            "pi": "pi",
+            # None for Pi: its own sign-in offers a Claude subscription.
+            "pi": None,
             "copilot": "copilot login",
             "kiro": "kiro-cli login",
             "mistral-vibe": "vibe-acp --setup",
             "junie": "junie",
+            "hermes": "hermes model",
         }
         for agent_type, command in sign_in.items():
             agent = _agent(
@@ -217,7 +219,11 @@ class TestUnavailableReplyRouting:
             assert "I'm not running in this room right now." in msg, agent_type
             assert "start me in **Some Room**" in msg, agent_type
             assert "in Switch Console" in msg, agent_type
-            assert f"`{command}`" in msg, agent_type
+            if command is None:
+                assert "Settings → AI providers" in msg, agent_type
+                assert "`" not in msg, agent_type
+            else:
+                assert f"`{command}`" in msg, agent_type
             assert "```" not in msg, agent_type
 
     async def test_an_always_on_known_agent_says_its_connector_is_down(self) -> None:
@@ -335,6 +341,19 @@ class TestStartFromConsoleMessage:
         assert "Or @cmcd can start me in **Payments**" in msg
         assert "`agent login`" in msg
         assert "```" not in msg
+
+    def test_a_provider_with_no_sign_in_command_is_signed_in_from_console(
+        self,
+    ) -> None:
+        # Pi: its own sign-in offers a Claude subscription, so none is offered.
+        msg = _start_from_console_message(
+            "worker.test", "Payments", None, "cmcd", "louisa", None, False
+        )
+        assert msg.endswith(
+            "If Switch Console says I'm signed out, sign me in first from "
+            "Settings → AI providers in Switch Console."
+        )
+        assert "`" not in msg
 
     def test_a_session_here_that_is_not_live_asks_for_a_restart(self) -> None:
         msg = self._msg("cmcd", "cmcd", connected_not_live=True)

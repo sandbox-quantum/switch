@@ -91,7 +91,7 @@ PROOF = hmac.new(
     CONFIG["app_secret"].encode(), CONFIG["access_token"].encode(), hashlib.sha256
 ).hexdigest()
 API = f"/{GRAPH_API_VERSION}"
-HELPER = f"{agent_marker('helper')} *helper (AI agent)*"
+HELPER = f"{agent_marker('helper')} *helper*"
 
 Handler = Callable[[httpx.Request], httpx.Response]
 

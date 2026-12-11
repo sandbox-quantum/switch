@@ -18,7 +18,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.service_account import (
+    SERVICE_ACCOUNT_REMOVAL_REFUSAL,
+)
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+)
 from switch_core.connections.broker import INTERNAL, ServiceError
 from switch_core.db.models import (
     ApiKey,
@@ -54,6 +60,7 @@ from tests.switch_core.gateway.test_organization_routes import (
     _agent,
     _app,
     _client,
+    _in_the_default_workspace,
     _key_exists,
     _name,
     _personal_key,
@@ -821,6 +828,28 @@ class TestRemoving:
         assert directory.asked == []
         async with tenant_session(session_factory, tenant_id) as session:
             assert await session.get(TenantMember, (tenant_id, bob)) is not None
+
+    async def test_the_service_account_is_refused_in_the_default_workspace(
+        self, session_factory, directory: _Directory
+    ) -> None:
+        ada, robot = _name("ada"), _name("robot")
+        tenant_id = await _in_the_default_workspace(
+            session_factory, {ada: ("admin", "org_admin"), robot: ("member", "member")}
+        )
+        async with session_factory() as session:
+            account = await session.get(User, robot)
+            assert account is not None
+            account.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
+            await session.commit()
+
+        async with _client(_with(session_factory, directory), ada, tenant_id) as client:
+            response = await client.delete(f"/organizations/current/members/{robot}")
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == SERVICE_ACCOUNT_REMOVAL_REFUSAL
+        assert directory.asked == []
+        async with tenant_session(session_factory, tenant_id) as session:
+            assert await session.get(TenantMember, (tenant_id, robot)) is not None
 
     async def test_the_last_admin_of_a_workspace_is_refused_before_asking(
         self, session_factory, directory: _Directory

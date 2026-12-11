@@ -27,7 +27,7 @@ import asyncio
 import hashlib
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -157,36 +157,70 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+async def _all_keys(session: AsyncSession) -> list[ApiKey]:
+    """Every key, whoever holds it: the bootstrap key is the service
+    account's, and a retired legacy row stays the admin's."""
+    return list((await session.scalars(select(ApiKey))).all())
+
+
 class TestSeedAgentRegistrationBootstrapKey:
-    async def test_fresh_install_seeds_one_bootstrap_key_owned_by_admin(
+    async def test_fresh_install_seeds_one_bootstrap_key_owned_by_the_service_account(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
+        """Not the admin's: removing, deleting or suspending the admin would
+        then take the shared token with them."""
         user_store, api_key_store = UserStore(), ApiKeyStore()
-        admin_id = await _make_admin(session_factory)
+        await _make_admin(session_factory)
         config = _config("dev-test-token")
 
         await _seed(session_factory, user_store, api_key_store, config)
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
+            owner = await user_store.get_by_email(session, BOOTSTRAP_OWNER_EMAIL)
 
         bootstrap_keys = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
         assert len(bootstrap_keys) == 1
         assert bootstrap_keys[0].key_hash == _hash("dev-test-token")
         assert bootstrap_keys[0].label == BOOTSTRAP_KEY_LABEL
+        assert owner is not None and bootstrap_keys[0].user_id == owner.id
+
+    async def test_a_key_an_earlier_revision_filed_under_the_admin_moves(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_store, api_key_store = UserStore(), ApiKeyStore()
+        admin_id = await _make_admin(session_factory)
+        config = _config("dev-test-token")
+        await _seed(session_factory, user_store, api_key_store, config)
+        async with session_factory() as session:
+            (bootstrap_key,) = [
+                k for k in await _all_keys(session) if k.type == BOOTSTRAP_KEY_TYPE
+            ]
+            bootstrap_key.user_id = admin_id
+            await session.commit()
+            key_id = bootstrap_key.id
+
+        await _seed(session_factory, user_store, api_key_store, config)
+
+        async with session_factory() as session:
+            moved = await session.get(ApiKey, key_id)
+            owner = await user_store.get_by_email(session, BOOTSTRAP_OWNER_EMAIL)
+        assert moved is not None and owner is not None
+        assert moved.user_id == owner.id
+        assert moved.key_hash == _hash("dev-test-token")
 
     async def test_rerunning_with_the_same_token_is_a_no_op(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         user_store, api_key_store = UserStore(), ApiKeyStore()
-        admin_id = await _make_admin(session_factory)
+        await _make_admin(session_factory)
         config = _config("dev-test-token")
 
         await _seed(session_factory, user_store, api_key_store, config)
         await _seed(session_factory, user_store, api_key_store, config)
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         assert len([k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]) == 1
 
     async def test_migrates_a_legacy_admin_owned_registration_key_in_place(
@@ -211,11 +245,12 @@ class TestSeedAgentRegistrationBootstrapKey:
         await _seed(session_factory, user_store, api_key_store, config)
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         bootstrap_keys = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
         assert len(bootstrap_keys) == 1
         assert bootstrap_keys[0].id == legacy_id
         assert bootstrap_keys[0].label == BOOTSTRAP_KEY_LABEL
+        assert bootstrap_keys[0].user_id != admin_id
         assert not any(k.type == "registration" for k in keys)
 
     async def test_a_legacy_key_rotated_before_the_upgrade_is_retired_not_left_live(
@@ -250,7 +285,7 @@ class TestSeedAgentRegistrationBootstrapKey:
         await _seed(session_factory, user_store, api_key_store, _config("new-token"))
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         by_id = {k.id: k for k in keys}
         bootstrap_keys = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
         assert len(bootstrap_keys) == 1
@@ -264,7 +299,7 @@ class TestSeedAgentRegistrationBootstrapKey:
         # it: its hash is permanently revoked, not just retyped away.
         await _seed(session_factory, user_store, api_key_store, _config("old-token"))
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         bootstrap_keys = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
         assert len(bootstrap_keys) == 1
         assert bootstrap_keys[0].key_hash == _hash("new-token")
@@ -298,7 +333,7 @@ class TestSeedAgentRegistrationBootstrapKey:
         await _seed(session_factory, user_store, api_key_store, _config("new-token"))
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
             (retired,) = [k for k in keys if k.type == RETIRED_KEY_TYPE]
             await api_key_store.delete(session, retired.id)
             await session.commit()
@@ -309,7 +344,7 @@ class TestSeedAgentRegistrationBootstrapKey:
         await _seed(session_factory, user_store, api_key_store, _config("old-token"))
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         bootstrap_keys = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
         assert len(bootstrap_keys) == 1
         assert bootstrap_keys[0].key_hash == _hash("new-token")
@@ -350,7 +385,7 @@ class TestSeedAgentRegistrationBootstrapKey:
             await _seed(session_factory, user_store, api_key_store, config)
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         by_id = {k.id: k for k in keys}
         assert stale_id in by_id, "the retired row must still be visible"
         assert by_id[stale_id].type == RETIRED_KEY_TYPE
@@ -384,7 +419,7 @@ class TestSeedAgentRegistrationBootstrapKey:
         await _seed(session_factory, user_store, api_key_store, config)
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
             (bootstrap_key,) = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
             await api_key_store.delete(session, bootstrap_key.id)
             await session.commit()
@@ -392,20 +427,20 @@ class TestSeedAgentRegistrationBootstrapKey:
         await _seed(session_factory, user_store, api_key_store, config)
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         assert not any(k.type == BOOTSTRAP_KEY_TYPE for k in keys)
 
     async def test_rotating_the_token_updates_the_existing_key_in_place(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         user_store, api_key_store = UserStore(), ApiKeyStore()
-        admin_id = await _make_admin(session_factory)
+        await _make_admin(session_factory)
 
         await _seed(session_factory, user_store, api_key_store, _config("old-token"))
         await _seed(session_factory, user_store, api_key_store, _config("new-token"))
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         bootstrap_keys = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
         assert len(bootstrap_keys) == 1
         assert bootstrap_keys[0].key_hash == _hash("new-token")
@@ -418,12 +453,12 @@ class TestSeedAgentRegistrationBootstrapKey:
         with the same, unchanged AGENT_REGISTRATION_TOKEN must not bring it
         back — the old failure this guards against is exactly that."""
         user_store, api_key_store = UserStore(), ApiKeyStore()
-        admin_id = await _make_admin(session_factory)
+        await _make_admin(session_factory)
         config = _config("dev-test-token")
 
         await _seed(session_factory, user_store, api_key_store, config)
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
             (bootstrap_key,) = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
             await api_key_store.delete(session, bootstrap_key.id)
             await session.commit()
@@ -431,7 +466,7 @@ class TestSeedAgentRegistrationBootstrapKey:
         await _seed(session_factory, user_store, api_key_store, config)
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         assert not any(k.type == BOOTSTRAP_KEY_TYPE for k in keys)
 
     async def test_rotating_to_a_new_value_after_revocation_re_enables_it(
@@ -441,11 +476,11 @@ class TestSeedAgentRegistrationBootstrapKey:
         An operator with no database access can re-enable deployment-wide
         bootstrap registration by rotating to a new secret."""
         user_store, api_key_store = UserStore(), ApiKeyStore()
-        admin_id = await _make_admin(session_factory)
+        await _make_admin(session_factory)
 
         await _seed(session_factory, user_store, api_key_store, _config("old-token"))
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
             (bootstrap_key,) = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
             await api_key_store.delete(session, bootstrap_key.id)
             await session.commit()
@@ -453,13 +488,13 @@ class TestSeedAgentRegistrationBootstrapKey:
         # Same value: stays revoked.
         await _seed(session_factory, user_store, api_key_store, _config("old-token"))
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         assert not any(k.type == BOOTSTRAP_KEY_TYPE for k in keys)
 
         # New value: re-enabled.
         await _seed(session_factory, user_store, api_key_store, _config("new-token"))
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         bootstrap_keys = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
         assert len(bootstrap_keys) == 1
         assert bootstrap_keys[0].key_hash == _hash("new-token")
@@ -471,11 +506,11 @@ class TestSeedAgentRegistrationBootstrapKey:
         the deployment must keep serving Y (or nothing), never X again — a
         revoked value is refused forever, not just until the next rotation."""
         user_store, api_key_store = UserStore(), ApiKeyStore()
-        admin_id = await _make_admin(session_factory)
+        await _make_admin(session_factory)
 
         await _seed(session_factory, user_store, api_key_store, _config("x-token"))
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
             (bootstrap_key,) = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
             await api_key_store.delete(session, bootstrap_key.id)
             await session.commit()
@@ -483,7 +518,7 @@ class TestSeedAgentRegistrationBootstrapKey:
         # Rotate forward to Y: re-enabled at the new value.
         await _seed(session_factory, user_store, api_key_store, _config("y-token"))
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         bootstrap_keys = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
         assert len(bootstrap_keys) == 1
         assert bootstrap_keys[0].key_hash == _hash("y-token")
@@ -491,7 +526,7 @@ class TestSeedAgentRegistrationBootstrapKey:
         # Rotate back to X: must not reinstate the revoked value. Y stays active.
         await _seed(session_factory, user_store, api_key_store, _config("x-token"))
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
         bootstrap_keys = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
         assert len(bootstrap_keys) == 1
         assert bootstrap_keys[0].key_hash == _hash("y-token")
@@ -642,12 +677,12 @@ class TestSeedAgentRegistrationBootstrapKey:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         user_store, api_key_store = UserStore(), ApiKeyStore()
-        admin_id = await _make_admin(session_factory)
+        await _make_admin(session_factory)
         config = _config("dev-test-token")
         await _seed(session_factory, user_store, api_key_store, config)
 
         async with session_factory() as session:
-            keys = await api_key_store.get_by_user(session, admin_id)
+            keys = await _all_keys(session)
             (bootstrap_key,) = [k for k in keys if k.type == BOOTSTRAP_KEY_TYPE]
             await api_key_store.delete(session, bootstrap_key.id)
             await session.commit()
