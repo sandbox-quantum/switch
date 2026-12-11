@@ -1,11 +1,15 @@
 import json
 import logging
+import re
 from itertools import count
+from pathlib import Path
 from urllib.error import HTTPError
 
 import pytest
 
 from switch_hosted_controller.egress_lists import (
+    AI_PROVIDERS_LIST,
+    AI_REFUSED_LIST,
     PARTS,
     PROVIDER_PARTS,
     BoxEgress,
@@ -21,6 +25,7 @@ from switch_hosted_controller.egress_lists import (
     passwd_hashes,
     reconcile_once,
     sha512_crypt,
+    shared_files,
 )
 
 BOXES = {
@@ -28,6 +33,20 @@ BOXES = {
     "22222222-2222-2222-2222-222222222222": "agents-user-bo",
 }
 PROXY = "squid.egress-proxy.svc:3128"
+
+
+def reached(files, acl):  # type: ignore[no-untyped-def]
+    """The hosts squid's acl `acl` matches in a box's files: every list its `dstdomain` lines name, the shared ones
+    (`shared_files()`) included, as squid would read them."""
+    every = files | shared_files()
+    conf = next(v for k, v in files.items() if k.endswith(".conf"))
+    hosts: set[str] = set()
+    for line in conf.splitlines():
+        if line.startswith(f"acl {acl} dstdomain -n "):
+            for name in re.findall(r'"/etc/squid/boxes/([^"]+)"', line):
+                hosts |= set(every[name].split())
+            hosts |= {w for w in line.split()[4:] if not w.startswith('"')}
+    return hosts
 
 
 def write(tmp_path, doc, mode=0o600):
@@ -134,14 +153,17 @@ def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
         "http_access allow CONNECT b_ada l_ada",
         "acl c_ada proxy_auth box-ada-ctl",
         'acl lc_ada dstdomain -n "/etc/squid/boxes/ada.ctl.list"',
+        'acl lc_ada dstdomain -n "/etc/squid/boxes/_ai-providers.list"',
         "http_access allow CONNECT c_ada lc_ada",
     ]
-    assert "aiplatform.googleapis.com" in files["ada.ctl.list"]
+    assert reached(files, "lc_ada") == set(box.ctl_hosts())
+    assert reached(files, "l_ada") == set(box.agent_hosts())
+    assert "aiplatform.googleapis.com" in reached(files, "lc_ada")
     # A Codex ChatGPT sign-in: the gateway calls its backend and renews it at OpenAI's sign-in, on its own login.
     # OpenCode Go: the gateway calls opencode.ai with the key, so the agents never reach it.
     for host in ("chatgpt.com", "auth.openai.com", "platform.claude.com", "opencode.ai"):
-        assert host in files["ada.ctl.list"].split()
-        assert host not in files["ada.list"].split()
+        assert host in reached(files, "lc_ada")
+        assert host not in reached(files, "l_ada")
 
 
 def test_every_box_lets_its_agents_cursor_and_antigravity_reach_their_providers():
@@ -312,6 +334,8 @@ def test_the_generator_makes_logins_writes_the_files_and_removes_a_gone_box():
         "ada.ctl.list",
         "bo.conf",
         "bo.list",
+        AI_PROVIDERS_LIST,
+        AI_REFUSED_LIST,
     }  # gone.* removed
     lines = kube.passwd_text.splitlines()
     assert [line.split(":")[0] for line in lines] == ["box-ada", "box-ada-ctl", "box-bo"]
@@ -1045,12 +1069,11 @@ def test_an_open_split_box_reaches_any_host_but_the_ai_providers_and_its_control
     deny = conf.index("http_access deny b_ada ai_ada")
     assert deny < conf.index("http_access allow b_ada")  # the AI providers are refused first
     # Google's token endpoint is left to the agents: their own Antigravity renews its login there.
-    assert (
-        "acl ai_ada dstdomain -n aiplatform.googleapis.com api.anthropic.com api.openai.com auth.openai.com "
-        "chatgpt.com opencode.ai platform.claude.com"
-    ) in conf
+    assert 'acl ai_ada dstdomain -n "/etc/squid/boxes/_ai-refused.list"' in conf
+    assert reached(files, "ai_ada") == set(PARTS["ai-providers"]) - {"oauth2.googleapis.com"}
     assert "ada.list" not in files  # no list limits the agents
-    assert files["ada.ctl.list"].split() == box.ctl_hosts()  # the controller's login is unchanged
+    # The controller's login is unchanged.
+    assert sorted(reached(files, "lc_ada")) == box.ctl_hosts()
     assert "http_access allow CONNECT c_ada lc_ada" in conf
 
 
@@ -1570,11 +1593,91 @@ def test_the_controller_reaches_every_provider_its_gateway_forwards_and_the_agen
     box's agents even with the open web, so their calls go through the gateway, which holds the key."""
     box = BoxEgress("agents-user-ada", (), split=True, open_web=True)
     files, conf = _conf(box)
-    for host in ("api.anthropic.com", "api.openai.com", "aiplatform.googleapis.com"):
-        assert host in files["ada.ctl.list"].split()
-        [deny] = [line for line in conf if line.startswith("acl ai_ada dstdomain -n ")]
-        assert host in deny.split()
+    [_] = [line for line in conf if line.startswith("acl ai_ada dstdomain -n ")]
+    for host in PARTS["ai-providers"]:
+        assert host in reached(files, "lc_ada")
+        if host not in PARTS["provider-clis"]:
+            assert host in reached(files, "ai_ada")
     closed = BoxEgress("agents-user-bea", (), split=True)
     closed_files, _ = _conf(closed)
-    assert "api.anthropic.com" not in closed_files["bea.list"].split()
-    assert "api.anthropic.com" in closed_files["bea.ctl.list"].split()
+    for host in set(PARTS["ai-providers"]) - set(PARTS["provider-clis"]):
+        assert host not in reached(closed_files, "l_bea")
+        assert host in reached(closed_files, "lc_bea")
+
+
+# ---- the gateway's regional hosts ----
+
+_CLOUD_REGIONS = (
+    Path(__file__).resolve().parents[4]
+    / "console/packages/agent-controller/src/box/cloud-regions.ts"
+)
+_GATEWAY_HOSTS = (
+    "api.anthropic.com",
+    "api.openai.com",
+    "aiplatform.googleapis.com",
+    "chatgpt.com",
+    "opencode.ai",
+    "api.x.ai",
+    "openrouter.ai",
+    "api.groq.com",
+    "generativelanguage.googleapis.com",
+)
+
+
+def _ts_regions(name: str) -> list[str]:
+    text = _CLOUD_REGIONS.read_text()
+    match = re.search(rf"export const {name}: readonly string\[\] = \[(.*?)\];", text, re.S)
+    assert match, f"{name} is not in {_CLOUD_REGIONS}"
+    regions = re.findall(r"'([^']*)'", match.group(1))
+    assert regions and all(re.fullmatch(r"[a-z0-9-]+", r) for r in regions)
+    return regions
+
+
+def test_the_ai_providers_part_holds_every_region_the_gateway_may_call_and_no_other():
+    """Bedrock's (runtime and Mantle) and Vertex's regional hosts, one for each region in the gateway's lists
+    (`cloud-regions.ts`): a region the gateway accepts reaches its host, and no regional host is open that the
+    gateway would never call."""
+    bedrock = {f"bedrock-runtime.{r}.amazonaws.com" for r in _ts_regions("BEDROCK_REGIONS")}
+    mantle = {f"bedrock-mantle.{r}.api.aws" for r in _ts_regions("MANTLE_REGIONS")}
+    vertex = {f"{r}-aiplatform.googleapis.com" for r in _ts_regions("VERTEX_REGIONS")}
+    part = set(PARTS["ai-providers"])
+    assert len(PARTS["ai-providers"]) == len(part)
+    assert {h for h in part if h.startswith("bedrock-runtime.")} == bedrock
+    assert {h for h in part if h.startswith("bedrock-mantle.")} == mantle
+    assert set(_ts_regions("MANTLE_REGIONS")) <= set(_ts_regions("BEDROCK_REGIONS"))
+    assert {h for h in part if h.endswith("-aiplatform.googleapis.com")} == vertex
+    assert set(_GATEWAY_HOSTS) <= part
+    assert all(not h.startswith("*") and not h.startswith(".") for h in part)  # never a wildcard
+
+
+def test_only_the_controllers_login_reaches_the_new_model_hosts():
+    """xAI, OpenRouter, Groq, Gemini and every regional Bedrock and Vertex host: on a split box the controller's
+    login reaches them and the agents' never does, closed or on the open web."""
+    new = [h for h in PARTS["ai-providers"] if h not in PARTS["provider-clis"]]
+    for box in (
+        BoxEgress("agents-user-ada", ("github", "python"), split=True, flagged_providers=True),
+        BoxEgress("agents-user-ada", (), split=True, open_web=True, flagged_providers=True),
+    ):
+        files = box_files(box)
+        agents_reach = reached(files, "l_ada")
+        for host in new:
+            assert host in reached(files, "lc_ada")
+            assert host not in agents_reach
+            if box.open_web:
+                assert host in reached(files, "ai_ada")
+    assert "europe-west1-aiplatform.googleapis.com" in new
+    assert "bedrock-runtime.eu-central-1.amazonaws.com" in new
+    assert "bedrock-mantle.eu-west-1.api.aws" in new
+
+
+def test_the_regional_hosts_are_written_once_not_into_every_box():
+    """`squid-boxes` is one ConfigMap (at most 1 MiB): the shared list holds the part, so a box's own files stay
+    small however many regions there are."""
+    kube = FakeKube({f"agents-user-b{n}": {} for n in range(50)})
+    boxes = [BoxEgress(f"agents-user-b{n}", ("github",), split=n % 2 == 0) for n in range(50)]
+    pw, salt = fixed()
+    reconcile_once(kube, boxes, PROXY, pw, salt)
+    assert kube.files[AI_PROVIDERS_LIST].split() == sorted(PARTS["ai-providers"])
+    for name, text in kube.files.items():
+        if not name.startswith("_"):
+            assert all(r not in text for r in ("amazonaws.com", "api.aws", "aiplatform")), name
