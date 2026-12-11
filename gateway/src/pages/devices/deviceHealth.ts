@@ -96,6 +96,7 @@ export function controllerHealth(device: WorkspaceDevice): ControllerHealth {
  *  nothing is: one it reported missing is not a problem, only absent. */
 export function providerProblem(report: ProviderStatus): string | null {
   if (!report.installed || report.auth === "ok") return null;
+  if (report.auth === "unconfirmed") return "sign-in not confirmed";
   return report.auth === "unknown" ? "sign-in unknown" : `sign-in ${report.auth}`;
 }
 

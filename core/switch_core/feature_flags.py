@@ -107,8 +107,8 @@ ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 
 # Agent providers beyond Claude Code, Codex, OpenCode, Cursor and Antigravity:
 # DeepSeek Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code,
-# Factory Droid, Cline and Junie (`providers/registry.py` names each one's
-# flag). With it off they are missing from the provider list and the
+# Factory Droid, Cline, Junie and Hermes Agent (`providers/registry.py`
+# names each one's flag). With it off they are missing from the provider list and the
 # known-agent types, a template does not pick them, and no new managed agent
 # can name one; an agent already defined on one keeps running.
 ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
@@ -119,6 +119,19 @@ ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 # connected or granted. With it on (dev/staging), they become connectable with
 # an Experimental badge while still respecting org/workspace switches.
 EXPERIMENTAL_CONNECTORS = "experimental_connectors"
+
+# Grok Build, which Cursor became: the `cursor` provider (its id and its
+# agents unchanged) is labelled Grok Build, names `grok login` as its sign-in,
+# and its machines look for Grok Build's `grok` before Cursor's `agent`,
+# install Grok Build's CLI, and take an xAI API key. Off, the provider is
+# Cursor's CLI exactly as before. Agent controllers act on it themselves: each
+# status answer carries it (CONTROLLER_FEATURE_FLAGS).
+GROK_BUILD = "grok_build"
+
+# Flags a machine's agent controller acts on itself, what it looks for and
+# runs on the machine: every status answer carries each one's value
+# (`management/service.py`). A controller treats one it is not sent as off.
+CONTROLLER_FEATURE_FLAGS: frozenset[str] = frozenset({GROK_BUILD})
 
 # Flags that need another flag on: the server refuses a configuration with
 # the key on and any of its values off, and tools that turn flags off one at a
@@ -189,5 +202,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
         EXPERIMENTAL_CONNECTORS,
+        GROK_BUILD,
     }
 )

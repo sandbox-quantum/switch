@@ -1,9 +1,9 @@
 import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
 
 /** What an agent's page shows in place of a chat, picked from its navigation. */
-export type AgentSection = 'connections' | 'settings';
+export type AgentSection = 'connections' | 'skills' | 'settings';
 
-const AGENT_SECTIONS: readonly AgentSection[] = ['connections', 'settings'];
+const AGENT_SECTIONS: readonly AgentSection[] = ['connections', 'skills', 'settings'];
 
 export function isAgentSection(value: unknown): value is AgentSection {
   return AGENT_SECTIONS.includes(value as AgentSection);
@@ -18,9 +18,15 @@ export function isAgentSection(value: unknown): value is AgentSection {
  */
 export function agentSections(
   serviceConnections: boolean,
-  grants: ServiceGrants | null | undefined
+  grants: ServiceGrants | null | undefined,
+  skillsSupported = true,
+  isOwner = true
 ): readonly AgentSection[] {
-  return serviceConnections && grants !== null ? ['connections', 'settings'] : ['settings'];
+  const sections: AgentSection[] = [];
+  if (serviceConnections && grants !== null) sections.push('connections');
+  if (skillsSupported && isOwner) sections.push('skills');
+  sections.push('settings');
+  return sections;
 }
 
 /** The section to show: the one chosen, or none (a chat) when it is not offered. */

@@ -48,6 +48,29 @@ export function switchStanding(
 }
 
 /**
+ * What a service others replace says under its switch: the switch reaches
+ * only the connections made to it before them, and each of them is turned on
+ * or off by itself. Null for any other service.
+ */
+export function replacedNote(
+  service: Pick<WorkspaceService, 'name' | 'replaced_by'>,
+  services: Pick<WorkspaceService, 'slug' | 'name'>[]
+): string | null {
+  const names = service.replaced_by
+    .map((slug) => services.find((entry) => entry.slug === slug)?.name)
+    .filter((name): name is string => name !== undefined);
+  if (names.length === 0) return null;
+  // "Google Drive, Docs and Sheets": the vendor named once where every name starts with it.
+  const vendor = `${names[0]!.split(' ')[0]} `;
+  const short = names.every((name) => name.startsWith(vendor) && name.length > vendor.length)
+    ? [names[0]!, ...names.slice(1).map((name) => name.slice(vendor.length))]
+    : names;
+  const listed =
+    short.length === 1 ? short[0] : `${short.slice(0, -1).join(', ')} and ${short.at(-1)}`;
+  return `Turning this off affects only existing ${service.name} connections. Turn ${listed} on or off separately.`;
+}
+
+/**
  * A service the server says can never work here: switched off on the server,
  * needs https the server lacks, a key that never expires, or coming soon.
  * Excludes operator-fixable codes (app_not_set_up, needs_public_url) where

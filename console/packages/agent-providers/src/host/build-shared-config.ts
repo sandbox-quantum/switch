@@ -4,6 +4,7 @@ import {
   type ProviderCapabilities,
   type RuntimeMode,
 } from '../adapter';
+import type { ManagedSkill } from './managed-skills';
 import type { SharedHostConfig } from './shared-config';
 
 export type SharedHostProvider = SharedHostConfig['start']['provider'];
@@ -23,6 +24,7 @@ export interface BuildSharedHostConfigInput {
     binaryPath: string;
     codexConfig: string;
     skill: string;
+    skills?: readonly ManagedSkill[];
     context: string;
     agentDefinition: { name: string; path: string } | undefined;
   };
@@ -76,6 +78,7 @@ export function buildSharedHostConfig(input: BuildSharedHostConfigInput): Shared
       binaryPath: input.execution.binaryPath,
       codexConfig: input.execution.codexConfig,
       skill: input.execution.skill,
+      ...(input.execution.skills?.length ? { skills: [...input.execution.skills] } : {}),
       context: input.execution.context,
       ...(input.execution.agentDefinition
         ? { agentDefinition: { ...input.execution.agentDefinition } }

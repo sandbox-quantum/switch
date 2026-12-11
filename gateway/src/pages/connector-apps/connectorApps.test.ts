@@ -319,12 +319,15 @@ describe("wording", () => {
       "https://console.cloud.google.com/auth/clients",
       null,
       "https://console.cloud.google.com/apis/library",
+      "https://console.cloud.google.com/auth/scopes",
     ]);
     expect(steps[1]!.text).toMatch(/app name .* support email/);
     expect(steps[4]!.copy).toEqual([NONE.redirect_uri]);
     expect(steps[5]!.text).toBe(
       "Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.",
     );
+    const scopes = ["openid", "https://www.googleapis.com/auth/documents"];
+    expect(setupInstructions({ ...NONE, scopes }, "internal", PUBLIC_URL)[6]!.copy).toEqual(scopes);
   });
 
   it("walks GitHub's form from top to bottom, with what to paste", () => {
@@ -758,5 +761,38 @@ describe("one-click GitHub setup", () => {
     expect(offersOneClick(github, "switch")).toBe(false);
     expect(offersOneClick({ ...github, server_app: true }, "set_up")).toBe(true);
     expect(offersOneClick(app(), "set_up")).toBe(false);
+  });
+
+  it("provides direct developer portal links and steps for HubSpot and PagerDuty", () => {
+    const hubspot = setupInstructions(
+      app({
+        slug: "hubspot",
+        name: "HubSpot",
+        redirect_uri: `${PUBLIC_URL}/gateway/service-connections/hubspot/flows/callback`,
+        redirect_uris: [`${PUBLIC_URL}/gateway/service-connections/hubspot/flows/callback`],
+        scopes: [],
+      }),
+      "external",
+      PUBLIC_URL,
+    );
+    expect(hubspot[0]?.link?.href).toBe("https://developers.hubspot.com/mcp");
+    expect(hubspot[0]?.text).toContain("MCP Connectors");
+    expect(hubspot[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/hubspot/flows/callback`]);
+
+    const pagerduty = setupInstructions(
+      app({
+        slug: "pagerduty",
+        name: "PagerDuty",
+        redirect_uri: `${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`,
+        redirect_uris: [`${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`],
+        scopes: ["openid", "incidents.read", "incidents.write"],
+      }),
+      "external",
+      PUBLIC_URL,
+    );
+    expect(pagerduty[0]?.link?.href).toBe("https://developer.pagerduty.com/docs/register-an-app");
+    expect(pagerduty[0]?.text).toContain("Scoped OAuth");
+    expect(pagerduty[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`]);
+    expect(pagerduty[2]?.items).toEqual(["openid", "incidents.read", "incidents.write"]);
   });
 });

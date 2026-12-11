@@ -230,7 +230,10 @@ export function presentTool(item: ToolItem, detail: ToolDetail | null): ToolPres
   const running = item.status === 'in-progress';
   const titled = fromTitle(item.title);
   const name = detail?.toolName ?? titled.name;
-  const tool = switchTool(name) ?? switchTool(item.title);
+  const tool =
+    switchTool(name) ??
+    switchTool(item.title) ??
+    (name === 'read_skill' || item.title.startsWith('read_skill:') ? 'read_skill' : null);
   const kind = tool ? 'switch' : kindOf(name, detail?.type ?? null);
   const input = isRecord(detail?.input) ? detail.input : {};
   const output = nonEmpty(detail?.output) ?? nonEmpty(item.text);
@@ -320,12 +323,30 @@ export function presentTool(item: ToolItem, detail: ToolDetail | null): ToolPres
     case 'mcp':
     case 'other': {
       const mcp = mcpParts(name);
+      const shown = pretty(detail?.input);
+      if (tool === 'read_skill') {
+        const fromTitle = item.title.startsWith('read_skill:')
+          ? item.title.slice('read_skill:'.length).trim()
+          : '';
+        const inputName = field(input, 'name');
+        const inputPath = field(input, 'path');
+        const skillSubject =
+          fromTitle || (inputName ? (inputPath ? `${inputName}/${inputPath}` : inputName) : null);
+        if (skillSubject) {
+          return {
+            ...base,
+            verb: running ? 'Reading skill' : 'Read skill',
+            subject: skillSubject,
+            code: false,
+            details: shown || output ? { kind: 'generic', input: shown, output } : null,
+          };
+        }
+      }
       const label = tool
         ? (SWITCH_LABELS[tool] ?? `Switch: ${humanize(tool)}`)
         : mcp
           ? `${humanize(mcp.server)}: ${humanize(mcp.tool)}`
           : item.title || name;
-      const shown = pretty(detail?.input);
       return {
         ...base,
         verb: label,

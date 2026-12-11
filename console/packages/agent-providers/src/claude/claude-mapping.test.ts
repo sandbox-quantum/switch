@@ -8,6 +8,7 @@ import {
   rateLimitErrorText,
   rejectedLimit,
   resultHitUsageLimit,
+  toolTitle,
   usageLimitNotice,
 } from './claude-mapping';
 
@@ -173,5 +174,20 @@ describe('claudeErrorKind', () => {
     [null, null, null],
   ] as const)('reads %s with status %s as %s', (flagged, status, kind) => {
     expect(claudeErrorKind(flagged, status)).toBe(kind);
+  });
+});
+
+describe('toolTitle for skills', () => {
+  it('names the skill for Claude Skill calls and strips the switch-skills prefix', () => {
+    expect(toolTitle('Skill', { skill: 'switch-skills:caveman' })).toBe('Skill: caveman');
+    expect(toolTitle('Skill', { skill: 'release-checklist' })).toBe('Skill: release-checklist');
+    expect(toolTitle('Skill', {})).toBe('Skill');
+  });
+
+  it('names the skill and optional path for mcp__switch__read_skill calls', () => {
+    expect(toolTitle('mcp__switch__read_skill', { name: 'caveman' })).toBe('read_skill: caveman');
+    expect(
+      toolTitle('mcp__switch__read_skill', { name: 'caveman', path: 'references/guide.md' })
+    ).toBe('read_skill: caveman/references/guide.md');
   });
 });

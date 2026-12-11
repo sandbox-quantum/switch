@@ -71,6 +71,7 @@ PAGE_PATHS: tuple[str, ...] = (
     "/resources/documents/{id}",
     "/resources/packages/{id}",
     "/resources/templates/{id}",
+    "/resources/skills/{id}",
     "/agents",
     "/agents/{agent_id}",
     "/agents/{agent_id}/manage",

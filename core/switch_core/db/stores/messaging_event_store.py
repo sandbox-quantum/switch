@@ -83,6 +83,13 @@ class MessagingEventReceiptStore:
             .values(handled_at=datetime.now(UTC))
         )
 
+    async def release(self, session: AsyncSession, *, receipt_id: str) -> None:
+        """Give back a claim whose work didn't happen, so the next delivery of
+        the event is handled rather than taken for a duplicate."""
+        await session.execute(
+            delete(MessagingEventReceipt).where(MessagingEventReceipt.id == receipt_id)
+        )
+
     async def prune(self, session: AsyncSession) -> int:
         """Drop the bound tenant's receipts older than the retention window.
 

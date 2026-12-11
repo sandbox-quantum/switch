@@ -34,7 +34,6 @@ from switch_core.connections.broker import (
     get_service_broker,
     organization_locked,
 )
-from switch_core.connections.loader import CATALOG
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Organization,
@@ -113,7 +112,7 @@ async def list_workspace_services(
     above = await STORE.organization_settings(session) if organizations else {}
     switches = await STORE.switches(
         session,
-        [entry.definition.slug for entry in CATALOG.values()],
+        [entry.definition.slug for entry in broker.catalog.values()],
         organizations=organizations,
     )
     authors = {setting.updated_by for setting in settings.values()} | {
@@ -128,6 +127,15 @@ async def list_workspace_services(
     # Who a switch reaches is an admin's to weigh, and nobody else's to see.
     connected: Counter[str] = Counter()
     granted: dict[str, int] = {}
+    # Services someone here has a connection to, working or not: one others
+    # replace is listed while it has any, or a setting.
+    held = set(
+        await session.scalars(
+            select(ServiceConnection.service)
+            .where(ServiceConnection.tenant_id == require_tenant_id())
+            .distinct()
+        )
+    )
     if is_admin:
         connections = list(
             await session.scalars(
@@ -148,9 +156,16 @@ async def list_workspace_services(
         )
         granted = await _counts(session, ServiceGrant.agent_id, ServiceGrant)
     services = []
-    for entry in CATALOG.values():
+    for entry in broker.catalog.values():
         definition = entry.definition
         if not broker.is_enabled(definition.slug):
+            continue
+        if (
+            definition.replaced_by
+            and definition.slug not in held
+            and definition.slug not in settings
+            and definition.slug not in above
+        ):
             continue
         switch = switches[definition.slug]
         organization = above.get(definition.slug)
@@ -208,6 +223,9 @@ async def list_workspace_services(
                     connected.get(definition.slug, 0) if is_admin else None
                 ),
                 "granted_agents": granted.get(definition.slug, 0) if is_admin else None,
+                # The connectors that replace it, each switched on its own: its
+                # switch reaches only connections made to it before them.
+                "replaced_by": list(definition.replaced_by),
             }
         )
     return {
@@ -243,7 +261,7 @@ async def set_workspace_service(
     could not be revoked yet, which the periodic tick keeps trying, and until
     when those no vendor can revoke alone stay valid.
     """
-    entry = CATALOG.get(service)
+    entry = broker.catalog.get(service)
     if entry is None or not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     if organizations:
@@ -293,7 +311,7 @@ async def clear_workspace_service(
     off, what was issued for it is withdrawn, as switching it off does.
     Refused while the organization has it locked, as switching it is: the
     workspace's own choice is what applies once it unlocks."""
-    entry = CATALOG.get(service)
+    entry = broker.catalog.get(service)
     if entry is None or not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     none_here = HTTPException(

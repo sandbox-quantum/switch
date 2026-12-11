@@ -313,6 +313,49 @@ class TestHostCapabilityEnforcement:
             "demo-classified", enforces=True, enforces_destructive=True
         )
 
+    @pytest.mark.parametrize(
+        "snapshot_path", sorted(SNAPSHOTS_DIR.glob("*.tools.json"))
+    )
+    def test_snapshot_connectors_enforce_host_capabilities(
+        self, snapshot_path: Path
+    ) -> None:
+        payload = json.loads(snapshot_path.read_text("utf-8"))
+        slug = payload["service"]
+        definition = CATALOG[slug].definition
+        flags = (
+            {definition.feature_flag: True}
+            if definition.feature_flag is not None
+            else {}
+        )
+        broker = self._broker_for(definition, flags)
+
+        # Host without tool_levels=True is ALWAYS refused (403)
+        with pytest.raises(ServiceError) as exc:
+            broker.require_level_enforcement(
+                slug, enforces=False, enforces_destructive=False
+            )
+        assert exc.value.status_code == 403
+
+        needs_destructive = definition.tools is not None and (
+            definition.tools.mode == "classified" or bool(definition.tools.destructive)
+        )
+        if needs_destructive:
+            with pytest.raises(ServiceError) as exc2:
+                broker.require_level_enforcement(
+                    slug, enforces=True, enforces_destructive=False
+                )
+            assert exc2.value.status_code == 403
+        else:
+            # Non-destructive vendor_labels connector remains compatible with older hosts
+            broker.require_level_enforcement(
+                slug, enforces=True, enforces_destructive=False
+            )
+
+        # Host with both capabilities succeeds
+        broker.require_level_enforcement(
+            slug, enforces=True, enforces_destructive=True
+        )
+
     def test_replace_adapter_refuses_flag_gated_service_when_flag_off(self) -> None:
         definition = _minimal_oauth_definition(
             slug="demo-exp", feature_flag=EXPERIMENTAL_CONNECTORS
@@ -320,3 +363,31 @@ class TestHostCapabilityEnforcement:
         broker = self._broker_for(definition, {EXPERIMENTAL_CONNECTORS: False})
         broker.replace_adapter("demo-exp", object())  # type: ignore[arg-type]
         assert "demo-exp" not in broker._adapters
+
+
+class TestPastedParamsUnwrapping:
+    def test_direct_and_wrapped_loopback_redirect_to(self) -> None:
+        from switch_core.connections.flows import pasted_params
+
+        direct = pasted_params(
+            "http://127.0.0.1:39235/switch-services/callback?code=abc%3A123&state=st1"
+        )
+        assert direct == {"code": "abc:123", "state": "st1"}
+
+        wrapped = pasted_params(
+            "https://mcp.vendor.test/callback/success?"
+            "redirectTo=http%3A%2F%2F127.0.0.1%3A39235%2Fswitch-services%2Fcallback"
+            "%3Fcode%3Dabc%253A123%26state%3Dst1"
+        )
+        assert wrapped == {"code": "abc:123", "state": "st1"}
+
+        # Rejects non-loopback outer URL with no loopback redirectTo
+        assert pasted_params("https://evil.example.test/cb?code=abc&state=st1") is None
+        # Rejects redirectTo pointing to a non-loopback host
+        assert (
+            pasted_params(
+                "https://mcp.vendor.test/callback/success?"
+                "redirectTo=https%3A%2F%2Fevil.example.test%2Fcb%3Fcode%3Dabc%26state%3Dst1"
+            )
+            is None
+        )

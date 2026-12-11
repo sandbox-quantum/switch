@@ -7,6 +7,7 @@ import type { ManagedAgentView } from "@switch-console/chat-ui/client/agents-cli
 import type { AgentDetail } from "../../data/api";
 import type { WorkspaceManagedAgent } from "../../data/management";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
+import { servedProvider } from "../../test/servedProviders";
 
 const api = vi.hoisted(() => ({
   fetchAgent: vi.fn(),
@@ -106,7 +107,7 @@ const PROVIDERS = [
       { key: "tools", label: "Tools", type: "list", help: null, placeholder: null, options: null, catalogue: null },
     ],
   },
-  { id: "cursor", label: "Cursor", advanced_fields: [] },
+  servedProvider("cursor", "Cursor"),
 ];
 
 const onMove = vi.fn();

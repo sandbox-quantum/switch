@@ -20,11 +20,16 @@ from switch_core.bridges.collaboration.discord.adapter import (
 )
 from switch_core.bridges.collaboration.discord.ui_embeds import (
     EMBED_TOTAL_MAX,
-    parse_card_custom_id,
     ui_spec_to_message,
 )
 from switch_core.bridges.collaboration.models import InboundInteraction
-from switch_core.ui_spec import UISpec, answerer_name, button_action, parse_ui_spec
+from switch_core.ui_spec import (
+    UISpec,
+    answerer_name,
+    button_action,
+    parse_button_press_id,
+    parse_ui_spec,
+)
 
 from .test_discord_card_buttons import _Interaction
 from .test_discord_sdk_only import (
@@ -177,8 +182,8 @@ def test_a_buttons_custom_id_gives_back_the_action_core_matches() -> None:
             for i in view.children
             if isinstance(i, discord.ui.Button) and i.label == props.label  # type: ignore[union-attr]
         )
-        assert parse_card_custom_id(drawn or "") == button_action(props)  # type: ignore[arg-type]
-    assert parse_card_custom_id("sw:token:1") is None
+        assert parse_button_press_id(drawn or "") == button_action(props)  # type: ignore[arg-type]
+    assert parse_button_press_id("sw:token:1") is None
 
 
 def test_each_actions_starts_its_own_row() -> None:
