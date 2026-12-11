@@ -744,9 +744,6 @@ class MattermostAdapter(PlatformAdapter):
     #: endpoint needs `create_post_ephemeral`, which a system admin holds.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
 
-    # Mattermost refuses a bot display name longer than this.
-    sender_field_limit: ClassVar[int | None] = 64
-
     #: The status is the turn's one post, not a line beside it, so the clock
     #: advancing is not on its own worth rewriting what a reader is reading.
     #: Elapsed time goes out with the next real change and with the ending.

@@ -1,5 +1,8 @@
 import {
+  modelKeyLoginCredential,
+  modelKeyRefusal,
   parseGoogleCredentials,
+  parseModelKeyLogin,
   type ProviderLogin,
   sealProviderLogin,
   signsInThroughVertex,
@@ -65,7 +68,11 @@ import type {
   OwnedMachine,
   ThisComputerReport,
 } from '@shared/core/managed-agents/managed-agents';
-import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
+import {
+  type AgentProviderId,
+  providerDisplayName,
+  providerSupport,
+} from '@shared/core/providers/agent-provider-registry';
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { createRPCController } from '@shared/lib/ipc/rpc';
@@ -88,12 +95,14 @@ import {
 
 /** This Console's own controllers on a server: this computer's, and its SSH hosts'. */
 async function localControllersOn(serverId: string): Promise<LocalControllers> {
-  const [thisComputer, hosts] = await Promise.all([
+  const [thisComputer, hosts, thisComputerKey] = await Promise.all([
     embeddedControllerService.enrolledControllerId(serverId),
     hostControllerService.recordsOn(serverId),
+    embeddedControllerService.sealingPublicKey(serverId).catch(() => null),
   ]);
   return {
     thisComputer,
+    thisComputerKeyed: thisComputerKey !== null,
     sshHosts: hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
   };
 }
@@ -106,6 +115,7 @@ const sealingKeyDeps: SealingKeyDeps = {
       ? hostControllerService.sealingPublicKey(record)
       : { kind: 'unknown', reason: `Console no longer has a record of ${sshHost}.` };
   },
+  thisComputerKey: (serverId) => embeddedControllerService.sealingPublicKey(serverId),
   warn: (message, fields) => log.warn(message, fields),
 };
 
@@ -593,6 +603,16 @@ async function loginToGive(
     if (credential.length > 16384) throw new Error('The Google credential is too large to give.');
     return { kind: 'vertex', credential };
   }
+  if (input.source === 'model-key') {
+    const credential = modelKeyLoginCredential(input);
+    const refusal = modelKeyRefusal(
+      providerDisplayName(provider) ?? provider,
+      providerSupport(provider).modelKey,
+      parseModelKeyLogin(credential)
+    );
+    if (refusal) throw new Error(refusal);
+    return { kind: 'model-key', credential };
+  }
   if (input.source === 'typed') {
     const credential = input.credential.trim();
     if (!credential) throw new Error('Enter the key or token to give the machine.');
@@ -600,7 +620,7 @@ async function loginToGive(
       throw new Error('Only Claude takes a setup token.');
     return { kind: input.kind, credential };
   }
-  if (provider !== 'codex' && provider !== 'opencode' && provider !== 'antigravity')
+  if (!providerSupport(provider).localSignIn)
     throw new Error(
       `This computer's ${provider} sign-in cannot be given to another machine; give it an API key or token.`
     );

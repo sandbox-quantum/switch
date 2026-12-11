@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import { modelKeyLoginCredential } from '../model-key-login';
+import { signsInThroughVertex } from '../vertex-login';
+import { PROVIDER_RUNTIMES, type ProviderRuntime } from './registry';
+import {
+  GIVEN_LOGIN_VARIABLES,
+  type GivenLoginCredential,
+  keepsSignInFiles,
+  loginVariables,
+  supportWire,
+} from './support';
+import registered from './support.json';
+
+describe("each provider's capabilities", () => {
+  it('are the ones support.json names, which switch-core holds its own to', () => {
+    const served = (runtime: ProviderRuntime) => ({
+      ...supportWire(runtime),
+      supports_auto_mode: runtime.supportsAutoMode,
+      new_agent_auto_mode: runtime.newAgentAutoMode,
+      new_agent_auto_approve: runtime.newAgentAutoApprove,
+    });
+    expect(Object.fromEntries(PROVIDER_RUNTIMES.map((r) => [r.id, served(r)]))).toEqual(registered);
+  });
+
+  it('agree with one another', () => {
+    for (const runtime of PROVIDER_RUNTIMES) {
+      const { id, loginKinds, loginEnvironment, localSignIn, browserSignIn, box } = runtime;
+      // A login it can be given is one its sessions can be handed.
+      expect(loginEnvironment !== null, id).toBe(loginKinds.length > 0);
+      // This computer's sign-in is sent as its sign-in file.
+      if (localSignIn) expect(loginKinds, id).toContain('auth-json');
+      expect(loginKinds.includes('vertex'), id).toBe(signsInThroughVertex(id));
+      if (box?.browserSignIn) expect(browserSignIn, id).not.toBeNull();
+      for (const kind of box?.loginKinds ?? []) expect(loginKinds, id).toContain(kind);
+      // The box asks its proxy for a sign-in host only before a browser sign-in.
+      if (box?.browserSignIn) expect(box.signInProxyHost, id).not.toBeNull();
+      // A box can sign a provider in only through a browser or a login it is given.
+      if (box) expect(box.browserSignIn || box.loginKinds.length > 0, id).toBe(true);
+      // Only a provider with no auto mode starts new agents with bypass on.
+      if (runtime.newAgentAutoApprove) expect(runtime.supportsAutoMode, id).toBe(false);
+      // A model provider key is taken exactly where it says how.
+      expect(loginKinds.includes('model-key'), id).toBe(runtime.modelKey !== null);
+    }
+  });
+
+  it('hand a key or setting over only in a variable withdrawing the login removes', () => {
+    const GA_FILE_LOGINS = new Set(['codex', 'opencode', 'antigravity']);
+    for (const runtime of PROVIDER_RUNTIMES) {
+      if (!runtime.loginEnvironment || GA_FILE_LOGINS.has(runtime.id)) continue;
+      const logins = runtime.loginKinds.flatMap((kind): GivenLoginCredential[] => {
+        if (kind === 'api-key' || kind === 'setup-token')
+          return [{ provider: runtime.id, kind, credential: 'placeholder' }];
+        if (kind !== 'model-key') return [];
+        return runtime.modelKey!.providers.map((provider) => ({
+          provider: runtime.id,
+          kind,
+          credential: modelKeyLoginCredential({
+            provider,
+            key: 'placeholder',
+            model: 'some-model',
+            ...(provider === 'amazon-bedrock' ? { region: 'eu-central-1' } : {}),
+            ...(runtime.modelKey!.baseUrl && (provider === 'openai' || provider === 'anthropic')
+              ? { baseUrl: 'https://llm.example.test/v1' }
+              : {}),
+          }),
+        }));
+      });
+      for (const login of logins)
+        for (const name of Object.keys(runtime.loginEnvironment('/root', login)))
+          expect(GIVEN_LOGIN_VARIABLES, `${runtime.id} ${login.kind}`).toContain(name);
+    }
+  });
+
+  it('name the variables a given key goes in, for a key the agents hold on a box', () => {
+    const variables = (id: string) =>
+      loginVariables(PROVIDER_RUNTIMES.find((runtime) => runtime.id === id)!);
+    expect(variables('claude').sort()).toEqual(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']);
+    expect(variables('cursor')).toEqual(['CURSOR_API_KEY']);
+    expect(variables('copilot')).toEqual(['COPILOT_GITHUB_TOKEN']);
+    expect(variables('droid')).toEqual(['FACTORY_API_KEY']);
+    expect(variables('cline')).toEqual(['CLINE_API_KEY']);
+    expect(variables('junie')).toEqual(['JUNIE_API_KEY']);
+    expect(variables('kiro')).toEqual(['KIRO_API_KEY']);
+    // A sign-in file goes in a folder, not a variable.
+    expect(variables('codex')).toEqual([]);
+  });
+
+  it('keep sign-in files on a box only for a kept browser sign-in', () => {
+    expect(
+      PROVIDER_RUNTIMES.filter((runtime) => keepsSignInFiles(runtime.box)).map(({ id }) => id)
+    ).toEqual(['antigravity', 'cursor']);
+  });
+});

@@ -181,6 +181,8 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
       ...env,
       COPILOT_GITHUB_TOKEN: 'token-placeholder',
       COPILOT_HOME: '/home/controller/.copilot',
+      // Junie's home then follows the agent's own (`withJunieHome`).
+      JUNIE_HOME: '/home/controller/.junie',
     };
     runtime = makeRuntime();
     await start('agent-1');

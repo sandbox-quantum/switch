@@ -1,6 +1,8 @@
+import { pluginRegistry } from '@switch-console/plugins/agents';
 import { describe, expect, it } from 'vitest';
 import { ControllerApiError } from './api';
 import { type DoctorInputs, formatChecks, runDoctor } from './doctor';
+import { PROVIDERS } from './providers';
 import { MemorySecretStore } from './secrets';
 
 function inputs(overrides: Partial<DoctorInputs> = {}): DoctorInputs {
@@ -72,6 +74,19 @@ describe('doctor', () => {
     expect(status(checks, 'Node')).toBe('fail');
     expect(status(checks, 'claude')).toBe('warn');
     expect(status(checks, 'Providers')).toBe('fail');
+  });
+
+  it('names a binary of every provider when none is ready', async () => {
+    const checks = await runDoctor(inputs({ locate: async () => null }));
+    const hint = checks.find((check) => check.name === 'Providers')?.detail ?? '';
+    const words = new Set(hint.split(/[\s(),;]+/));
+    const unnamed = PROVIDERS.filter(
+      (id) =>
+        !pluginRegistry
+          .get(id)
+          ?.capabilities.hostDependency.binaryNames.some((name) => words.has(name))
+    );
+    expect(unnamed).toEqual([]);
   });
 
   it('points at the proxy when the server answers, but not as the Switch API', async () => {

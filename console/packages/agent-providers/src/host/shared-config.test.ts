@@ -745,3 +745,125 @@ describe('the skills of the agent’s service grants', () => {
     }
   });
 });
+
+describe('a session on a CLI that updates itself', () => {
+  const runtime = {
+    transport: 'http' as const,
+    url: 'http://127.0.0.1:4321/mcp',
+    headers: { Authorization: 'Bearer per-session' },
+  };
+
+  async function configFor(root: string, provider: string, env: Record<string, string>) {
+    const credentialsPath = join(root, 'credentials.json');
+    await writeFile(
+      credentialsPath,
+      JSON.stringify({
+        env: {
+          SWITCH_API_ENDPOINT: 'https://switch.test',
+          SWITCH_API_TOKEN: 'agent-token',
+          SWITCH_AGENT_ID: 'agent',
+        },
+      })
+    );
+    return sharedConfigSchema.parse({
+      session: {
+        sessionId: 'session',
+        agentId: 'agent',
+        hostId: 'host',
+        epoch: 'epoch',
+        provider,
+        status: 'starting',
+        connectivity: 'online',
+        pendingRequestIds: [],
+        capabilities: {
+          input: 'queue',
+          approvals: true,
+          questions: true,
+          interrupt: true,
+          reset: false,
+          compact: false,
+          modelChange: false,
+          attachmentMimeTypes: [],
+        },
+      },
+      start: {
+        provider,
+        input: {
+          sessionId: 'session',
+          cwd: root,
+          runtimeMode: 'approval-required',
+          env,
+          mcpServers: {},
+        },
+      },
+      roomConnection: { connectionId: 'controller' },
+      execution: { credentialsPath, inheritEnv: [], codexConfig: '', skill: '', context: '' },
+    });
+  }
+
+  it.each([
+    ['copilot', { COPILOT_AUTO_UPDATE: 'false' }],
+    ['pi', { PI_SKIP_VERSION_CHECK: '1' }],
+    ['droid', { FACTORY_DROID_AUTO_UPDATE_ENABLED: 'false' }],
+    ['qwen', { QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true' }],
+    ['cline', { CLINE_NO_AUTO_UPDATE: '1' }],
+    ['junie', { JUNIE_SKIP_UPDATE_CHECK: '1' }],
+    ['mistral-vibe', { VIBE_ENABLE_UPDATE_CHECKS: 'false', VIBE_ENABLE_AUTO_UPDATE: 'false' }],
+    ['kiro', { KIRO_NO_AUTO_UPDATE: '1' }],
+  ])('starts %s with its own updating turned off', async (provider, expected) => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      const prepared = await prepareSharedConfig(
+        root,
+        await configFor(root, provider, { CONFIGURED: 'yes' }),
+        runtime,
+        NO_SERVICES,
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      expect(prepared.input.env).toEqual({ CONFIGURED: 'yes', ...expected });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps it off when the agent’s own environment turns it back on', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      const prepared = await prepareSharedConfig(
+        root,
+        await configFor(root, 'droid', { FACTORY_DROID_AUTO_UPDATE_ENABLED: 'true' }),
+        runtime,
+        NO_SERVICES,
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      expect(prepared.input.env.FACTORY_DROID_AUTO_UPDATE_ENABLED).toBe('false');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['goose', 'deepseek-harness'])(
+    'adds nothing for %s, which never updates itself',
+    async (provider) => {
+      const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+      try {
+        const prepared = await prepareSharedConfig(
+          root,
+          await configFor(root, provider, { CONFIGURED: 'yes' }),
+          runtime,
+          NO_SERVICES,
+          null,
+          {},
+          NO_REDACTIONS
+        );
+        expect(prepared.input.env).toEqual({ CONFIGURED: 'yes' });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+});

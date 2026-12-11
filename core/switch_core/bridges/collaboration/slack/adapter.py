@@ -841,8 +841,6 @@ class SlackAdapter(PlatformAdapter):
     #: `chat.postEphemeral`: in the channel, to one member alone.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
 
-    # Slack's own cap on a display name; a longer `username` is cut short.
-    sender_field_limit: ClassVar[int | None] = 80
     #: Cheap on a stream in a way it never was on an edit. An append is rate
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.

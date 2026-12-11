@@ -67,6 +67,7 @@ import {
   adoptIdentity,
   CREDENTIAL_STDIN_TIMEOUT_MS,
   readCredential,
+  handover,
   defaultSharedHostBundle,
   resolveSharedHostBundle,
 } from './handover';
@@ -183,7 +184,11 @@ Commands:
       --controller-id and --server adopt an identity enrolled elsewhere when
       the data directory holds none, and move the same identity to a new
       server URL when it holds that one. --credential-stdin reads the
-      controller credential from stdin and keeps it in memory only.
+      controller credential from stdin and keeps it in memory only; with
+      --sealing-key-stdin, stdin is JSON carrying the credential and the
+      keypair provider logins given to this machine are sealed to
+      ({"credential", "sealingKey": {"publicKey", "privateKey"}}), which
+      the parent keeps across starts.
       --releases-dir, which install-service passes, is where it installs
       the releases Switch names, beside the ones before.
       --updated-by-console, which Switch Console passes to a controller it
@@ -660,6 +665,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
       server: { type: 'string' },
       name: { type: 'string' },
       'credential-stdin': { type: 'boolean' },
+      'sealing-key-stdin': { type: 'boolean' },
       'env-file': { type: 'string' },
       launchd: { type: 'boolean' },
       'agent-runtime': { type: 'string' },
@@ -708,9 +714,13 @@ async function runCommand(args: string[], box = false): Promise<number> {
   const providerSeed = values['provider-seed']
     ? await readProviderSeed(resolve(values['provider-seed']), log)
     : [];
-  const credential = values['credential-stdin']
-    ? await readCredential(process.stdin, CREDENTIAL_STDIN_TIMEOUT_MS)
+  const handedOver = values['credential-stdin']
+    ? handover(
+        await readCredential(process.stdin, CREDENTIAL_STDIN_TIMEOUT_MS),
+        values['sealing-key-stdin'] === true
+      )
     : null;
+  const credential = handedOver?.credential ?? null;
   const sharedHostBundle = bundlePath(values['shared-host-bundle']);
   const { dataDir, layout, store, secrets: fileSecrets } = await openState(values['data-dir']);
   let separateUsers: SeparateUsersConfig | null = null;
@@ -726,7 +736,13 @@ async function runCommand(args: string[], box = false): Promise<number> {
   const secrets =
     credential === null
       ? fileSecrets
-      : new MemorySecretStore({ [CONTROLLER_CREDENTIAL]: credential }, 'handed over on stdin');
+      : new MemorySecretStore(
+          {
+            [CONTROLLER_CREDENTIAL]: credential,
+            ...(handedOver?.sealingKey ? { [SEALING_KEY]: handedOver.sealingKey } : {}),
+          },
+          'handed over on stdin'
+        );
   const stop = new AbortController();
   const onSignal = (signal: NodeJS.Signals | 'a stop request') => {
     log.info(`Received ${signal}; stopping this controller's agents and exiting.`);

@@ -246,7 +246,8 @@ export const providerStatusSchema = z.object({
   provider: z.string().refine(isProvider, { message: 'Not a provider this controller runs.' }),
   installed: z.boolean(),
   version: z.string().nullable(),
-  auth: z.enum(['ok', 'expired', 'missing', 'unknown']),
+  /** `unconfirmed`: the CLI keeps a login where its check cannot read it (the OS keychain). */
+  auth: z.enum(['ok', 'expired', 'missing', 'unconfirmed', 'unknown']),
   auth_source: z.enum(['local', 'sealed']).nullable(),
   checked_at: time,
   reason: reasonCode.optional(),
@@ -396,6 +397,13 @@ export const statusResponseSchema = z.object({
    * `readControllerRelease` reads it.
    */
   controller_release: z.unknown().optional(),
+  /**
+   * The providers the server's feature flags offer: a box offers a flagged
+   * provider only once this names it (`offeredOnBox`). Absent from a server
+   * that predates it, and read as absent when malformed, so it cannot fail
+   * the whole response.
+   */
+  offered_providers: z.array(z.string().max(100)).max(200).optional().catch(undefined),
 });
 export type StatusResponse = z.infer<typeof statusResponseSchema>;
 

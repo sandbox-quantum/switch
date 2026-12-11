@@ -125,6 +125,50 @@ it("writes an OpenCode Go key as OpenCode's own login, in no variable", async ()
   expect(await clearHostedProvider(root, null)).toContain(path);
 });
 
+it("puts another provider's given key in the variable its runtime names, and writes no file", async () => {
+  for (const [provider, expected] of [
+    ['copilot', { COPILOT_GITHUB_TOKEN: 'fixture-key' }],
+    ['droid', { FACTORY_API_KEY: 'fixture-key' }],
+    // On Cline's own provider, whatever provider the machine names for Cline.
+    ['cline', { CLINE_API_KEY: 'fixture-key', CLINE_PROVIDER: 'cline', CLINE_MODEL: '' }],
+    ['junie', { JUNIE_API_KEY: 'fixture-key' }],
+  ] as const) {
+    const env: Record<string, string> = {};
+    await materializeHostedProvider(
+      root,
+      env,
+      { ...credential('fixture-key'), provider, kind: 'api-key' },
+      'fixture-cli'
+    );
+    expect(env, provider).toEqual(expected);
+  }
+  expect(await readdir(root)).toEqual([]);
+});
+
+it('refuses a given key for a provider Switch gives none to', async () => {
+  await expect(
+    materializeHostedProvider(
+      root,
+      {},
+      { ...credential('fixture-key'), provider: 'hermes', kind: 'api-key' },
+      'fixture-cli'
+    )
+  ).rejects.toThrow(/native authentication file/);
+});
+
+it('refuses a key for Antigravity, which takes none, as before', async () => {
+  // Antigravity has a login environment (for its sign-in file and Vertex AI),
+  // but no API key it can be given.
+  await expect(
+    materializeHostedProvider(
+      root,
+      {},
+      { ...credential('fixture-key'), provider: 'antigravity', kind: 'api-key' },
+      'fixture-cli'
+    )
+  ).rejects.toThrow(/native authentication file/);
+});
+
 it('refuses an Antigravity ACP token for agy, which would never read it', async () => {
   const env: Record<string, string> = {};
   for (const binaryPath of ['agy', 'C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe'])

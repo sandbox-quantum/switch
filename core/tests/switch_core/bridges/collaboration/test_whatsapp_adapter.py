@@ -1078,7 +1078,7 @@ class TestOutboundMessages:
             "to": PERSON,
             "type": "text",
             "text": {
-                "body": "*helper (AI agent)*: Done: *3* files",
+                "body": "*helper*: Done: *3* files",
                 "preview_url": False,
             },
         }
@@ -1194,7 +1194,7 @@ class TestOutboundFiles:
         assert b"\x89PNG" in upload.content
         assert json.loads(send.content)["image"] == {
             "id": "uploaded-1",
-            "caption": "*helper (AI agent)*: the *chart*",
+            "caption": "*helper*: the *chart*",
         }
         assert ref == "wamid.out1"
 
@@ -1207,7 +1207,7 @@ class TestOutboundFiles:
         )
         assert graph.sends()[0]["document"] == {
             "id": "uploaded-1",
-            "caption": "*helper (AI agent)*",
+            "caption": "*helper*",
             "filename": "notes.txt",
         }
 
@@ -1219,7 +1219,7 @@ class TestOutboundFiles:
             PERSON, "helper", "memo.mp3", "audio/mpeg", b"ID3", "listen"
         )
         caption, audio = graph.sends()
-        assert caption["text"]["body"] == "*helper (AI agent)*: listen"
+        assert caption["text"]["body"] == "*helper*: listen"
         assert audio["audio"] == {"id": "uploaded-1"}
         assert ref == "wamid.out1"
 
@@ -1354,7 +1354,7 @@ class TestWorkingState:
         )
         assert ref == "wamid.out1"
         body = graph.sends()[0]["text"]["body"]
-        assert body.startswith("*helper (AI agent)*")
+        assert body.startswith("*helper*")
         assert "Agent went offline" in body
 
     async def test_an_offline_host_is_not_announced_as_working(

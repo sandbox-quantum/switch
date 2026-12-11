@@ -49,8 +49,8 @@ export type ParsedAgentEntry = {
   sources: AgentTemplateSource[];
   addressing: AgentTemplateAddressing | null;
   /**
-   * Which coding agent runs it. Either a provider id (`claude`, `codex`,
-   * `opencode`, `antigravity`, `cursor`, `deepseek-harness`, `pi`, `copilot`, `junie`) or a `{param}` whose value is one.
+   * Which coding agent runs it. Either a provider id (one the provider
+   * registry names, such as `claude` or `codex`) or a `{param}` whose value is one.
    * Null when the template has no `provider` field.
    */
   provider: string | null;
