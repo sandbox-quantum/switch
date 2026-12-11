@@ -52,6 +52,15 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.33.4] - 2026-12-14
+
+#### Added
+- **The Helm chart can set the creation quotas.** `switchCore.quotas` takes
+  the eight limits on what one person and one workspace may create (agents,
+  subagents, rooms, API keys, machines, enrollment codes), so a server
+  deployed from the chart can raise one without a new release. Empty keeps
+  switch-core's default.
+
 ### [0.33.3] - 2026-12-09
 
 #### Changed
