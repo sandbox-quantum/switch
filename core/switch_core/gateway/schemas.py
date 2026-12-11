@@ -296,6 +296,10 @@ class RoomDetail(RoomSummary):
     # (`model`, `advanced_config`, `instructions`, each only when set), by
     # agent id; an agent that runs here as it does everywhere is left out.
     agent_room_settings: dict[str, dict[str, Any]] = {}
+    # The agents whose settings for this room the caller may change
+    # (`PUT /rooms/{id}/agents/{agent_id}/settings`): managed agents, for the
+    # room's owner or a room admin, or the agent's own owner.
+    agent_settings_editable: list[str] = []
     roles: list[RoomRoleDetail] = []
     # Agent ids configured to receive `room_join` and `room_leave` events in this room.
     join_event_listeners: list[str] = []
@@ -370,6 +374,16 @@ class RoomAgentsRequest(BaseModel):
 class RoomAgentUpdateRequest(BaseModel):
     # Whether this agent receives `room_join` and `room_leave` events in the room.
     receives_join_events: bool
+
+
+class RoomAgentSettingsRequest(BaseModel):
+    """What an agent runs with in one room in place of its own settings, whole:
+    a field left out is the agent's own again, and none at all has it run in
+    the room as it does everywhere."""
+
+    model: str | None = None
+    advanced_config: dict[str, Any] = {}
+    instructions: str | None = None
 
 
 # The most rooms one bulk request may name. The request is answered once

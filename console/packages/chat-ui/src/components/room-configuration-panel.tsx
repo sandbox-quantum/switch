@@ -73,7 +73,12 @@ export function ChatConfiguration({
         {room && (
           <>
             {room.agentRoomSettings && (
-              <RoomAgentSettingsSection settings={room.agentRoomSettings} agents={roomAgents} />
+              <RoomAgentSettingsSection
+                settings={room.agentRoomSettings}
+                editable={room.agentSettingsEditable ?? []}
+                agents={roomAgents}
+                host={host}
+              />
             )}
             <RolesSection room={room} permissions={permissions} host={host} />
             <RoomInfoSection room={room} />
@@ -176,7 +181,12 @@ export function RoomConfiguration({
             />
           )}
           {room.agentRoomSettings && (
-            <RoomAgentSettingsSection settings={room.agentRoomSettings} agents={roomAgents} />
+            <RoomAgentSettingsSection
+              settings={room.agentRoomSettings}
+              editable={room.agentSettingsEditable ?? []}
+              agents={roomAgents}
+              host={host}
+            />
           )}
           <RolesSection room={room} permissions={permissions} host={host} />
           <SchedulesSection

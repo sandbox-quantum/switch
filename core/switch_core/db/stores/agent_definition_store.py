@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -97,6 +98,20 @@ class AgentDefinitionStore:
             )
         )
         return result.scalar_one_or_none()
+
+    async def managed_among(
+        self, session: AsyncSession, tenant_id: str, agent_ids: Collection[str]
+    ) -> set[str]:
+        """The agents among `agent_ids` that have a definition: the managed ones."""
+        if not agent_ids:
+            return set()
+        result = await session.execute(
+            select(AgentDefinition.agent_id).where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id.in_(agent_ids),
+            )
+        )
+        return set(result.scalars().all())
 
     async def list_for_owner(
         self, session: AsyncSession, tenant_id: str, owner_id: str

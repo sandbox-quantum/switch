@@ -2160,6 +2160,11 @@
       "flags": []
     },
     {
+      "route": "PUT /gateway/rooms/{room_id}/agents/{agent_id}/settings",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "PUT /gateway/rooms/{room_id}/auto-route",
       "auth": "session",
       "flags": []

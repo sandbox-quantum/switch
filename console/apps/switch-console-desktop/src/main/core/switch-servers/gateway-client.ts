@@ -4430,6 +4430,7 @@ type RoomDetailJson = RoomSummaryJson & {
   bridge_id?: string | null;
   agent_statuses?: Record<string, string>;
   agent_room_settings?: Record<string, RoomAgentSettings>;
+  agent_settings_editable?: string[];
   roles?: RoomRoleJson[];
   join_event_listeners?: string[];
   external_channel_id?: string | null;
@@ -4488,6 +4489,7 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     bridgeId: r.bridge_id ?? null,
     agentStatuses: r.agent_statuses ?? {},
     agentRoomSettings: r.agent_room_settings ?? {},
+    agentSettingsEditable: r.agent_settings_editable ?? [],
     roles: (r.roles ?? []).map(mapRoomRole),
     joinEventListeners: r.join_event_listeners ?? [],
     externalChannelId: r.external_channel_id ?? null,
@@ -4594,6 +4596,26 @@ export async function setRoomGroup(
     method: 'PUT',
     body: { group_id: groupId },
   });
+  return mapRoomDetail((await res.json()) as RoomDetailJson);
+}
+
+/**
+ * Replace what a managed agent runs with in one room in place of its own
+ * settings (`PUT /rooms/{id}/agents/{agentId}/settings`); empty settings have
+ * it run there as it does everywhere. The room's owner or a room admin, or the
+ * agent's own owner.
+ */
+export async function setRoomAgentSettings(
+  server: SwitchServer,
+  roomId: string,
+  agentId: string,
+  settings: RoomAgentSettings
+): Promise<RemoteRoomDetail> {
+  const res = await gatewayFetch(
+    server,
+    `/rooms/${encodeURIComponent(roomId)}/agents/${encodeURIComponent(agentId)}/settings`,
+    { authenticated: true, method: 'PUT', body: settings }
+  );
   return mapRoomDetail((await res.json()) as RoomDetailJson);
 }
 

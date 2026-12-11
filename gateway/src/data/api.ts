@@ -395,6 +395,7 @@ export interface RoomDetail extends RoomSummary {
   // What each agent runs with in this room in place of its own settings, by
   // agent id; absent from a server that predates it.
   agent_room_settings?: Record<string, RoomAgentSettings>;
+  agent_settings_editable?: string[];
   roles: RoomRoleDetail[];
   // Agent ids configured to receive room_join and room_leave events in this room.
   join_event_listeners: string[];

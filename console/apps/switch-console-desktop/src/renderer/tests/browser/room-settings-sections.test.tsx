@@ -135,6 +135,7 @@ const ROOM = {
   bridgeId: 'bridge-1',
   agentStatuses: { 'a-1': 'live' },
   agentRoomSettings: {},
+  agentSettingsEditable: [],
   roles: [],
   joinEventListeners: [],
   externalChannelId: 'C123',

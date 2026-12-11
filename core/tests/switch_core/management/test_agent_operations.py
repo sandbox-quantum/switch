@@ -75,14 +75,19 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
+from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
+from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
+from switch_core.decision.routing import RoutingMode
+from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery.send_limits import MessageTooLong
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as gateway_rooms
 from switch_core.gateway.rooms import router as rooms_router
+from switch_core.gateway.routing import get_decision_availability
 from switch_core.official_templates import (
     current_revision,
     official_template,
@@ -3660,3 +3665,94 @@ class TestAgentSettingsCommand:
 
         for args in ("", "builder provider codex", "builder model"):
             assert (await _agent_settings(desk, sender, args)).startswith("Usage:")
+
+
+class TestAPersonSetsAnAgentsRoomSettingsFromTheDashboard:
+    """`PUT /gateway/rooms/{id}/agents/{agent_id}/settings`: the room's
+    Configuration page sets what an agent runs with there, whole."""
+
+    @pytest.fixture(autouse=True)
+    def _rooms(self, harness: Harness) -> None:
+        app = harness.gateway_app
+        app.include_router(rooms_router, prefix="/rooms")
+        app.dependency_overrides[gw_deps.get_room_store] = lambda: RoomStore()
+        app.dependency_overrides[gw_deps.get_bridge_store] = lambda: (
+            CollaborationBridgeStore()
+        )
+        app.dependency_overrides[gw_deps.get_external_user_store] = lambda: (
+            ExternalUserStore()
+        )
+        app.dependency_overrides[get_decision_availability] = lambda: (
+            DecisionAvailability(
+                server=ServerDefault(
+                    endpoint_url=None, api_key=None, endpoint_allowed=True
+                ),
+                store=DecisionSettingsStore(),
+                default_routing=RoutingMode.FOLLOW_UPS,
+            )
+        )
+
+    async def test_its_owner_sets_them_and_clears_them(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        path = f"/gateway/rooms/{desk.room_id}/agents/{builder_id}/settings"
+
+        response = await client.put(
+            path,
+            json={
+                "model": "opus",
+                "advanced_config": {"effort": "high"},
+                "instructions": "Answer in French.",
+            },
+            cookies=cookies_for(owner),
+        )
+
+        assert response.status_code == 200, response.text
+        stored = {
+            "model": "opus",
+            "advanced_config": {"effort": "high"},
+            "instructions": "Answer in French.",
+        }
+        assert response.json()["agent_room_settings"] == {builder_id: stored}
+        assert response.json()["agent_settings_editable"] == [builder_id]
+        assert await _in_the_room(harness, desk, builder_id) == stored
+
+        cleared = await client.put(path, json={}, cookies=cookies_for(owner))
+
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["agent_room_settings"] == {}
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_a_setting_a_room_cannot_have_is_refused_in_words(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+
+        response = await client.put(
+            f"/gateway/rooms/{desk.room_id}/agents/{builder_id}/settings",
+            json={"advanced_config": {"permissionMode": "bypassPermissions"}},
+            cookies=cookies_for(owner),
+        )
+
+        assert response.status_code == 409
+        assert "Nothing was changed" in response.json()["detail"]
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_someone_who_neither_runs_the_room_nor_owns_the_agent_may_not(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        stranger = await add_member(harness.session_factory, "ben")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+
+        response = await client.put(
+            f"/gateway/rooms/{desk.room_id}/agents/{builder_id}/settings",
+            json={"model": "opus"},
+            cookies=cookies_for(stranger),
+        )
+
+        assert response.status_code in (403, 404)
+        assert await _in_the_room(harness, desk, builder_id) is None

@@ -107,6 +107,7 @@ function room(routing: RoomRouting | undefined, access: Access) {
     bridgeId: null,
     agentStatuses: {},
     agentRoomSettings: {},
+    agentSettingsEditable: [],
     roles: [],
     joinEventListeners: [],
     externalChannelId: null,

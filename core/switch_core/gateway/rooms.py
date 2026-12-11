@@ -16,6 +16,7 @@ from switch_core.agent_templates import plan_template
 from switch_core.authz import Principal, owns
 from switch_core.bridges.agent.operations.agent_management import management_port
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.agent.protocol.agent_management import AgentManagementRefused
 from switch_core.bridges.collaboration.models import (
     BridgeOperationError,
     ChannelInUse,
@@ -30,6 +31,7 @@ from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.content_disposition import UNTRUSTED_FILE_CSP, content_disposition
 from switch_core.db.models import Agent, Room, RoomGroup, User, require_tenant_id
+from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
@@ -92,6 +94,7 @@ from switch_core.gateway.schemas import (
     BulkDeleteResponse,
     BulkRoomRefusal,
     RoomAdminEntry,
+    RoomAgentSettingsRequest,
     RoomAgentsRequest,
     RoomAgentUpdateRequest,
     RoomAutoRoute,
@@ -320,6 +323,12 @@ async def _build_room_detail(
             for uid, name in await room_store.people_in_room(session, room.id)
             if uid not in taken
         ]
+    agent_settings_editable = await _agent_settings_editable(
+        session,
+        room,
+        agent_ids,
+        RoomCaller(principal, in_room=takes_part, room_admin=where.room_admin),
+    )
     routing = await room_routing_state(session, decisions, room)
     auto_route = _auto_route_detail(auto_route_from(routing))
     # Not held across the deeplink, which can ask the platform on a cache miss.
@@ -371,6 +380,7 @@ async def _build_room_detail(
             aid: statuses[aid].value for aid in agent_ids if aid in statuses
         },
         agent_room_settings=agent_room_settings,
+        agent_settings_editable=agent_settings_editable,
         roles=roles,
         join_event_listeners=join_event_listeners,
         archived_at=str(room.archived_at) if room.archived_at else None,
@@ -394,6 +404,34 @@ async def _build_room_detail(
         auto_route=auto_route,
         routing=routing_detail(routing),
     )
+
+
+async def _agent_settings_editable(
+    session: AsyncSession, room: Room, agent_ids: list[str], caller: RoomCaller
+) -> list[str]:
+    """The room's agents whose settings for the room `caller` may change:
+    those Switch runs on a machine, where the room policy lets the caller.
+    None while agent management is off."""
+    if management_port() is None:
+        return []
+    managed = await AgentDefinitionStore().managed_among(
+        session, require_tenant_id(), agent_ids
+    )
+    owner_ids = {
+        agent.id: agent.owner_id
+        for agent in await AgentStore().get_many(session, managed)
+    }
+    return [
+        agent_id
+        for agent_id in agent_ids
+        if agent_id in managed
+        and room_policy.allows(
+            caller,
+            room,
+            "agent_settings",
+            owns_target=owns(caller.principal, owner_ids.get(agent_id)),
+        )
+    ]
 
 
 def _room_flags(
@@ -1646,6 +1684,63 @@ async def patch_room_agent(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    room = await room_store.get(session, room_id)
+    if room is None:
+        raise HTTPException(status_code=404, detail="Room not found")
+    return await _build_room_detail(
+        session,
+        room,
+        room_store,
+        bridge_store,
+        external_user_store,
+        protocol,
+        principal,
+        decisions,
+    )
+
+
+@router.put("/{room_id}/agents/{agent_id}/settings")
+async def put_room_agent_settings(
+    room_id: str,
+    agent_id: str,
+    req: RoomAgentSettingsRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
+    external_user_store: Annotated[ExternalUserStore, Depends(get_external_user_store)],
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+    decisions: Annotated[DecisionAvailability, Depends(get_decision_availability)],
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+) -> RoomDetail:
+    """Replace what a managed agent runs with in this room in place of its own
+    settings, as `!agent-settings` does from the room. The room's owner or a
+    room admin, or the agent's own owner."""
+    principal = caller_principal(user, is_admin)
+    agent = await session.get(Agent, agent_id)
+    readable = await authorize_room(session, room_store, room_id, principal, "read")
+    await ensure_room_action(
+        session,
+        room_store,
+        readable,
+        principal,
+        "agent_settings",
+        owns_target=agent is not None and owns(principal, agent.owner_id),
+    )
+    await session.commit()
+    port = management_port()
+    if port is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Agent management is turned off here, so an agent has no "
+            "settings Switch can change for one room.",
+        )
+    try:
+        await port.set_room_settings(
+            require_tenant_id(), agent_id, room_id, req.model_dump()
+        )
+    except AgentManagementRefused as refused:
+        raise HTTPException(status_code=409, detail=str(refused)) from refused
     room = await room_store.get(session, room_id)
     if room is None:
         raise HTTPException(status_code=404, detail="Room not found")

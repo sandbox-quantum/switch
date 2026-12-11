@@ -117,6 +117,8 @@ export type RoomSettingsRoom = {
   /** What each agent runs with in this room in place of its own settings, by
    * agent id. Undefined from a server that predates the field. */
   agentRoomSettings?: Record<string, RoomAgentSettings>;
+  /** The agents whose settings for this room the viewer may change. */
+  agentSettingsEditable?: string[];
   bridgeId: string | null;
   bridgeType: string | null;
   bridgeDisplayName: string | null;
@@ -231,6 +233,8 @@ export type RoomSettingsHost = {
   updateRoom: (changes: RoomChanges) => Promise<RoomSettingsRoom>;
   /** Names the room after its linked channel. */
   syncRoomName: () => Promise<RoomSettingsRoom>;
+  /** Replaces what an agent runs with in this room; empty settings clear them. */
+  setAgentRoomSettings: (agentId: string, settings: RoomAgentSettings) => Promise<RoomSettingsRoom>;
   setGroup: (groupId: string | null) => Promise<RoomSettingsRoom>;
   setArchived: (archived: boolean) => Promise<RoomSettingsRoom>;
   setRouting: (change: RoomRoutingChange) => Promise<void>;

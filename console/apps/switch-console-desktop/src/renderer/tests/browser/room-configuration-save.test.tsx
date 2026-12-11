@@ -76,6 +76,7 @@ const ROOM = {
   bridgeId: null,
   agentStatuses: {},
   agentRoomSettings: {},
+  agentSettingsEditable: [],
   roles: [],
   joinEventListeners: [],
   externalChannelId: null,

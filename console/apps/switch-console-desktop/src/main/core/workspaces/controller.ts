@@ -98,6 +98,7 @@ import {
   updateAgentDisplayName,
   renameAgent,
   updateAgentIcon,
+  setRoomAgentSettings,
   syncRoomName,
   updateRoom,
   updateTemplate,
@@ -234,6 +235,7 @@ import type {
   TeamsTeamsResult,
   UpdateBridgeParams,
   UpdateBridgeResult,
+  SetRoomAgentSettingsParams,
   SyncRoomNameParams,
   UpdateRoomParams,
   LinkedRoom,
@@ -1172,6 +1174,12 @@ export const workspacesController = createRPCController({
   syncRoomName: (params: SyncRoomNameParams): Promise<RemoteRoomDetail> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       syncRoomName(server, params.roomId)
+    ),
+
+  /** Set what an agent runs with in one room. Refusals propagate in the gateway's own words. */
+  setRoomAgentSettings: (params: SetRoomAgentSettingsParams): Promise<RemoteRoomDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      setRoomAgentSettings(server, params.roomId, params.agentId, params.settings)
     ),
 
   updateRoom: (params: UpdateRoomParams): Promise<RemoteRoomDetail> =>

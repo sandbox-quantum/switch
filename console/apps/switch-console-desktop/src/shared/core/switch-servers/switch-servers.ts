@@ -584,6 +584,8 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   /** What each member agent runs with in this room in place of its own
    * settings, by agent id; an agent that runs here as everywhere is missing. */
   agentRoomSettings: Record<string, RoomAgentSettings>;
+  /** The member agents whose settings for this room the viewer may change. */
+  agentSettingsEditable: string[];
   /** The room's assumable roles, with who holds each. */
   roles: RemoteRoomRole[];
   /** Ids of the member agents told when someone joins the room. */
@@ -689,6 +691,12 @@ export type RetireOutcome = {
  * an empty string clears the field rather than leaving it. */
 /** Name a room after the channel it is linked to. */
 export type SyncRoomNameParams = { workspaceId: string; roomId: string };
+export type SetRoomAgentSettingsParams = {
+  workspaceId: string;
+  roomId: string;
+  agentId: string;
+  settings: RoomAgentSettings;
+};
 
 export type UpdateRoomParams = {
   workspaceId: string;
