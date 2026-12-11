@@ -87,9 +87,12 @@ export function nodeIsNewEnough(version: string): boolean {
 }
 
 /**
- * Enrolls the controller with a one-time code: runs its own `enroll`, which
- * refuses a data directory that already holds another controller. The code is
- * on its command line only for the moment `enroll` runs, and is spent by it.
+ * Enrolls the controller with a one-time code: runs its own `enroll`. The code
+ * is on its command line only for the moment `enroll` runs, and is spent by it.
+ * `dataDir` is where the controller was put, from its `Data:` line: a newer
+ * controller keeps a second workspace's beside the first rather than in the
+ * folder named. It is the folder named, as given, when that is where it went,
+ * or when an older controller printed no such line.
  *
  * Options: `{ node, bundle, server, code, name, dataDir }`.
  */
@@ -103,12 +106,14 @@ if (result.status !== 0) {
   console.log(JSON.stringify({ ok: false, reason: reason.replace(/^switch-agent-controller: /, '') }));
 } else {
   const match = /Enrolled as controller (\S+)/.exec(result.stdout);
-  console.log(JSON.stringify({ ok: true, controllerId: match ? match[1] : null }));
+  const data = /^Data: (.+)$/m.exec(result.stdout);
+  const placed = data && data[1] !== dataDir ? data[1] : o.dataDir;
+  console.log(JSON.stringify({ ok: true, controllerId: match ? match[1] : null, dataDir: placed }));
 }
 `;
 
 export const enrollResultSchema = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), controllerId: z.string().nullable() }),
+  z.object({ ok: z.literal(true), controllerId: z.string().nullable(), dataDir: z.string() }),
   z.object({ ok: z.literal(false), reason: z.string() }),
 ]);
 

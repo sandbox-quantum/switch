@@ -16,6 +16,12 @@ export type ServiceSpec = {
   node: string;
   cli: string;
   dataDir: string;
+  /**
+   * The workspace argument the service names its controller by, with its
+   * data directory: `<server>/<workspace id>`, or null when the controller
+   * knows no workspace and `dataDir` alone names it.
+   */
+  workspace: { dataDir: string; argument: string } | null;
   envFile: string | null;
   sharedHostBundle: string | null;
   /** The releases directory the service runs through (`<releases>/current`), and the controller installs releases into; null when it runs from where it is. */
@@ -53,8 +59,9 @@ function runArguments(spec: ServiceSpec, launchd: boolean): string[] {
     spec.node,
     spec.cli,
     'run',
-    '--data-dir',
-    spec.dataDir,
+    ...(spec.workspace
+      ? ['--data-dir', spec.workspace.dataDir, '--workspace', spec.workspace.argument]
+      : ['--data-dir', spec.dataDir]),
     ...(spec.envFile ? ['--env-file', spec.envFile] : []),
     ...(spec.sharedHostBundle ? ['--shared-host-bundle', spec.sharedHostBundle] : []),
     ...(spec.releasesDir ? ['--releases-dir', spec.releasesDir] : []),

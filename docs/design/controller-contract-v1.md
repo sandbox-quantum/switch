@@ -36,11 +36,14 @@ POST /v1/management/controllers/enroll               auth: one of the proofs bel
          | { kind: "machine_secret", assertion: string }  // Switch EC2, from the boot secret
     controller: { kind: "console" | "daemon" | "ec2", name: string, platform: Platform, version: string },
     public_key: { alg: "X25519", key: base64 } }     // used to seal provider logins to this controller
-  → 201 { controller_id: string, credential: string } // credential returned once, stored in the local secret store
+  → 201 { controller_id: string, credential: string, // credential returned once, stored in the local secret store
+           adopted: boolean,                         // took over this device's existing controller
+           workspace: { id: string, name: string } } // the code's workspace; the CLI keeps one data folder per workspace
 
 POST /v1/management/controllers/{id}/token           auth: none (credential in body)
   { credential: string }
-  → 200 { access_token: string, expires_at: Time }    // about 1h. Claims: controller_id, owner_id, tenant_id
+  → 200 { access_token: string, expires_at: Time,     // about 1h. Claims: controller_id, owner_id, tenant_id
+           workspace: { id: string, name: string } } // the controller's workspace, for one enrolled before enroll named it
 
 POST /v1/management/controllers/{id}/credential/rotate   → 200 { credential: string }
 PATCH /v1/management/controllers/{id}                     auth: the controller's access token

@@ -132,12 +132,22 @@ export const enrollResponseSchema = z.object({
   credential: id,
   /** Switch took over the device this install already was, with its agents. */
   adopted: z.boolean().optional(),
+  /**
+   * The workspace the enrollment code belonged to. A server from before it
+   * leaves it out.
+   */
+  workspace: z.object({ id, name: z.string() }).optional(),
 });
 export type EnrollResponse = z.infer<typeof enrollResponseSchema>;
 
 export const tokenRequestSchema = z.object({ credential: id });
 
-export const tokenResponseSchema = z.object({ access_token: id, expires_at: time });
+export const tokenResponseSchema = z.object({
+  access_token: id,
+  expires_at: time,
+  /** The controller's workspace. A server from before it leaves it out. */
+  workspace: z.object({ id, name: z.string() }).optional(),
+});
 export type TokenResponse = z.infer<typeof tokenResponseSchema>;
 
 export const credentialRotateResponseSchema = z.object({ credential: id });

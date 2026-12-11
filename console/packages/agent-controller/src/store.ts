@@ -20,6 +20,9 @@ export type Identity = {
   enrolledAt: string;
 };
 
+/** The workspace a controller enrolled in, as the server named it then. */
+export type Workspace = { id: string; name: string };
+
 export type CachedAssignment =
   | { kind: 'none' }
   | { kind: 'saved'; assignment: Assignment; etag: string | null }
@@ -84,13 +87,39 @@ export class ControllerStore {
     const { DatabaseSync } = loadNodeSqlite();
     const db = new DatabaseSync(path);
     try {
-      db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+      // The wait first: switching to WAL takes a lock another process may hold.
+      db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
       migrate(db);
     } catch (error) {
       db.close();
       throw error;
     }
     return new ControllerStore(db);
+  }
+
+  /**
+   * The identity a store at `path` holds, read without writing anything: a
+   * controller running on it, or starting beside it, is not held up. Null
+   * when it holds none, or no table to hold one in.
+   */
+  static peek(
+    path: string
+  ): { identity: Identity; revoked: boolean; workspace: Workspace | null } | null {
+    const { DatabaseSync } = loadNodeSqlite();
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      db.exec('PRAGMA busy_timeout = 5000;');
+      const hasMeta = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+        .get();
+      if (!hasMeta) return null;
+      const store = new ControllerStore(db);
+      const identity = store.identity();
+      if (!identity) return null;
+      return { identity, revoked: store.revokedAt() !== null, workspace: store.workspace() };
+    } finally {
+      db.close();
+    }
   }
 
   close(): void {
@@ -112,13 +141,57 @@ export class ControllerStore {
     };
   }
 
+  /** Records the identity, forgetting the workspace of another one before it. */
   saveIdentity(identity: Identity): void {
     this.transaction(() => {
+      if (this.meta('controller_id') !== identity.controllerId)
+        this.db
+          .prepare(
+            "DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name', 'agents_by_workspace')"
+          )
+          .run();
       this.setMeta('controller_id', identity.controllerId);
       this.setMeta('server', identity.server);
       this.setMeta('name', identity.name);
       this.setMeta('enrolled_at', identity.enrolledAt);
       this.db.prepare("DELETE FROM meta WHERE key = 'revoked_at'").run();
+    });
+  }
+
+  /**
+   * The workspace the identity belongs to. Null for one enrolled before the
+   * server said, or with a server that does not.
+   */
+  workspace(): Workspace | null {
+    const id = this.meta('workspace_id');
+    if (!id) return null;
+    return { id, name: this.meta('workspace_name') ?? id };
+  }
+
+  /**
+   * The workspace whose folder agents with no directory of their own work in
+   * (`serverWorkspacesDir`): the identity's, unless it ran agents before it
+   * knew its workspace, which keep the server's folder.
+   */
+  agentsWorkspace(): string | null {
+    return this.meta('agents_by_workspace') === '1' ? (this.workspace()?.id ?? null) : null;
+  }
+
+  /**
+   * Records the identity's workspace, or forgets an earlier identity's when
+   * null, and whether its agents work in the workspace's folder.
+   */
+  saveWorkspace(workspace: Workspace | null, agentsByWorkspace: boolean): void {
+    this.transaction(() => {
+      this.db
+        .prepare(
+          "DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name', 'agents_by_workspace')"
+        )
+        .run();
+      if (workspace === null) return;
+      this.setMeta('workspace_id', workspace.id);
+      this.setMeta('workspace_name', workspace.name);
+      if (agentsByWorkspace) this.setMeta('agents_by_workspace', '1');
     });
   }
 
