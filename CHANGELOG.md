@@ -135,7 +135,9 @@ version of their own to them without also giving them a release of their own.
   and their visit joins their account when they sign in.
 - **Commands typed in a switch-buddy chat act on the buddy's room**, on
   Telegram and WhatsApp, and commands that would change that room are refused
-  there.
+  there. The chat reaches that room only while the person writing owns it and
+  is still in the workspace; once they unlink their account or leave, the next
+  message there lets the room go.
 - **The room is told when a reply only partly reaches a messaging app**, and
   the agent that wrote it is addressed, so it doesn't carry on as if the
   whole reply was read.

@@ -39,6 +39,10 @@ from switch_core.bridges.collaboration.whatsapp.interactive import (
     MAX_BODY,
     MAX_BUTTON_TITLE,
     MAX_ROW_TITLE,
+    Choice,
+    choices_message,
+    fit,
+    link_message,
 )
 from switch_core.db.models import ApprovalRequest
 from switch_core.session_activity.cards import approval_request
@@ -522,6 +526,24 @@ class TestAgentCards:
                 room_wide_mention=False,
             )
 
+    @pytest.mark.parametrize("text", ["Tests passed.", "y " * MAX_BODY])
+    async def test_a_card_whatsapp_would_refuse_sends_only_the_fallback(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, text: str
+    ) -> None:
+        """A long card's text goes first, so its buttons are checked before
+        anything is sent: the text alone would then be sent twice."""
+        with pytest.raises(CardRejectedError):
+            await adapter.send_ui_message(
+                PERSON_ID,
+                "helper",
+                spec("   ", text=text),
+                "fallback",
+                None,
+                room_wide_mention=False,
+            )
+
+        assert graph.sends() == []
+
     async def test_a_card_to_a_chat_whatsapp_closed_is_refused_as_text_would_be(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
@@ -788,3 +810,20 @@ class TestEmptyTaps:
         assert graph.sends() == []
         if kind == "unsupported":
             assert "does not deliver to businesses" in message.content
+
+
+class TestPayloadsMetaWouldRefuse:
+    def test_a_label_of_nothing_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="label"):
+            fit(" \n ", MAX_BUTTON_TITLE)
+
+    def test_two_choices_with_one_id_are_refused(self) -> None:
+        with pytest.raises(ValueError, match="same id"):
+            choices_message(
+                "Pick one", [Choice("a", "One"), Choice("a", "Two")], opener="Pick"
+            )
+
+    @pytest.mark.parametrize("url", ["", "https://", "switchdash://open", "/relative"])
+    def test_a_link_that_is_not_a_web_address_is_refused(self, url: str) -> None:
+        with pytest.raises(ValueError, match="web address"):
+            link_message("Open it", "Open", url)

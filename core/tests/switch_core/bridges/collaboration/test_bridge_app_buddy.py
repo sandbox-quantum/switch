@@ -68,6 +68,8 @@ def _bridge(
     room_agents: list[tuple[str, str, str]] | None = None,
     alias: str | None = None,
     room_owner: str | None = None,
+    claimants: list[str] | None = None,
+    room_gone: bool = False,
 ) -> SimpleNamespace:
     created: list[dict[str, Any]] = []
     unlinked: list[str] = []
@@ -79,11 +81,16 @@ def _bridge(
     async def senders_buddy(sender_id: str) -> tuple[str | None, PersonsBuddy | None]:
         return found
 
-    async def read_linked_person(sender_id: str) -> str | None:
-        return found[0]
+    async def member_claimants(sender_id: str) -> list[str]:
+        if claimants is not None:
+            return claimants
+        return [] if found[0] is None else [found[0]]
 
     async def owner_of(room_id: str) -> str | None:
         return room_owner
+
+    async def is_gone(room_id: str) -> bool:
+        return room_gone
 
     async def unlink_bridge_from_room(room_id: str) -> None:
         unlinked.append(room_id)
@@ -121,8 +128,9 @@ def _bridge(
         _channel_locks={},
         _lobby_notice_sent={},
         _senders_buddy=senders_buddy,
-        _read_linked_person=read_linked_person,
+        _member_claimants=member_claimants,
         _room_owner=owner_of,
+        _room_is_gone=is_gone,
         _create_room_for_channel=create_room_for_channel,
         _room_service=SimpleNamespace(
             add_agents_to_room=add_agents_to_room,
@@ -180,7 +188,9 @@ async def test_a_direct_message_already_bound_to_the_senders_room_goes_there() -
     assert bridge.unlinked == []
 
 
-async def test_someone_no_longer_linked_does_not_reach_their_old_room() -> None:
+async def test_a_chat_whose_room_owner_unlinked_it_is_let_go_of() -> None:
+    """Their room's agents no longer reach the chat either: unlinking (or
+    leaving the workspace) ends Switch's use of it."""
     bridge = _bridge(_adapter(), (None, None), room_owner="user-alice")
     bridge.add_room_mapping("room-9", "transport-9", "D123", "tenant-1")
 
@@ -188,9 +198,38 @@ async def test_someone_no_longer_linked_does_not_reach_their_old_room() -> None:
 
     (notice,) = bridge._adapter.notices
     assert "isn't linked to a Switch account" in notice[1]
-    # The room stays theirs, for when they link again.
+    assert bridge.unlinked == ["room-9"]
+    assert "D123" not in bridge._channel_to_room
+    assert "room-9" not in bridge._room_to_channel
+
+
+async def test_a_chat_several_members_linked_keeps_its_owners_room_unreached() -> None:
+    """Its owner may still be the one writing, so the room stays theirs; but
+    whoever it is can't be told apart, so it isn't reached."""
+    bridge = _bridge(
+        _adapter(),
+        (None, None),
+        room_owner="user-alice",
+        claimants=["user-alice", "user-bob"],
+    )
+    bridge.add_room_mapping("room-9", "transport-9", "D123", "tenant-1")
+
+    assert await CollaborationCore._buddy_dm_room(bridge, _msg()) is None  # type: ignore[arg-type]
+
     assert bridge._channel_to_room["D123"] == ("room-9", "transport-9")
     assert bridge.unlinked == []
+    assert bridge.created == []
+
+
+async def test_a_chat_whose_room_is_gone_gets_a_new_one() -> None:
+    bridge = _bridge(_adapter(), ("user-alice", BUDDY), room_gone=True)
+    bridge.add_room_mapping("room-9", "transport-9", "D123", "tenant-1")
+
+    room = await CollaborationCore._buddy_dm_room(bridge, _msg())  # type: ignore[arg-type]
+
+    assert bridge.unlinked == []
+    assert "room-9" not in bridge._room_to_channel
+    assert room == ("room-1", "transport-1")
 
 
 @pytest.mark.parametrize("owner", [None, "user-bob"])

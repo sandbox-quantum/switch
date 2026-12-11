@@ -28,6 +28,9 @@ _MD_BOLD_RE = re.compile(r"\*\*(?!\s)(.+?)(?<!\s)\*\*|__(?!\s)(.+?)(?<!\s)__")
 _MD_ITALIC_STAR_RE = re.compile(r"(?<![\w*])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![\w*])")
 _MD_STRIKE_RE = re.compile(r"~~(?!\s)(.+?)(?<!\s)~~")
 _MD_LINK_RE = re.compile(r"\[([^\]\n]*)\]\(([^)\s]+)\)")
+# A bare address, kept as written so nothing in it is read as a mention. It
+# stops at the markup this module rewrites, so `**https://x.y**` stays bold.
+_BARE_URL_RE = re.compile(r"https?://[^\s*~`<>]+")
 
 # An `@handle` as Switch writes one for a person on WhatsApp: a WhatsApp
 # username, or a profile name joined up with the person's business-scoped id
@@ -84,7 +87,6 @@ def to_whatsapp(markdown: str, people: Mapping[str, str]) -> str:
         lambda m: keep(f"```{m.group(1).strip(chr(10))}```"), markdown
     )
     text = _INLINE_CODE_RE.sub(lambda m: keep(f"`{m.group(1)}`"), text)
-    text = _MENTION_RE.sub(lambda m: keep(_person(m.group(1), people)), text)
 
     def link(match: re.Match[str]) -> str:
         label, href = match.group(1).strip(), match.group(2)
@@ -94,6 +96,8 @@ def to_whatsapp(markdown: str, people: Mapping[str, str]) -> str:
 
     text = _MD_LINK_RE.sub(link, text)
     text = _MD_AUTOLINK_RE.sub(lambda m: keep(m.group(1)), text)
+    text = _BARE_URL_RE.sub(lambda m: keep(m.group(0)), text)
+    text = _MENTION_RE.sub(lambda m: keep(_person(m.group(1), people)), text)
     text = _HEADING_RE.sub(lambda m: f"{_BOLD_MARK}{m.group(1)}{_BOLD_MARK}", text)
     text = _STAR_BULLET_RE.sub(r"\1- ", text)
     text = _MD_BOLD_ITALIC_RE.sub(

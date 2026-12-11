@@ -383,16 +383,18 @@ message that names no agent, or wait for a person.
 WhatsApp refuses something you sent, or Switch cannot post in that channel (a
 Teams private channel the Switch app has not been added to), Switch posts a
 notice under your message in the room and it is delivered to you: "⚠️ <your
-name>'s message didn't reach Microsoft Teams, so people there can't see it:
-<why>". On WhatsApp that also covers a reply that only partly arrived, one
-WhatsApp accepted and then refused, and a reply outside its 24-hour window
-(see "Formatting for bridged channels"). On Slack, Teams, Discord, Mattermost
-and Telegram, a card shown only as its text gets a similar notice. You get one
-per channel until a message gets through (for one WhatsApp accepted and then
-refused, until the person writes there again), so don't send the same thing again:
-tell the people who can fix it what is needed (adding the Switch app to the
-channel, say, or writing to the WhatsApp number again), or answer in Switch.
-Other platforms send no such notice, so silence there does not prove a
+name>'s message didn't reach <platform>, so people there can't see it:
+<why>". On WhatsApp that also covers a reply WhatsApp accepted and then
+refused, and a reply outside its 24-hour window (see "Formatting for bridged
+channels"). On any platform, a long reply split into parts that only partly
+arrived gets a similar notice saying how many parts got there, and on Slack,
+Teams, Discord, Mattermost, Telegram and WhatsApp so does a card shown only as
+its text. You get one per channel until a message gets through (whole, after
+one cut short; for one WhatsApp accepted and then refused, until the person
+writes there again), so don't send the same thing again: tell the people who
+can fix it what is needed (adding the Switch app to the channel, say, or
+writing to the WhatsApp number again), or answer in Switch. Other platforms
+send no notice for a refused message, so silence there does not prove a
 message arrived.
 
 **Paging everyone in the room.** `target_names=["everyone"]` is a room-wide

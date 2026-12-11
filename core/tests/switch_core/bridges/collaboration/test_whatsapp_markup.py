@@ -37,6 +37,8 @@ class TestOutbound:
             ("`**literal**`", "`**literal**`"),
             ("```python\nx = **1**\n```", "```x = **1**```"),
             ("> quoted", "> quoted"),
+            ("**see https://example.com/a_b**", "*see https://example.com/a_b*"),
+            ("~~https://example.com~~", "~https://example.com~"),
         ],
     )
     def test_markdown_renders_in_whatsapps_markup(
@@ -83,6 +85,22 @@ class TestOutbound:
             (
                 "[her page](https://example.com/@AdaLovelace_US.1349)",
                 "her page (https://example.com/@AdaLovelace_US.1349)",
+            ),
+            (
+                "[profile](https://example.com/?u=@AdaLovelace_US.1349)",
+                "profile (https://example.com/?u=@AdaLovelace_US.1349)",
+            ),
+            (
+                "<https://example.com/#@AdaLovelace_US.1349>",
+                "https://example.com/#@AdaLovelace_US.1349",
+            ),
+            (
+                "see https://example.com/?u=@AdaLovelace_US.1349 now",
+                "see https://example.com/?u=@AdaLovelace_US.1349 now",
+            ),
+            (
+                "[@AdaLovelace_US.1349](https://example.com/a)",
+                "Ada Lovelace (https://example.com/a)",
             ),
         ],
     )

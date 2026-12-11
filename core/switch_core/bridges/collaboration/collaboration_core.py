@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, TypeVar, cast
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -257,6 +257,20 @@ _LINKED_PEOPLE_MAX = 10_000
 _NO_ROOM_MAX_CHANNELS = 4096
 #: (platform, channel) -> (when its last no-room WARN was logged, drops since).
 _no_room_seen: dict[tuple[str, str], tuple[float, int]] = {}
+
+
+def _confirmed_claims(bridge_id: str, external_user_id: str) -> Select[tuple[str]]:
+    """The Switch users who have confirmed the chat account `external_user_id`
+    on bridge `bridge_id`."""
+    return (
+        select(ExternalUserClaim.user_id)
+        .join(ExternalUser, ExternalUser.id == ExternalUserClaim.external_user_id)
+        .where(
+            ExternalUser.bridge_id == bridge_id,
+            ExternalUser.external_user_id == external_user_id,
+            ExternalUserClaim.verified_at.is_not(None),
+        )
+    )
 
 
 def _warn_no_room(platform: str, channel_id: str, message_ref: str) -> None:
@@ -2316,17 +2330,7 @@ class CollaborationCore:
             people = (
                 (
                     await session.execute(
-                        select(ExternalUserClaim.user_id)
-                        .join(
-                            ExternalUser,
-                            ExternalUser.id == ExternalUserClaim.external_user_id,
-                        )
-                        .where(
-                            ExternalUser.bridge_id == self._bridge_id,
-                            ExternalUser.external_user_id == external_user_id,
-                            ExternalUserClaim.verified_at.is_not(None),
-                        )
-                        .limit(2)
+                        _confirmed_claims(self._bridge_id, external_user_id).limit(2)
                     )
                 )
                 .scalars()
@@ -2334,15 +2338,50 @@ class CollaborationCore:
             )
         return people[0] if len(people) == 1 else None
 
+    async def _member_claimants(self, external_user_id: str) -> list[str]:
+        """The members of the bridge's workspace who have confirmed a chat
+        account on this connection, read now. Who the account may act as: a
+        former member's link counts for nothing here, and doesn't keep a
+        current member's from counting."""
+        users = UserStore()
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            claimants = (
+                (
+                    await session.execute(
+                        _confirmed_claims(self._bridge_id, external_user_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return [
+                user_id
+                for user_id in claimants
+                if await users.effective_tenant_role(
+                    session, self._bridge_tenant_id, user_id
+                )
+                is not None
+            ]
+
+    async def _linked_member(self, external_user_id: str) -> str | None:
+        """The one member of the bridge's workspace who has confirmed a chat
+        account on this connection (`_member_claimants`); None for an account
+        no member, or more than one, has."""
+        members = await self._member_claimants(external_user_id)
+        return members[0] if len(members) == 1 else None
+
     async def _senders_buddy(
         self, sender_id: str
     ) -> tuple[str | None, PersonsBuddy | None]:
-        """The Switch account the sender's chat account is linked to, and that
-        account's switch-buddy in this bridge's workspace: (None, None) for a
-        sender with no linked account, (person, None) for one with no buddy.
-        Read now, not from the telemetry cache, so someone who has just linked
-        their account or met their buddy is found on their next message."""
-        person = await self._read_linked_person(sender_id)
+        """The member of this bridge's workspace the sender's chat account is
+        linked to (`_linked_member`), and their switch-buddy there: (None,
+        None) for a sender linked to no member, (person, None) for one with
+        no buddy. Read now, not from the telemetry cache, so someone who has
+        just linked their account or met their buddy is found on their next
+        message."""
+        person = await self._linked_member(sender_id)
         if person is None:
             return None, None
         async with tenant_session(
@@ -2377,16 +2416,20 @@ class CollaborationCore:
         how to get one (at most once in `LOBBY_NOTICE_EVERY_SECONDS`).
 
         A room the chat is already linked to is reached only while it is the
-        sender's own: their account may have been unlinked since, or the
-        chat linked to a room before it was a lobby. One that belongs to
-        someone else is let go of (`_let_go_of_lobby_room`) once the sender
-        is linked to a Switch account of their own."""
+        sender's own. It is let go of (`_let_go_of_lobby_room`), so nothing
+        more of it reaches the chat either, once its owner is no longer a
+        member linked to the chat's account: they unlinked it or left the
+        workspace, the chat was linked to the room before it was a lobby, or
+        the room is gone. A room whose owner is one of several members linked
+        to the account stays, unreached, since its owner may still be the one
+        writing."""
         room_ids = self._channel_to_room.get(msg.channel_id)
         if room_ids is not None:
-            person = await self._read_linked_person(msg.sender_id)
-            if person is not None and await self._room_owner(room_ids[0]) == person:
+            members = await self._member_claimants(msg.sender_id)
+            owner = await self._room_owner(room_ids[0])
+            if owner is not None and members == [owner]:
                 return room_ids
-            if person is not None:
+            if owner not in members:
                 await self._let_go_of_lobby_room(msg.channel_id, room_ids)
         person, buddy = await self._senders_buddy(msg.sender_id)
         if buddy is None:
@@ -3563,10 +3606,9 @@ class CollaborationCore:
         makes the buddy room (`_buddy_dm_room`), and Start is only ever the
         hello. A command is answered every time, since it was run on purpose.
 
-        A command on an agent change (`CONFIRM_COMMAND`, which a press on its
-        notice runs) is not held to owning the room: the notice was posted
-        there for the agent's owner, and the command lets only that owner act
-        on it.
+        That holds for a command on an agent change (`CONFIRM_COMMAND`) too,
+        typed or pressed on its notice: the notice is posted in the agent's
+        owner's own buddy room, and anyone else could read what it asks.
 
         Even in their own buddy room, a command that would change who or what
         is in it (`BUDDY_CHAT_REFUSED_COMMANDS`) is refused, and the sender
@@ -3576,10 +3618,7 @@ class CollaborationCore:
         if (
             rooms is None
             or cmd.command == "start"
-            or (
-                cmd.command != CONFIRM_COMMAND
-                and not await self._owns_room(cmd.sender_id, rooms[0])
-            )
+            or not await self._owns_room(cmd.sender_id, rooms[0])
         ):
             refusal = self._adapter.lobby_notice(cmd.command)
         elif cmd.command in BUDDY_CHAT_REFUSED_COMMANDS:
@@ -3599,10 +3638,10 @@ class CollaborationCore:
         return rooms
 
     async def _owns_room(self, sender_id: str, room_id: str) -> bool:
-        """Whether the Switch account the chat account `sender_id` is linked
-        to owns `room_id`. Never for a room nobody owns, or for a sender
-        linked to nobody, or to more than one person."""
-        person = await self._read_linked_person(sender_id)
+        """Whether the workspace member the chat account `sender_id` is linked
+        to (`_linked_member`) owns `room_id`. Never for a room nobody owns, or
+        for a sender linked to no member, or to more than one."""
+        person = await self._linked_member(sender_id)
         if person is None:
             return False
         return await self._room_owner(room_id) == person
@@ -3621,20 +3660,31 @@ class CollaborationCore:
     ) -> None:
         """Unlink the app's direct chat `channel_id` from a room that isn't its
         sender's, so the chat is theirs again. The room stays, as a room of
-        Switch alone, with everything said in it."""
+        Switch alone, with everything said in it; one that is gone only stops
+        being looked for."""
         lock = self._channel_locks.setdefault(channel_id, asyncio.Lock())
         async with lock:
             if self._channel_to_room.get(channel_id) != room_ids:
                 return
-            await self._room_service.unlink_bridge_from_room(room_ids[0])
+            gone = await self._room_is_gone(room_ids[0])
+            if not gone:
+                await self._room_service.unlink_bridge_from_room(room_ids[0])
             self.remove_room_mapping(*room_ids)
         logger.warning(
-            "%s direct chat %s was linked to room %s, which its sender doesn't "
-            "own: the room is no longer linked to it",
+            "%s direct chat %s is no longer linked to room %s: %s",
             self._adapter.platform_name,
             channel_id,
             room_ids[0],
+            "the room is gone"
+            if gone
+            else "its owner is no longer a workspace member linked to the chat",
         )
+
+    async def _room_is_gone(self, room_id: str) -> bool:
+        async with tenant_session(
+            self._session_factory, await self._room_tenant(room_id)
+        ) as session:
+            return await self._room_store.get(session, room_id) is None
 
     async def _owner_from_platform_account(
         self, external_user_id: str | None, channel_id: str

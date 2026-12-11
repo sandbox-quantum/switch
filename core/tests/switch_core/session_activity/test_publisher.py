@@ -1686,6 +1686,29 @@ async def test_each_new_problem_gets_a_post_of_its_own_where_none_can_be_edited(
     assert _edits(platform) == []
 
 
+@pytest.mark.parametrize("stalled", ["ended", "offline"])
+async def test_a_problem_whose_post_failed_is_posted_after_a_wait_where_none_can_be_edited(
+    service, publisher, platform, bridged, online, session_factory, monkeypatch, stalled
+):
+    """No change to the turn is coming to try it again, and nothing else
+    would tell the channel."""
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    platform.edits_messages = False
+    platform.post_error = RichContentFailed("WhatsApp couldn't be reached", text="")
+    if stalled == "offline":
+        online.value = False
+        await _turn(service, bridged.room_id, "running", 1)
+    else:
+        await _turn(service, bridged.room_id, "error", 1)
+    await platform.wait_until(lambda: platform.post_attempts >= 1)
+
+    platform.post_error = None
+    await platform.wait_until(lambda: len(_attention_posts(platform)) == 1)
+
+    [posted] = _attention_posts(platform)
+    assert posted.content.error_summary == await _attention_summary(session_factory)
+
+
 async def test_a_cleared_problem_posts_nothing_and_one_that_returns_posts_again(
     service, publisher, platform, bridged, online, session_factory
 ):

@@ -116,7 +116,7 @@ def _meta(status: int, code: int) -> WhatsAppGraphError:
 
 def _whatsapp_refused(status: int, code: int) -> WhatsAppRefused:
     error = _meta(status, code)
-    return WhatsAppRefused(error, send_failure(error))
+    return WhatsAppRefused.from_graph(error, send_failure(error))
 
 
 def _caused_by(cause: BaseException) -> RichContentFailed:

@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.agent_change_requests import CONFIRM_COMMAND
@@ -129,8 +130,20 @@ async def _room(world: _World, owner_id: str | None) -> tuple[str, str]:
         return room.id, room.transport_room_id
 
 
+async def _leave(world: _World, user_id: str) -> None:
+    async with world.session_factory() as session:
+        await session.execute(
+            delete(TenantMember).where(
+                TenantMember.tenant_id == TENANT_ZERO_ID,
+                TenantMember.user_id == user_id,
+            )
+        )
+        await session.commit()
+
+
 class _Adapter:
     supports_directory_search = True
+    platform_name = "Slack"
 
     def __init__(self) -> None:
         self.notices: list[tuple[str, str, str | None]] = []
@@ -337,6 +350,43 @@ class TestARoomTheSenderDoesNotOwn:
         assert created == []
         assert [n[1] for n in adapter.notices] == [LOBBY_DEPRECATION_NOTICE]
 
+    async def test_a_former_member_owns_nothing_here(self, world: _World) -> None:
+        core, adapter, human, _ = await _core(world, await _room(world, world.ada))
+        await _leave(world, world.ada)
+
+        await core._handle_inbound_command(_command("reset", "@switch-buddy-ada"))
+
+        assert human.rows == []
+        assert [n[1] for n in adapter.notices] == [LOBBY_DEPRECATION_NOTICE]
+
+    async def test_a_former_members_link_leaves_a_current_ones_standing(
+        self, world: _World
+    ) -> None:
+        async with world.session_factory() as session:
+            account = (
+                await session.execute(
+                    select(ExternalUser).where(
+                        ExternalUser.bridge_id == world.bridge_id,
+                        ExternalUser.external_user_id == "U-ada",
+                    )
+                )
+            ).scalar_one()
+            session.add(
+                ExternalUserClaim(
+                    external_user_id=account.id,
+                    user_id=world.bob,
+                    verified_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
+        await _leave(world, world.bob)
+        core, adapter, human, _ = await _core(world, await _room(world, world.ada))
+
+        await core._handle_inbound_command(_command("reset", "@switch-buddy-ada"))
+
+        assert _commands_run(human) == ["reset"]
+        assert adapter.notices == []
+
     async def test_a_sender_linked_to_nobody_owns_nothing(self, world: _World) -> None:
         core, adapter, human, _ = await _core(world, await _room(world, world.ada))
 
@@ -347,18 +397,48 @@ class TestARoomTheSenderDoesNotOwn:
         assert human.rows == []
         assert [n[1] for n in adapter.notices] == [LOBBY_DEPRECATION_NOTICE]
 
-    async def test_an_agent_change_still_reaches_its_owner(self, world: _World) -> None:
-        """The notice was posted in the room for the agent's owner, and the
-        command itself lets only that owner act on it, so a press on its
-        Approve runs wherever the notice is."""
-        core, adapter, human, _ = await _core(world, await _room(world, None))
+    @pytest.mark.parametrize("owner", ["nobody", "bob"])
+    async def test_an_agent_change_is_not_shown_or_run_there(
+        self, world: _World, owner: str
+    ) -> None:
+        """Even only asking what a waiting change is would show it to someone
+        it wasn't posted for."""
+        owner_id = world.bob if owner == "bob" else None
+        core, adapter, human, _ = await _core(world, await _room(world, owner_id))
 
-        await core._handle_inbound_command(
-            _command(CONFIRM_COMMAND, "@helper confirm nonce-1")
-        )
+        for args in ("@helper", "@helper confirm nonce-1"):
+            await core._handle_inbound_command(_command(CONFIRM_COMMAND, args))
 
-        assert _commands_run(human) == [CONFIRM_COMMAND]
-        assert adapter.notices == []
+        assert human.rows == []
+        assert [n[1] for n in adapter.notices] == [LOBBY_DEPRECATION_NOTICE] * 2
+
+
+class TestLettingGoOfAChatsRoom:
+    @pytest.mark.parametrize("gone", [False, True], ids=["room stays", "room gone"])
+    async def test_the_chat_is_no_longer_linked_to_it(
+        self, world: _World, gone: bool
+    ) -> None:
+        """A room that is gone has nothing to unlink, which would fail on it
+        and leave every later message from the chat failing the same way."""
+        room = await _room(world, world.bob)
+        core, _, _, _ = await _core(world, room)
+        core._room_to_channel = {room: CHAT}
+        unlinked: list[str] = []
+
+        async def unlink(room_id: str) -> None:
+            unlinked.append(room_id)
+
+        core._room_service = SimpleNamespace(unlink_bridge_from_room=unlink)  # type: ignore[assignment]
+        if gone:
+            async with world.session_factory() as session:
+                await session.execute(delete(Room).where(Room.id == room[0]))
+                await session.commit()
+
+        await core._let_go_of_lobby_room(CHAT, room)
+
+        assert unlinked == ([] if gone else [room[0]])
+        assert core._channel_to_room == {}
+        assert core._room_to_channel == {}
 
 
 async def test_a_chat_with_no_room_gets_the_notice_and_no_room(

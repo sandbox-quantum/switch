@@ -27,7 +27,6 @@ from switch_core.bridges.collaboration.adapter import (
     ChannelNotBindable,
     MessagePartlySent,
     PlatformAdapter,
-    PlatformRefused,
     PrivateNoticeRefused,
     RefusalKind,
     RequestCard,
@@ -113,6 +112,7 @@ from switch_core.bridges.collaboration.whatsapp.interactive import (
     tapped,
     title_limit,
 )
+from switch_core.bridges.collaboration.whatsapp.memory import PhoneBook, remember
 from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,
@@ -154,6 +154,9 @@ _SEND_AGAIN_AFTER: Mapping[FailureKind, float] = {
 #: remembered (`_remember_unrelayed`). Bounded, since a ref nobody asks about
 #: is never taken.
 _REFS_KEPT = 256
+#: How many people's names and phone numbers are kept: those heard from most
+#: recently. Bounded, since anyone may write to the number.
+_PEOPLE_KEPT = 10_000
 
 # The tap being handled, while it is: a link prompt is answered with a reply
 # in the chat it was tapped in, and `settle_direct_prompt` is given only the
@@ -397,14 +400,15 @@ class WhatsAppAdapter(PlatformAdapter):
         # until the bridge takes them to map (`take_further_refs`).
         self._further_refs: OrderedDict[str, list[str]] = OrderedDict()
         # How each person is shown where an `@handle` names them, since
-        # WhatsApp has no mentions (`to_whatsapp`): by handle.
-        self._people: dict[str, str] = {}
-        # Each person's phone number by business-scoped user id, as their
-        # messages carry it. Replies go to the number when it is known: a test
-        # number's list of allowed recipients matches phone numbers only, and
-        # refuses a user id with 131030 even for someone on it. In memory, so
-        # until a person writes again after a restart, replies go by user id.
-        self._phone_numbers: dict[str, str] = {}
+        # WhatsApp has no mentions (`to_whatsapp`): by handle. Someone
+        # forgotten is shown by the handle without its id.
+        self._people: OrderedDict[str, str] = OrderedDict()
+        # Each person's phone number, as their messages carry it. Replies go
+        # to the number when it is known: a test number's list of allowed
+        # recipients matches phone numbers only, and refuses a user id with
+        # 131030 even for someone on it. In memory, so until a person writes
+        # again after a restart, replies go by user id.
+        self._phone_book = PhoneBook(_PEOPLE_KEPT)
         # Sends no room message stands for (the working reaction, a private
         # notice, the note that a message was cut short), so a late failure
         # of one is logged rather than looked for in a room.
@@ -544,18 +548,17 @@ class WhatsAppAdapter(PlatformAdapter):
     def known_user_label(
         self, external_user_id: str, external_username: str
     ) -> KnownUserLabel:
-        """A person is shown by their WhatsApp username when they have one, and
-        otherwise by their profile name without the id Switch appended to it.
-        Never by a phone number or an id: the account search is seen by the
-        whole workspace."""
+        """A person is shown by what their handle was made from, their
+        WhatsApp username or profile name, without the id Switch appended to
+        it. Never by a phone number or an id: the account search is seen by
+        the whole workspace. Every handle here is one Switch made up
+        (`_handle`), so none is shown as the person's own."""
         stem = external_username.removesuffix(f"_{external_user_id}")
-        if stem != external_username:
-            return KnownUserLabel(display_name=stem, has_handle=False)
-        if self.is_placeholder_username(external_username):
+        if self.is_placeholder_username(stem):
             return KnownUserLabel(
                 display_name="WhatsApp user (no profile name)", has_handle=False
             )
-        return KnownUserLabel(display_name=external_username, has_handle=True)
+        return KnownUserLabel(display_name=stem, has_handle=False)
 
     @classmethod
     def link_code_instructions(
@@ -839,10 +842,13 @@ class WhatsAppAdapter(PlatformAdapter):
         profile = _profile(contacts, sender)
         profile_name = profile.name or profile.username
         sender_name = _handle(profile, sender)
-        self._people[sender_name] = (
+        remember(
+            self._people,
+            sender_name,
             f"@{profile.username}"
             if profile.username
-            else profile.name or "WhatsApp user"
+            else profile.name or "WhatsApp user",
+            _PEOPLE_KEPT,
         )
         if kind == "request_welcome":
             await self._welcome(sender, sender_name, profile_name)
@@ -1119,8 +1125,8 @@ class WhatsAppAdapter(PlatformAdapter):
         only on a number it shares with the WhatsApp Business app."""
         edit = message.get("edit") or {}
         original = edit.get("original_message_id")
-        edited = edit.get("message") or {}
-        if not original or not isinstance(edited, dict):
+        edited = edit.get("message")
+        if not original or not isinstance(edited, dict) or not edited:
             logger.warning(
                 "Not relaying WhatsApp edit %s: it names no original message or "
                 "new content",
@@ -1252,10 +1258,7 @@ class WhatsAppAdapter(PlatformAdapter):
         self._remember_unrelayed(ref)
 
     def _keep_further_refs(self, first_ref: str, further: list[str]) -> None:
-        self._further_refs[first_ref] = list(further)
-        self._further_refs.move_to_end(first_ref)
-        while len(self._further_refs) > _REFS_KEPT:
-            self._further_refs.popitem(last=False)
+        remember(self._further_refs, first_ref, list(further), _REFS_KEPT)
 
     def take_further_refs(self, message_ref: str) -> list[str]:
         """Every message after the first of one sent in parts, or of a file
@@ -1264,16 +1267,10 @@ class WhatsAppAdapter(PlatformAdapter):
         return self._further_refs.pop(message_ref, [])
 
     def _remember_unrelayed(self, message_ref: str) -> None:
-        self._unrelayed_refs[message_ref] = None
-        self._unrelayed_refs.move_to_end(message_ref)
-        while len(self._unrelayed_refs) > _REFS_KEPT:
-            self._unrelayed_refs.popitem(last=False)
+        remember(self._unrelayed_refs, message_ref, None, _REFS_KEPT)
 
     def _remember_hint(self, message_ref: str, hint: str) -> None:
-        self._tap_hints[message_ref] = hint
-        self._tap_hints.move_to_end(message_ref)
-        while len(self._tap_hints) > _REFS_KEPT:
-            self._tap_hints.popitem(last=False)
+        remember(self._tap_hints, message_ref, hint, _REFS_KEPT)
 
     async def _reply_quietly(
         self, channel_id: str, text: str, quoting: str | None
@@ -1298,10 +1295,7 @@ class WhatsAppAdapter(PlatformAdapter):
 
     def _user_id_of(self, number: Any) -> str | None:
         """The user id of the person with phone number `number`, if known."""
-        return next(
-            (uid for uid, known in self._phone_numbers.items() if known == number),
-            None,
-        )
+        return self._phone_book.user_id_of(number) if isinstance(number, str) else None
 
     def _note_phone_number(
         self,
@@ -1319,7 +1313,7 @@ class WhatsAppAdapter(PlatformAdapter):
         ]
         for number in candidates:
             if isinstance(number, str) and number.isdigit():
-                self._phone_numbers[user_id] = number
+                self._phone_book.note(user_id, number)
                 return
 
     def _addressed(
@@ -1342,12 +1336,13 @@ class WhatsAppAdapter(PlatformAdapter):
         than written to: its person now reaches Switch on a chat of their
         own, which their next message makes."""
         if channel_id.isdigit():
-            raise PlatformRefused(
+            raise WhatsAppRefused(
                 f"WhatsApp chat {channel_id} is named by a phone number",
-                reason=LEGACY_CHAT,
-                channel_reachable=False,
+                SendFailure("chat", LEGACY_CHAT),
+                code=None,
+                status=None,
             )
-        number = self._phone_numbers.get(channel_id)
+        number = self._phone_book.number_of(channel_id)
         if number:
             return {"recipient_type": "individual", "to": number}
         return {"recipient_type": "individual", "recipient": channel_id}
@@ -1386,7 +1381,7 @@ class WhatsAppAdapter(PlatformAdapter):
             except WhatsAppGraphError as error:
                 failure = send_failure(error)
                 if failure.kind in ("chat", "post"):
-                    raise WhatsAppRefused(error, failure) from error
+                    raise WhatsAppRefused.from_graph(error, failure) from error
                 busy = error
             except UNSENT_HTTPX_ERRORS as error:
                 failure = SendFailure("outage", "WhatsApp couldn't be reached.")
@@ -1506,13 +1501,13 @@ class WhatsAppAdapter(PlatformAdapter):
             if not refused.channel_reachable:
                 self._raise_if_caption_sent(overflow_ref, caption_parts, refused)
                 raise
-            return await self._refuse_attachment(
-                channel_id,
-                sender_name,
-                filename,
-                None if overflow_ref else caption,
-                thread_root_id,
-                refused.reason.rstrip("."),
+            reason = refused.reason.rstrip(".")
+            if overflow_ref is None:
+                return await self._refuse_attachment(
+                    channel_id, sender_name, filename, caption, thread_root_id, reason
+                )
+            ref = await self._refuse_after_caption(
+                channel_id, sender_name, filename, reason, overflow_ref, caption_parts
             )
         except (WhatsAppStillBusy, httpx.TransportError) as failed:
             self._raise_if_caption_sent(overflow_ref, caption_parts, failed)
@@ -1520,7 +1515,12 @@ class WhatsAppAdapter(PlatformAdapter):
         if overflow_ref is None:
             return ref
         self._keep_further_refs(
-            overflow_ref, [*self._further_refs.get(overflow_ref, []), ref]
+            overflow_ref,
+            [
+                *self._further_refs.get(overflow_ref, []),
+                ref,
+                *self._further_refs.pop(ref, []),
+            ],
         )
         delivered, total = caption_parts
         if delivered < total:
@@ -1546,6 +1546,40 @@ class WhatsAppAdapter(PlatformAdapter):
                 delivered=delivered,
                 total=total + 1,
             ) from failure
+
+    async def _refuse_after_caption(
+        self,
+        channel_id: str,
+        sender_name: str,
+        filename: str,
+        reason: str,
+        overflow_ref: str,
+        caption_parts: tuple[int, int],
+    ) -> str:
+        """`_refuse_attachment` for a file whose caption already went out on
+        its own: the note follows the caption, unquoted, as a later part of
+        the same message, and a note that doesn't go out leaves the caption
+        as what reached WhatsApp (`MessagePartlySent`)."""
+        try:
+            note = await self._refuse_attachment(
+                channel_id, sender_name, filename, None, None, reason
+            )
+        except (
+            WhatsAppRefused,
+            WhatsAppStillBusy,
+            MessagePartlySent,
+            httpx.TransportError,
+        ) as failed:
+            self._raise_if_caption_sent(overflow_ref, caption_parts, failed)
+            raise
+        if note is None:
+            raise MessagePartlySent(
+                platform="WhatsApp",
+                first_ref=overflow_ref,
+                delivered=caption_parts[0],
+                total=caption_parts[1] + 1,
+            )
+        return note
 
     async def _refuse_attachment(
         self,
@@ -1869,6 +1903,14 @@ class WhatsAppAdapter(PlatformAdapter):
                 raise RichContentThrottled(
                     retry_after=busy.retry_after, text=self.rich_fallback_text(card)
                 ) from busy
+            except ValueError as unfit:
+                logger.warning(
+                    "The buttons on card %s don't fit a WhatsApp message, so it "
+                    "goes as text: %s",
+                    handle,
+                    unfit,
+                )
+                return None
         whole = self._draw_card(card, agent_name, label, label_limit=None)
         if not whole.answerable:
             return None
@@ -1887,7 +1929,12 @@ class WhatsAppAdapter(PlatformAdapter):
                 opener=_CARD_OPENER,
                 hint=hint,
             )
-        except (WhatsAppRefused, WhatsAppStillBusy, httpx.TransportError) as exc:
+        except (
+            WhatsAppRefused,
+            WhatsAppStillBusy,
+            httpx.TransportError,
+            ValueError,
+        ) as exc:
             logger.error(
                 "The buttons for card %s didn't reach WhatsApp chat %s, so it is "
                 "answered by typing: %s",
@@ -2013,11 +2060,15 @@ class WhatsAppAdapter(PlatformAdapter):
             except ValueError as invalid:
                 raise CardRejectedError(str(invalid)) from invalid
         else:
+            try:
+                under_text = controls("Choose an option:")
+            except ValueError as invalid:
+                raise CardRejectedError(str(invalid)) from invalid
             first = await self._send_text(
                 channel_id, text, thread_root_id, relayed=True
             )
             try:
-                ref = await self._send(channel_id, controls("Choose an option:"), None)
+                ref = await self._send(channel_id, under_text, None)
             except (WhatsAppRefused, WhatsAppStillBusy, httpx.TransportError) as exc:
                 sent = 1 + len(self._further_refs.get(first, []))
                 logger.error(
@@ -2290,13 +2341,18 @@ class WhatsAppAdapter(PlatformAdapter):
         A name seen on a message they sent (`_dispatch_message`) is kept over
         the one rebuilt here from the handle, which has lost its spaces."""
         for handle, user_id in targets.items():
-            self._people.setdefault(handle, self._shown_name(handle, user_id))
+            if handle not in self._people:
+                remember(
+                    self._people,
+                    handle,
+                    self._shown_name(handle, user_id),
+                    _PEOPLE_KEPT,
+                )
 
     def _shown_name(self, handle: str, user_id: str) -> str:
         if self.is_placeholder_username(handle):
             return "WhatsApp user"
-        label = self.known_user_label(user_id, handle)
-        return f"@{label.display_name}" if label.has_handle else label.display_name
+        return self.known_user_label(user_id, handle).display_name
 
     def translate_inbound(self, raw_message: str) -> str:
         return to_markdown(raw_message)

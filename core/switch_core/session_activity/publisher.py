@@ -396,19 +396,20 @@ class AgentSessionActivityPublisher:
         self._retries.clear(key)
         return f"{self._adapter.platform_name} {reason}"
 
-    def _retry_ended_turn(
-        self, key: _Key, error: RichContentFailed, ended: bool
+    def _retry_stalled_turn(
+        self, key: _Key, error: RichContentFailed, stalled: str | None
     ) -> str:
-        """Try an ended turn's refused message again after a wait, unless it is
-        not worth another attempt. Says which, for the log line reporting the
-        refusal."""
-        if not ended:
+        """Try a turn's refused message again after a wait when nothing else
+        will move the turn, as `stalled` says why ("The turn has ended"),
+        unless it is not worth another attempt. None leaves it to the turn's
+        next change. Says which, for the log line reporting the refusal."""
+        if stalled is None:
             return "The next change to the turn tries again."
         reason = self._give_up_on(key, error)
         if reason is not None:
-            return f"The turn has ended and {reason}; dropping it."
+            return f"{stalled} and {reason}; dropping it."
         self._retry_later(key)
-        return "The turn has ended; trying again after a wait."
+        return f"{stalled}; trying again after a wait."
 
     async def _next(self) -> tuple[_Key, int]:
         """The first key in the most urgent lane holding one, and that lane.
@@ -1393,7 +1394,9 @@ class AgentSessionActivityPublisher:
             await self._marks(key, post, view, target, waiting_behind=bool(unended))
         await self._steered_marks(key, view, target, steered_refs, steered_marks)
         if post is not None:
-            await self._attention(post, view, target, error_summary, recipient, drawn)
+            await self._attention(
+                key, post, view, target, error_summary, recipient, drawn
+            )
         if post is not None and not view.ended:
             self._live_turns[key] = agent_id
             drawn.clock_due = self._redraw_due(drawn, elapsed)
@@ -1566,7 +1569,7 @@ class AgentSessionActivityPublisher:
                 )
                 self._enqueue_later(key, failed.retry_after, _SOON)
             else:
-                what_next = self._retry_ended_turn(key, failed, view.ended)
+                what_next = self._retry_stalled_turn(key, failed, _ended(view))
                 logger.error(
                     "%s made the message for turn %s in channel %s but could not "
                     "draw the turn into it: %s. %s",
@@ -1579,7 +1582,7 @@ class AgentSessionActivityPublisher:
         except RichContentThrottled:
             raise
         except RichContentFailed as error:
-            what_next = self._retry_ended_turn(key, error, view.ended)
+            what_next = self._retry_stalled_turn(key, error, _ended(view))
             logger.error(
                 "Could not post the activity for turn %s of session %s in "
                 "channel %s: %s. The channel shows what the agent asked without "
@@ -1656,7 +1659,7 @@ class AgentSessionActivityPublisher:
             await self._say_wedged(post, view, target)
             return
         except RichContentFailed as error:
-            what_next = self._retry_ended_turn(key, error, view.ended)
+            what_next = self._retry_stalled_turn(key, error, _ended(view))
             logger.error(
                 "Could not update the activity for turn %s of session %s in "
                 "channel %s: %s. %s",
@@ -2091,6 +2094,7 @@ class AgentSessionActivityPublisher:
 
     async def _attention(
         self,
+        key: _Key,
         post: TurnStatusPost,
         view: TurnView,
         target: _Target,
@@ -2105,7 +2109,9 @@ class AgentSessionActivityPublisher:
         if not self._adapter.separate_attention_slot:
             return
         if not self._adapter.edits_messages:
-            await self._attention_posted(post, view, target, error_summary, recipient)
+            await self._attention_posted(
+                key, post, view, target, error_summary, recipient, drawn
+            )
             return
         if error_summary is None and post.attention_post_id is None:
             return
@@ -2159,11 +2165,13 @@ class AgentSessionActivityPublisher:
 
     async def _attention_posted(
         self,
+        key: _Key,
         post: TurnStatusPost,
         view: TurnView,
         target: _Target,
         error_summary: str | None,
         recipient: str | None,
+        drawn: _TurnDrawn,
     ) -> None:
         """A post of its own for each new problem, on a platform where none can
         be redrawn or taken down: nothing again for the same problem, and
@@ -2173,6 +2181,11 @@ class AgentSessionActivityPublisher:
         neither a restart nor the next process to hold the bridge posts the
         same problem twice. It is recorded once the platform has the post: a
         crash in between repeats a notice rather than losing one.
+
+        The post is the only word of the problem here, so one that fails
+        leaves the turn not shown as ended, for the resync to come back to,
+        and is tried again after a wait where no change to the turn is coming:
+        it has ended, or its agent is offline.
         """
         if error_summary == post.attention_summary:
             return
@@ -2193,14 +2206,22 @@ class AgentSessionActivityPublisher:
                 post.external_channel_id, target.agent_name, content, post.thread_ref
             )
         except RichContentThrottled:
+            drawn.final = False
             raise
         except RichContentFailed as error:
+            drawn.final = False
+            stalled = _ended(view) or (
+                None
+                if self._agent_online(post.agent_id)
+                else "The turn's agent is offline"
+            )
             logger.error(
                 "Could not post the attention message for turn %s in channel "
-                "%s: %s. The next change to the turn will try again.",
+                "%s: %s. %s",
                 view.turn.turn_id,
                 post.external_channel_id,
                 error,
+                self._retry_stalled_turn(key, error, stalled),
             )
             return
         await self._record_attention(post, ref, error_summary)
@@ -2368,6 +2389,12 @@ def _until_the_clock_moves(elapsed: float | None, step: float) -> float:
     if elapsed is None:
         return step
     return step - elapsed % step
+
+
+def _ended(view: TurnView) -> str | None:
+    """Why no change to the turn is coming, for `_retry_stalled_turn`: it has
+    ended. None while it runs."""
+    return "The turn has ended" if view.ended else None
 
 
 def _known_root_turn(turn_row: AgentSessionActivityItem | None) -> bool:

@@ -5,9 +5,11 @@ The limits are Meta's, from its reference for each kind
 (https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-reply-buttons-messages,
 https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-list-messages,
 https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-cta-url-messages).
-Meta refuses a message over any of them. A label is cut to fit; an id, a body
-or a count that does not fit is refused here as `ValueError`, since cutting
-any of those would change what a tap means or what the person reads.
+Meta refuses a message over any of them, and one with an empty label, two
+controls with the same id, or a link that isn't a web address. A label is cut
+to fit; anything else that does not fit is refused here as `ValueError`,
+since cutting or changing it would change what a tap means or what the person
+reads.
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ class Choice(NamedTuple):
 def fit(text: str, limit: int) -> str:
     """`text` on one line, cut to `limit` with "…" where it is longer."""
     line = " ".join(text.split())
+    if not line:
+        raise ValueError("WhatsApp takes no control without a label")
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
 
 
@@ -55,6 +59,8 @@ def choices_message(
         raise ValueError(
             f"WhatsApp offers 1 to {MAX_ROWS} choices on a message, not {len(choices)}"
         )
+    if len({c.reply_id for c in choices}) < len(choices):
+        raise ValueError("WhatsApp takes no two controls with the same id")
     if len(choices) <= MAX_BUTTONS:
         return _interactive(
             "button",
@@ -94,6 +100,8 @@ def choices_message(
 
 def link_message(body: str, label: str, url: str) -> dict[str, Any]:
     """`body` with one button that opens `url`."""
+    if not url.startswith(("https://", "http://")) or url in ("https://", "http://"):
+        raise ValueError(f"WhatsApp's link button takes a web address, not {url!r}")
     return _interactive(
         "cta_url",
         body,

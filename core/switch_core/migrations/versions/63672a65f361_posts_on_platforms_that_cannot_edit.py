@@ -4,7 +4,10 @@ On such a platform (`PlatformAdapter.edits_messages` False, WhatsApp) a turn
 has no status message, so `turn_status_posts.external_post_id` becomes
 nullable and null means just that. The WhatsApp adapter used to return a
 made-up `turn:<turn_id>` reference for the message it never sent; those rows
-are set to null, which is what they always were.
+are set to null, which is what they always were. The update reaches only
+WhatsApp bridges' rows, through the primary key's `(tenant_id, bridge_id)`
+prefix, so the `ACCESS EXCLUSIVE` lock the column change takes is held while
+those few rows change, not through a scan of every bridge's turns.
 
 `turn_status_posts.attention_summary` is what the latest attention post said
 there, where it cannot be redrawn, so neither a restart nor the next process
@@ -47,15 +50,20 @@ def upgrade() -> None:
     )
     op.alter_column("turn_status_posts", "external_post_id", nullable=True)
     op.execute(
-        "UPDATE turn_status_posts SET external_post_id = NULL "
-        "WHERE external_post_id LIKE 'turn:%'"
+        "UPDATE turn_status_posts AS post SET external_post_id = NULL "
+        "FROM collaboration_bridges AS bridge "
+        "WHERE bridge.tenant_id = post.tenant_id AND bridge.id = post.bridge_id "
+        "AND bridge.type = 'whatsapp' AND post.external_post_id LIKE 'turn:%'"
     )
 
 
 def downgrade() -> None:
     op.execute(
-        "UPDATE turn_status_posts SET external_post_id = 'turn:' || turn_id "
-        "WHERE external_post_id IS NULL"
+        "UPDATE turn_status_posts AS post "
+        "SET external_post_id = 'turn:' || post.turn_id "
+        "FROM collaboration_bridges AS bridge "
+        "WHERE bridge.tenant_id = post.tenant_id AND bridge.id = post.bridge_id "
+        "AND bridge.type = 'whatsapp' AND post.external_post_id IS NULL"
     )
     op.alter_column("turn_status_posts", "external_post_id", nullable=False)
     op.drop_column("turn_status_posts", "attention_summary")

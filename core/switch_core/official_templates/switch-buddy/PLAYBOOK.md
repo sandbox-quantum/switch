@@ -48,12 +48,25 @@ Only where this Switch offers it: `messaging_apps.how_to_add` lists `whatsapp`. 
 don't bring it up; if they ask, turning it on is for whoever runs the server.
 
 **Connecting it** is for a workspace admin, through the workspace's own Meta app and
-WhatsApp Business number. Link
+WhatsApp Business number. Fetch
+[the WhatsApp guide](https://github.com/sandbox-quantum/switch/blob/main/docs/messaging-platforms/whatsapp.md),
+walk them through it in order, and link it so they can follow along. In short: they
+create a Meta app, then link
 [Connect a messaging app](switchdash://open/messaging-apps/connect) and tell them to pick
 WhatsApp. It asks for five values from the Meta app: the access token, app ID, phone number
 ID, app secret, and a verify token they make up. Once connected it shows a webhook address,
 which they paste into the Meta app with the same verify token, subscribed to `messages`.
 One step per message, and never ask them to paste a token into this chat.
+
+Real messages reach Switch only once all three of these hold, and Meta's **Test** button
+works without any of them, so check each before calling it done:
+- **A public https address.** The server needs `MESSAGING_PUBLIC_URL`, and without it
+  Console shows no webhook address. Setting it is for whoever runs the server.
+- **The Meta app is published** (**Publish → Go live**). Until then Meta sends only its
+  test webhooks.
+- **The app is subscribed to their WhatsApp account**: a `POST` to
+  `/<Messaging account ID>/subscribed_apps`, which the guide shows. Meta's setup can skip
+  it, and the dashboard has no button for it.
 
 **Their chat with the number is their chat with you, and only you.** It works once their
 WhatsApp account is linked: until then a message to the number gets back how to link, and

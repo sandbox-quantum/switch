@@ -21,7 +21,6 @@ from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
     ChannelNotBindable,
     MessagePartlySent,
-    PlatformRefused,
     PrivateNoticeRefused,
     RequestCard,
     RichContentFailed,
@@ -391,14 +390,19 @@ class TestPeopleAreNamedWithoutTheirNumber:
         assert not adapter.is_placeholder_username("ada")
         assert not adapter.is_placeholder_username(f"AdaLovelace_{PERSON_ID}")
 
-    def test_the_account_search_shows_the_profile_name_not_the_id(
-        self, adapter: WhatsAppAdapter
+    @pytest.mark.parametrize(
+        ("user_id", "stored"),
+        [
+            (PERSON_ID, f"AdaLovelace_{PERSON_ID}"),
+            (PERSON, f"AdaLovelace_{PERSON}"),
+        ],
+        ids=["user id", "linked by an earlier release"],
+    )
+    def test_the_account_search_shows_the_name_not_the_id(
+        self, adapter: WhatsAppAdapter, user_id: str, stored: str
     ) -> None:
-        made_up = adapter.known_user_label(PERSON_ID, f"AdaLovelace_{PERSON_ID}")
-        assert (made_up.display_name, made_up.has_handle) == ("AdaLovelace", False)
-
-        chosen = adapter.known_user_label(PERSON_ID, "ada")
-        assert (chosen.display_name, chosen.has_handle) == ("ada", True)
+        label = adapter.known_user_label(user_id, stored)
+        assert (label.display_name, label.has_handle) == ("AdaLovelace", False)
 
     @pytest.mark.parametrize("stored", [PERSON_ID, PERSON])
     def test_a_person_with_no_name_is_never_shown_by_number_or_id(
@@ -1161,6 +1165,26 @@ class TestInboundMessages:
         assert sent["to"] == PERSON
         assert "recipient" not in sent
 
+    async def test_a_number_that_moved_to_a_new_account_is_no_longer_replied_to(
+        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
+    ) -> None:
+        newcomer = "US.99999999999999999999"
+        await deliver(adapter, text("wamid.in10", "hello"))
+        await deliver(
+            adapter,
+            inbound(
+                {"id": "wamid.in11", "type": "text", "text": {"body": "hi"}},
+                user_id=newcomer,
+            ),
+        )
+        await adapter.send_message(PERSON_ID, "helper", "to Ada")
+        await adapter.send_message(newcomer, "helper", "to the newcomer")
+
+        to_ada, to_newcomer = graph.sends()
+        assert to_ada["recipient"] == PERSON_ID
+        assert "to" not in to_ada
+        assert to_newcomer["to"] == PERSON
+
     async def test_a_user_id_where_the_number_goes_is_not_taken_for_one(
         self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
     ) -> None:
@@ -1174,11 +1198,21 @@ class TestInboundMessages:
     async def test_a_chat_an_earlier_release_named_by_number_is_refused(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
-        with pytest.raises(PlatformRefused) as refused:
+        with pytest.raises(WhatsAppRefused) as refused:
             await adapter.send_message(PERSON, "helper", "hi")
 
         assert refused.value.reason == LEGACY_CHAT
         assert not refused.value.channel_reachable
+        assert WhatsAppAdapter.classify_error(refused.value) == "forbidden"
+        assert WhatsAppAdapter.classify_refusal(refused.value) == "bounded"
+        with pytest.raises(PrivateNoticeRefused):
+            await adapter.notify_privately(
+                channel_id=PERSON,
+                channel_name=None,
+                user_id=PERSON,
+                content="hi",
+                thread_root_id=None,
+            )
         assert graph.sends() == []
 
     async def test_a_message_without_a_scoped_id_is_not_relayed(
@@ -1500,6 +1534,37 @@ class TestInboundMessages:
         assert deleted == [
             InboundMessageDeleted(channel_id=PERSON_ID, message_ref="wamid.in2")
         ]
+
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            {"original_message_id": "wamid.in1"},
+            {"original_message_id": "wamid.in1", "message": None},
+            {"original_message_id": "wamid.in1", "message": {}},
+        ],
+        ids=["no content", "null content", "empty content"],
+    )
+    async def test_an_edit_without_its_new_content_leaves_the_message_alone(
+        self, adapter: WhatsAppAdapter, edit: dict[str, Any]
+    ) -> None:
+        edited: list[InboundMessageEdited] = []
+
+        async def on_edited(event: InboundMessageEdited) -> None:
+            edited.append(event)
+
+        async def ignore(_: Any) -> None:
+            return None
+
+        adapter.set_takeback_handlers(
+            on_message_deleted=ignore,
+            on_message_edited=on_edited,
+            on_channel_removed=ignore,
+        )
+        await deliver(
+            adapter, inbound({"id": "wamid.e2", "type": "edit", "edit": edit})
+        )
+
+        assert edited == []
 
     async def test_a_quote_of_the_business_numbers_message_is_a_reply_to_the_app(
         self, adapter: WhatsAppAdapter, heard: Heard
@@ -2155,6 +2220,60 @@ class TestFailuresAreNeverSilent:
             captions + 1,
         )
 
+    async def test_a_file_refused_after_its_own_caption_is_noted_under_it(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/media",
+            lambda r: httpx.Response(200, json={"id": "up-1"}),
+        )
+        graph.on(
+            "POST",
+            MESSAGES,
+            answers(OK, refusing(400, 131053, "Media upload error"), OK),
+        )
+
+        ref = await adapter.send_attachment(
+            PERSON_ID, "helper", "memo.mp3", "audio/mpeg", b"ID3", "listen", "wamid.q"
+        )
+
+        caption, refused, note = graph.sends()
+        assert caption["context"] == {"message_id": "wamid.q"}
+        assert "audio" in refused
+        assert "context" not in note
+        assert "memo.mp3" in note["text"]["body"]
+        assert "listen" not in note["text"]["body"]
+        assert ref == "wamid.ok1"
+        assert adapter.take_further_refs(ref) == ["wamid.ok2"]
+
+    async def test_a_file_whose_note_fails_after_its_own_caption_is_partly_sent(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph
+    ) -> None:
+        graph.on(
+            "POST",
+            f"{API}/{PHONE_NUMBER_ID}/media",
+            lambda r: httpx.Response(200, json={"id": "up-1"}),
+        )
+        graph.on(
+            "POST",
+            MESSAGES,
+            answers(
+                OK, refusing(400, 131053, "Media upload error"), refusing(400, 131047)
+            ),
+        )
+
+        with pytest.raises(MessagePartlySent) as caught:
+            await adapter.send_attachment(
+                PERSON_ID, "helper", "memo.mp3", "audio/mpeg", b"ID3", "listen"
+            )
+
+        assert (caught.value.first_ref, caught.value.delivered, caught.value.total) == (
+            "wamid.ok1",
+            1,
+            2,
+        )
+
     async def test_a_file_after_a_caption_cut_short_still_goes_and_says_so(
         self, adapter: WhatsAppAdapter, graph: FakeGraph
     ) -> None:
@@ -2498,7 +2617,7 @@ class TestPeopleAreNamedInReplies:
         adapter.prime_mention_targets(
             {
                 f"AdaLovelace_{PERSON_ID}": PERSON_ID,
-                "grace": "US.2222",
+                "grace_US.2222": "US.2222",
                 "US.3333": "US.3333",
             }
         )
@@ -2507,12 +2626,12 @@ class TestPeopleAreNamedInReplies:
             PERSON_ID,
             "helper",
             adapter.translate_outbound(
-                f"@AdaLovelace_{PERSON_ID}, @grace and @US.3333"
+                f"@AdaLovelace_{PERSON_ID}, @grace_US.2222 and @US.3333"
             ),
         )
 
         assert graph.sends()[-1]["text"]["body"] == (
-            f"{HELPER}: AdaLovelace, @grace and WhatsApp user"
+            f"{HELPER}: AdaLovelace, grace and WhatsApp user"
         )
 
 

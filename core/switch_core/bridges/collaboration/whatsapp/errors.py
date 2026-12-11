@@ -194,18 +194,33 @@ def delivery_failure_reason(error: Mapping[str, Any]) -> str:
 
 class WhatsAppRefused(PlatformRefused):
     """WhatsApp declined a send and would decline it again, for the reason
-    `send_failure` gave. The bridge tells the room; where only this message
-    was refused (`channel_reachable`), it posts a stand-in in its place."""
+    `failure` gives. The bridge tells the room; where only this message was
+    refused (`channel_reachable`), it posts a stand-in in its place.
 
-    def __init__(self, error: WhatsAppGraphError, failure: SendFailure) -> None:
+    `code` and `status` are Meta's answer (`from_graph`), and None for a send
+    Switch refuses itself before asking Meta."""
+
+    def __init__(
+        self,
+        message: str,
+        failure: SendFailure,
+        *,
+        code: int | None,
+        status: int | None,
+    ) -> None:
         super().__init__(
-            str(error),
+            message,
             reason=failure.reason,
             channel_reachable=failure.kind == "post",
         )
-        self.code = error.code
-        self.status = error.status
-        self.meta_message = error.message
+        self.code = code
+        self.status = status
+
+    @classmethod
+    def from_graph(
+        cls, error: WhatsAppGraphError, failure: SendFailure
+    ) -> WhatsAppRefused:
+        return cls(str(error), failure, code=error.code, status=error.status)
 
 
 class WhatsAppStillBusy(PlatformThrottled):

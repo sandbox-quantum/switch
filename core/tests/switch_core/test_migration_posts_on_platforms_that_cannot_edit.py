@@ -1,5 +1,6 @@
 """`63672a65f361` lets a turn have no status message on a platform that cannot
-edit one, turning WhatsApp's made-up `turn:` references into null, and adds
+edit one, turning WhatsApp's made-up `turn:` references into null (and only
+WhatsApp's), and adds
 what that platform needs to post each problem and outcome once. Its downgrade
 gives the references back."""
 
@@ -107,18 +108,34 @@ async def test_turn_references_become_null_and_come_back(database_url: str) -> N
             await connection.execute(
                 text(
                     """
+                    INSERT INTO collaboration_bridges
+                        (tenant_id, id, type, display_name, client_id, status)
+                    VALUES ('t', 'wa-bridge', 'whatsapp', 'WhatsApp', 'c1', 'active'),
+                           ('t', 'slack-bridge', 'slack', 'Slack', 'c2', 'active')
+                    """
+                )
+            )
+            await connection.execute(
+                text(
+                    """
                     INSERT INTO turn_status_posts
                         (tenant_id, bridge_id, agent_id, session_id, turn_id,
                          external_channel_id, external_post_id)
-                    VALUES ('t', 'b', 'a', 's', 'wa', '15550001', 'turn:wa'),
-                           ('t', 'b', 'a', 's', 'slack', 'C1', '1700000000.0001')
+                    VALUES ('t', 'wa-bridge', 'a', 's', 'wa', 'US.1', 'turn:wa'),
+                           ('t', 'slack-bridge', 'a', 's', 'slack', 'C1',
+                            '1700000000.0001'),
+                           ('t', 'slack-bridge', 'a', 's', 'odd', 'C1', 'turn:odd')
                     """
                 )
             )
 
         async with engine.begin() as connection:
             await connection.run_sync(_migrate(_MIGRATION_UNDER_TEST, downgrade=False))
-            assert await _posts(connection) == {"wa": None, "slack": "1700000000.0001"}
+            assert await _posts(connection) == {
+                "wa": None,
+                "slack": "1700000000.0001",
+                "odd": "turn:odd",
+            }
             assert await _post_ref_nullable(connection)
             assert await _new_columns(connection) == {
                 ("approval_request_posts", "outcome_posted_at"),
@@ -130,6 +147,7 @@ async def test_turn_references_become_null_and_come_back(database_url: str) -> N
             assert await _posts(connection) == {
                 "wa": "turn:wa",
                 "slack": "1700000000.0001",
+                "odd": "turn:odd",
             }
             assert not await _post_ref_nullable(connection)
             assert await _new_columns(connection) == set()
