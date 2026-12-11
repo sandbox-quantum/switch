@@ -1977,7 +1977,6 @@ describe('GitHub connection transport', () => {
         unavailable_reason: 'Example is not set up on this server.',
         can_change: false,
         organization_locked: true,
-        carried_over_from: 'Old Example',
       },
       {
         slug: 'other',
@@ -2000,7 +1999,6 @@ describe('GitHub connection transport', () => {
         unavailable_reason: null,
         can_change: true,
         organization_locked: false,
-        carried_over_from: null,
       },
     ]);
     expect((fetchMock.mock.calls.at(-1) as unknown as [string])[0]).toBe(
@@ -2024,7 +2022,6 @@ describe('GitHub connection transport', () => {
       unavailable_reason: null,
       can_change: false,
       organization_locked: false,
-      carried_over_from: null,
     };
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ can_change: false, services: [service] }))

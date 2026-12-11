@@ -181,7 +181,6 @@ function service(overrides: Partial<WorkspaceService>): WorkspaceService {
     unavailable_reason: null,
     can_change: true,
     organization_locked: false,
-    carried_over_from: null,
     ...overrides,
   };
 }
@@ -347,24 +346,6 @@ it('holds a switch the organization locked, and says so', async () => {
   expect(switchFor(page, 'Atlassian')!.hasAttribute('data-disabled')).toBe(true);
   expect(figma!.textContent).not.toContain('Set by your organization.');
   expect(switchFor(page, 'Figma')!.hasAttribute('data-disabled')).toBe(false);
-});
-
-it('says a switch follows the connector it replaced', async () => {
-  workspaces.getWorkspaceServices.mockResolvedValue([
-    service({
-      slug: 'google-docs',
-      name: 'Google Docs',
-      enabled: false,
-      carried_over_from: 'Google Workspace',
-    }),
-    service({ slug: 'figma', name: 'Figma' }),
-  ]);
-  const page = await render();
-  await vi.waitFor(() => expect(tiles(page)).not.toBeNull());
-
-  const [docs, figma] = [...tiles(page)!.children];
-  expect(docs!.textContent).toContain('Carried over from Google Workspace.');
-  expect(figma!.textContent).not.toContain('Carried over');
 });
 
 it('searches the tiles by name', async () => {
