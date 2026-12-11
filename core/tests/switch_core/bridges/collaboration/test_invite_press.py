@@ -209,7 +209,7 @@ async def test_a_press_adds_the_agent_tells_the_room_redraws_and_hands_over(
         (
             "room-uuid",
             TRANSPORT_ROOM,
-            "Alice added **Helper (AI agent) (`helper`)** to this room.",
+            "Alice added **Helper (`helper`)** to this room.",
             "$ask",
         )
     ]
