@@ -32,6 +32,13 @@ WORKSPACE_EVENTS_SCOPES = (
     "https://www.googleapis.com/auth/chat.spaces.readonly "
     "https://www.googleapis.com/auth/chat.memberships.readonly"
 )
+# What the same sign-in needs to make a space for a room and fill it: create
+# the space, add this app to it, and add people to it.
+SPACE_MANAGEMENT_SCOPES = (
+    "https://www.googleapis.com/auth/chat.spaces.create "
+    "https://www.googleapis.com/auth/chat.memberships.app "
+    "https://www.googleapis.com/auth/chat.memberships"
+)
 
 
 _TOKEN_REQUEST_TIMEOUT_SECONDS = 30.0
