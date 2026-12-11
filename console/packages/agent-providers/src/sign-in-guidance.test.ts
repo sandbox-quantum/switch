@@ -1,6 +1,20 @@
+import { setGrokBuildEnabled } from '@switch-console/shared';
 import { describe, expect, it } from 'vitest';
 import { CODEX_KEYRING_SIGN_IN_REQUIRED } from './codex/codex-adapter';
-import { AI_PROVIDERS_LINK, startFailure } from './sign-in-guidance';
+import { AI_PROVIDERS_LINK, providerName, startFailure } from './sign-in-guidance';
+
+describe('providerName', () => {
+  it('names the cursor provider Cursor, and Grok Build with grok_build on', () => {
+    expect(providerName('cursor')).toBe('Cursor');
+    setGrokBuildEnabled(true);
+    try {
+      expect(providerName('cursor')).toBe('Grok Build');
+      expect(providerName('codex')).toBe('Codex');
+    } finally {
+      setGrokBuildEnabled(false);
+    }
+  });
+});
 
 const codex = { provider: 'codex', loginCommand: 'codex login' };
 
@@ -16,6 +30,17 @@ describe('startFailure', () => {
     expect(signedOut).toBe(true);
     expect(message).toBe(
       `Codex isn't signed in on the computer I run on. Sign it in from Settings → [AI providers](${AI_PROVIDERS_LINK}), or run \`codex login\` on that computer.`
+    );
+  });
+
+  it('offers no command for Pi, whose own sign-in offers a Claude subscription', () => {
+    const { message } = startFailure(
+      new Error('Not signed in'),
+      { provider: 'pi', loginCommand: null },
+      false
+    );
+    expect(message).toBe(
+      `Pi isn't signed in on the computer I run on. Sign it in from Settings → [AI providers](${AI_PROVIDERS_LINK}).`
     );
   });
 

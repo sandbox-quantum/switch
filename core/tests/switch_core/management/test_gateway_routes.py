@@ -251,7 +251,7 @@ class TestPlacement:
         assert response.status_code == 409
         assert response.json()["error"]["code"] == code
 
-    @pytest.mark.parametrize("auth", ["unknown", "something-new"])
+    @pytest.mark.parametrize("auth", ["unknown", "unconfirmed", "something-new"])
     async def test_an_unknown_login_passes(self, harness: Harness, auth: str) -> None:
         owner = await add_member(harness.session_factory, "ada")
         async with harness.client() as client:
@@ -599,6 +599,7 @@ class TestManagedAgents:
             "droid",
             "cline",
             "junie",
+            "hermes",
         }
         assert providers["cursor"] == {"fields": []}
         assert providers["kiro"] == {"fields": []}
@@ -637,6 +638,7 @@ class TestManagedAgents:
             "droid",
             "cline",
             "junie",
+            "hermes",
         ]
         assert providers[0]["label"] == "Claude Code"
         assert providers[0]["supports_auto_mode"] is True
@@ -651,6 +653,13 @@ class TestManagedAgents:
                 "label",
                 "advanced_fields",
                 "supports_auto_mode",
+                "new_agent_auto_mode",
+                "new_agent_auto_approve",
+                "login_kinds",
+                "browser_sign_in",
+                "cloud",
+                "local_sign_in",
+                "model_key",
             }
             assert (
                 entry["supports_auto_mode"]

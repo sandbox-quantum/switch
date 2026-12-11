@@ -2,3 +2,8 @@ packages:
   - 'apps/*'
   - 'packages/**'
   - 'tooling-e2e'
+
+# Only install releases that have been out for a week (in minutes), as Renovate does.
+# A security fix younger than that needs its package in minimumReleaseAgeExclude,
+# and so does Renovate's lockfile update for one.
+minimumReleaseAge: 10080

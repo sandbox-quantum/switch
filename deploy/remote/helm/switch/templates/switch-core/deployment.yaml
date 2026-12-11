@@ -156,6 +156,18 @@ spec:
             - name: HOSTED_BOXES_PER_PERSON
               value: {{ . | quote }}
             {{- end }}
+            {{- $quotaEnv := dict "agentsPerUser" "QUOTA_AGENTS_PER_USER" "agentsPerWorkspace" "QUOTA_AGENTS_PER_WORKSPACE" "subagentsPerAgent" "QUOTA_SUBAGENTS_PER_AGENT" "roomsPerWorkspace" "QUOTA_ROOMS_PER_WORKSPACE" "roomsPerUserPerHour" "QUOTA_ROOMS_PER_USER_PER_HOUR" "apiKeysPerUser" "QUOTA_API_KEYS_PER_USER" "controllersPerUser" "QUOTA_CONTROLLERS_PER_USER" "enrollmentCodesPerUser" "QUOTA_ENROLLMENT_CODES_PER_USER" }}
+            {{- range $key, $value := .Values.switchCore.quotas }}
+            {{- if not (hasKey $quotaEnv $key) }}
+            {{- fail (printf "switchCore.quotas.%s is not a quota: use one of %s." $key (keys $quotaEnv | sortAlpha | join ", ")) }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $value) }}
+            {{- if ne (toString $value) "" }}
+            - name: {{ get $quotaEnv $key }}
+              value: {{ int64 $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.switchCore.visibilityKeyedIdKeySecret }}
             - name: VISIBILITY_KEYED_ID_KEY_PATH
               value: /etc/switch-visibility/keyed-id.key

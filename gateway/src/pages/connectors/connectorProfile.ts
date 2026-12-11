@@ -309,11 +309,11 @@ export function personLine(person: ConnectedPerson, format: (iso: string) => str
  * go with it. */
 export function disconnectDescription(connector: string, grantedAgents: number | null): string {
   if (grantedAgents === null)
-    return `Your agents lose ${connector}: their grants on it are removed, and what was handed out to them is revoked.`;
+    return `Your agents lose ${connector}: their grants on it are removed.`;
   if (grantedAgents === 0) return `No agent of yours is using ${connector}.`;
   if (grantedAgents === 1)
-    return "The agent you granted access loses it immediately: its grant is removed, and what was handed out to it is revoked.";
-  return `All ${grantedAgents} agents you granted access lose it immediately: their grants are removed, and what was handed out to them is revoked.`;
+    return "The agent you granted access loses it immediately: its grant is removed.";
+  return `All ${grantedAgents} agents you granted access lose it immediately: their grants are removed.`;
 }
 
 export function revokeConfirmation(
@@ -385,21 +385,26 @@ export function setUpPath(slug: string, viewer: Pick<CardViewer, "setsUpApps">):
 /** A connector waiting on its app, as the person looking can act on it. */
 function waitingOnApp(
   name: string,
+  app: string,
   viewer: CardViewer,
 ): { detail: string; quick: ConnectorCardView["quick"] } {
+  // Named where it is another connector's app (Google Docs signs in through
+  // Google Workspace's), so the person knows which one to set up.
+  const its = app === name ? "its app" : `the ${app} app`;
+  const whose = app === name ? `${name}'s app` : `the ${app} app`;
   if (viewer.setsUpApps)
-    return { detail: `Set up its app once, and everyone here can connect ${name}.`, quick: "set_up" };
+    return { detail: `Set up ${its} once, and everyone here can connect ${name}.`, quick: "set_up" };
   if (viewer.organizationApps && viewer.setsUpOrganizationApps)
     return {
-      detail: `Set up ${name}'s app for your organization once, and everyone in it can connect ${name}.`,
+      detail: `Set up ${whose} for your organization once, and everyone in it can connect ${name}.`,
       quick: "set_up",
     };
   if (viewer.organizationApps)
     return {
-      detail: `Waiting on an organization admin to set up ${name}'s app. Ask one to set it up under Organization settings › Connectors.`,
+      detail: `Waiting on an organization admin to set up ${whose}. Ask one to set it up under Organization settings › Connectors.`,
       quick: null,
     };
-  return { detail: `Waiting on whoever runs Switch to set up ${name}'s app.`, quick: null };
+  return { detail: `Waiting on whoever runs Switch to set up ${whose}.`, quick: null };
 }
 
 /** What stops it being used here, in the card's few words; "Unavailable"
@@ -414,7 +419,8 @@ function unavailableLabel(code: string | null): string {
  * apply, the first of these wins: not built yet, not usable here (except an
  * app not set up yet waits on the workspace's switch first), off in this
  * workspace, needing a fresh sign-in, connected, and otherwise ready to
- * connect where that can start from here.
+ * connect where that can start from here. One reaching less than the whole
+ * service says so beside the last two.
  */
 export function connectorCardView(
   connection: ServiceConnection,
@@ -442,7 +448,7 @@ export function connectorCardView(
   const setUpLater = connection.unavailable_code === "app_not_set_up" && !connection.workspace_enabled;
   if (connection.unavailable_reason !== null && !setUpLater) {
     if (connection.unavailable_code === "app_not_set_up") {
-      const waiting = waitingOnApp(connection.name, viewer);
+      const waiting = waitingOnApp(connection.name, connection.app?.name ?? connection.name, viewer);
       return muted("Needs setup", waiting.detail, waiting.quick);
     }
     return muted(unavailableLabel(connection.unavailable_code), connection.unavailable_reason, null);
@@ -453,10 +459,28 @@ export function connectorCardView(
       : viewer.administers
         ? muted("Off in this workspace", "Turn it on so people in this workspace can connect it.", "turn_on")
         : muted("Off in this workspace", "Ask a workspace admin to turn it on.", null);
+  // Listed only while connected, and not connected anew: it says so in
+  // place of its state.
+  if ((connection.replaced_by ?? []).length > 0)
+    return {
+      ...base,
+      badge: { label: "Legacy", tone: "muted" },
+      detail:
+        connection.status === "active"
+          ? "Now separate connectors. Yours keeps working."
+          : connection.status === "needs_reauthorization"
+            ? "Now separate connectors. Yours stopped working; connect them instead."
+            : "Now separate connectors.",
+      quick: connection.status === "active" ? "connected" : null,
+    };
   if (connection.status === "needs_reauthorization")
     return { ...base, badge: { label: "Reconnect needed", tone: "problem" }, detail: brokenLine(connection), quick: null };
-  if (connection.status === "active") return { ...base, badge: null, detail: null, quick: "connected" };
+  // Reaches less than the service as a whole (an access profile's limit):
+  // said before connecting and after.
+  const limit = connection.access_limit ?? null;
+  const badge = limit === null ? null : { label: "Limited", tone: "muted" as const };
+  if (connection.status === "active") return { ...base, badge, detail: limit, quick: "connected" };
   const way = connectWay(connection);
-  if (way === "console") return { ...base, badge: null, detail: CONSOLE_CONNECT_CARD, quick: null };
-  return { ...base, badge: null, detail: null, quick: way === "web" || way === "key" || way === "paste" ? "connect" : null };
+  if (way === "console") return { ...base, badge, detail: CONSOLE_CONNECT_CARD, quick: null };
+  return { ...base, badge, detail: limit, quick: way === "web" || way === "key" || way === "paste" ? "connect" : null };
 }

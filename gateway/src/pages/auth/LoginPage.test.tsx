@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearPendingInvite, storePendingInvite } from "../../data/sessionState";
 import { ApiError } from "../../data/api";
 import { report } from "../../telemetry/report";
-import LoginPage, { PRIVACY_POLICY_URL } from "./LoginPage";
+import LoginPage from "./LoginPage";
 
 vi.mock("../../telemetry/report");
 
@@ -461,13 +461,15 @@ describe("LoginPage", () => {
     });
   });
 
-  it("links the privacy policy under sign-in and sign-up", async () => {
+  it("links the Switch privacy policy under sign-in and sign-up", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(true));
     renderPage();
     const link = await screen.findByRole("link", { name: "Privacy Policy" });
-    expect(link.getAttribute("href")).toBe(PRIVACY_POLICY_URL);
+    expect(link.getAttribute("href")).toBe("https://docs.switchagents.ai/legal/privacy-policy");
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
-    expect(screen.getByRole("link", { name: "Privacy Policy" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Privacy Policy" }).getAttribute("href")).toBe(
+      "https://docs.switchagents.ai/legal/privacy-policy",
+    );
   });
 });
 

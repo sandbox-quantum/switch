@@ -2,7 +2,6 @@ import { useMutation } from '@tanstack/react-query';
 import { Check, CircleAlert, CircleCheck, Copy, ExternalLink, Link } from 'lucide-react';
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { BrowserSignInState } from '../contracts/machine-logins';
-import { browserSignInAccount } from '../model/buddy-setup';
 import { cn } from '../model/cn';
 import { browserCodePrompt } from '../model/provider-catalogue';
 import { Button, buttonVariants } from '../primitives/button';
@@ -27,6 +26,7 @@ export function BrowserSignInPanel({
   machineName,
   provider,
   providerName,
+  account,
   state,
   sendCode,
   openPage,
@@ -36,6 +36,8 @@ export function BrowserSignInPanel({
   machineName: string;
   provider: string;
   providerName: string;
+  /** Whose account the sign-in is with (`browserSignInAccount`), such as "ChatGPT". */
+  account: string;
   state: BrowserSignInState;
   sendCode: (code: string) => Promise<void>;
   /** How the app opens the page outside itself; null where the link opens it in a new tab. */
@@ -45,7 +47,6 @@ export function BrowserSignInPanel({
   centered: boolean;
 }) {
   const row = centered ? 'justify-center' : '';
-  const account = browserSignInAccount(provider, providerName);
   const [code, setCode] = useState('');
   const [copied, setCopied] = useState(false);
   // The person has had the page: opened for them, or by them.

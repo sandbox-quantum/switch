@@ -33,12 +33,46 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from '../primitives/
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
 import { Spinner } from '../primitives/spinner';
+import { canReconnectForWrite } from './connect-level-choice';
 import { ServerPage } from './server-page';
 import { GrantCard, OnOffGrant } from './service-grants';
 
 type Access = 'read' | 'write';
 
 const DRAWER_WIDTH = 480;
+
+/**
+ * The service followed out of an agent's tab, by its chip or the link to
+ * its page: back on that tab, its drawer opens once the service
+ * is a card there, so turning it on is the next step. Kept for the browser
+ * tab, since a web sign-in leaves the page and loads it again. It is taken
+ * when it opens the drawer, and forgotten after `FOLLOWED_FOR_MS`, so a visit
+ * long after opens nothing.
+ */
+const FOLLOWED_CHIP = 'switch.agent-connections.followed-chip';
+const FOLLOWED_FOR_MS = 10 * 60 * 1000;
+
+type Followed = { agent: string; slug: string; at: number };
+
+/** Notes that `slug` was followed out of the tab of the agent `agentId`. */
+function keepFollowedConnector(agentId: string, slug: string): void {
+  const followed: Followed = { agent: agentId, slug, at: Date.now() };
+  sessionStorage.setItem(FOLLOWED_CHIP, JSON.stringify(followed));
+}
+
+function readFollowed(): Followed | null {
+  const raw = sessionStorage.getItem(FOLLOWED_CHIP);
+  if (raw === null) return null;
+  try {
+    const followed = JSON.parse(raw) as Followed;
+    if (typeof followed.at === 'number' && Date.now() - followed.at <= FOLLOWED_FOR_MS)
+      return followed;
+  } catch {
+    // Not one this page wrote: dropped below.
+  }
+  sessionStorage.removeItem(FOLLOWED_CHIP);
+  return null;
+}
 
 /** A read the page waits on, as the app's query gives it. */
 export type AgentConnectionsRead<T> = {
@@ -72,6 +106,7 @@ export type GitHubGrantFormProps = {
  * where the app has no way to).
  */
 export function AgentConnectionsTab({
+  agentId,
   agentName: label,
   cloud,
   Icon,
@@ -82,10 +117,13 @@ export function AgentConnectionsTab({
   removeGrant,
   makeOwnerOnly,
   openConnectors,
+  openConnector,
   renderGitHubForm,
   fixAccess,
   readToolLevels,
 }: {
+  /** The agent's id in Switch. */
+  agentId: string;
   agentName: string;
   cloud: boolean;
   Icon: ConnectorIcon;
@@ -102,6 +140,8 @@ export function AgentConnectionsTab({
   removeGrant: (service: string) => Promise<string | null>;
   makeOwnerOnly: () => Promise<void>;
   openConnectors: () => void;
+  /** Opens one service's page in Connectors, to connect it or change its connection. */
+  openConnector: (slug: string) => void;
   renderGitHubForm: (form: GitHubGrantFormProps) => ReactNode;
   fixAccess: ((grant: ServiceGrant) => void) | null;
   /** What each level of a service offers, read from its vendor. */
@@ -135,6 +175,21 @@ export function AgentConnectionsTab({
     setEditing(false);
     setOpenSlug(slug);
   };
+  const follow = (slug: string) => {
+    keepFollowedConnector(agentId, slug);
+    openConnector(slug);
+  };
+  // Taken only once it is a card: a list read before it was connected leaves
+  // it for the list read after.
+  useEffect(() => {
+    if (!grants.data || services.isPending || services.isError) return;
+    const followed = readFollowed();
+    if (followed === null || followed.agent !== agentId) return;
+    const { cards } = agentConnectionCards(services.data ?? [], grants.data.grants);
+    if (!cards.some((card) => card.slug === followed.slug)) return;
+    sessionStorage.removeItem(FOLLOWED_CHIP);
+    setOpenSlug(followed.slug);
+  }, [agentId, grants.data, services.data, services.isPending, services.isError]);
 
   const page = (children: ReactNode) => (
     <ServerPage
@@ -232,7 +287,26 @@ export function AgentConnectionsTab({
               </Button>
             </div>
           ) : (
-            note && <p className="text-sm text-foreground-muted">{note}</p>
+            note && (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm text-foreground-muted">{note}</p>
+                <ul aria-label="Not connected" className="flex flex-wrap gap-2">
+                  {unconnected.map((service) => (
+                    <li key={service.slug}>
+                      <button
+                        type="button"
+                        onClick={() => follow(service.slug)}
+                        className="focus-visible:ring-ring inline-flex items-center gap-1.5 rounded-full border border-border py-1 pr-2.5 pl-1 text-xs text-foreground hover:bg-background-2 focus-visible:ring-2 focus-visible:outline-none"
+                      >
+                        <Icon slug={service.slug} name={service.name} size="sm" />
+                        {service.name}
+                        <ChevronRight className="size-3 text-foreground-muted" aria-hidden />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )
           )}
         </>
       )}
@@ -262,6 +336,9 @@ export function AgentConnectionsTab({
               }
               readToolLevels={() => readToolLevels(opened.slug)}
             />
+          )}
+          {opened.kind === 'on-off' && opened.service && canReconnectForWrite(opened.service) && (
+            <ReadOnlyConnection name={opened.name} onOpen={() => follow(opened.slug)} />
           )}
           {opened.kind === 'github' && (
             <>
@@ -327,6 +404,26 @@ export function AgentConnectionsTab({
         </ConnectionDrawer>
       )}
     </div>
+  );
+}
+
+/**
+ * A connection made at Read holds every agent with the service on to Read.
+ * Its level is the connection's, changed on its page, where the change is
+ * said to reach every such agent: never from one agent's tab.
+ */
+function ReadOnlyConnection({ name, onOpen }: { name: string; onOpen: () => void }) {
+  return (
+    <p className="text-sm text-foreground-muted">
+      Your {name} connection allows only Read.{' '}
+      <button
+        type="button"
+        onClick={onOpen}
+        className="text-foreground underline underline-offset-2"
+      >
+        Change it on the {name} page
+      </button>
+    </p>
   );
 }
 

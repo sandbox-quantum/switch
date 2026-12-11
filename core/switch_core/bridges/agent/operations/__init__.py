@@ -19,6 +19,9 @@ from switch_core.bridges.agent.operations import (
     rule_links as _rule_links,  # noqa: E402,F401
 )
 from switch_core.bridges.agent.operations import (
+    skills as _skills,  # noqa: E402,F401
+)
+from switch_core.bridges.agent.operations import (
     template_status as _template_status,  # noqa: E402,F401
 )
 from switch_core.bridges.agent.operations import (

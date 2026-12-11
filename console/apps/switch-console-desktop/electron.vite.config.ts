@@ -1,13 +1,15 @@
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
+import { defineConfig } from 'electron-vite';
 
 export default defineConfig({
   main: {
     root: 'src/main',
     envDir: resolve('.'),
-    plugins: [externalizeDepsPlugin({ exclude: ['@switch-console/chat-ui'] })],
+    build: {
+      externalizeDeps: { exclude: ['@switch-console/chat-ui'] },
+    },
     resolve: {
       alias: {
         '@': resolve('src'),
@@ -26,7 +28,7 @@ export default defineConfig({
       },
     },
     build: {
-      rollupOptions: {
+      rolldownOptions: {
         input: {
           // The app's own preload, attached to the main window.
           index: resolve('src/preload/index.ts'),

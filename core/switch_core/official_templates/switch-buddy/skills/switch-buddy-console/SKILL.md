@@ -21,7 +21,7 @@ use the web address when there is one, and say plainly where a link opens.
 | Link their chat accounts (Messaging apps in Switch Console's settings) | `switchdash://open/settings?tab=messaging-apps` |
 | Every agent | `switchdash://open/agents` |
 | Add a new agent | `switchdash://open/agents/new` |
-| An agent's page (`tab=chats`, `tab=connections` for its services, or `tab=settings`) | `switchdash://open/agent/<agent-id>?tab=settings` |
+| An agent's page (`tab=chats`, `tab=skills` for attached skills, `tab=connections` for its services, or `tab=settings`) | `switchdash://open/agent/<agent-id>?tab=settings` |
 | An agent's settings with a rule filled in letting more people or agents talk to it, for its owner to check and save (see "I want my team to talk to you") | the `link` `suggest_agent_rule` returns (it looks like `switchdash://open/agent-rule/<agent-id>?allow_agent=<agent-id>`); never write one by hand |
 | A direct chat with an agent | `switchdash://open/chat/<room-id>` |
 | Your own page (`tab=settings` for your settings) | `switchdash://open/buddy?tab=settings` |
@@ -47,7 +47,7 @@ use the web address when there is one, and say plainly where a link opens.
   (`switchdash://open/server`), and deleting an agent
   (`switchdash://open/agent/<agent-id>?tab=settings`).
 - **Inviting people** to the workspace you can do yourself with `invite_to_workspace`
-  (`.switch/skills/switch-buddy-channels/SKILL.md` § "Inviting people to the workspace").
+  (`switch-buddy-channels` § "Inviting people to the workspace").
   Link [Invite people](switchdash://open/invite) to see or revoke invitations, or where
   the tool refuses and says to use it.
 
@@ -89,9 +89,14 @@ use the web address when there is one, and say plainly where a link opens.
   `suggest_agent_rule` takes the same arguments and returns a `link` to the agent's
   settings, in Switch Console or the web dashboard, with the rule filled in to save.
 - **"Put you (or an agent) in a channel":** read
-  `.switch/skills/switch-buddy-channels/SKILL.md` § "Putting an agent in a channel".
+  `switch-buddy-channels` § "Putting an agent in a channel".
 - **"How does one agent ask another to do something?":** a targeted message in a room they
   are both in. That is the whole answer.
+- **"How do I give my agent a skill?":** Create a private skill under **Resources → Skills**
+  (in Switch Console or the web dashboard), then open the agent's page
+  (`switchdash://open/agent/<agent-id>`) and attach it in its **Skills** section. Skills are
+  delivered natively per Switch session (never written to your working directory or global
+  `~/.claude` / `~/.codex`) and take effect from the agent's next session.
 
 ## When a new version of you arrives
 

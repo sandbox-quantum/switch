@@ -74,14 +74,14 @@ export function onOffGrantNote(
   >
 ): string {
   const { name } = service;
-  const off = `Turning it off stops its sessions using ${name} within a minute.`;
+  const off = 'Disabling access takes effect within one minute.';
   if (service.key !== null)
-    return `On, ${agentName} uses ${name} with your key, as far as the key allows. ${off}`;
+    return `When enabled, ${agentName} accesses ${name} using your key, within the key's permissions. ${off}`;
   const note = !service.grant_levels
-    ? `On, ${agentName} acts as you at ${name}, with everything your ${name} connection allows. ${off}`
+    ? `When enabled, ${agentName} accesses ${name} on your behalf, with everything your ${name} connection allows. ${off}`
     : service.levels_from_vendor
-      ? `On, ${agentName} acts as you at ${name}. Permissions are based on ${name}-provided tool classifications, with additional restrictions enforced by Switch. ${off}`
-      : `On, ${agentName} acts as you at ${name}. With Read it is offered only the tools that look things up; Read and write adds the tools that make changes. ${off}`;
+      ? `When enabled, ${agentName} accesses ${name} on your behalf. Permissions follow ${name}'s tool classifications, with additional restrictions from Switch. ${off}`
+      : `When enabled, ${agentName} accesses ${name} on your behalf. With Read it is offered only the tools that look things up; Read and write adds the tools that make changes. ${off}`;
   if (service.token_lifetime === null || service.token_lifetime <= 3600) return note;
   const hours = Math.ceil(service.token_lifetime / 3600);
   return `${note} A token already handed out may keep working at ${name} until it expires, up to ${hours} hours after it was handed out.`;

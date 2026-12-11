@@ -117,9 +117,7 @@ async def test_a_long_message_is_posted_in_parts_in_the_thread() -> None:
     assert all(len(p["message"]) <= 16383 for p in posts.created)
     assert all(p["root_id"] == "root-1" for p in posts.created)
     assert all(p["channel_id"] == "chan" for p in posts.created)
-    assert "\n".join(p["message"] for p in posts.created) == (
-        f"**worker (AI agent):**\n{body}"
-    )
+    assert "\n".join(p["message"] for p in posts.created) == (f"**worker:**\n{body}")
     assert first == "post-1"
 
 
@@ -152,7 +150,7 @@ async def test_a_short_message_is_one_post_and_does_not_read_the_config() -> Non
 
     first = await adapter.send_message("chan", "worker", "hello", "root-1")
 
-    assert [p["message"] for p in posts.created] == ["**worker (AI agent):** hello"]
+    assert [p["message"] for p in posts.created] == ["**worker:** hello"]
     assert first == "post-1"
     assert client.requests == []
 
@@ -314,7 +312,7 @@ async def test_a_long_edit_continues_in_the_thread_of_a_root_post() -> None:
     # The edit keeps saying which agent is speaking.
     assert (
         "\n".join([patch["message"], *(p["message"] for p in bot_posts.created)])
-        == f"**worker (AI agent):**\n{body}"
+        == f"**worker:**\n{body}"
     )
 
 

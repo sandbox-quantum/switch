@@ -73,6 +73,8 @@ const GITLAB = "gitlab";
 const SALESFORCE = "salesforce";
 const ASANA = "asana";
 const SNOWFLAKE = "snowflake";
+const HUBSPOT = "hubspot";
+const PAGERDUTY = "pagerduty";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
@@ -693,6 +695,55 @@ export function setupInstructions(
         items: [],
         fields: [],
       },
+      {
+        title: "Add the scopes",
+        text: "Under Data Access, add each of these scopes.",
+        copy: app.scopes,
+        link: { label: "Open Data Access", href: `${GOOGLE_CLOUD}/auth/scopes` },
+        items: [],
+        fields: [],
+      },
+    ];
+  if (app.slug === HUBSPOT)
+    return [
+      {
+        title: "Create an MCP Connector in HubSpot",
+        text: "In your HubSpot account, open Development → MCP Connectors and click Create MCP connector (do not use Legacy Apps — HubSpot's remote MCP server requires an MCP Connector).",
+        copy: [],
+        link: { label: "Open HubSpot MCP Guide", href: "https://developers.hubspot.com/mcp" },
+        items: [],
+        fields: [],
+      },
+      redirectStep("Name the connector Switch and add this under Redirect URL:", app.redirect_uris),
+      {
+        title: "Copy the Client ID and Client Secret",
+        text: "MCP Connectors don't set scopes on the app — users choose their maximum access (View-only, All, or specific permissions) at HubSpot, and narrow access per agent in Switch. Save and copy the Client ID and Client Secret.",
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+      },
+    ];
+  if (app.slug === PAGERDUTY)
+    return [
+      {
+        title: "Register a Scoped OAuth app in PagerDuty",
+        text: "In PagerDuty, open Integrations → App Registration → New App, name it Switch, enable OAuth 2.0, choose Scoped OAuth (not Classic User OAuth), and leave Confidential client checked.",
+        copy: [],
+        link: { label: "Open PagerDuty App Registration Guide", href: "https://developer.pagerduty.com/docs/register-an-app" },
+        items: [],
+        fields: [],
+      },
+      redirectStep("Under Redirect URL, add this one:", app.redirect_uris),
+      {
+        title: "Select Permission Scopes and copy credentials",
+        text: "Minimal scopes required — adding extra scopes is optional and up to you. Use Search Resource to tick these:",
+        copy: [],
+        link: null,
+        items: scopeRows(app.scopes),
+        fields: [],
+        after: "Click Register App and copy the Client ID and Client Secret (the secret is shown only once).",
+      },
     ];
   const steps = [
     redirectStep(
@@ -846,6 +897,8 @@ const HELM_VALUES: Record<string, string> = {
   [GITLAB]: "switchCore.gitlabClientSecret",
   [SALESFORCE]: "switchCore.salesforceClientSecret",
   [ASANA]: "switchCore.asanaClientSecret",
+  [HUBSPOT]: "switchCore.hubspotClientSecret",
+  [PAGERDUTY]: "switchCore.pagerdutyClientSecret",
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */

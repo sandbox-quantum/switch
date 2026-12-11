@@ -18,7 +18,12 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import type { WorkspaceService } from '@shared/core/switch-servers/connection-catalog';
-import { cannotWorkOnThisServer, switchStanding, switchTiles } from './workspace-switches';
+import {
+  cannotWorkOnThisServer,
+  replacedNote,
+  switchStanding,
+  switchTiles,
+} from './workspace-switches';
 
 type Outcome = { warning: string | null; error: string | null };
 
@@ -117,7 +122,8 @@ export function WorkspaceSwitchesTab({
       </p>
     );
 
-  const tiles = switchTiles(services.data, catalog.data, query);
+  const listed = services.data;
+  const tiles = switchTiles(listed, catalog.data, query);
   if (tiles.length === 0)
     return (
       <p className="text-sm text-foreground-muted">
@@ -169,6 +175,11 @@ export function WorkspaceSwitchesTab({
             {service.organization_locked && (
               <span className="mt-1 block text-xs text-foreground-muted">
                 Set by your organization.
+              </span>
+            )}
+            {replacedNote(service, listed) && (
+              <span className="mt-1 block text-xs text-foreground-muted">
+                {replacedNote(service, listed)}
               </span>
             )}
             {service.unavailable_reason !== null && (
