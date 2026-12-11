@@ -93,25 +93,40 @@ class TestAllowlistAndCrossOsPaths:
     def test_validate_skill_files_rejects_collisions_hidden_and_os_invalid(
         self,
     ) -> None:
+        # Non-strict (legacy stored definitions / read_skill) permits existing paths.
+        assert validate_skill_files({"scripts/helper.py": "print(1)"}) == {
+            "scripts/helper.py": "print(1)"
+        }
+
         # Case-insensitive duplicate
         with pytest.raises(ValueError, match="case-colliding"):
-            validate_skill_files({"Guide.md": "a", "guide.md": "b"})
+            validate_skill_files({"Guide.md": "a", "guide.md": "b"}, strict=True)
 
-        # File/folder prefix collision
+        # Unicode NFC vs NFD duplicate
+        with pytest.raises(ValueError, match="case-colliding"):
+            validate_skill_files(
+                {"caf\u00e9.md": "a", "cafe\u0301.md": "b"}, strict=True
+            )
+
+        # File/folder prefix collision (including NFC/NFD)
         with pytest.raises(ValueError, match="collides with folder prefix"):
-            validate_skill_files({"README": "a", "README/extra.md": "b"})
+            validate_skill_files({"README": "a", "README/extra.md": "b"}, strict=True)
+        with pytest.raises(ValueError, match="collides with folder prefix"):
+            validate_skill_files(
+                {"caf\u00e9.md": "a", "cafe\u0301.md/extra.md": "b"}, strict=True
+            )
 
         # Hidden dot-folder
         with pytest.raises(ValueError, match="hidden"):
-            validate_skill_files({".github/notes.md": "a"})
+            validate_skill_files({".github/notes.md": "a"}, strict=True)
 
         # Windows reserved device name
         with pytest.raises(ValueError, match="OS-invalid"):
-            validate_skill_files({"CON.txt": "a"})
+            validate_skill_files({"CON.txt": "a"}, strict=True)
 
         # Disallowed file type
         with pytest.raises(ValueError, match="not allowed"):
-            validate_skill_files({"scripts/helper.py": "print(1)"})
+            validate_skill_files({"scripts/helper.py": "print(1)"}, strict=True)
 
     def test_bundle_sha256_and_diff_counts(self) -> None:
         h1 = skill_bundle_sha256("a", {"b.md": "1", "c.md": "2"})
@@ -149,12 +164,14 @@ class TestArchiveImportAndCaps:
         draft = await extract_zip_skill(raw)
         assert draft.slug == "release-checklist"
         assert set(draft.files.keys()) == {"references/guide.md", "LICENSE"}
-        skipped_paths = {s.path for s in draft.skipped_files}
-        assert skipped_paths == {
+        skipped_paths = {s.path: s.reason for s in draft.skipped_files}
+        assert set(skipped_paths.keys()) == {
             "scripts/helper.py",
             ".github/workflows/ci.yml",
             "CON.txt",
+            "evil.md",
         }
+        assert skipped_paths["evil.md"] == "link"
         assert "evil.md" not in draft.files
 
     @pytest.mark.asyncio
@@ -352,3 +369,88 @@ class TestGitHubUrlAndCodeloadFetch:
                 await fetch_github_skill("https://github.com/acme/repo", client=client)
 
         assert exc_info.value.code == "archive_too_large"
+
+    @pytest.mark.asyncio
+    async def test_transport_errors_on_head_and_download_map_to_github_unreachable(
+        self,
+    ) -> None:
+        def head_error(request: httpx.Request) -> httpx.Response:
+            raise httpx.RemoteProtocolError("server disconnected", request=request)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(head_error)
+        ) as client:
+            with pytest.raises(SkillImportError) as exc_info:
+                await fetch_github_skill(
+                    "https://github.com/acme/repo/tree/main/skill", client=client
+                )
+        assert exc_info.value.code == "github_unreachable"
+        assert exc_info.value.status_code == 502
+
+        def read_error(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadError("connection reset", request=request)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(read_error)
+        ) as client:
+            with pytest.raises(SkillImportError) as exc_info:
+                await fetch_github_skill("https://github.com/acme/repo", client=client)
+        assert exc_info.value.code == "github_unreachable"
+        assert exc_info.value.status_code == 502
+
+    @pytest.mark.asyncio
+    async def test_import_concurrency_cap_fails_fast_with_429(self) -> None:
+        from switch_core.skill_import import IMPORT_CONCURRENCY_LIMIT, _import_slot
+
+        raw_zip = _make_zip({"SKILL.md": b"---\nname: busy\n---\nBody"})
+        slots = [_import_slot() for _ in range(IMPORT_CONCURRENCY_LIMIT)]
+        for s in slots:
+            s.__enter__()
+        try:
+            with pytest.raises(SkillImportError) as exc_info:
+                await extract_zip_skill(raw_zip)
+            assert exc_info.value.status_code == 429
+            assert exc_info.value.code == "import_busy"
+            assert "Too many imports" in str(exc_info.value)
+        finally:
+            for s in reversed(slots):
+                s.__exit__(None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_skipped_files_records_links_and_traversal_paths(self) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("my-skill/SKILL.md", b"---\nname: safe\n---\nBody")
+            zf.writestr("../escape.md", b"nope")
+            zf.writestr("/abs/path.md", b"nope")
+            sym = zipfile.ZipInfo("my-skill/link.md")
+            sym.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(sym, b"/etc/passwd")
+
+        draft = await extract_zip_skill(buf.getvalue())
+        reasons = {s.path: s.reason for s in draft.skipped_files}
+        assert reasons["../escape.md"] == "invalid path"
+        assert reasons["/abs/path.md"] == "invalid path"
+        assert reasons["link.md"] == "link"
+
+    @pytest.mark.asyncio
+    async def test_github_folder_link_accepts_single_skill_one_level_down(self) -> None:
+        tar_bytes = _make_tar_gz(
+            {
+                "repo-main/skills/deploy/SKILL.md": b"---\nname: deploy\n---\nDeploy",
+                "repo-main/skills/deploy/notes.md": b"notes",
+            }
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "HEAD":
+                return httpx.Response(200)
+            return httpx.Response(200, content=tar_bytes)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            draft = await fetch_github_skill(
+                "https://github.com/acme/repo/tree/main/skills", client=client
+            )
+
+        assert draft.slug == "deploy"
+        assert draft.files == {"notes.md": "notes"}

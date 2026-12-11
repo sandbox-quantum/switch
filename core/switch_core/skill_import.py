@@ -18,7 +18,10 @@ import posixpath
 import re
 import stat
 import tarfile
+import threading
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 
@@ -61,14 +64,27 @@ _CODELOAD_HOST = "codeload.github.com"
 _GITHUB_CONNECT_TIMEOUT_S = 5.0
 _GITHUB_READ_TIMEOUT_S = 15.0
 
-_import_semaphore: asyncio.Semaphore | None = None
+_import_lock = threading.Lock()
+_active_imports = 0
 
 
-def _get_import_semaphore() -> asyncio.Semaphore:
-    global _import_semaphore
-    if _import_semaphore is None:
-        _import_semaphore = asyncio.Semaphore(IMPORT_CONCURRENCY_LIMIT)
-    return _import_semaphore
+@contextmanager
+def _import_slot() -> Iterator[None]:
+    """Acquire a per-pod import slot or fail fast with 429 when full."""
+    global _active_imports
+    with _import_lock:
+        if _active_imports >= IMPORT_CONCURRENCY_LIMIT:
+            raise SkillImportError(
+                "Too many imports are running on this server. Try again in a minute.",
+                status_code=429,
+                code="import_busy",
+            )
+        _active_imports += 1
+    try:
+        yield
+    finally:
+        with _import_lock:
+            _active_imports -= 1
 
 
 class SkillImportError(ValueError):
@@ -288,6 +304,22 @@ def _strip_single_root(
     return entries, ""
 
 
+def _scope_skipped_files(
+    items: list[SkippedImportFile], prefix: str
+) -> list[SkippedImportFile]:
+    """Scope pre-skipped entries (e.g. links) to a folder prefix, stripping it."""
+    if not prefix:
+        return items
+    scoped: list[SkippedImportFile] = []
+    for item in items:
+        cleaned = item.path.replace("\\", "/")
+        if cleaned.startswith(prefix):
+            scoped.append(
+                SkippedImportFile(path=cleaned[len(prefix) :], reason=item.reason)
+            )
+    return scoped
+
+
 def _assemble_imported_skill(
     raw_entries: list[tuple[str, bytes]],
     *,
@@ -296,17 +328,29 @@ def _assemble_imported_skill(
     subpath: str = "",
     single_file_path: str | None = None,
     fallback_name: str = "imported-skill",
+    pre_skipped: list[SkippedImportFile] | None = None,
 ) -> ImportedSkillDraft:
     """Select target skill folder, filter disallowed files into skipped_files, and validate."""
     normalized_entries: list[tuple[str, bytes]] = []
+    early_skipped: list[SkippedImportFile] = []
     for raw_path, data in raw_entries:
-        cleaned = raw_path.replace("\\", "/").lstrip("/")
+        cleaned = raw_path.replace("\\", "/")
         if not cleaned or cleaned.endswith("/"):
+            continue
+        if cleaned.startswith("/") or "\x00" in cleaned:
+            early_skipped.append(
+                SkippedImportFile(path=raw_path, reason="invalid path")
+            )
             continue
         norm = posixpath.normpath(cleaned)
         if not norm or norm in {".", ".."} or norm.startswith("../"):
+            early_skipped.append(
+                SkippedImportFile(path=raw_path, reason="invalid path")
+            )
             continue
         normalized_entries.append((norm, data))
+
+    scoped_pre_skipped = list(pre_skipped or [])
 
     if single_file_path is not None:
         target_norm = posixpath.normpath(single_file_path.lstrip("/"))
@@ -366,10 +410,14 @@ def _assemble_imported_skill(
                 status_code=404,
                 code="folder_not_found",
             )
+        scoped_pre_skipped = _scope_skipped_files(scoped_pre_skipped, prefix)
         folder_hint = posixpath.basename(sub_norm) or fallback_name
     elif source_kind in {"zip", "folder"}:
         scoped_entries, unwrapped = _strip_single_root(scoped_entries)
         if unwrapped:
+            scoped_pre_skipped = _scope_skipped_files(
+                scoped_pre_skipped, f"{unwrapped}/"
+            )
             folder_hint = unwrapped
 
     # Find SKILL.md at root of scoped_entries.
@@ -386,7 +434,10 @@ def _assemble_imported_skill(
                 if "/" in p and posixpath.basename(p).lower() == "skill.md"
             }
         )
-        if len(nested_dirs) == 1 and source_kind in {"zip", "folder"}:
+        if len(nested_dirs) == 1 and (
+            source_kind in {"zip", "folder"}
+            or (bool(subpath) and "/" not in nested_dirs[0])
+        ):
             only_dir = nested_dirs[0]
             prefix = f"{only_dir}/"
             scoped_entries = [
@@ -394,6 +445,7 @@ def _assemble_imported_skill(
                 for p, data in scoped_entries
                 if p.startswith(prefix)
             ]
+            scoped_pre_skipped = _scope_skipped_files(scoped_pre_skipped, prefix)
             folder_hint = posixpath.basename(only_dir) or folder_hint
             root_skill_md = [
                 (p, data)
@@ -431,7 +483,7 @@ def _assemble_imported_skill(
         )
 
     included: dict[str, str] = {}
-    skipped: list[SkippedImportFile] = []
+    skipped: list[SkippedImportFile] = [*early_skipped, *scoped_pre_skipped]
     for rel_path, raw in sorted(scoped_entries, key=lambda item: item[0]):
         if rel_path == main_path:
             continue
@@ -448,7 +500,9 @@ def _assemble_imported_skill(
             )
             continue
         try:
-            norm_path = normalize_skill_file_path(rel_path, allow_main=False)
+            norm_path = normalize_skill_file_path(
+                rel_path, allow_main=False, strict=True
+            )
         except ValueError:
             skipped.append(SkippedImportFile(path=rel_path, reason="invalid path"))
             continue
@@ -505,9 +559,12 @@ def _assemble_imported_skill(
     )
 
 
-def _extract_tarball_entries(raw_tar_gz: bytes) -> list[tuple[str, bytes]]:
+def _extract_tarball_entries(
+    raw_tar_gz: bytes,
+) -> tuple[list[tuple[str, bytes]], list[SkippedImportFile]]:
     """Safely unpack a gzipped tarball in memory with decompressed-byte and member caps."""
     entries: list[tuple[str, bytes]] = []
+    pre_skipped: list[SkippedImportFile] = []
     member_count = 0
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(raw_tar_gz), mode="rb") as gz:
@@ -520,7 +577,19 @@ def _extract_tarball_entries(raw_tar_gz: bytes) -> list[tuple[str, bytes]]:
                             f"Archive contains more than {MAX_IMPORT_ARCHIVE_MEMBERS} entries",
                             code="too_many_archive_members",
                         )
-                    if not member.isreg():
+                    if member.isdir():
+                        continue
+                    if member.issym() or member.islnk():
+                        pre_skipped.append(
+                            SkippedImportFile(path=member.name, reason="link")
+                        )
+                        continue
+                    if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+                        pre_skipped.append(
+                            SkippedImportFile(
+                                path=member.name, reason="unsupported archive entry"
+                            )
+                        )
                         continue
                     extracted = tf.extractfile(member)
                     if extracted is None:
@@ -533,7 +602,7 @@ def _extract_tarball_entries(raw_tar_gz: bytes) -> list[tuple[str, bytes]]:
         raise SkillImportError(
             f"Could not read GitHub archive: {exc}", code="invalid_archive"
         ) from exc
-    return entries
+    return entries, pre_skipped
 
 
 def _extract_tarball_skill(
@@ -544,9 +613,11 @@ def _extract_tarball_skill(
     single_file_path: str | None,
     fallback_name: str,
 ) -> ImportedSkillDraft:
-    raw_entries = _extract_tarball_entries(raw_tar_gz)
+    raw_entries, pre_skipped = _extract_tarball_entries(raw_tar_gz)
     # Codeload tarballs always wrap everything in `<repo>-<ref>/`.
-    stripped, _ = _strip_single_root(raw_entries)
+    stripped, root = _strip_single_root(raw_entries)
+    if root:
+        pre_skipped = _scope_skipped_files(pre_skipped, f"{root}/")
     return _assemble_imported_skill(
         stripped,
         source_kind="github",
@@ -554,6 +625,7 @@ def _extract_tarball_skill(
         subpath=subpath,
         single_file_path=single_file_path,
         fallback_name=fallback_name,
+        pre_skipped=pre_skipped,
     )
 
 
@@ -567,6 +639,7 @@ def _extract_zip_skill_sync(
             code="upload_too_large",
         )
     entries: list[tuple[str, bytes]] = []
+    pre_skipped: list[SkippedImportFile] = []
     total_decompressed = 0
     try:
         with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
@@ -582,6 +655,9 @@ def _extract_zip_skill_sync(
                 # Skip symlinks (Unix S_IFLNK in high 16 bits of external_attr).
                 mode = (info.external_attr >> 16) & 0o170000
                 if mode == stat.S_IFLNK:
+                    pre_skipped.append(
+                        SkippedImportFile(path=info.filename, reason="link")
+                    )
                     continue
                 chunks: list[bytes] = []
                 file_bytes = 0
@@ -613,14 +689,15 @@ def _extract_zip_skill_sync(
         source_kind="zip",
         source_url=None,
         fallback_name=fallback_name,
+        pre_skipped=pre_skipped,
     )
 
 
 async def extract_zip_skill(
     raw_zip: bytes, *, fallback_name: str = "imported-skill"
 ) -> ImportedSkillDraft:
-    """Unpack and validate a zip upload off the event loop under the per-pod semaphore."""
-    async with _get_import_semaphore():
+    """Unpack and validate a zip upload off the event loop under the per-pod concurrency cap."""
+    with _import_slot():
         return await asyncio.to_thread(
             _extract_zip_skill_sync, raw_zip, fallback_name=fallback_name
         )
@@ -662,12 +739,7 @@ async def _probe_github_ref(
         tar_url = _codeload_tarball_url(owner, repo, candidate_ref)
         try:
             resp = await client.head(tar_url)
-        except (
-            httpx.ConnectError,
-            httpx.ConnectTimeout,
-            httpx.TimeoutException,
-            OutboundHostUnresolved,
-        ) as exc:
+        except (httpx.TransportError, OutboundHostUnresolved) as exc:
             raise SkillImportError(
                 "This server can't reach GitHub; upload a zip or folder instead.",
                 status_code=502,
@@ -701,7 +773,7 @@ async def fetch_github_skill(
 ) -> ImportedSkillDraft:
     """Fetch and unpack a public GitHub skill via ``codeload.github.com``."""
     parsed = parse_github_skill_url(raw_url)
-    async with _get_import_semaphore():
+    with _import_slot():
         owns_client = client is None
         http_client = (
             guarded_async_client(
@@ -753,12 +825,7 @@ async def fetch_github_skill(
                             )
             except SkillImportError:
                 raise
-            except (
-                httpx.ConnectError,
-                httpx.ConnectTimeout,
-                httpx.TimeoutException,
-                OutboundHostUnresolved,
-            ) as exc:
+            except (httpx.TransportError, OutboundHostUnresolved) as exc:
                 raise SkillImportError(
                     "This server can't reach GitHub; upload a zip or folder instead.",
                     status_code=502,

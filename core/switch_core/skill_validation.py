@@ -6,6 +6,7 @@ import hashlib
 import logging
 import posixpath
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -141,7 +142,7 @@ def normalize_skill_file_path(
     rel_path: str,
     *,
     allow_main: bool = False,
-    allow_hidden_or_os_invalid: bool = False,
+    strict: bool = False,
 ) -> str:
     """Validate and normalize a relative path inside a skill bundle."""
     if (
@@ -164,7 +165,7 @@ def normalize_skill_file_path(
         if allow_main:
             return "SKILL.md"
         raise ValueError(f"invalid skill file path: {rel_path!r}")
-    if not allow_hidden_or_os_invalid:
+    if strict:
         if is_hidden_skill_path(normalized):
             raise ValueError(f"hidden skill file path is not allowed: {rel_path!r}")
         if has_os_invalid_skill_segment(normalized):
@@ -174,32 +175,38 @@ def normalize_skill_file_path(
     return normalized
 
 
+def _collision_key(path: str) -> str:
+    return unicodedata.normalize("NFC", path).casefold()
+
+
 def check_skill_path_collisions(paths: list[str] | set[str]) -> None:
-    """Refuse case-insensitive duplicates and file/folder prefix collisions (`a` beside `a/b.md`)."""
-    lowered_seen: dict[str, str] = {}
+    """Refuse case/Unicode-normalization duplicates and file/folder prefix collisions (`a` beside `a/b.md`)."""
+    seen: dict[str, str] = {}
     for p in paths:
-        low = p.lower()
-        if low in lowered_seen:
+        key = _collision_key(p)
+        if key in seen:
             raise ValueError(
-                f"case-colliding skill file paths: {lowered_seen[low]!r} and {p!r}"
+                f"case-colliding skill file paths: {seen[key]!r} and {p!r}"
             )
-        lowered_seen[low] = p
+        seen[key] = p
 
     dir_prefixes: dict[str, str] = {}
     for p in paths:
         parts = p.split("/")
         for depth in range(1, len(parts)):
-            prefix = "/".join(parts[:depth]).lower()
+            prefix = _collision_key("/".join(parts[:depth]))
             dir_prefixes.setdefault(prefix, p)
 
-    for low, orig in lowered_seen.items():
-        if low in dir_prefixes:
+    for key, orig in seen.items():
+        if key in dir_prefixes:
             raise ValueError(
-                f"skill file path {orig!r} collides with folder prefix of {dir_prefixes[low]!r}"
+                f"skill file path {orig!r} collides with folder prefix of {dir_prefixes[key]!r}"
             )
 
 
-def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
+def validate_skill_files(
+    value: dict[str, str] | None, *, strict: bool = False
+) -> dict[str, str] | None:
     if value is None:
         return None
     if len(value) > MAX_SKILL_EXTRA_FILES:
@@ -210,13 +217,16 @@ def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
     for rel_path, file_content in value.items():
         if "\x00" in file_content:
             raise ValueError(f"binary skill file {rel_path!r} is not supported yet")
-        normalized = normalize_skill_file_path(rel_path, allow_main=False)
-        if not is_allowed_skill_file_path(normalized):
+        normalized = normalize_skill_file_path(
+            rel_path, allow_main=False, strict=strict
+        )
+        if strict and not is_allowed_skill_file_path(normalized):
             raise ValueError(f"file type is not allowed in skills: {normalized!r}")
         if normalized in normalized_files:
             raise ValueError(f"duplicate skill file path: {normalized!r}")
         normalized_files[normalized] = file_content
-    check_skill_path_collisions(list(normalized_files.keys()))
+    if strict:
+        check_skill_path_collisions(list(normalized_files.keys()))
     return normalized_files
 
 

@@ -140,7 +140,7 @@ class SkillCreateRequest(BaseModel):
     @field_validator("files")
     @classmethod
     def _files_ok(cls, v: dict[str, str]) -> dict[str, str]:
-        return validate_skill_files(v) or {}
+        return validate_skill_files(v, strict=True) or {}
 
     @model_validator(mode="after")
     def _total_ok(self) -> SkillCreateRequest:
@@ -186,7 +186,7 @@ class SkillUpdateRequest(BaseModel):
     @field_validator("files")
     @classmethod
     def _files_ok(cls, v: dict[str, str] | None) -> dict[str, str] | None:
-        return validate_skill_files(v)
+        return validate_skill_files(v, strict=True)
 
 
 def _to_summary(

@@ -2,8 +2,9 @@
 
 Marked `expand_only`: adds nullable columns to `user_skills` and boolean columns
 with SQL `server_default=true` to `tenants` and `organizations`, so older pods
-continue to insert rows and can roll back via image revert once the
-`skills_github_import` feature flag is removed.
+continue to insert rows. Because an older image refuses to start when the
+deployment lists a feature flag it does not know, remove `skills_github_import`
+from the deployment config before reverting the image.
 """
 
 import sqlalchemy as sa
