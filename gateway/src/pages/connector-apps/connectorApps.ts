@@ -709,7 +709,7 @@ export function setupInstructions(
       redirectStep("Name the connector Switch and add this under Redirect URL:", app.redirect_uris),
       {
         title: "Copy the Client ID and Client Secret",
-        text: "MCP Connectors have no OAuth scopes to pick — HubSpot inherits each signed-in user's own permissions. Save the connector and copy its Client ID and Client Secret.",
+        text: "MCP Connectors have no OAuth scopes to configure on the app — users pick View-only, All, or specific permissions when signing in at HubSpot. Save the connector and copy its Client ID and Client Secret.",
         copy: [],
         link: null,
         items: [],

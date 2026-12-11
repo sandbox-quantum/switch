@@ -685,7 +685,11 @@ export default function ConnectorPage() {
               ]
             : []
         }
-        note={null}
+        note={
+          connection.slug === "hubspot"
+            ? "When authorizing on HubSpot, choose View-only for read-only access or All to enable write tools. Switch still lets you control Read, Write, and Destructive permissions per agent."
+            : null
+        }
         more={
           <>
             {githubThroughApp(connection) && connection.status === "active" && github?.status === "connected" && (
