@@ -7,6 +7,7 @@ import {
 import type { ModelChoice } from '@switch-console/shared/session-v1';
 import { ProviderSessionError, ProviderUnavailableError } from '../adapter';
 import type { OpencodeConfigFile, OpencodePermissionRule } from './config';
+import { managedSkillsPermissionRules } from './home';
 import { type OpencodeSkill, startOpencodeServer, stopOpencodeServer } from './server';
 
 export type OpencodeEvent = Event;
@@ -108,7 +109,13 @@ export function createHttpTransport(options: HttpTransportOptions): OpencodeTran
           console.warn(
             'No connected OpenCode backends were reported. Configure a backend; local models may need no sign-in.'
           );
-        nativeSessionId = await resolveSession(client, input);
+        const sessionPermission = options.skills.length
+          ? [...input.permission, ...managedSkillsPermissionRules(server.configHome)]
+          : input.permission;
+        nativeSessionId = await resolveSession(client, {
+          ...input,
+          permission: sessionPermission,
+        });
       } catch (error) {
         abortController.abort();
         await stopOpencodeServer(server);

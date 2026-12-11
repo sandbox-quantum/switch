@@ -24,6 +24,7 @@ vi.hoisted(() => {
 
 vi.mock('@renderer/lib/ipc', () => ({
   rpc: {
+    featureFlags: { get: async () => ({ success: false }) },
     managedAgents: {
       giveMachineLogin,
       machineLoginOutcome,

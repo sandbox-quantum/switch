@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -141,6 +141,68 @@ describe('reconcile', () => {
     expect(launch!.template.start.input.env).toMatchObject({
       CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat-given',
     });
+  });
+
+  it("gives an agent a key given from Console's key form in the variables its CLI reads", async () => {
+    givenLogin = {
+      status: 'connected',
+      provider: 'droid',
+      revision: '3',
+      kind: 'api-key',
+      credential: 'factory-key-placeholder',
+    };
+    await reconcile(assignment(agent({}, { provider: 'droid' })), deps());
+    expect(runtime.launches()[0]!.template.start.input.env).toMatchObject({
+      FACTORY_API_KEY: 'factory-key-placeholder',
+    });
+  });
+
+  it('gives an agent a model provider key as its provider, model and key', async () => {
+    givenLogin = {
+      status: 'connected',
+      provider: 'goose',
+      revision: '4',
+      kind: 'model-key',
+      credential: JSON.stringify({
+        v: 1,
+        provider: 'amazon-bedrock',
+        key: 'bedrock-key-placeholder',
+        model: 'eu.anthropic.claude-sonnet-5',
+        region: 'eu-central-1',
+      }),
+    };
+    await reconcile(assignment(agent({}, { provider: 'goose' })), deps());
+    const [launch] = runtime.launches();
+    expect(launch!.options.isolation).toBe('isolated');
+    expect(launch!.template.start.input.env).toMatchObject({
+      GOOSE_PROVIDER: 'aws_bedrock',
+      GOOSE_MODEL: 'eu.anthropic.claude-sonnet-5',
+      GOOSE_DISABLE_KEYRING: '1',
+      AWS_BEARER_TOKEN_BEDROCK: 'bedrock-key-placeholder',
+      AWS_REGION: 'eu-central-1',
+    });
+  });
+
+  it('gives each Qwen Code agent a memory folder of its own, under its state root', async () => {
+    await reconcile(
+      assignment(
+        agent({ agent_id: 'agent-1' }, { provider: 'qwen', name: 'one' }),
+        agent({ agent_id: 'agent-2' }, { provider: 'qwen', name: 'two' })
+      ),
+      deps()
+    );
+    const memory = runtime
+      .launches()
+      .map((launch) => launch.template.start.input.env.QWEN_CODE_MEMORY_BASE_DIR);
+    expect(memory).toEqual([
+      '/data/watchers/agent-1/provider-memory',
+      '/data/watchers/agent-2/provider-memory',
+    ]);
+  });
+
+  it('gives an agent on a provider that keeps nothing once per machine no such folder', async () => {
+    await reconcile(assignment(agent()), deps());
+    expect(runtime.launches()[0]!.template.start.input.env).toEqual({});
   });
 
   it('does nothing more once the revision is applied and running', async () => {
@@ -557,12 +619,12 @@ describe('planReconcile', () => {
 
 describe('the providers offered', () => {
   it('refuses an agent of a provider this controller does not offer, as box mode does', () => {
-    const pi = agent({}, { provider: 'pi' });
+    const kiro = agent({}, { provider: 'kiro' });
     const base = { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy };
-    expect(definitionProblem(pi, base)).toBeNull();
-    expect(definitionProblem(pi, { ...base, offered: PROVIDERS })).toBeNull();
-    expect(definitionProblem(pi, { ...base, offered: BOX_PROVIDERS })).toBe(
-      "This controller does not run the provider 'pi'."
+    expect(definitionProblem(kiro, base)).toBeNull();
+    expect(definitionProblem(kiro, { ...base, offered: PROVIDERS })).toBeNull();
+    expect(definitionProblem(kiro, { ...base, offered: BOX_PROVIDERS })).toBe(
+      "This controller does not run the provider 'kiro'."
     );
     expect(definitionProblem(agent(), { ...base, offered: BOX_PROVIDERS })).toBeNull();
   });
@@ -666,25 +728,32 @@ describe('the agent hosts this machine has room for', () => {
 });
 
 describe('skills on a split box', () => {
-  it('sends the skills with the launch and writes none from the controller', async () => {
+  it('carries skills in the session template and sends empty launch skills without writing <cwd>', async () => {
     runtime.skillsAtLaunch = true;
-    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    const skills = [
+      {
+        name: 'switch-buddy-onboarding',
+        content: '# Onboarding\n',
+        files: { 'notes/extra.md': 'Extra\n' },
+      },
+    ];
     const folder = join(dir, 'ws-split');
     mkdirSync(folder);
     policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: folder });
     await reconcile(assignment(agent({}, { name: 'buddy', skills, directory: folder })), deps());
     const launches = runtime.calls.filter((call) => call.kind === 'launch');
     expect(launches).toHaveLength(1);
-    expect((launches[0] as Extract<RuntimeCall, { kind: 'launch' }>).options.skills).toEqual(
-      skills
-    );
+    const launch = launches[0] as Extract<RuntimeCall, { kind: 'launch' }>;
+    expect(launch.options.skills).toEqual([]);
+    expect(launch.template.execution?.skills).toEqual(skills);
     expect(existsSync(join(folder, '.switch'))).toBe(false);
   });
 
-  it('elsewhere writes the skills itself and sends none with the launch', async () => {
+  it('elsewhere carries skills in the session template, leaves <cwd> untouched, and prunes legacy .switch/skills', async () => {
     const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
     const folder = join(dir, 'ws-here');
-    mkdirSync(folder);
+    mkdirSync(join(folder, '.switch', 'skills', 'stale'), { recursive: true });
+    writeFileSync(join(folder, '.switch', '.gitignore'), '*\n');
     policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: folder });
     await reconcile(assignment(agent({}, { name: 'buddy', skills, directory: folder })), deps());
     const launch = runtime.calls.find((call) => call.kind === 'launch') as Extract<
@@ -692,9 +761,9 @@ describe('skills on a split box', () => {
       { kind: 'launch' }
     >;
     expect(launch.options.skills).toBeUndefined();
-    expect(
-      existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'))
-    ).toBe(true);
+    expect(launch.template.execution?.skills).toEqual(skills);
+    expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding'))).toBe(false);
+    expect(existsSync(join(folder, '.switch', 'skills', 'stale'))).toBe(false);
   });
 });
 

@@ -28,7 +28,7 @@ export type ProviderStatus = {
   provider: string;
   installed: boolean;
   version: string | null;
-  auth: 'ok' | 'expired' | 'missing' | 'unknown' | string;
+  auth: 'ok' | 'expired' | 'missing' | 'unconfirmed' | 'unknown' | string;
   auth_source: string | null;
   checked_at: string;
   reason?: string | null;
@@ -102,6 +102,7 @@ export type ManagedAgentView = {
   controller_name: string | null;
   controller_kind: string | null;
   controller_state: string | null;
+  controller_supports_skills?: boolean;
   desired_state: 'running' | 'stopped';
   revision: number;
   definition: ManagedAgentDefinition;

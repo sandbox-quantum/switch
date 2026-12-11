@@ -7,6 +7,12 @@ import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machi
 import type { CloudMachine as CloudMachineContract } from "@switch-console/chat-ui/contracts/switch-servers";
 import { browserSignInState } from "@switch-console/chat-ui/model/browser-sign-in";
 import type { MachineAtRest } from "@switch-console/chat-ui/model/cloud-machine-state";
+import {
+  noProviderSupport,
+  type ProviderSupport,
+  providerSupportFromServer,
+  type ServedProviderSupport,
+} from "@switch-console/chat-ui/model/provider-catalogue";
 import { gatewayFetch } from "./gatewayFetch";
 
 const BASE = "/gateway/management";
@@ -26,11 +32,21 @@ export interface AdvancedField {
   catalogue: { kind: "model" | "model-variant"; model_field?: string } | null;
 }
 
-/** A provider a definition can name. */
-export interface ProviderInfo {
+/**
+ * A provider a definition can name, with what Switch can do for it beyond
+ * running it (`ServedProviderSupport`: the logins a machine can be given,
+ * its browser sign-in, Switch Cloud, this computer's sign-in).
+ */
+export interface ProviderInfo extends ServedProviderSupport {
   id: Provider;
   label: string;
   advanced_fields: AdvancedField[];
+  /** Whether its CLI reviews each action itself, so an agent of it can run in auto mode. */
+  supports_auto_mode: boolean;
+  /** Whether a new agent of it starts in auto mode, where it has one: false where its auto mode reviews nothing. */
+  new_agent_auto_mode: boolean;
+  /** Whether a new agent of it starts with bypass permissions on: only Cursor, which has no auto mode. */
+  new_agent_auto_approve: boolean;
 }
 
 export type DesiredState = "running" | "stopped";
@@ -66,7 +82,7 @@ export interface ProviderStatus {
   provider: string;
   installed: boolean;
   version: string | null;
-  auth: "ok" | "expired" | "missing" | "unknown" | string;
+  auth: "ok" | "expired" | "missing" | "unconfirmed" | "unknown" | string;
   auth_source: string | null;
   checked_at: string;
   reason?: string | null;
@@ -180,7 +196,11 @@ export interface ManagedAgent {
   icon_url: string | null;
   description: string;
   controller_id: string | null;
+  controller_name?: string | null;
+  controller_kind?: string | null;
   controller_state: ControllerState | null;
+  /** Whether the agent's controller advertises isolated multi-file skill delivery (`skills.isolated`). */
+  controller_supports_skills?: boolean;
   desired_state: DesiredState;
   revision: number;
   definition: Definition;
@@ -310,22 +330,38 @@ export function providerLabel(providers: ProviderInfo[], provider: Provider): st
   return providers.find((p) => p.id === provider)?.label ?? provider;
 }
 
-// shortcut: Cursor is the one provider Switch runs with no automatic review of
-// its own; read it from Switch once the providers list says which have one.
-const WITHOUT_AUTO_MODE = new Set(["cursor"]);
-
-/** Whether the provider reviews each action itself, so an agent of it can run in auto mode. */
-export function providerHasAutoMode(provider: Provider): boolean {
-  return !WITHOUT_AUTO_MODE.has(provider);
+/** What Switch can do for `provider` beyond running it, as `providers` says: none where it doesn't name it. */
+export function providerSupport(providers: readonly ProviderInfo[], provider: Provider): ProviderSupport {
+  const info = providers.find((p) => p.id === provider);
+  return info ? providerSupportFromServer(info) : noProviderSupport(provider);
 }
 
-// shortcut: OpenCode is the one provider whose auto mode nothing reviews (Switch's
-// `new_agent_auto_mode`); read it from Switch once the providers list says.
-const UNREVIEWED_AUTO_MODE = new Set(["opencode"]);
+/**
+ * Whether the provider reviews each action itself, so an agent of it can run
+ * in auto mode, as the server's providers list says (`supports_auto_mode`).
+ * One the list does not name (its flag is off, or the list is still loading)
+ * is taken to, as most providers do.
+ */
+export function providerHasAutoMode(provider: ProviderInfo | null | undefined): boolean {
+  return provider?.supports_auto_mode ?? true;
+}
 
-/** Whether auto mode on the provider runs every action unreviewed, so a new agent starts with it off. */
-export function providerAutoModeUnreviewed(provider: Provider): boolean {
-  return UNREVIEWED_AUTO_MODE.has(provider);
+/**
+ * Whether auto mode on the provider runs commands unreviewed, so a new agent
+ * starts with it off (`new_agent_auto_mode` false, as for OpenCode and Factory
+ * Droid). False for one with no auto mode, and for one the list does not name.
+ */
+export function providerAutoModeUnreviewed(provider: ProviderInfo | null | undefined): boolean {
+  return provider ? provider.supports_auto_mode && !provider.new_agent_auto_mode : false;
+}
+
+/**
+ * Whether a new agent of the provider starts with bypass permissions on, as
+ * the server's providers list says (`new_agent_auto_approve`: Cursor alone).
+ * False for one the list does not name.
+ */
+export function providerNewAgentAutoApprove(provider: ProviderInfo | null | undefined): boolean {
+  return provider?.new_agent_auto_approve ?? false;
 }
 
 export function fetchManagedAgents(): Promise<ManagedAgent[]> {

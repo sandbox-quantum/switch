@@ -1,4 +1,4 @@
-import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import { LOGIN_NOT_CONFIRMED, type OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import type { AgentProviderDefinition } from '@shared/core/providers/agent-provider-registry';
 
 /**
@@ -7,9 +7,10 @@ import type { AgentProviderDefinition } from '@shared/core/providers/agent-provi
  * with it, so the one answer the buddy pages go by.
  *
  * `checking`: no report on it yet — the controller is still starting, or has
- * not checked it.
+ * not checked it. `unconfirmed`: signed in, perhaps, with a login kept where
+ * the check can't read it (an OS keychain); Check again tries it.
  */
-export type BuddyProviderState = 'ready' | 'sign-in' | 'install' | 'checking';
+export type BuddyProviderState = 'ready' | 'sign-in' | 'unconfirmed' | 'install' | 'checking';
 
 export type BuddyProvider = {
   id: string;
@@ -35,7 +36,9 @@ export function buddyProviders(
           ? 'install'
           : reported.problem === 'login not checked yet'
             ? 'checking'
-            : 'sign-in';
+            : reported.problem === LOGIN_NOT_CONFIRMED
+              ? 'unconfirmed'
+              : 'sign-in';
     return {
       id: provider.id,
       name: provider.name,

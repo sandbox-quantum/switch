@@ -50,6 +50,9 @@ class _FakeAdapter:
     def set_reaction_handler(self, handler: Any) -> None:
         return None
 
+    def set_post_refused_handler(self, handler: Any) -> None:
+        return None
+
     async def start(self, **kwargs: Any) -> None:
         self.started = True
 

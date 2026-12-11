@@ -11,10 +11,11 @@ import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components
 import { FIX_LABEL } from "@switch-console/chat-ui/contracts/connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@switch-console/chat-ui/primitives/alert";
+import type { ConnectLevel } from "@switch-console/chat-ui/components/connect-level-choice";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button, buttonVariants } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { ArrowLeft, CirclePause, ExternalLink, TriangleAlert } from "lucide-react";
+import { ArrowLeft, CirclePause, ExternalLink, Replace, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -42,8 +43,10 @@ import {
   githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
+import { connectLevels } from "./levels";
 import { formatDate } from "../../theme/format";
 import { AllowListAfterFailure } from "./AllowListSteps";
+import ConnectLevelDialog from "./ConnectLevelDialog";
 import ConnectWayDialog, { pendingManualSignIn } from "./ConnectWayDialog";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import { useLoad } from "../workspace/useLoad";
@@ -207,6 +210,12 @@ function ConnectedPeople({
  */
 export default function ConnectorPage() {
   const { connectorId = "" } = useParams();
+  // One connector's page starts afresh on another's: nothing read for the
+  // first, such as its agents or its Disconnect, stays on the second.
+  return <ConnectorProfile key={connectorId} connectorId={connectorId} />;
+}
+
+function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { session, capabilities } = useAuth();
@@ -216,6 +225,11 @@ export default function ConnectorPage() {
   const admin = capabilities.administersWorkspace;
 
   const [connection, setConnection] = useState<ServiceConnection | null>(null);
+  // The connectors that replace this one, by name, for its notice.
+  const [replacements, setReplacements] = useState<{ slug: string; name: string }[]>([]);
+  // The level the person picked to connect at; null until they pick one.
+  const [pickedLevel, setPickedLevel] = useState<ConnectLevel | null>(null);
+  const [askingLevel, setAskingLevel] = useState(false);
   const [own, setOwn] = useState<ServiceAgent[]>([]);
   const [inWorkspace, setInWorkspace] = useState<ServiceInWorkspace | null>(null);
   // Each agent's type and picture, by id, for the agent cards and picker: the
@@ -272,12 +286,19 @@ export default function ConnectorPage() {
 
   const load = useCallback(async () => {
     try {
-      const found = (await fetchServiceConnections()).find((entry) => entry.slug === connectorId);
+      const all = await fetchServiceConnections();
+      const found = all.find((entry) => entry.slug === connectorId);
       if (!found) {
         setMissing(true);
         return;
       }
       setConnection(found);
+      const replacedBy = found.replaced_by ?? [];
+      setReplacements(
+        all
+          .filter((entry) => replacedBy.includes(entry.slug))
+          .map((entry) => ({ slug: entry.slug, name: entry.name })),
+      );
       if (!found.enabled) return;
       const [agents, workspace, listed] = await Promise.all([
         fetchServiceAgents(connectorId),
@@ -354,21 +375,33 @@ export default function ConnectorPage() {
       });
   }, [returnedFrom, connectorId, connection, load, params, setParams, location.state, opener]);
 
+  // Where there is a level to pick, Connect asks it first.
   const connect = () => {
     setSignInError(null);
+    if (connection !== null && connectLevels(connection).length > 1) {
+      setAskingLevel(true);
+      return;
+    }
+    connectOn(null);
+  };
+
+  // The level a sign-in asks for: the one picked, where the person picks
+  // one, else null, for the highest the service offers.
+  const connectAt = (found: ServiceConnection | null): ConnectLevel | null =>
+    found === null || connectLevels(found).length < 2 ? null : pickedLevel;
+
+  // On from the level, picked or not: the way to sign in, the sign-in's
+  // choices, then the vendor.
+  const connectOn = (level: ConnectLevel | null) => {
     if (connection?.manual_sign_in || connection?.web_allow_list) {
       setAskingWay(true);
       return;
     }
-    signIn();
-  };
-
-  const signIn = () => {
     if (connection?.sign_in_choices?.length) {
       setAskingChoices(true);
       return;
     }
-    leave(connectorId, opener, {}).catch((err: unknown) =>
+    leave(connectorId, opener, {}, level).catch((err: unknown) =>
       setSignInError(err instanceof Error ? err.message : String(err)),
     );
   };
@@ -476,7 +509,12 @@ export default function ConnectorPage() {
     connection.slug === "github" &&
     way === "web" &&
     connection.paste.some((offered) => offered.method === "token");
-  const setUpAt = setUpPath(connection.slug, viewer);
+  const setUpAt = setUpPath(connection.app?.slug ?? connection.slug, viewer);
+  // Other connectors take this one's place: it is not connected anew, and
+  // the person is pointed at them.
+  const replacedBy = connection.replaced_by ?? [];
+  const superseded = replacedBy.length > 0;
+  const levels = connectLevels(connection);
   // Said wherever the next step is signing in through the server's app.
   const inReview =
     connection.app_in_review === true && way === "web" && (!connected || broken !== null)
@@ -521,7 +559,10 @@ export default function ConnectorPage() {
                 <Button disabled>{keyBased ? "Add keys" : "Connect"}</Button>
               </span>
             )}
-            {way === "web" && (!connected || broken) && !choosing && (
+            {way === "web" &&
+              (!connected || broken || (connection.slug !== "github" && !isPasted(connection))) &&
+              !choosing &&
+              !superseded && (
               <Button variant={connected ? "outline" : "default"} onClick={connect} disabled={leaving !== null}>
                 {leaving !== null && <Spinner />}
                 {connected ? "Reconnect" : `Connect ${connection.name}`}
@@ -574,12 +615,37 @@ export default function ConnectorPage() {
       >
         {connectedAs && <p className="text-sm">{connectedAs}</p>}
         {/* The workspace's own notice below says it, with the switch for whoever may. */}
-        {broken && !replaced && <p className="text-sm text-foreground-warning">{broken}</p>}
+        {/* A replaced connector can't be reconnected; its notice below says so. */}
+        {broken && !replaced && !superseded && <p className="text-sm text-foreground-warning">{broken}</p>}
         {state.detail && state.detail !== broken && !off && (
           <p className="text-sm text-foreground-muted">{state.detail}</p>
         )}
         {!connected && way === "console" && <p className="text-sm text-foreground-muted">{CONSOLE_CONNECT_NOTE}</p>}
       </ConnectorProfileHeader>
+
+      {superseded && (
+        <Alert className="border-border *:[svg]:text-foreground-muted" data-testid="replaced-by-notice">
+          <Replace aria-hidden />
+          <AlertTitle>{connection.name} is now separate connectors</AlertTitle>
+          <AlertDescription>
+            <p>
+              Connect{" "}
+              {replacements.map((entry, index) => (
+                <span key={entry.slug}>
+                  {index > 0 && (index === replacements.length - 1 ? " and " : ", ")}
+                  <RouterLink to={`/connectors/${entry.slug}`} className="underline">
+                    {entry.name}
+                  </RouterLink>
+                </span>
+              ))}{" "}
+              instead, each for reading or for reading and writing.
+              {connection.status === "active" &&
+                ` Your ${connection.name} sign-in keeps working until you disconnect it.`}
+              {broken && ` Your ${connection.name} sign-in stopped working, and it can't be reconnected.`}
+            </p>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {replaced && (
         <Alert className="border-border *:[svg]:text-foreground-warning" data-testid="replaced-app-warning">
@@ -731,7 +797,7 @@ export default function ConnectorPage() {
           workspaceName={workspaceName}
           github={github}
           githubError={githubError}
-          onReconnect={way === "web" ? connect : null}
+          onReconnect={way === "web" && !superseded ? connect : null}
           onRefresh={() => void load()}
           onChanged={(warning) => changed(null, warning)}
         />
@@ -757,12 +823,27 @@ export default function ConnectorPage() {
           }}
         />
       )}
+      {askingLevel && (
+        <ConnectLevelDialog
+          connection={connection}
+          levels={levels}
+          agentsOn={own.filter((agent) => agent.granted).map((agent) => agent.name)}
+          reconnecting={isConnected(connection)}
+          onClose={() => setAskingLevel(false)}
+          onContinue={(picked) => {
+            setPickedLevel(picked);
+            setAskingLevel(false);
+            connectOn(picked);
+          }}
+        />
+      )}
       {askingWay && (
         <ConnectWayDialog
           connection={connection}
           workspaceId={workspaceId}
           onClose={() => setAskingWay(false)}
-          onDirect={(choices) => leave(connectorId, opener, choices)}
+          level={connectAt(connection)}
+          onDirect={(choices) => leave(connectorId, opener, choices, connectAt(connection))}
           onUseToken={
             connection.paste.length > 0
               ? () => {
@@ -782,7 +863,7 @@ export default function ConnectorPage() {
         <SignInChoicesDialog
           connection={connection}
           onClose={() => setAskingChoices(false)}
-          onContinue={(choices) => leave(connectorId, opener, choices)}
+          onContinue={(choices) => leave(connectorId, opener, choices, connectAt(connection))}
         />
       )}
       {pasteDialog && (

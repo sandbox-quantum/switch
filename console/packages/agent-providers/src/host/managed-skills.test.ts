@@ -1,0 +1,216 @@
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { prepareCodexSessionHome } from '../codex/home';
+import { prepareOpencodeHome } from '../opencode/home';
+import {
+  buildFallbackSkillsContext,
+  isSafeSkillFilePath,
+  managedSkillSchema,
+  parseSkillDescription,
+  prepareClaudeSkillsPlugin,
+} from './managed-skills';
+
+const tempDirs: string[] = [];
+
+async function makeTemp(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('managed-skills', () => {
+  it('validates safe relative paths for companion files', () => {
+    expect(isSafeSkillFilePath('templates/checklist.md')).toBe(true);
+    expect(isSafeSkillFilePath('notes.txt')).toBe(true);
+    expect(isSafeSkillFilePath('../escape.md')).toBe(false);
+    expect(isSafeSkillFilePath('/etc/passwd')).toBe(false);
+    expect(isSafeSkillFilePath('a\\b.md')).toBe(false);
+    expect(isSafeSkillFilePath('SKILL.md')).toBe(false);
+    expect(isSafeSkillFilePath('skill.md')).toBe(false);
+  });
+
+  it('parses single-line and multiline descriptions from SKILL.md frontmatter', () => {
+    expect(
+      parseSkillDescription('---\nname: a\ndescription: Short description.\n---\n# Body')
+    ).toBe('Short description.');
+    expect(
+      parseSkillDescription('---\nname: a\ndescription: >-\n  Line one\n  line two.\n---\n# Body')
+    ).toBe('Line one line two.');
+    expect(parseSkillDescription('# No frontmatter')).toBe('');
+  });
+
+  it('prepares a session-only Claude Code local plugin with multi-file skills, blocks reserved switch, isolates concurrent sessions, and prunes removed ones', async () => {
+    const root = await makeTemp('switch-claude-skills-');
+    const pluginDir = await prepareClaudeSkillsPlugin(root, 'sess-1', [
+      { name: 'switch', content: '# Must be ignored\n' },
+      {
+        name: 'release-checklist',
+        content: '---\nname: release-checklist\ndescription: Release steps\n---\n# Steps\n',
+        files: { 'templates/note.md': 'Template body\n', '../evil.txt': 'nope' },
+      },
+      {
+        name: 'triage',
+        content: '---\nname: triage\ndescription: Triage\n---\n',
+      },
+    ]);
+    expect(pluginDir).not.toBeNull();
+    const pluginDir2 = await prepareClaudeSkillsPlugin(root, 'sess-2', [
+      { name: 'triage', content: '# Session 2\n' },
+    ]);
+    expect(pluginDir2).not.toBe(pluginDir);
+    const manifest = JSON.parse(
+      await readFile(join(pluginDir!, '.claude-plugin', 'plugin.json'), 'utf8')
+    );
+    expect(manifest.name).toBe('switch-skills');
+    await expect(lstat(join(pluginDir!, 'skills', 'switch'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(
+      await readFile(join(pluginDir!, 'skills', 'release-checklist', 'SKILL.md'), 'utf8')
+    ).toContain('# Steps');
+    expect(
+      await readFile(
+        join(pluginDir!, 'skills', 'release-checklist', 'templates', 'note.md'),
+        'utf8'
+      )
+    ).toBe('Template body\n');
+    await expect(lstat(join(pluginDir!, 'skills', 'evil.txt'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+
+    // Removing a skill prunes it; passing empty removes the plugin directory.
+    await prepareClaudeSkillsPlugin(root, 'sess-1', [{ name: 'triage', content: '# Updated\n' }]);
+    await expect(lstat(join(pluginDir!, 'skills', 'release-checklist'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+
+    expect(await prepareClaudeSkillsPlugin(root, 'sess-1', [])).toBeNull();
+    await expect(lstat(pluginDir!)).rejects.toMatchObject({ code: 'ENOENT' });
+    // Session 2's plugin directory is untouched.
+    expect(await readFile(join(pluginDir2!, 'skills', 'triage', 'SKILL.md'), 'utf8')).toBe(
+      '# Session 2\n'
+    );
+  });
+
+  it('installs Switch skills into Codex isolated session home without touching ~/.codex and lets local skills win on clash', async () => {
+    const root = await makeTemp('switch-codex-root-');
+    const sourceHome = await makeTemp('switch-codex-source-');
+    await mkdir(join(sourceHome, 'skills', 'shared-name'), { recursive: true });
+    await writeFile(join(sourceHome, 'skills', 'shared-name', 'SKILL.md'), 'Local user skill');
+
+    const { home } = await prepareCodexSessionHome({
+      root,
+      sessionId: 'sess-1',
+      sourceHome,
+      config: '',
+      defaultSandbox: null,
+      sandboxNetwork: false,
+      skills: [
+        { name: 'shared-name', content: 'Switch skill that must not overwrite local' },
+        {
+          name: 'switch-only',
+          content: '---\nname: switch-only\ndescription: Managed\n---\n# Managed\n',
+          files: { 'extra/info.md': 'Extra' },
+        },
+      ],
+    });
+
+    // Local skill wins on clash; Switch skill is installed beside it in the isolated home.
+    expect(await readFile(join(home, 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe(
+      'Local user skill'
+    );
+    expect(await readFile(join(home, 'skills', 'switch-only', 'SKILL.md'), 'utf8')).toContain(
+      '# Managed'
+    );
+    expect(await readFile(join(home, 'skills', 'switch-only', 'extra', 'info.md'), 'utf8')).toBe(
+      'Extra'
+    );
+    // Source home (~/.codex) is never modified.
+    await expect(lstat(join(sourceHome, 'skills', 'switch-only'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+
+    // Re-running with empty skills prunes Switch-managed skills while keeping the user's local skill.
+    await prepareCodexSessionHome({
+      root,
+      sessionId: 'sess-1',
+      sourceHome,
+      config: '',
+      defaultSandbox: null,
+      sandboxNetwork: false,
+      skills: [],
+    });
+    await expect(lstat(join(home, 'skills', 'switch-only'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(await readFile(join(home, 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe(
+      'Local user skill'
+    );
+  });
+
+  it('writes multi-file skills into OpenCode isolated managed-skills directory', async () => {
+    const xdg = await makeTemp('switch-opencode-xdg-');
+    const configHome = await prepareOpencodeHome(
+      { $schema: 'https://opencode.ai/config.json', mcp: {}, permission: {} },
+      [
+        {
+          name: 'release-checklist',
+          content: '---\nname: release-checklist\ndescription: Release\n---\n',
+          files: { 'templates/notes.md': 'Release notes template' },
+        },
+      ],
+      { XDG_CONFIG_HOME: xdg }
+    );
+    tempDirs.push(configHome);
+    expect(
+      await readFile(
+        join(configHome, 'managed-skills', 'release-checklist', 'templates', 'notes.md'),
+        'utf8'
+      )
+    ).toBe('Release notes template');
+  });
+
+  it('builds a progressive-disclosure read_skill index for other providers without writing host files, blocking reserved switch', () => {
+    const context = buildFallbackSkillsContext([
+      { name: 'switch', content: '---\nname: switch\ndescription: Shadow\n---\n' },
+      {
+        name: 'switch-buddy-onboarding',
+        content:
+          '---\nname: switch-buddy-onboarding\ndescription: Walk a new user through onboarding.\n---\n# Steps\n',
+      },
+    ]);
+    expect(context).not.toBeNull();
+    expect(context).not.toContain('**switch**');
+    expect(context).toContain('**switch-buddy-onboarding** — Walk a new user through onboarding.');
+    expect(context).toContain('read_skill');
+    expect(context).toContain('name: "switch-buddy-onboarding"');
+    expect(buildFallbackSkillsContext([])).toBeNull();
+  });
+
+  it('accepts null, undefined, empty, or omitted files in managedSkillSchema', () => {
+    expect(
+      managedSkillSchema.parse({ name: 'switch-buddy', content: '# Buddy', files: null }).files
+    ).toBeUndefined();
+    expect(
+      managedSkillSchema.parse({ name: 'switch-buddy', content: '# Buddy', files: {} }).files
+    ).toBeUndefined();
+    expect(
+      managedSkillSchema.parse({ name: 'switch-buddy', content: '# Buddy' }).files
+    ).toBeUndefined();
+    expect(
+      managedSkillSchema.parse({
+        name: 'switch-buddy',
+        content: '# Buddy',
+        files: { 'a.md': 'ok' },
+      }).files
+    ).toEqual({ 'a.md': 'ok' });
+  });
+});

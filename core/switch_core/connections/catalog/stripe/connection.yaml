@@ -24,9 +24,12 @@ auth:
     # takes `mcp` as its only scope; `openid` and `email` are refused
     # (measured).
     registration: dynamic
-    # Stripe compares a loopback redirect's port exactly (another port gets
-    # invalid_redirect_uri, measured), so Console listens on these fixed ones.
-    redirect: [loopback]
+    # Console's sign-ins come back to its loopback listener, the web
+    # dashboard's to Core's callback; the dynamically registered client
+    # carries both. Stripe compares a loopback redirect's port exactly
+    # (another port gets invalid_redirect_uri, measured), so Console listens
+    # on these fixed ones.
+    redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
     # Revocation is advertised in the metadata. A revoke on disconnect ends
     # the whole sign-in: the access token answers 401, the refresh token

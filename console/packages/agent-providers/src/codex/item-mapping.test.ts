@@ -111,6 +111,46 @@ describe('mapCodexItem', () => {
       toolName: 'post_message',
     });
   });
+
+  it('includes the skill name and optional path for read_skill MCP tool calls', () => {
+    expect(
+      mapCodexItem(
+        {
+          type: 'mcpToolCall',
+          id: 'mcp-2',
+          server: 'switch',
+          tool: 'read_skill',
+          arguments: { name: 'sandbox-canary' },
+          status: 'completed',
+          error: null,
+        },
+        'completed'
+      )
+    ).toMatchObject({
+      type: 'mcp_tool_call',
+      title: 'read_skill: sandbox-canary',
+      toolName: 'read_skill',
+    });
+
+    expect(
+      mapCodexItem(
+        {
+          type: 'mcpToolCall',
+          id: 'mcp-3',
+          server: 'switch',
+          tool: 'read_skill',
+          arguments: { name: 'sandbox-canary', path: 'notes/extra.md' },
+          status: 'completed',
+          error: null,
+        },
+        'completed'
+      )
+    ).toMatchObject({
+      type: 'mcp_tool_call',
+      title: 'read_skill: sandbox-canary/notes/extra.md',
+      toolName: 'read_skill',
+    });
+  });
 });
 
 it('uses individual child states rather than the outcome of spawn or wait', () => {

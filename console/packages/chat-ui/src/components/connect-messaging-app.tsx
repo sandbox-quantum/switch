@@ -30,6 +30,7 @@ import {
   isGuidedPlatform,
   isMissingRequired,
   missingFieldsMessage,
+  publicAddressMissing,
 } from '../model/connect-messaging-app';
 import { Button } from '../primitives/button';
 import { Checkbox } from '../primitives/checkbox';
@@ -87,7 +88,7 @@ export type MessagingAppCreated =
  * "Switch" and "messaging app" on the web.
  */
 export type MessagingAppWords = {
-  /** "this server": who can add an app, and where Teams would send its messages. */
+  /** "this server": who can add an app, and where a platform would send its messages. */
   thisServer: string;
   /** "your server’s", in "sends every message to your server’s own address". */
   yourServers: string;
@@ -132,8 +133,10 @@ export type ConnectMessagingAppHost = {
   types: CreateRoomQuery<MessagingAppType[]>;
   /** Asked only of an admin; left idle for anyone else. */
   offers: CreateRoomQuery<MessagingAppOffers>;
-  /** Whether Microsoft could not reach this server, so Teams would receive nothing. */
-  teamsUnreachable: boolean;
+  /** Whether the internet most likely could not reach this server, judged from its
+   * own address: asked only of a server that doesn't say whether it has a public
+   * address for a platform that sends it messages (`publicAddressMissing`). */
+  serverUnreachable: boolean;
   platformLabel: (platform: string) => string;
   docsUrl: (platform: string) => string;
   icons: BridgeIcons;
@@ -163,6 +166,44 @@ export type ConnectMessagingAppHost = {
   renderWebhookStep: (props: { platform: string; webhookUrl: string | null }) => ReactNode;
   ConfirmButton: ComponentType<{ onClick: () => void; disabled: boolean; children: ReactNode }>;
 };
+
+/** Why a platform that sends this server its messages would deliver none here. */
+function PublicAddressNote({
+  label,
+  reason,
+  words,
+  openGuide,
+}: {
+  label: string;
+  reason: 'unset' | 'private';
+  words: Pick<MessagingAppWords, 'thisServer' | 'yourServers' | 'onTheServer'>;
+  openGuide: () => void;
+}) {
+  return (
+    <div
+      role="note"
+      className="rounded-md border border-border bg-background-1 px-3 py-2 text-xs text-foreground"
+    >
+      {label} sends every message to {words.yourServers} own address, so it needs a public HTTPS
+      address that {label} can reach.{' '}
+      {reason === 'unset' ? (
+        <>
+          {capitalized(words.thisServer)} has none configured, so {label} messages would not arrive.
+          Set MESSAGING_PUBLIC_URL {words.onTheServer} first; the{' '}
+        </>
+      ) : (
+        <>
+          {capitalized(words.thisServer)} runs on your computer or a private network, so {label}{' '}
+          messages would not arrive. Run Switch somewhere public first; the{' '}
+        </>
+      )}
+      <button type="button" className="underline underline-offset-2" onClick={openGuide}>
+        {label} setup guide
+      </button>{' '}
+      explains what it needs.
+    </div>
+  );
+}
 
 /**
  * Connecting a messaging app. Where the server has its own app for a platform
@@ -230,6 +271,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
 
   const types = useMemo(() => typesQuery.data ?? [], [typesQuery.data]);
   const selectedType = types.find((t) => t.key === typeKey) ?? null;
+  const addressMissing = selectedType && publicAddressMissing(selectedType, host.serverUnreachable);
   const guided = isGuidedPlatform(selectedType?.key) && hasWorkspace;
   // The guide asks for its tokens as required, whatever the schema says.
   const formFields = connectFormFields(
@@ -499,29 +541,18 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
 
               {showForm && selectedType && (
                 <>
-                  {selectedType.key === 'teams' && host.teamsUnreachable && (
-                    <div
-                      role="note"
-                      className="rounded-md border border-border bg-background-1 px-3 py-2 text-xs text-foreground"
-                    >
-                      Microsoft Teams sends every message to {words.yourServers} own address, so it
-                      needs a public HTTPS address that Microsoft can reach.{' '}
-                      {capitalized(words.thisServer)} runs on your computer or a private network, so
-                      Teams messages would not arrive. Run Switch somewhere public first; the{' '}
-                      <button
-                        type="button"
-                        className="underline underline-offset-2"
-                        onClick={() =>
-                          void host.openExternal(
-                            host.docsUrl('teams'),
-                            'Could not open the setup guide'
-                          )
-                        }
-                      >
-                        Teams setup guide
-                      </button>{' '}
-                      explains what it needs.
-                    </div>
+                  {addressMissing && (
+                    <PublicAddressNote
+                      label={platformLabel(selectedType.key)}
+                      reason={addressMissing}
+                      words={words}
+                      openGuide={() =>
+                        void host.openExternal(
+                          host.docsUrl(selectedType.key),
+                          'Could not open the setup guide'
+                        )
+                      }
+                    />
                   )}
 
                   {selectedType.key === 'telegram' && (

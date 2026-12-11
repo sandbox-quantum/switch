@@ -7,7 +7,7 @@
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "Scout (AI agent)"
+      "username": "Scout"
     },
     "method": "chat.postMessage"
   },
@@ -19,7 +19,7 @@
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "Reviewer <QA> & *co* (AI agent)"
+      "username": "Reviewer <QA> & *co*"
     },
     "method": "chat.postMessage"
   },
@@ -31,7 +31,7 @@
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "wide-icon (AI agent)"
+      "username": "wide-icon"
     },
     "method": "chat.postMessage"
   },

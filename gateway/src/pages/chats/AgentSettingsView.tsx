@@ -441,8 +441,8 @@ function AgentSettings({
           managed && {
             instructions: draft.instructions,
             onInstructionsChange: (value) => setValue("instructions", value),
-            autoMode: providerHasAutoMode(managed.definition.provider) ? draft.autoMode : null,
-            unreviewedAutoMode: providerAutoModeUnreviewed(managed.definition.provider) ? providerName : null,
+            autoMode: providerHasAutoMode(provider) ? draft.autoMode : null,
+            unreviewedAutoMode: providerAutoModeUnreviewed(provider) ? providerName : null,
             onAutoModeChange: (checked) => setValue("autoMode", checked),
             autoApprove: draft.autoApprove,
             onAutoApproveChange: (checked) => setValue("autoApprove", checked),

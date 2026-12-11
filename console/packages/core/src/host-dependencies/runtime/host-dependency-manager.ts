@@ -329,7 +329,9 @@ export class HostDependencyManager {
       descriptor.commands[0] ?? id,
       resolvedPath,
       versionArgs,
-      this.ctx
+      this.ctx,
+      undefined,
+      this.versionEnv(descriptor)
     );
     const fullState = dependencyStateFromProbeResult(descriptor, resolvedPath, probeResult);
     this.updateState(fullState);
@@ -419,7 +421,14 @@ export class HostDependencyManager {
         version = fullState.version;
         status = fullState.status;
       } else if (!descriptor.skipVersionProbe) {
-        const probe = await runVersionProbe(primaryCommand, pathEntry, versionArgs, this.ctx);
+        const probe = await runVersionProbe(
+          primaryCommand,
+          pathEntry,
+          versionArgs,
+          this.ctx,
+          undefined,
+          this.versionEnv(descriptor)
+        );
         status = resolveProbeStatus(descriptor, pathEntry, probe);
         if (status === 'available') version = extractVersion(probe);
       }
@@ -518,7 +527,14 @@ export class HostDependencyManager {
       const pathExists = await resolveCommandPath(value, this.ctx, this.platform);
       if (pathExists) {
         const realpath = await resolveRealpath(pathExists, this.ctx, this.platform);
-        const pathProbe = await runVersionProbe(value, value, versionArgs, this.ctx);
+        const pathProbe = await runVersionProbe(
+          value,
+          value,
+          versionArgs,
+          this.ctx,
+          undefined,
+          this.versionEnv(descriptor)
+        );
         const status = dependencyStateFromProbeResult(descriptor, pathExists, pathProbe).status;
         return {
           id: 'path',
@@ -551,7 +567,14 @@ export class HostDependencyManager {
     const cliPath = await resolveCommandPath(value, this.ctx, this.platform);
     if (cliPath) {
       const realpath = await resolveRealpath(cliPath, this.ctx, this.platform);
-      const cliProbe = await runVersionProbe(value, cliPath, versionArgs, this.ctx);
+      const cliProbe = await runVersionProbe(
+        value,
+        cliPath,
+        versionArgs,
+        this.ctx,
+        undefined,
+        this.versionEnv(descriptor)
+      );
       const status = dependencyStateFromProbeResult(descriptor, cliPath, cliProbe).status;
       return {
         id: 'cli',
@@ -604,6 +627,14 @@ export class HostDependencyManager {
    *   - null:          probed but no method → refuse PM; CLI only
    *   - undefined:     no probe yet → fall back to recommended option
    */
+  private versionEnv(
+    descriptor: DependencyDescriptor
+  ): { vars: Readonly<Record<string, string>>; platform: Platform } | undefined {
+    return descriptor.versionEnv
+      ? { vars: descriptor.versionEnv, platform: this.platform }
+      : undefined;
+  }
+
   private resolveUpdatePlan(
     effectiveMethod: InstallMethod | null | undefined,
     descriptor: DependencyDescriptor,

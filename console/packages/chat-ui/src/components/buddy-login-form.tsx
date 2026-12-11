@@ -1,7 +1,7 @@
 import { TriangleAlert } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { MachineLoginInput } from '../contracts/machine-logins';
-import { browserSignInAccount } from '../model/buddy-setup';
+import { type ModelKeySupport, modelKeyLoginCredential } from '../model/model-key-login';
 import { type LoginKind, type LoginKindOption, loginHint } from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
 import { VERTEX_DEFAULT_REGION, vertexLoginCredential } from '../model/vertex-login';
@@ -10,6 +10,13 @@ import { Input } from '../primitives/input';
 import { SegmentedControl } from '../primitives/segmented-control';
 import { Textarea } from '../primitives/textarea';
 import { GetStartedAlert } from './get-started';
+import {
+  ModelKeyDetails,
+  type ModelKeyDraft,
+  modelKeyDraft,
+  modelKeyDraftReady,
+  ModelKeyProvider,
+} from './model-key-fields';
 import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
 
 /** What switch-buddy's provider is given: a login pasted or picked, or a browser sign-in on the machine. */
@@ -57,7 +64,9 @@ function message(error: unknown, fallback: string): string {
 export function BuddyLoginForm({
   provider,
   name,
+  account,
   kinds,
+  modelKey = null,
   thisComputer,
   sealedNote,
   onStart,
@@ -65,8 +74,12 @@ export function BuddyLoginForm({
 }: {
   provider: string;
   name: string;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`), such as "ChatGPT". */
+  account: string;
   /** The logins it can be given here, the first picked at first. */
   kinds: LoginKindOption[];
+  /** How it takes a model provider key here (`modelKeyOn`), where `kinds` offers one. */
+  modelKey?: ModelKeySupport | null;
   /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
   thisComputer: boolean;
   /** What becomes of a login pasted or picked (`sealedLoginNote`). */
@@ -86,16 +99,22 @@ export function BuddyLoginForm({
   const picker = useRef<HTMLInputElement>(null);
   const value = shown.value;
   const browser = value === 'browser';
-  const account = browserSignInAccount(provider, name);
   const vertexKey = value === 'vertex' && vertexSource === 'key';
-  const needsCredential = vertexKey || value === 'setup-token' || value === 'api-key';
+  const modelKeyed = value === 'model-key' && modelKey !== null;
+  const [draft, setDraft] = useState<ModelKeyDraft | null>(() =>
+    modelKey ? modelKeyDraft(modelKey) : null
+  );
+  const needsCredential =
+    vertexKey || value === 'setup-token' || value === 'api-key' || value === 'model-key';
   const ready =
     browser || value === 'this-computer'
       ? true
-      : value === 'auth-json'
-        ? credential !== ''
-        : (!needsCredential || credential.trim() !== '') &&
-          (value !== 'vertex' || (project.trim() !== '' && region.trim() !== ''));
+      : modelKeyed
+        ? credential.trim() !== '' && draft !== null && modelKeyDraftReady(modelKey, draft)
+        : value === 'auth-json'
+          ? credential !== ''
+          : (!needsCredential || credential.trim() !== '') &&
+            (value !== 'vertex' || (project.trim() !== '' && region.trim() !== ''));
 
   const choose = (next: LoginKind) => {
     setKind(next);
@@ -120,6 +139,13 @@ export function BuddyLoginForm({
       };
     }
     if (value === 'auth-json') return { source: 'typed', kind: 'auth-json', credential };
+    if (value === 'model-key') {
+      if (!modelKeyed || !draft)
+        throw new Error('Give a model provider key from AI providers, on the machine’s row.');
+      // Checked as the machine will check it, so a mistake is said here.
+      modelKeyLoginCredential({ ...draft, key: credential });
+      return { source: 'model-key', ...draft, key: credential.trim() };
+    }
     return { source: 'typed', kind: value, credential: credential.trim() };
   };
 
@@ -205,7 +231,9 @@ export function BuddyLoginForm({
           {browser ? (
             `Sign in with your ${account} account`
           ) : (
-            <WithCode text={loginHint(provider, name, value, vertexSource)} />
+            <WithCode
+              text={loginHint(provider, name, value, vertexSource, modelKey?.baseUrl === true)}
+            />
           )}
         </p>
       )}
@@ -255,16 +283,22 @@ export function BuddyLoginForm({
         </>
       )}
       {value === 'auth-json' && filePicker}
-      {(value === 'setup-token' || value === 'api-key') && (
+      {modelKeyed && draft && (
+        <ModelKeyProvider support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+      )}
+      {(value === 'setup-token' || value === 'api-key' || modelKeyed) && (
         <Input
           type="password"
-          aria-label={shown.label}
+          aria-label={modelKeyed ? 'API key' : shown.label}
           placeholder={isOpenCodeKey(provider, value) ? 'oc_sk_…' : shown.label}
           autoComplete="off"
           autoFocus
           value={credential}
           onChange={(event) => setCredential(event.target.value)}
         />
+      )}
+      {modelKeyed && draft && (
+        <ModelKeyDetails support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
       )}
       {!browser && <p className="text-xs text-foreground-muted">{sealedNote}</p>}
       {error && <GetStartedAlert>{error}</GetStartedAlert>}

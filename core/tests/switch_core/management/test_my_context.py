@@ -601,6 +601,33 @@ async def test_a_service_off_in_the_workspace_is_not_available(
     assert (off["unavailable_reason"], off["unavailable_code"]) == (None, None)
 
 
+async def test_a_replaced_service_is_not_offered_to_connect(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    harness.protocol.service_broker = ServiceBroker(
+        session_factory=harness.session_factory,
+        keyring=TEST_KEYRING,
+        catalog=CATALOG,
+        adapters={"github": harness.vendor},
+        organization_apps=None,
+        disabled={},
+        store=ServiceConnectionStore(),
+        token_retention=timedelta(days=30),
+        workspace_services=WorkspaceServiceStore(),
+        workspace_gate=True,
+        public_url=None,
+        allow_non_expiring_keys=False,
+    )
+    buddy_id, key, _ = await _setup(harness)
+
+    context = await _context(client, buddy_id, key)
+
+    slugs = {entry["slug"] for entry in context["services"]}
+    assert "google-workspace" not in slugs
+    assert "google-docs" in slugs
+    assert _service(context, "google-docs")["replaced_by"] == []
+
+
 async def test_a_connection_through_a_replaced_app_needs_reconnecting(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
@@ -638,7 +665,7 @@ async def test_it_says_which_access_a_grant_of_each_service_may_ask_for(
         return entry["access_levels"], entry["on_or_off_gives"]
 
     assert await levels("github") == (["read", "write"], None)
-    assert await levels("google-workspace") == ([], None)
+    assert await levels("google-docs") == ([], None)
 
     async with harness.session_factory() as session:
         await connect_github(session, ada_id, TEST_KEYRING)

@@ -63,6 +63,7 @@ export function hasConnectionIcon(slug: string): boolean {
 }
 
 const TILE_SIZE = {
+  sm: { tile: 'size-5 rounded text-[10px]', mark: 'size-3.5' },
   md: { tile: 'size-9 rounded-md text-sm', mark: 'size-6' },
   lg: { tile: 'size-11 rounded-lg text-base', mark: 'size-7' },
   xl: { tile: 'size-16 rounded-xl text-2xl', mark: 'size-10' },
