@@ -114,6 +114,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
 
   const handleNewFile = () => {
     if (disabled || isFull) return;
+    cancellingRenameRef.current = false;
     const id = `wf-${nextWebRowId++}`;
     onChange([...rows, { id, path: "", content: "", isNew: true }]);
     setOpenIds((prev) => new Set(prev).add(id));
@@ -224,18 +225,21 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
 
   const cancellingRenameRef = useRef(false);
 
+  const startRename = (row: EditableSkillFile) => {
+    cancellingRenameRef.current = false;
+    setRenamingId(row.id);
+    setRenameDraft(row.path);
+  };
+
   const commitRename = (row: EditableSkillFile) => {
     if (cancellingRenameRef.current) {
       cancellingRenameRef.current = false;
       return;
     }
     const trimmed = renameDraft.trim();
-    if (!trimmed && row.isNew && !row.content.trim()) {
-      onChange(rows.filter((r) => r.id !== row.id));
-      setRenamingId(null);
-      return;
-    }
-    onChange(rows.map((r) => (r.id === row.id ? { ...r, path: trimmed, isNew: false } : r)));
+    onChange(
+      rows.map((r) => (r.id === row.id ? { ...r, path: trimmed, isNew: !trimmed && r.isNew } : r)),
+    );
     setRenamingId(null);
   };
 
@@ -369,34 +373,31 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                   spacing={1}
                   sx={{ px: 1.5, py: 1 }}
                 >
-                  <Box
-                    component="button"
-                    type="button"
-                    disabled={row.removed}
-                    onClick={() => toggleOpen(row.id)}
-                    sx={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 1,
-                      flex: 1,
-                      minWidth: 0,
-                      border: 0,
-                      background: "transparent",
-                      color: "inherit",
-                      cursor: row.removed ? "default" : "pointer",
-                      p: 0,
-                      textAlign: "left",
-                    }}
-                  >
-                    {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                    {isRenaming ? (
+                  {isRenaming ? (
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 1, flex: 1, minWidth: 0 }}>
+                      <Box
+                        component="button"
+                        type="button"
+                        aria-label={isOpen ? "Collapse file" : "Expand file"}
+                        onClick={() => toggleOpen(row.id)}
+                        sx={{
+                          display: "flex",
+                          alignItems: "center",
+                          border: 0,
+                          background: "transparent",
+                          color: "inherit",
+                          cursor: "pointer",
+                          p: 0,
+                        }}
+                      >
+                        {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                      </Box>
                       <TextField
                         size="small"
                         autoFocus
                         fullWidth
                         value={renameDraft}
                         placeholder="references/notes.md"
-                        onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           setRenameDraft(e.target.value);
                         }}
@@ -412,7 +413,28 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                         onBlur={() => commitRename(row)}
                         slotProps={{ htmlInput: { style: { fontFamily: "monospace", fontSize: 13 } } }}
                       />
-                    ) : (
+                    </Box>
+                  ) : (
+                    <Box
+                      component="button"
+                      type="button"
+                      disabled={row.removed}
+                      onClick={() => toggleOpen(row.id)}
+                      sx={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 1,
+                        flex: 1,
+                        minWidth: 0,
+                        border: 0,
+                        background: "transparent",
+                        color: "inherit",
+                        cursor: row.removed ? "default" : "pointer",
+                        p: 0,
+                        textAlign: "left",
+                      }}
+                    >
+                      {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                       <Typography
                         variant="body2"
                         noWrap
@@ -424,8 +446,8 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                       >
                         {row.path || "(unnamed file)"}
                       </Typography>
-                    )}
-                  </Box>
+                    </Box>
+                  )}
 
                   {row.removed ? (
                     <Stack direction="row" spacing={1} alignItems="center">
@@ -450,10 +472,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                         type="button"
                         size="small"
                         disabled={disabled}
-                        onClick={() => {
-                          setRenamingId(row.id);
-                          setRenameDraft(row.path);
-                        }}
+                        onClick={() => startRename(row)}
                       >
                         Rename
                       </Button>

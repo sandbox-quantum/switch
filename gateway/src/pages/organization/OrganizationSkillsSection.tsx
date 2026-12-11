@@ -81,7 +81,7 @@ export default function OrganizationSkillsSection({ orgName }: Props) {
           <Switch
             checked={checked}
             disabled={saving}
-            inputProps={{ "aria-label": "Allow importing skills from GitHub" }}
+            slotProps={{ input: { "aria-label": "Allow importing skills from GitHub" } }}
             onChange={(_, next) => void handleToggle(next)}
           />
         </Stack>

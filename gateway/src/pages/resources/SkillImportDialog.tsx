@@ -77,6 +77,8 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
   );
   const [selectedSource, setSelectedSource] = useState<SourceChoice | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const requestGenRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
   const [importPreview, setImportPreview] = useState<{
@@ -194,39 +196,54 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
     return { source: "github", url: src.url, confirm, previewSha256 };
   };
 
+  const handleCancel = () => {
+    if (isSaving) return;
+    requestGenRef.current += 1;
+    setBusyLabel(null);
+    onClose();
+  };
+
   const handleContinue = async () => {
     const src = effectiveSource();
     if (!src) return;
+    const gen = ++requestGenRef.current;
     setError(null);
     setBusyLabel(src.kind === "github" ? "Fetching from GitHub…" : "Reading files…");
     try {
       if (isReimport && reimportTarget) {
         const res = await reimportSkill(reimportTarget.id, toReimportInput(src, false));
+        if (requestGenRef.current !== gen) return;
         setReimportPreview({
           source: src,
           result: { ...res, skipped_files: mergeSkipped(src, res.skipped_files) },
         });
       } else {
         const res = await importSkill(toImportInput(src, false));
+        if (requestGenRef.current !== gen) return;
         setImportPreview({
           source: src,
           result: { ...res, skipped_files: mergeSkipped(src, res.skipped_files) },
         });
       }
     } catch (err) {
+      if (requestGenRef.current !== gen) return;
       setError(err instanceof Error ? err.message : "Could not import skill.");
     } finally {
-      setBusyLabel(null);
+      if (requestGenRef.current === gen) {
+        setBusyLabel(null);
+      }
     }
   };
 
   const handleReplaceExisting = async () => {
     if (!importPreview?.result.existing_skill_id) return;
+    const gen = ++requestGenRef.current;
     setError(null);
     setBusyLabel("Checking existing skill…");
     try {
       const existing = await loadSkill(importPreview.result.existing_skill_id);
       const res = await reimportSkill(existing.id, toReimportInput(importPreview.source, false));
+      if (requestGenRef.current !== gen) return;
       setReplaceTarget(existing);
       setReimportPreview({
         source: importPreview.source,
@@ -234,15 +251,19 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
       });
       setImportPreview(null);
     } catch (err) {
+      if (requestGenRef.current !== gen) return;
       setError(err instanceof Error ? err.message : "Could not load existing skill.");
     } finally {
-      setBusyLabel(null);
+      if (requestGenRef.current === gen) {
+        setBusyLabel(null);
+      }
     }
   };
 
   const handleConfirm = async () => {
     setError(null);
     if (reimportPreview && activeReimportTarget) {
+      setIsSaving(true);
       setBusyLabel("Replacing skill…");
       try {
         const res = await reimportSkill(
@@ -253,11 +274,13 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not replace skill.");
       } finally {
+        setIsSaving(false);
         setBusyLabel(null);
       }
       return;
     }
     if (importPreview) {
+      setIsSaving(true);
       setBusyLabel("Importing skill…");
       try {
         const res = await importSkill(
@@ -267,6 +290,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not import skill.");
       } finally {
+        setIsSaving(false);
         setBusyLabel(null);
       }
     }
@@ -317,7 +341,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
           : "Import a skill";
 
   return (
-    <Dialog open={open} onClose={busyLabel ? undefined : onClose} maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={isSaving ? undefined : handleCancel} maxWidth="sm" fullWidth>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 0.5 }}>
@@ -334,7 +358,9 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
           {reimportPreview && activeReimportTarget ? (
             <Stack spacing={1.5}>
               <Typography variant="body2">
-                All its files will be replaced with the files from{" "}
+                All its files will be replaced with the{" "}
+                {reimportPreview.result.files?.length ?? 0}{" "}
+                {(reimportPreview.result.files?.length ?? 0) === 1 ? "file" : "files"} from{" "}
                 <Box component="span" sx={MONO_SX}>
                   {sourceLabel(reimportPreview.source)}
                 </Box>
@@ -363,6 +389,27 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                   ? ` The new SKILL.md calls it ${reimportPreview.result.renamed_from}; Switch changes that back.`
                   : ""}
               </Typography>
+              {reimportPreview.result.files && reimportPreview.result.files.length > 0 && (
+                <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
+                  <Stack spacing={0.5}>
+                    {reimportPreview.result.files.map((item) => (
+                      <Stack
+                        key={item.path}
+                        direction="row"
+                        justifyContent="space-between"
+                        spacing={2}
+                      >
+                        <Typography variant="caption" noWrap sx={MONO_SX}>
+                          ✓ {item.path}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+                          {formatSize(item.size_bytes)}
+                        </Typography>
+                      </Stack>
+                    ))}
+                  </Stack>
+                </Box>
+              )}
               {renderSkipped(reimportPreview.result.skipped_files)}
             </Stack>
           ) : importPreview ? (
@@ -555,7 +602,7 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
           </Button>
         )}
         <Stack direction="row" spacing={1}>
-          <Button onClick={onClose} disabled={Boolean(busyLabel)}>
+          <Button onClick={handleCancel} disabled={isSaving}>
             Cancel
           </Button>
           {reimportPreview ? (

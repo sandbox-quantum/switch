@@ -74,7 +74,7 @@ export default function WorkspaceSkillsSection() {
           <Switch
             checked={checked}
             disabled={!canEdit}
-            inputProps={{ "aria-label": "Allow importing skills from GitHub" }}
+            slotProps={{ input: { "aria-label": "Allow importing skills from GitHub" } }}
             onChange={(_, next) => void handleToggle(next)}
           />
         </Stack>

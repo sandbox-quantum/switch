@@ -7,7 +7,7 @@ import {
 } from '@switch-console/chat-ui/primitives/dialog';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Check, FileArchive, FolderOpen } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import type {
@@ -82,6 +82,8 @@ export function SkillImportDialog({
   );
   const [selectedSource, setSelectedSource] = useState<SourceChoice | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const requestGenRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
   const [importPreview, setImportPreview] = useState<{
@@ -182,9 +184,16 @@ export function SkillImportDialog({
     return [...localSkipped.filter((item) => !seen.has(item.path)), ...serverSkipped];
   };
 
+  const handleCancel = () => {
+    if (isSaving) return;
+    requestGenRef.current += 1;
+    onClose();
+  };
+
   const handleContinue = async () => {
     const src = effectiveSource();
     if (!src) return;
+    const gen = ++requestGenRef.current;
     setError(null);
     setBusyLabel(src.kind === 'github' ? 'Fetching from GitHub…' : 'Reading files…');
     try {
@@ -194,6 +203,7 @@ export function SkillImportDialog({
           skillId: activeReimportTarget.id,
           input: toReimportInput(src, false),
         });
+        if (requestGenRef.current !== gen) return;
         setReimportPreview({
           source: src,
           result: { ...res, skippedFiles: mergeSkipped(src, res.skippedFiles) },
@@ -203,19 +213,24 @@ export function SkillImportDialog({
           workspaceId,
           input: toImportInput(src, false),
         });
+        if (requestGenRef.current !== gen) return;
         setImportPreview({
           source: src,
           result: { ...res, skippedFiles: mergeSkipped(src, res.skippedFiles) },
         });
       }
     } catch (err) {
+      if (requestGenRef.current !== gen) return;
       setError(failureText(err, 'Could not import skill.'));
     } finally {
-      setBusyLabel(null);
+      if (requestGenRef.current === gen) {
+        setBusyLabel(null);
+      }
     }
   };
 
   const handleSwitchToReplaceExisting = async (existingSkillId: string, src: SourceChoice) => {
+    const gen = ++requestGenRef.current;
     setError(null);
     setBusyLabel('Checking existing skill…');
     try {
@@ -225,6 +240,7 @@ export function SkillImportDialog({
         skillId: existing.id,
         input: toReimportInput(src, false),
       });
+      if (requestGenRef.current !== gen) return;
       setActiveReimportTarget(existing);
       setImportPreview(null);
       setReimportPreview({
@@ -232,15 +248,19 @@ export function SkillImportDialog({
         result: { ...res, skippedFiles: mergeSkipped(src, res.skippedFiles) },
       });
     } catch (err) {
+      if (requestGenRef.current !== gen) return;
       setError(failureText(err, 'Could not prepare replacement preview.'));
     } finally {
-      setBusyLabel(null);
+      if (requestGenRef.current === gen) {
+        setBusyLabel(null);
+      }
     }
   };
 
   const handleConfirm = async () => {
     setError(null);
     if (reimportPreview && activeReimportTarget) {
+      setIsSaving(true);
       setBusyLabel('Replacing skill…');
       try {
         const res = await rpc.workspaces.reimportSkill({
@@ -256,11 +276,13 @@ export function SkillImportDialog({
       } catch (err) {
         setError(failureText(err, 'Could not replace skill.'));
       } finally {
+        setIsSaving(false);
         setBusyLabel(null);
       }
       return;
     }
     if (importPreview) {
+      setIsSaving(true);
       setBusyLabel('Importing skill…');
       try {
         const res = await rpc.workspaces.importSkill({
@@ -271,6 +293,7 @@ export function SkillImportDialog({
       } catch (err) {
         setError(failureText(err, 'Could not import skill.'));
       } finally {
+        setIsSaving(false);
         setBusyLabel(null);
       }
     }
@@ -318,11 +341,11 @@ export function SkillImportDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busyLabel) onClose();
+        if (!open && !isSaving) handleCancel();
       }}
     >
       <DialogContent className="sm:max-w-lg">
-        <DialogHeader showCloseButton={!busyLabel}>
+        <DialogHeader showCloseButton={!isSaving}>
           <DialogTitle className="text-base font-semibold text-foreground">
             {headingText}
           </DialogTitle>
@@ -330,7 +353,7 @@ export function SkillImportDialog({
 
         <div className="flex flex-col gap-4 overflow-y-auto px-6 pb-6">
           {!importPreview && !reimportPreview && (
-            <p className="text-muted-foreground -mt-2 text-xs">
+            <p className="text-muted-foreground text-xs">
               {githubEnabled
                 ? 'Switch keeps a copy. It remembers where it came from, but never updates by itself.'
                 : 'Switch keeps a copy of the files.'}
@@ -385,8 +408,8 @@ export function SkillImportDialog({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    disabled={Boolean(busyLabel)}
-                    onClick={onClose}
+                    disabled={isSaving}
+                    onClick={handleCancel}
                   >
                     Cancel
                   </Button>
@@ -473,8 +496,8 @@ export function SkillImportDialog({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    disabled={Boolean(busyLabel)}
-                    onClick={onClose}
+                    disabled={isSaving}
+                    onClick={handleCancel}
                   >
                     Cancel
                   </Button>
@@ -575,8 +598,8 @@ export function SkillImportDialog({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={Boolean(busyLabel)}
-                  onClick={onClose}
+                  disabled={isSaving}
+                  onClick={handleCancel}
                 >
                   Cancel
                 </Button>

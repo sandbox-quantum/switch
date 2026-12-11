@@ -100,6 +100,7 @@ export function SkillFilesSection({
 
   const handleNewFile = () => {
     if (disabled || isFull) return;
+    cancellingRenameRef.current = false;
     const id = `f-${_nextRowId++}`;
     onChange([...rows, { id, path: '', content: '', isNew: true }]);
     setOpenIds((prev) => new Set(prev).add(id));
@@ -198,12 +199,9 @@ export function SkillFilesSection({
       return;
     }
     const trimmed = renameDraft.trim();
-    if (!trimmed && row.isNew && !row.content.trim()) {
-      onChange(rows.filter((r) => r.id !== row.id));
-      setRenamingId(null);
-      return;
-    }
-    onChange(rows.map((r) => (r.id === row.id ? { ...r, path: trimmed, isNew: false } : r)));
+    onChange(
+      rows.map((r) => (r.id === row.id ? { ...r, path: trimmed, isNew: !trimmed && r.isNew } : r))
+    );
     setRenamingId(null);
   };
 
@@ -354,24 +352,25 @@ export function SkillFilesSection({
             return (
               <div key={row.id} className="group flex flex-col">
                 <div className="flex items-center gap-2 px-3 py-2 text-xs">
-                  <button
-                    type="button"
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                    disabled={row.removed}
-                    onClick={() => toggleOpen(row.id)}
-                  >
-                    {isOpen ? (
-                      <ChevronDown className="text-muted-foreground size-3.5 shrink-0" />
-                    ) : (
-                      <ChevronRight className="text-muted-foreground size-3.5 shrink-0" />
-                    )}
-                    {isRenaming ? (
+                  {isRenaming ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={isOpen ? 'Collapse file' : 'Expand file'}
+                        className="shrink-0"
+                        onClick={() => toggleOpen(row.id)}
+                      >
+                        {isOpen ? (
+                          <ChevronDown className="text-muted-foreground size-3.5 shrink-0" />
+                        ) : (
+                          <ChevronRight className="text-muted-foreground size-3.5 shrink-0" />
+                        )}
+                      </button>
                       <input
                         type="text"
                         autoFocus
                         value={renameDraft}
                         placeholder="references/notes.md"
-                        onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           setRenameDraft(e.target.value);
                         }}
@@ -387,7 +386,19 @@ export function SkillFilesSection({
                         onBlur={() => commitRename(row)}
                         className="border-input w-full rounded border bg-background px-2 py-0.5 font-mono text-xs text-foreground"
                       />
-                    ) : (
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      disabled={row.removed}
+                      onClick={() => toggleOpen(row.id)}
+                    >
+                      {isOpen ? (
+                        <ChevronDown className="text-muted-foreground size-3.5 shrink-0" />
+                      ) : (
+                        <ChevronRight className="text-muted-foreground size-3.5 shrink-0" />
+                      )}
                       <span
                         className={`truncate font-mono ${
                           row.removed ? 'text-muted-foreground line-through' : 'text-foreground'
@@ -395,8 +406,8 @@ export function SkillFilesSection({
                       >
                         {row.path || '(unnamed file)'}
                       </span>
-                    )}
-                  </button>
+                    </button>
+                  )}
 
                   {row.removed ? (
                     <div className="flex items-center gap-2">
