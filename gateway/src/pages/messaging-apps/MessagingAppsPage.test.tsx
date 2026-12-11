@@ -62,6 +62,7 @@ vi.mock("../../data/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/api")>()),
   updateBridge: vi.fn(),
   deleteBridge: vi.fn(),
+  restartBridge: vi.fn(),
   disconnectApp: vi.fn(),
   beginAppInstall: vi.fn(),
   fetchUnconfirmedLinks: vi.fn(),
@@ -386,6 +387,39 @@ describe("MessagingAppsPage", () => {
     openMenu("Our Telegram");
     expect(within(screen.getByRole("menu")).getByText("Delete…")).toBeTruthy();
     expect(within(screen.getByRole("menu")).queryByText("Disconnect…")).toBeNull();
+  });
+
+  it("lets an admin restart an app, and says when it worked", async () => {
+    vi.mocked(api.restartBridge).mockResolvedValue(bridgeDetail({ display_name: "Acme Slack" }));
+    setup({ bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })] });
+    render(<MessagingAppsPage />);
+
+    openMenu("Acme Slack");
+    await act(async () => fireEvent.click(within(screen.getByRole("menu")).getByText("Restart")));
+
+    expect(api.restartBridge).toHaveBeenCalledWith("b1");
+    expect(await screen.findByText("Restarted Acme Slack.")).toBeTruthy();
+  });
+
+  it("says why a restart failed", async () => {
+    vi.mocked(api.restartBridge).mockRejectedValue(new Error("The bot token was revoked."));
+    setup({ bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })] });
+    render(<MessagingAppsPage />);
+
+    openMenu("Acme Slack");
+    await act(async () => fireEvent.click(within(screen.getByRole("menu")).getByText("Restart")));
+
+    expect(await screen.findByText("Could not restart Acme Slack: The bot token was revoked.")).toBeTruthy();
+  });
+
+  it("does not offer a restart to someone who cannot manage the app", () => {
+    setup({ isAdmin: false, bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })] });
+    render(<MessagingAppsPage />);
+
+    const actions = screen.queryByRole("button", { name: "Actions for Acme Slack" });
+    if (actions === null) return;
+    fireEvent.click(actions);
+    expect(within(screen.getByRole("menu")).queryByText("Restart")).toBeNull();
   });
 
   describe("a Teams app Switch is in no team on", () => {

@@ -23,6 +23,7 @@ import {
   MoreVertical,
   Plus,
   PlusCircle,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -225,6 +226,22 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   // A chat connected from either dialog lands in the chat, on no signal
   // Switch Console receives, so the sidebar and the chat list are looked at
   // again when the dialog goes away rather than waited on.
+  const handleRestart = async (bridge: RemoteBridge) => {
+    if (workspaceId === null) return;
+    setToggleError(null);
+    try {
+      const result = await rpc.workspaces.restartBridge({ workspaceId, bridgeId: bridge.id });
+      if (result.kind !== 'updated') {
+        setToggleError(`Could not restart ${bridge.displayName}: ${messageForUpdate(result)}`);
+        return;
+      }
+      showToast({ title: `Restarted ${bridge.displayName}` });
+      await queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] });
+    } catch (cause) {
+      setToggleError(failureText(cause, `Could not restart ${bridge.displayName}.`));
+    }
+  };
+
   const refreshChats = () => {
     void switchRoomsStore.refreshRoomState();
     void queryClient.invalidateQueries({ queryKey: ['connected-chats', workspaceId] });
@@ -382,6 +399,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                         })
                     : null
                 }
+                onRestart={() => void handleRestart(bridge)}
                 onDisconnect={() => {
                   if (workspaceId === null) return;
                   showDisconnectMessagingApp({
@@ -435,7 +453,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
  * has exactly one thing worth doing to it, and burying that is what would make
  * the row's warning unactionable. Everything else — changing or dropping the
  * account, requiring older links be confirmed, channel creation, opening the
- * app, replacing its token, disconnecting it —
+ * app, restarting it, replacing its token, disconnecting it —
  * is in the menu.
  */
 export function MessagingAppRow({
@@ -451,6 +469,7 @@ export function MessagingAppRow({
   onToggleChannelCreation,
   onConnectChat,
   onReplaceToken,
+  onRestart,
   onDisconnect,
 }: {
   /** Null while this install has not resolved the server's workspace; the
@@ -474,6 +493,8 @@ export function MessagingAppRow({
   onConnectChat: (() => void) | null;
   /** Set on a connection to the workspace's own bot, for an admin. */
   onReplaceToken: (() => void) | null;
+  /** Stop and start the app, so it learns its platform again. Admin-only. */
+  onRestart: () => void;
   onDisconnect: () => void;
 }) {
   const showClaimIdentity = useShowModal('claimIdentityModal');
@@ -820,6 +841,10 @@ export function MessagingAppRow({
             {isAdmin && (
               <>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={onRestart}>
+                  <RotateCw className="size-4" />
+                  Restart
+                </DropdownMenuItem>
                 {onReplaceToken !== null && (
                   <DropdownMenuItem onClick={onReplaceToken}>
                     <Key className="size-4" />
