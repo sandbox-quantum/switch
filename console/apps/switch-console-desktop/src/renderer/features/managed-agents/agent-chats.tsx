@@ -26,12 +26,14 @@ import { isBuddy } from '@renderer/features/switch-buddy/buddy-identity';
 import { BuddySetupCards } from '@renderer/features/switch-buddy/buddy-setup-cards';
 import { EmbeddedRoom } from '@renderer/features/switch-rooms/view';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { isYourRoom } from '@renderer/features/switch-servers/use-listed-rooms';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { showModal } from '@renderer/lib/modal/modal-provider';
 import { EmptyState } from '@renderer/lib/ui/empty-state';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
+import { serverSupportsSkills } from '@shared/core/switch-servers/gateway-compatibility';
 import { AgentConnectionsTab, useAgentServiceGrants } from './agent-connections-tab';
 import { AgentProfile, managedAgentMachineLine } from './agent-profile';
 import { AgentProfileActions } from './agent-profile-actions';
@@ -41,6 +43,7 @@ import {
   shownAgentRoom,
   shownAgentSection,
 } from './agent-sections';
+import { AgentSkillsTab } from './agent-skills-tab';
 import { shouldAutoStartChat } from './auto-start-chat';
 import { ManagedAgentPage } from './managed-agent-page';
 import { managedAgentLabel } from './managed-agent-state';
@@ -62,7 +65,11 @@ export function useAgentSection(
     agent?.workspaceId ?? null,
     agent?.agentId ?? ''
   );
-  const sections = agentSections(flags.service_connections, grants.data);
+  const skillsSupported = serverSupportsSkills(
+    switchServersStore.statusFor(serverId)?.user?.server
+  );
+  const isOwner = agent !== null && agent.canEdit !== false;
+  const sections = agentSections(flags.service_connections, grants.data, skillsSupported, isOwner);
   return { sections, section: shownAgentSection(chosen, sections) };
 }
 
@@ -306,6 +313,16 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
       <div className="relative flex min-w-0 flex-1 flex-col">
         {section === 'settings' ? (
           <ManagedAgentPage agent={agent} serviceGrants={!sections.includes('connections')} />
+        ) : section === 'skills' ? (
+          <AgentSkillsTab
+            key={agentId}
+            serverId={serverId}
+            workspaceId={workspaceId}
+            agentId={agentId}
+            agentName={managedAgentLabel(agent)}
+            machine={agent.machine}
+            controllerSupportsSkills={agent.controllerSupportsSkills}
+          />
         ) : section === 'connections' ? (
           <AgentConnectionsTab
             serverId={serverId}

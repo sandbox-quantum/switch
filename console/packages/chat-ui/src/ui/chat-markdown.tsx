@@ -101,6 +101,12 @@ function ChatCode({
 }
 
 /**
+ * What streamdown draws in place of an image whose address is still arriving:
+ * a placeholder that fetches nothing.
+ */
+const INCOMPLETE_IMAGE = 'streamdown:incomplete-image';
+
+/**
  * A messaging app where the message names one with its logo: the logo and the
  * app's name (the image's alt text) in bold, inline and on one line; an image
  * from another computer once the reader asks for it; any other image as usual.
@@ -110,7 +116,11 @@ function ChatImage(props: React.ComponentProps<'img'> & ExtraProps) {
   const platform = platformOfLogoUrl(props.src);
   if (platform === null) {
     const DefaultImage = defaultComponents.img;
-    if (typeof props.src === 'string' && loadsFromElsewhere(props.src))
+    if (
+      typeof props.src === 'string' &&
+      props.src !== INCOMPLETE_IMAGE &&
+      loadsFromElsewhere(props.src)
+    )
       return (
         <AskBeforeLoading src={props.src} alt={props.alt ?? ''}>
           <DefaultImage {...props} referrerPolicy="no-referrer" />

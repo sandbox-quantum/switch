@@ -485,7 +485,29 @@ class CollaborationBridgeLifecycleService:
         itself — its name, docs page, icon — is published to
         `messaging_platforms` here, which is where telemetry, the gateway and
         the session renderers read it from.
+
+        An adapter that cannot edit a sent message (`edits_messages` False)
+        but sets a flag whose behaviour needs an edit or a removal is refused
+        here, rather than left to fail on the platform message by message.
         """
+        if not adapter_cls.edits_messages:
+            needs_edits = [
+                flag
+                for flag in (
+                    "redraws_for_elapsed_time",
+                    "removes_finished_status",
+                    "removes_cleared_attention",
+                    # Declared only by the adapters that remove answered cards.
+                    "removes_answered_cards",
+                )
+                if getattr(adapter_cls, flag, False)
+            ]
+            if needs_edits:
+                raise ValueError(
+                    f"{adapter_cls.__name__} cannot edit or remove a sent message "
+                    f"(edits_messages is False) but sets {', '.join(needs_edits)}, "
+                    "which only work on a message that can be."
+                )
         messaging_platforms.register(adapter_cls.describe(bridge_type))
         self._adapter_registry[bridge_type] = adapter_cls
         self._config_registry[bridge_type] = config_cls

@@ -220,6 +220,7 @@ export type CodexThreadItem =
       server: string;
       tool: string;
       status: CodexItemStatus;
+      arguments?: unknown;
       error: { message?: string } | null;
     }
   | { type: 'dynamicToolCall'; id: string; tool: string; status: CodexItemStatus }

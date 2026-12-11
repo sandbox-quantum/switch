@@ -158,6 +158,9 @@ class DiscordConnection:
             ]
             | None
         ) = None
+        self._channel_create_handler: (
+            Callable[[discord.abc.GuildChannel], Awaitable[None]] | None
+        ) = None
         self._takeback_handlers: _TakebackHandlers | None = None
         self._reaction_handler: (
             Callable[[discord.RawReactionActionEvent, bool], Awaitable[None]] | None
@@ -207,6 +210,14 @@ class DiscordConnection:
         | None,
     ) -> None:
         self._channel_update_handler = handler
+
+    def set_channel_create_handler(
+        self,
+        handler: Callable[[discord.abc.GuildChannel], Awaitable[None]] | None,
+    ) -> None:
+        """One handler for every guild channel created on the socket. Unset
+        means the event is dropped."""
+        self._channel_create_handler = handler
 
     def set_member_change_handler(
         self, handler: Callable[[GuildMemberChange], None] | None
@@ -363,6 +374,7 @@ class DiscordConnection:
         # none is set.
         client.event(self._make_on_interaction())
         client.event(self._make_on_guild_channel_update())
+        client.event(self._make_on_guild_channel_create())
         client.event(self._make_on_guild_role_update())
         client.event(self._make_on_guild_role_delete())
         if self._intents.members:
@@ -536,6 +548,20 @@ class DiscordConnection:
                 logger.exception("Failed to handle a Discord channel update")
 
         return on_guild_channel_update
+
+    def _make_on_guild_channel_create(
+        self,
+    ) -> Callable[[discord.abc.GuildChannel], Coroutine[Any, Any, None]]:
+        async def on_guild_channel_create(channel: discord.abc.GuildChannel) -> None:
+            handler = self._channel_create_handler
+            if handler is None:
+                return
+            try:
+                await handler(channel)
+            except Exception:
+                logger.exception("Failed to handle a Discord channel's creation")
+
+        return on_guild_channel_create
 
     def _note_overwrite_change(
         self, before: discord.abc.GuildChannel, after: discord.abc.GuildChannel

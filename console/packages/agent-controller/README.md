@@ -359,8 +359,11 @@ swapped in its own key could open the login:
   to it, and refuses to seal to a different one until its owner trusts the new
   key. Switch keeps one key per controller, and enrolling again makes a new
   controller, so a pinned machine whose key changes is suspect.
-- This computer's own controller is handed its credential and keeps no key, so
-  it takes no given logins.
+- This computer's own controller is handed its credential and its keypair
+  together (`--credential-stdin --sealing-key-stdin`): Console keeps the
+  keypair in its encrypted secrets store across starts, and seals a login
+  given to this computer (the key form in Meet switch-buddy and Settings → AI
+  providers) to that key alone, whatever Switch reports.
 
 Console shows the key's fingerprint where the login is given. `enroll` prints
 it (`Login key:`), and `status` shows it, so it can be checked on the machine.
@@ -440,7 +443,11 @@ operations rather than holding them up:
   wrote (it must hold a ChatGPT sign-in, as the CLI ends without an error
   when it saved none) and removes it.
 - Cursor: the controller runs `agent login` (with `NO_OPEN_BROWSER`) and reports
-  the page; the CLI notices the owner signed in there by itself.
+  the page; the CLI notices the owner signed in there by itself. With the
+  server's `grok_build` flag on, Grok Build, which Cursor became, runs `grok
+  login --device-code`: an xAI page with its code, and the login kept in
+  `~/.grok/auth.json`. The controller learns the flag from each status answer
+  (`feature_flags`) and checks its providers again when it changes.
 - Antigravity: the controller runs Google's `agy acp --login` and reports the
   Google page; the owner pastes back the code the page ends on (or its full
   address), which the controller types in as a line. The retired

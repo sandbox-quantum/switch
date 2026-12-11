@@ -14,7 +14,7 @@ import { ControllerApiError } from './api';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { RestState } from './box/rest';
 import { type LogFields, type Logger, silentLogger } from './log';
-import { BOX_PROVIDERS, providersFor } from './providers';
+import { BOX_PROVIDERS, offeredOnBox, providersFor } from './providers';
 import { type AgentObservation, emptyObservation } from './runtime';
 import {
   type AgentAssignment,
@@ -266,6 +266,26 @@ describe('providerStatusFrom', () => {
     ).toMatchObject({ auth: 'unknown', login_helps: false });
   });
 
+  it('says what a signed-in check warns of beside "signed in", and says nothing for a plain one', () => {
+    const warning = 'Kiro uses the login stored on this device instead of the KIRO_API_KEY.';
+    expect(
+      providerStatusFrom(
+        'kiro',
+        located,
+        { status: 'authenticated', message: warning, models: [], warning },
+        at
+      )
+    ).toMatchObject({ auth: 'ok', auth_source: 'local', auth_problem: warning });
+    expect(
+      providerStatusFrom(
+        'kiro',
+        located,
+        { status: 'authenticated', message: 'Signed in to Kiro CLI.', models: [] },
+        at
+      )
+    ).not.toHaveProperty('auth_problem');
+  });
+
   it('maps a missing CLI and each readiness answer', () => {
     expect(providerStatusFrom('claude', null, null, at)).toMatchObject({
       installed: false,
@@ -290,6 +310,22 @@ describe('providerStatusFrom', () => {
     expect(providerStatusFrom('claude', located, readiness('unknown'), at)).toMatchObject({
       auth: 'unknown',
       auth_source: null,
+    });
+    expect(
+      providerStatusFrom(
+        'copilot',
+        located,
+        { status: 'unconfirmed', message: 'Its token is in the keychain.', models: [] },
+        at
+      )
+    ).toEqual({
+      provider: 'copilot',
+      installed: true,
+      version: '2.0.0',
+      auth: 'unconfirmed',
+      auth_source: null,
+      auth_problem: 'Its token is in the keychain.',
+      checked_at: at,
     });
     expect(
       providerStatusFrom(
@@ -333,7 +369,7 @@ describe('ProviderStatuses', () => {
     statuses.seed([
       {
         status: {
-          provider: 'pi',
+          provider: 'kiro',
           installed: false,
           version: null,
           auth: 'missing',
@@ -343,7 +379,40 @@ describe('ProviderStatuses', () => {
         path: null,
       },
     ]);
-    expect(statuses.snapshot().some((s) => s.provider === 'pi')).toBe(false);
+    expect(statuses.snapshot().some((s) => s.provider === 'kiro')).toBe(false);
+  });
+
+  it('on a box checks and reports a flagged provider only once its server offers it', async () => {
+    const runtime = new FakeRuntime();
+    let serverOffers: readonly string[] | null = null;
+    const statuses = new ProviderStatuses({
+      providers: () => offeredOnBox(providersFor(true), serverOffers),
+      box: true,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: '/tmp',
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    await statuses.refreshStale();
+    const reported = () =>
+      statuses
+        .snapshot()
+        .map((s) => s.provider)
+        .sort();
+    // The flag off (or a server that doesn't say): the GA five, as main's box.
+    expect(reported()).toEqual(['antigravity', 'claude', 'codex', 'cursor', 'opencode']);
+    // Nothing of a flagged provider ran: one probe each for the five.
+    expect(runtime.probes).toBe(5);
+    // The flag on: every box provider is checked and reported.
+    serverOffers = providerRuntimeIds();
+    await statuses.refreshStale();
+    expect(reported()).toEqual([...BOX_PROVIDERS].sort());
+    // Off again: the flagged ones drop out of the report.
+    serverOffers = ['claude'];
+    expect(reported()).toEqual(['antigravity', 'claude', 'codex', 'cursor', 'opencode']);
   });
 
   it('checks each provider at most once per TTL, and reports changes', async () => {
@@ -403,9 +472,10 @@ describe('ProviderStatuses', () => {
 });
 
 describe('ProviderStatuses trying a login with a test prompt', () => {
-  function build(answer: () => ProviderReadiness) {
+  function build(answer: () => ProviderReadiness | null, provider = 'claude') {
     const runtime = new FakeRuntime();
     const tried: string[] = [];
+    let clock = 0;
     const providers = new ProviderStatuses({
       providers: REGISTERED_PROVIDERS,
       box: false,
@@ -413,16 +483,16 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
       runtime,
       sealed: null,
       probeCwd: '/tmp',
-      verify: (provider) => {
-        if (provider !== 'claude') return null;
-        tried.push(provider);
+      verify: (name) => {
+        if (name !== provider) return null;
+        tried.push(name);
         return Promise.resolve(answer());
       },
-      now: () => 0,
+      now: () => clock,
       log: silentLogger,
       onChange: () => {},
     });
-    return { providers, tried, runtime };
+    return { providers, tried, runtime, later: (ms: number) => (clock += ms) };
   }
   const works: ProviderReadiness = { status: 'authenticated', message: 'OK', models: [] };
   const fails: ProviderReadiness = {
@@ -433,20 +503,79 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
 
   it('reports a login that is there but cannot answer as missing, saying why', async () => {
     const { providers } = build(() => fails);
-    expect(await providers.check('claude')).toMatchObject({
+    expect(await providers.check('claude', { verify: true })).toMatchObject({
       auth: 'missing',
       reason: 'provider_login_missing',
       auth_problem: fails.message,
     });
   });
 
-  it('tries a login once it works, then again only when asked', async () => {
-    const { providers, tried } = build(() => works);
+  it('tries Claude’s login on the first check after start, never on a periodic check while it works, and once each time a login is given or rechecked', async () => {
+    const { providers, tried, later } = build(() => works);
     expect((await providers.check('claude')).auth).toBe('ok');
-    await providers.check('claude');
+    expect(tried).toHaveLength(1);
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
     expect(tried).toHaveLength(1);
     await providers.check('claude', { verify: true });
     expect(tried).toHaveLength(2);
+    await providers.check('claude', { verify: true });
+    expect(tried).toHaveLength(3);
+  });
+
+  it('tries a refused Claude login again on each periodic check until it works, as before the flagged providers', async () => {
+    let answer = fails;
+    const { providers, tried, later } = build(() => answer);
+    expect(await providers.check('claude')).toMatchObject({
+      auth: 'missing',
+      auth_problem: fails.message,
+    });
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(providers.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('missing');
+    expect(tried).toHaveLength(2);
+    // Fixed meanwhile (signed in again with the same account): the next periodic check finds it.
+    answer = works;
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(providers.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('ok');
+    expect(tried).toHaveLength(3);
+    // Known to work: not tried again.
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(tried).toHaveLength(3);
+  });
+
+  it('does not try Claude’s login on start when Console already found it working', async () => {
+    const { providers, tried, later } = build(() => works);
+    providers.seed([
+      {
+        status: {
+          provider: 'claude',
+          installed: true,
+          version: '2.0.0',
+          auth: 'ok',
+          auth_source: 'local',
+          checked_at: new Date(0).toISOString(),
+        },
+        path: '/usr/local/bin/claude',
+      },
+    ]);
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(tried).toHaveLength(0);
+  });
+
+  it('tries no other provider’s login on start or on periodic checks', async () => {
+    const { providers, tried, later } = build(() => works, 'goose');
+    expect((await providers.check('goose')).auth).toBe('ok');
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(tried).toHaveLength(0);
+    await providers.check('goose', { verify: true });
+    expect(tried).toHaveLength(1);
   });
 
   it('never tries one with verify: false, so its own sign-in check is the whole answer', async () => {
@@ -471,13 +600,89 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     expect((await providers.check('claude', { verify: true })).auth).toBe('missing');
   });
 
-  it('keeps trying a login that has not worked yet', async () => {
+  // A provider tried only when a login is given or rechecked (every one but Claude Code).
+  it('keeps a refused login refused on periodic checks, without trying it again, until a recheck', async () => {
     let answer = fails;
-    const { providers, tried } = build(() => answer);
-    await providers.check('claude');
+    const { providers, tried, later } = build(() => answer, 'goose');
+    expect((await providers.check('goose', { verify: true })).auth).toBe('missing');
+    later(PROVIDER_TTL_MS);
+    await providers.refreshStale();
+    expect(providers.snapshot().find((s) => s.provider === 'goose')).toMatchObject({
+      auth: 'missing',
+      auth_problem: fails.message,
+    });
+    expect(tried).toHaveLength(1);
     answer = works;
-    expect((await providers.check('claude')).auth).toBe('ok');
+    expect((await providers.check('goose', { verify: true })).auth).toBe('ok');
     expect(tried).toHaveLength(2);
+  });
+
+  it('drops the verdict once the CLI’s own check says something else', async () => {
+    const { providers, runtime } = build(() => fails, 'goose');
+    await providers.check('goose', { verify: true });
+    runtime.readiness = {
+      status: 'authenticated',
+      message: 'Signed in with another login.',
+      models: [],
+    };
+    expect((await providers.check('goose')).auth).toBe('ok');
+  });
+
+  it('shows a test that could not tell once, without keeping it', async () => {
+    const { providers } = build(
+      () => ({ status: 'unknown', message: 'Timed out.', models: [] }),
+      'goose'
+    );
+    expect(await providers.check('goose', { verify: true })).toMatchObject({
+      auth: 'unknown',
+      auth_problem: 'Timed out.',
+    });
+    expect((await providers.check('goose')).auth).toBe('ok');
+  });
+
+  it('keeps what the CLI’s check said when the provider has nothing to try', async () => {
+    const { providers, tried } = build(() => null);
+    expect((await providers.check('claude', { verify: true })).auth).toBe('ok');
+    expect(tried).toHaveLength(1);
+  });
+
+  describe('a login the CLI’s check cannot read (an OS keychain)', () => {
+    const keychain: ProviderReadiness = {
+      status: 'unconfirmed',
+      message: 'Signed in, with its token in the system keychain.',
+      models: [],
+    };
+
+    it('is reported as unconfirmed, never signed in, until a recheck tries it', async () => {
+      const { providers, runtime, tried } = build(() => works, 'copilot');
+      runtime.readiness = keychain;
+      expect(await providers.check('copilot')).toMatchObject({
+        auth: 'unconfirmed',
+        auth_source: null,
+        auth_problem: keychain.message,
+      });
+      expect(tried).toHaveLength(0);
+      expect(await providers.check('copilot', { verify: true })).toMatchObject({
+        auth: 'ok',
+        auth_source: 'local',
+      });
+      expect(tried).toHaveLength(1);
+    });
+
+    it('stays confirmed on periodic checks once a recheck found it works', async () => {
+      const { providers, runtime, later } = build(() => works, 'copilot');
+      runtime.readiness = keychain;
+      await providers.check('copilot', { verify: true });
+      later(PROVIDER_TTL_MS);
+      await providers.refreshStale();
+      expect(providers.snapshot().find((s) => s.provider === 'copilot')?.auth).toBe('ok');
+    });
+
+    it('is reported as not working when the recheck is refused', async () => {
+      const { providers, runtime } = build(() => fails, 'copilot');
+      runtime.readiness = keychain;
+      expect((await providers.check('copilot', { verify: true })).auth).toBe('missing');
+    });
   });
 });
 
@@ -679,6 +884,33 @@ describe('ProviderStatuses with logins given to the machine', () => {
       await statuses.check('claude', { verify: true });
       await statuses.check('claude');
       expect(runtime.loginProbeVerifies).toEqual([true, false]);
+    });
+
+    it('keeps a given login its test refused as not working on periodic checks, until a new one is given', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'unauthenticated',
+        message: 'Claude Code could not answer a test prompt ("Invalid API key").',
+        models: [],
+      };
+      answer = sealedAnswer('sk-ant-bad', 1, 'api-key', 'claude');
+      const statuses = build(runtime);
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'expired',
+        auth_source: 'sealed',
+      });
+      // The CLI's own check takes the key as given.
+      runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+      expect(await statuses.check('claude')).toMatchObject({
+        auth: 'expired',
+        auth_problem:
+          'The claude login given to this machine does not sign in: Claude Code could not answer a test prompt ("Invalid API key").',
+      });
+      expect(await statuses.givenLogin('claude')).toBeNull();
+      answer = sealedAnswer('sk-ant-good', 2, 'api-key', 'claude');
+      expect(await statuses.check('claude')).toMatchObject({ auth: 'ok', auth_source: 'sealed' });
+      expect(runtime.loginProbeVerifies).toEqual([true, false, false]);
     });
 
     it('checks a login again for real when an agent’s turn is refused, once per refusal and not too often', async () => {
@@ -927,6 +1159,44 @@ describe('ProviderStatuses with logins given to the machine', () => {
       credential: 'sk-ant-oat-given',
     });
     expect(runtime.loginProbes.map((login) => login.credential)).toEqual(['sk-ant-oat-given']);
+  });
+
+  it('keeps what a check says a login would not fix over "no login was given"', async () => {
+    const runtime = new FakeRuntime();
+    const message = 'It needs a newer Node; signing in would not help.';
+    runtime.readiness = { status: 'unconfigured', message, models: [], loginHelps: false };
+    answer = null;
+    const statuses = build(runtime);
+    expect(await statuses.check('claude')).toMatchObject({
+      auth: 'missing',
+      auth_problem: message,
+      login_helps: false,
+    });
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    expect((await statuses.check('claude')).auth_problem).toBe(
+      'No claude login has been given to this machine.'
+    );
+  });
+
+  it('says beside a given login that signs in what its check warns of', async () => {
+    const runtime = new FakeRuntime();
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    const warning = 'It uses the key saved on this machine, not the one it was given.';
+    runtime.loginReadiness = {
+      status: 'authenticated',
+      message: 'Signed in.',
+      models: [],
+      warning,
+    };
+    answer = sealedAnswer('sk-ant-oat-given', 3);
+    const statuses = build(runtime);
+    expect(await statuses.check('claude')).toMatchObject({
+      auth: 'ok',
+      auth_source: 'sealed',
+      auth_problem: warning,
+    });
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    expect((await statuses.check('claude')).auth_problem).toBeUndefined();
   });
 
   it('uses a given Vertex AI login once Claude signs in with it', async () => {
@@ -1347,6 +1617,87 @@ describe('PathProviderLocator', () => {
   });
 });
 
+describe('the version of a CLI that updates itself', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'controller-self-update-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('is read with its updating off, so it is the version installed', async () => {
+    // Copilot runs a build it downloaded for itself unless COPILOT_AUTO_UPDATE is false.
+    await writeNodeCli(
+      dir,
+      'copilot',
+      `console.log(process.env.COPILOT_AUTO_UPDATE === 'false' ? '1.0.123' : '1.0.124')`
+    );
+    const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
+      'copilot'
+    );
+    expect(located?.version).toBe('1.0.123');
+  });
+});
+
+describe('the version of a CLI whose launcher keeps its builds under the home it was installed in', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'controller-launcher-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  // Junie's curl install: a shim that runs the build under JUNIE_DATA, else
+  // under $HOME, and fails without one.
+  const junieShim = () =>
+    writeNodeCli(
+      dir,
+      'junie',
+      `const { existsSync } = require('node:fs');
+       const { join } = require('node:path');
+       const data = process.env.JUNIE_DATA || join(process.env.HOME, '.local', 'share', 'junie');
+       if (!existsSync(join(data, 'current'))) {
+         console.error('[Junie] Run: curl -fsSL https://junie.jetbrains.com/install.sh | bash');
+         process.exit(1);
+       }
+       console.log('Junie version: 26.12.1 (4289.3)');`
+    );
+
+  it('is read from the builds under the real home, though the probe has a home of its own', async () => {
+    await junieShim();
+    const home = join(dir, 'home');
+    mkdirSync(join(home, '.local', 'share', 'junie', 'current'), { recursive: true });
+    const previous = { HOME: process.env.HOME, JUNIE_DATA: process.env.JUNIE_DATA };
+    process.env.HOME = home;
+    delete process.env.JUNIE_DATA;
+    try {
+      const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
+        'junie'
+      );
+      expect(located).toMatchObject({ version: '26.12.1', versionProblem: null });
+    } finally {
+      process.env.HOME = previous.HOME;
+      if (previous.JUNIE_DATA === undefined) delete process.env.JUNIE_DATA;
+      else process.env.JUNIE_DATA = previous.JUNIE_DATA;
+    }
+  });
+
+  it('keeps a JUNIE_DATA the controller was started with', async () => {
+    await junieShim();
+    const data = join(dir, 'elsewhere');
+    mkdirSync(join(data, 'current'), { recursive: true });
+    const previous = process.env.JUNIE_DATA;
+    process.env.JUNIE_DATA = data;
+    try {
+      const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
+        'junie'
+      );
+      expect(located?.version).toBe('26.12.1');
+    } finally {
+      if (previous === undefined) delete process.env.JUNIE_DATA;
+      else process.env.JUNIE_DATA = previous;
+    }
+  });
+});
+
 describe('a CLI whose version cannot be read', () => {
   let dir: string;
   beforeEach(() => {
@@ -1630,7 +1981,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser'],
+      features: ['provider.login.browser', 'skills.isolated'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -1744,7 +2095,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser'],
+      features: ['provider.login.browser', 'skills.isolated'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([

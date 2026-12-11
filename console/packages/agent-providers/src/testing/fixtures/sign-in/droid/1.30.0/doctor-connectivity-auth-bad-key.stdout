@@ -1,0 +1,83 @@
+{
+  "generatedAt": "2026-12-09T18:07:30.556Z",
+  "timeoutMs": 10000,
+  "ok": false,
+  "results": [
+    {
+      "id": "env.info",
+      "category": "environment",
+      "label": "Droid environment",
+      "status": "pass",
+      "detail": "v1.30.0 on darwin arm64 (bun 1.4.5)",
+      "data": {
+        "cliVersion": "1.30.0",
+        "platform": "darwin arm64",
+        "osRelease": "Darwin 25.6.0",
+        "runtime": "bun 1.4.5",
+        "deploymentEnv": "production",
+        "apiBaseUrl": "https://api.factory.ai",
+        "appBaseUrl": "https://app.factory.ai",
+        "factoryDir": "~/.factory",
+        "logsDir": "~/.factory/logs"
+      }
+    },
+    {
+      "id": "startup.whoami",
+      "label": "Authenticated user API",
+      "category": "connectivity",
+      "status": "fail",
+      "detail": "GET /api/cli/whoami: HTTP 401",
+      "remediation": "Share this status with Factory support. API policy, authentication, service errors, or intermediary responses require different fixes.",
+      "durationMs": 1250
+    },
+    {
+      "id": "startup.org",
+      "label": "Authenticated organization API",
+      "category": "connectivity",
+      "status": "skip",
+      "detail": "The organization endpoint requires a WorkOS session and does not accept API keys."
+    },
+    {
+      "id": "startup.flags",
+      "label": "Feature flags API",
+      "category": "connectivity",
+      "status": "fail",
+      "detail": "GET /api/feature-flags: HTTP 401",
+      "remediation": "Share this status with Factory support. API policy, authentication, service errors, or intermediary responses require different fixes.",
+      "durationMs": 1250
+    },
+    {
+      "id": "startup.billing",
+      "label": "Billing limits API",
+      "category": "connectivity",
+      "status": "fail",
+      "detail": "GET /api/billing/limits: HTTP 401",
+      "remediation": "Share this status with Factory support. API policy, authentication, service errors, or intermediary responses require different fixes.",
+      "durationMs": 1564
+    },
+    {
+      "id": "auth.credentials",
+      "category": "auth",
+      "label": "Credential storage read",
+      "status": "pass",
+      "detail": "using FACTORY_API_KEY (overrides any stored login session)",
+      "durationMs": 0
+    },
+    {
+      "id": "auth.workosRefresh",
+      "category": "auth",
+      "label": "WorkOS token refresh endpoint",
+      "status": "skip",
+      "detail": "Skipped because FACTORY_API_KEY auth does not use WorkOS."
+    },
+    {
+      "id": "auth.verify",
+      "category": "auth",
+      "label": "Auth verification",
+      "durationMs": 1,
+      "status": "fail",
+      "detail": "FACTORY_API_KEY is set but the Factory API rejected it",
+      "remediation": "Generate a new API key in the Factory app, or unset FACTORY_API_KEY to use browser login instead."
+    }
+  ]
+}

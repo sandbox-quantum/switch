@@ -884,6 +884,11 @@ export class HostedSession {
     };
   }
 
+  /** Resolves once every event published before it is on disk and in `snapshot()`. */
+  published(): Promise<void> {
+    return this.publishing.then(() => {});
+  }
+
   /** Hear every event as it is recorded, after it is on disk. Returns the unsubscribe. */
   onPublished(listener: (event: ServerEvent) => void): () => void {
     this.listeners.add(listener);

@@ -15,6 +15,12 @@ export type SealingKeyDeps = {
   pins: SealingKeyPins;
   /** What an SSH host of this Console says its controller's key is, asked over SSH. */
   hostKey: (serverId: string, sshHost: string) => Promise<HostSealingKey>;
+  /**
+   * The public half of the key this computer's own controller holds for
+   * `serverId`, which Console keeps and hands it; null before it first started
+   * with one.
+   */
+  thisComputerKey: (serverId: string) => Promise<string | null>;
   warn: (message: string, fields: Record<string, unknown>) => void;
 };
 
@@ -24,8 +30,9 @@ type Machine = Pick<ManagementController, 'id' | 'name' | 'sealingKey'>;
  * The key a login given to `controller` is to be sealed to, never taken on
  * the server's word alone where Console can know better:
  *
- * - this computer's controller keeps no key (it runs on a credential Console
- *   hands it), so any key the server reports for it is refused;
+ * - this computer's controller holds the key Console keeps for it and hands
+ *   it with its credential, so only that key is sealed to, whatever the
+ *   server reports;
  * - an SSH host of this Console is asked for its key over SSH, and a server
  *   that sends another is refused;
  * - any other machine, or a host that cannot be asked now, is held to the key
@@ -40,10 +47,22 @@ export async function resolveSealingKey(
   local: MachineLocal
 ): Promise<ResolvedSealingKey> {
   const name = controller.name;
-  if (local?.kind === 'this-computer')
-    return refused(
-      `${name} is this computer, whose controller keeps no key for given logins: it signs in with this computer's own sign-ins.${controller.sealingKey ? ' Switch reports a key for it, which is not this computer’s.' : ''}`
-    );
+  if (local?.kind === 'this-computer') {
+    const own = await deps.thisComputerKey(serverId);
+    const reported = controller.sealingKey;
+    if (own === null || reported === null)
+      return refused(
+        `${name} is this computer, whose controller has not registered a key for given logins yet: it does once it starts. Try again in a moment.`
+      );
+    if (reported.key !== own)
+      return refused(
+        `Switch sends another key for ${name}, this computer (${fingerprintOf(reported.key) ?? 'unreadable'}), than its controller holds (${fingerprintOf(own) ?? 'unreadable'}), so no login is sealed to it: whoever holds Switch’s key could open it.`
+      );
+    const fingerprint = fingerprintOf(own);
+    if (fingerprint === null)
+      return refused(`The key this computer’s controller holds is malformed.`);
+    return { state: 'verified', key: own, fingerprint, source: 'machine' };
+  }
   const offered = controller.sealingKey;
   if (!offered)
     return refused(

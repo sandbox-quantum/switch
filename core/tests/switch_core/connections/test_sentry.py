@@ -315,6 +315,7 @@ async def test_a_sentry_flow_cannot_fall_back_to_read_consent(session_factory):
         completion_secret="synthetic-completion",
         owner_label="sentry-owner",
         choices={},
+        level="write",
     )
     details = flow.stored.details
     assert (details["consent"], details["scopes"]) == ("write", SCOPES)

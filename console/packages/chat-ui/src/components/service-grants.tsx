@@ -19,7 +19,7 @@ import type {
   ServiceGrant,
   ToolLevels,
 } from '../contracts/service-grants';
-import { levelLabel } from '../model/agent-connections';
+import { levelLabel, onOffGrantLabel } from '../model/agent-connections';
 import { cn } from '../model/cn';
 import { failureText } from '../model/failures';
 import {
@@ -34,6 +34,78 @@ import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
 import { SegmentedControl } from '../primitives/segmented-control';
 import { Switch } from '../primitives/switch';
+
+const FILTER_THRESHOLD = 15;
+
+function TierToolDropdown({
+  tierLabel,
+  tools,
+  chipClassName,
+}: {
+  tierLabel: string;
+  tools: string[];
+  chipClassName?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+
+  if (tools.length === 0) return null;
+
+  const trimmed = query.trim().toLowerCase();
+  const visible = trimmed ? tools.filter((tool) => tool.toLowerCase().includes(trimmed)) : tools;
+  const noun = tools.length === 1 ? 'tool' : 'tools';
+
+  return (
+    <div className="mt-2 flex flex-col gap-2" onClick={(event) => event.stopPropagation()}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((was) => !was)}
+        className="hover:border-border-hover flex w-full items-center justify-between rounded-md border border-border bg-background-1 px-2.5 py-1.5 text-left text-xs font-medium text-foreground-muted transition-colors hover:text-foreground"
+      >
+        <span>
+          {open ? 'Hide' : 'View'} {tools.length} {tierLabel} {noun}
+        </span>
+        {open ? (
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0" aria-hidden />
+        )}
+      </button>
+      {open && (
+        <div className="flex flex-col gap-1.5">
+          {tools.length > FILTER_THRESHOLD && (
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={`Filter ${tools.length} ${tierLabel} tools…`}
+              aria-label={`Filter ${tierLabel} tools`}
+              className="focus:border-border-hover w-full rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground placeholder:text-foreground-muted focus:outline-none"
+            />
+          )}
+          {visible.length === 0 ? (
+            <p className="text-xs text-foreground-muted">No matching tools.</p>
+          ) : (
+            <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1">
+              {visible.map((tool) => (
+                <code
+                  key={tool}
+                  className={cn(
+                    'rounded bg-background-tertiary px-1.5 py-0.5 text-xs',
+                    chipClassName
+                  )}
+                >
+                  {tool}
+                </code>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function accessSummary({
   stands,
@@ -99,6 +171,11 @@ export function OnOffGrant({
   const level = grant?.access ?? 'read';
   const writeActive = stands && level === 'write';
   const destructiveMode: DestructiveMode = grant?.destructive_mode ?? 'ask';
+  const writeBlockedReason =
+    service.read_only_reason ??
+    (service.consent === 'read'
+      ? `Connected as Read only. Reconnect ${service.name} with Read and write to enable Write.`
+      : null);
   const [confirmingAllow, setConfirmingAllow] = useState(false);
   const [showRestricted, setShowRestricted] = useState(false);
 
@@ -149,7 +226,7 @@ export function OnOffGrant({
                 ) : (
                   <PowerOff className="size-3 text-foreground-muted" aria-hidden />
                 )}
-                {!stands ? 'Off' : service.grant_levels ? levelLabel(level) : 'On'}
+                {!stands || grant === null ? 'Off' : onOffGrantLabel(service, grant)}
               </Badge>
             </>
           )}
@@ -174,12 +251,12 @@ export function OnOffGrant({
                   value: 'write',
                   label: levelLabel('write'),
                   icon: Pencil,
-                  disabled: service.read_only_reason !== null,
+                  disabled: writeBlockedReason !== null,
                 },
               ]}
             />
-            {service.read_only_reason !== null && (
-              <p className="text-xs text-foreground-muted">{service.read_only_reason}</p>
+            {writeBlockedReason !== null && (
+              <p className="text-xs text-foreground-muted">{writeBlockedReason}</p>
             )}
           </div>
         )}
@@ -257,21 +334,15 @@ export function OnOffGrant({
             </p>
             {toolsQuery.isPending && readToolLevels !== null ? (
               <p className="mt-2 text-xs text-foreground-muted">Reading {service.name}'s tools…</p>
-            ) : readTools.length > 0 ? (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {readTools.map((tool) => (
-                  <code key={tool} className="rounded bg-background-tertiary px-1.5 py-0.5 text-xs">
-                    {tool}
-                  </code>
-                ))}
-              </div>
-            ) : null}
+            ) : (
+              <TierToolDropdown tierLabel="read" tools={readTools} />
+            )}
           </section>
 
           {/* Tier 2: Write (Variant 2 — clean neutral card, amber accent on icon only) */}
           <section
             onClick={() => {
-              if (!writeActive && !busy && service.read_only_reason === null) {
+              if (!writeActive && !busy && writeBlockedReason === null) {
                 setConfirmingAllow(false);
                 onTurnOn('write');
               }
@@ -283,7 +354,7 @@ export function OnOffGrant({
                 : 'border-dashed border-border bg-background-1 opacity-60',
               !writeActive &&
                 !busy &&
-                service.read_only_reason === null &&
+                writeBlockedReason === null &&
                 'cursor-pointer hover:opacity-80'
             )}
           >
@@ -310,7 +381,7 @@ export function OnOffGrant({
                 <Switch
                   aria-label={`Write access for ${service.name}`}
                   checked={writeActive}
-                  disabled={busy || service.read_only_reason !== null}
+                  disabled={busy || writeBlockedReason !== null}
                   onCheckedChange={(enabled) => {
                     setConfirmingAllow(false);
                     onTurnOn(enabled ? 'write' : 'read');
@@ -319,27 +390,17 @@ export function OnOffGrant({
               </div>
             </div>
             <p className="mt-1.5 text-xs text-foreground-muted">
-              {service.read_only_reason !== null
-                ? service.read_only_reason
+              {writeBlockedReason !== null
+                ? writeBlockedReason
                 : writeActive
                   ? 'Reversible creates and updates (unlabeled tools default here).'
                   : 'Turn on Write to unlock creating and updating records.'}
             </p>
-            {writeTools.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {writeTools.map((tool) => (
-                  <code
-                    key={tool}
-                    className={cn(
-                      'rounded bg-background-tertiary px-1.5 py-0.5 text-xs',
-                      !writeActive && 'text-foreground-passive'
-                    )}
-                  >
-                    {tool}
-                  </code>
-                ))}
-              </div>
-            )}
+            <TierToolDropdown
+              tierLabel="write"
+              tools={writeTools}
+              chipClassName={!writeActive ? 'text-foreground-passive' : undefined}
+            />
           </section>
 
           {/* Tier 3: Destructive (Variant 2 — neutral card, red icon & Allow border/actions only) */}
@@ -406,25 +467,17 @@ export function OnOffGrant({
                       ? 'Default: asks you before running any destructive tool below.'
                       : `Confirmed for ${(grant?.allowed_destructive_tools ?? []).length} destructive tool(s); any newly added destructive tool still asks.`}
               </p>
-              {destructiveTools.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {destructiveTools.map((tool) => (
-                    <code
-                      key={tool}
-                      className={cn(
-                        'rounded px-1.5 py-0.5 text-xs',
-                        !writeActive || destructiveMode === 'off'
-                          ? 'bg-background-tertiary text-foreground-passive'
-                          : destructiveMode === 'allow'
-                            ? 'bg-destructive/10 text-destructive'
-                            : 'bg-background-tertiary'
-                      )}
-                    >
-                      {tool}
-                    </code>
-                  ))}
-                </div>
-              )}
+              <TierToolDropdown
+                tierLabel="destructive"
+                tools={destructiveTools}
+                chipClassName={
+                  !writeActive || destructiveMode === 'off'
+                    ? 'text-foreground-passive'
+                    : destructiveMode === 'allow'
+                      ? 'bg-destructive/10 text-destructive'
+                      : undefined
+                }
+              />
 
               {writeActive && confirmingAllow && (
                 <div
@@ -456,7 +509,7 @@ export function OnOffGrant({
                         {agentName} will be allowed to run these exact tools without asking. Any
                         newly added destructive tools will still require confirmation.
                       </p>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
                         {destructiveTools.map((tool) => (
                           <code
                             key={tool}
