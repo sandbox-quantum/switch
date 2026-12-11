@@ -84,6 +84,12 @@ vi.mock('./agent-workdir-fs', () => ({
 vi.mock('@main/core/switch-servers/servers-store', () => ({
   getServer: vi.fn(async () => mockServer),
 }));
+vi.mock('@main/core/feature-flags/feature-flags', () => ({
+  featureFlagsService: {
+    current: vi.fn(async () => ({ flags: {} })),
+    anyEnabled: vi.fn(() => false),
+  },
+}));
 vi.mock('@main/core/workspaces/workspace-session', () => ({
   withWorkspaceSession: (_workspaceId: string, fn: (server: unknown) => unknown) => fn(mockServer),
 }));

@@ -11,13 +11,14 @@ import {
   type ViewCommandProviders,
 } from '@renderer/lib/commands/registry';
 import { wireExternalLinkRequests } from '@renderer/lib/external-link-requests';
-import { rpc } from '@renderer/lib/ipc';
+import { events, rpc } from '@renderer/lib/ipc';
 import { wireMouseNavigation } from '@renderer/lib/layout/mouse-navigation';
 import { wireSelectAll } from '@renderer/lib/select-all';
 import { viewStateCache } from '@renderer/lib/stores/view-state-cache';
 import { log } from '@renderer/utils/logger';
 import { initSoundPlayer } from '@renderer/utils/soundPlayer';
 import { setAgentProviderCatalogue } from '@shared/core/providers/agent-provider-registry';
+import { featureFlagsChangedChannel } from '@shared/events/featureFlagEvents';
 import type { NavigationSnapshot, SidebarSnapshot } from '@shared/view-state';
 import { App } from './App';
 import { renderBootstrapFailure } from './bootstrap-failure';
@@ -27,6 +28,11 @@ import { appState } from './lib/stores/app-state';
 async function bootstrap() {
   // Before anything else: stores and views read provider metadata synchronously.
   setAgentProviderCatalogue(await rpc.providers.catalogue());
+  // A flag can change it (`grok_build` makes the `cursor` provider Grok Build),
+  // and the main process makes it again before it says the flags changed.
+  events.on(featureFlagsChangedChannel, () => {
+    void rpc.providers.catalogue().then(setAgentProviderCatalogue);
+  });
   wireExternalLinkRequests();
 
   appState.update.start();

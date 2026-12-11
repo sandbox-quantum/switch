@@ -18,6 +18,7 @@ export const CONSOLE_FEATURE_FLAGS = [
   'group_chats',
   'buddy_slack_handoff',
   'additional_agent_providers',
+  'grok_build',
   'decision_routing',
   'skills_github_import',
 ] as const;

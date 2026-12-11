@@ -82,7 +82,7 @@ export default function WorkspaceGeneralPage() {
 
   return (
     <Box>
-      <Typography variant="h5" mb={3}>
+      <Typography variant="h5" sx={{ mb: 3 }}>
         General
       </Typography>
       <Stack spacing={4}>

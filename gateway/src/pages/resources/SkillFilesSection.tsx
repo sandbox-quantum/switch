@@ -274,7 +274,11 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
 
   return (
     <Stack spacing={1.25}>
-      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{ alignItems: "center", justifyContent: "space-between" }}
+      >
         <Typography variant="subtitle2">More files</Typography>
         <Stack direction="row" spacing={1}>
           <Tooltip title={isFull ? `A skill can hold up to ${MAX_SKILL_EXTRA_FILES} files.` : ""}>
@@ -354,7 +358,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
 
       {addBanner && (
         <Alert severity="warning" onClose={() => setAddBanner(null)}>
-          <Typography variant="body2" fontWeight={500}>
+          <Typography variant="body2" sx={{ fontWeight: 500 }}>
             Added {addBanner.addedCount} {addBanner.addedCount === 1 ? "file" : "files"}.{" "}
             {addBanner.refused.length} couldn&apos;t be added:
           </Typography>
@@ -392,9 +396,8 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                 {idx > 0 && <Divider />}
                 <Stack
                   direction="row"
-                  alignItems="center"
                   spacing={1}
-                  sx={{ px: 1.5, py: 1 }}
+                  sx={{ alignItems: "center", px: 1.5, py: 1 }}
                 >
                   {isRenaming ? (
                     <Box sx={{ display: "flex", alignItems: "center", gap: 1, flex: 1, minWidth: 0 }}>
@@ -473,7 +476,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                   )}
 
                   {row.removed ? (
-                    <Stack direction="row" spacing={1} alignItems="center">
+                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                       <Typography variant="caption" color="text.secondary">
                         Removed when you save.
                       </Typography>
@@ -487,7 +490,7 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                       </Button>
                     </Stack>
                   ) : (
-                    <Stack direction="row" spacing={1} alignItems="center">
+                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                       <Typography
                         variant="caption"
                         color="text.secondary"
@@ -498,9 +501,9 @@ export default function SkillFilesSection({ mainContent, rows, disabled, onChang
                       <Stack
                         direction="row"
                         spacing={0.5}
-                        alignItems="center"
                         className="skill-row-actions"
                         sx={{
+                          alignItems: "center",
                           display: { xs: "none", sm: "flex" },
                           opacity: isOpen ? 1 : 0,
                           transition: "opacity 120ms ease",

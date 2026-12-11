@@ -11,6 +11,7 @@ import {
   resolveSharedHostBundlePath,
 } from '@main/core/agent-runtime/impl/resolve-sidecar-bundle';
 import { getAgentById } from '@main/core/agents/getAgentById';
+import { featureFlagsService } from '@main/core/feature-flags/feature-flags';
 import { encryptedAppSecretsStore } from '@main/core/secrets/encrypted-app-secrets-store';
 import { getServer } from '@main/core/switch-servers/servers-store';
 import { events } from '@main/lib/events';
@@ -197,4 +198,9 @@ export const embeddedControllerService = new EmbeddedControllerService({
     return names;
   },
   providerSeed: () => providerPrecheck.seedFile(),
+  sealsGivenLogins: async (serverId) => {
+    const server = await getServer(serverId);
+    if (!server) return false;
+    return (await featureFlagsService.current(server)).flags.additional_agent_providers;
+  },
 });

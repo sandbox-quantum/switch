@@ -340,7 +340,10 @@ async def test_a_status_report_reads_the_bound_agents_and_locks(monkeypatch) -> 
     svc.user_changes = SimpleNamespace(publish=lambda *_: None)
     svc.telemetry = None
     svc.settings = SimpleNamespace(
-        status_interval_seconds=30, wait_limit_seconds=600, controller_release=None
+        status_interval_seconds=30,
+        wait_limit_seconds=600,
+        controller_release=None,
+        feature_flags={},
     )
     report = StatusReport.model_validate(_status_with({}, {"session": "active"}))
     await svc.record_status(

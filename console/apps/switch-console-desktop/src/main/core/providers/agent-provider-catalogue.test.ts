@@ -6,7 +6,6 @@ const plugin = (metadata: {
   cliLabel?: string;
   shortName?: string;
   knownAgentType?: string;
-  supportsAutoMode?: boolean;
 }) => ({
   metadata: {
     name: `${metadata.id} name`,
@@ -16,10 +15,19 @@ const plugin = (metadata: {
   },
 });
 
-const runtime = (id: string, newAgentAutoMode = true) => ({
+const runtime = (
+  id: string,
+  autoMode = { supportsAutoMode: true, newAgentAutoMode: true, newAgentAutoApprove: false }
+) => ({
   id,
   loginCommand: `${id} login`,
-  newAgentAutoMode,
+  ...autoMode,
+  terminalLogin: false,
+  loginKinds: [],
+  modelKey: null,
+  localSignIn: false,
+  browserSignIn: null,
+  box: null,
 });
 
 describe('buildAgentProviderCatalogue', () => {
@@ -38,9 +46,19 @@ describe('buildAgentProviderCatalogue', () => {
         cliLabel: 'beta name',
         shortName: 'beta name',
         loginCommand: 'beta login',
+        consoleSignIn: true,
         knownAgentType: 'beta',
         supportsAutoMode: true,
         newAgentAutoMode: true,
+        newAgentAutoApprove: false,
+        support: {
+          id: 'beta',
+          loginKinds: [],
+          localSignIn: false,
+          modelKey: null,
+          browserSignIn: null,
+          cloud: null,
+        },
       },
       expect.objectContaining({ id: 'alpha', loginCommand: 'alpha login' }),
     ]);
@@ -66,16 +84,31 @@ describe('buildAgentProviderCatalogue', () => {
     });
   });
 
-  it('preserves a provider runtime without Auto mode', () => {
+  it("takes the provider's auto mode from its runtime", () => {
     const [entry] = buildAgentProviderCatalogue(
-      [plugin({ id: 'cursor', supportsAutoMode: false })],
-      [runtime('cursor')]
+      [plugin({ id: 'cursor' })],
+      [
+        runtime('cursor', {
+          supportsAutoMode: false,
+          newAgentAutoMode: true,
+          newAgentAutoApprove: true,
+        }),
+      ]
     );
-    expect(entry.supportsAutoMode).toBe(false);
+    expect(entry).toMatchObject({ supportsAutoMode: false, newAgentAutoApprove: true });
   });
 
   it("takes whether a new agent starts in auto mode from the provider's runtime", () => {
-    const [entry] = buildAgentProviderCatalogue([plugin({ id: 'acme' })], [runtime('acme', false)]);
+    const [entry] = buildAgentProviderCatalogue(
+      [plugin({ id: 'acme' })],
+      [
+        runtime('acme', {
+          supportsAutoMode: true,
+          newAgentAutoMode: false,
+          newAgentAutoApprove: false,
+        }),
+      ]
+    );
 
     expect(entry?.newAgentAutoMode).toBe(false);
   });
@@ -93,5 +126,70 @@ describe('buildAgentProviderCatalogue', () => {
     expect(() =>
       buildAgentProviderCatalogue([plugin({ id: 'beta' })], [runtime('beta'), runtime('acme')])
     ).toThrow('No plugin for: acme.');
+  });
+
+  it('takes what Switch can do for it from its runtime, as plain data', () => {
+    const [entry] = buildAgentProviderCatalogue(
+      [plugin({ id: 'acme' })],
+      [
+        {
+          ...runtime('acme'),
+          loginKinds: ['api-key', 'auth-json'],
+          localSignIn: true,
+          browserSignIn: { account: 'Acme' },
+          box: {
+            login: 'kept',
+            browserSignIn: true,
+            loginKinds: [],
+            signInProxyHost: 'auth.acme.example',
+            modelProviders: [],
+          },
+        },
+      ]
+    );
+
+    expect(entry?.support).toEqual({
+      id: 'acme',
+      loginKinds: ['api-key', 'auth-json'],
+      localSignIn: true,
+      modelKey: null,
+      browserSignIn: { account: 'Acme' },
+      cloud: { login: 'kept', browserSignIn: true, loginKinds: [], modelProviders: [] },
+    });
+  });
+
+  it('runs a sign-in itself only where it needs no terminal, or has a device flow', () => {
+    const signsIn = (overrides: {
+      loginCommand?: string | null;
+      terminalLogin?: boolean;
+      deviceLoginCommand?: string;
+    }) =>
+      buildAgentProviderCatalogue(
+        [plugin({ id: 'acme' })],
+        [{ ...runtime('acme'), ...overrides }]
+      )[0]?.consoleSignIn;
+    expect(signsIn({})).toBe(true);
+    expect(signsIn({ terminalLogin: true })).toBe(false);
+    expect(signsIn({ terminalLogin: true, deviceLoginCommand: 'acme login --device' })).toBe(true);
+    // None offered (Pi): only a key.
+    expect(signsIn({ loginCommand: null })).toBe(false);
+  });
+
+  it('passes on how it takes a model provider key', () => {
+    const [entry] = buildAgentProviderCatalogue(
+      [plugin({ id: 'acme' })],
+      [
+        {
+          ...runtime('acme'),
+          loginKinds: ['model-key'],
+          modelKey: { providers: ['openai'], model: 'required', baseUrl: true },
+        },
+      ]
+    );
+    expect(entry?.support.modelKey).toEqual({
+      providers: ['openai'],
+      model: 'required',
+      baseUrl: true,
+    });
   });
 });

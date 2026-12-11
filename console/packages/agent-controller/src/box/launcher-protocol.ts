@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { KEPT_LOGIN_PROVIDERS } from './kept-logins';
 
 /**
  * The socket between the controller (uid 2001, the only one holding secrets)
@@ -139,7 +140,7 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('keep-login'),
       id: requestId,
-      provider: z.enum(['cursor', 'antigravity']),
+      provider: z.enum(KEPT_LOGIN_PROVIDERS),
       files: z.record(z.string().max(128), z.string().max(64 * 1024)),
     })
     .strict(),
@@ -151,7 +152,7 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('forget-login'),
       id: requestId,
-      provider: z.enum(['cursor', 'antigravity']),
+      provider: z.enum(KEPT_LOGIN_PROVIDERS),
     })
     .strict(),
 ]);

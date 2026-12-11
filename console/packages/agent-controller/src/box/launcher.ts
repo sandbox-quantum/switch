@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { sharedConfigSchema } from '@switch-console/agent-providers';
+import type { KeptLoginProvider } from '@switch-console/plugins/browser-sign-in';
 import { relayCredentialsBody, writeAtomic } from '../runtime';
 import type { AgentObservation, AgentRunner } from '../runtime';
 import { syncDefinitionSkills } from '../skills';
@@ -104,10 +105,10 @@ export type LauncherDeps = {
   ) => Promise<unknown>;
   /** Asks a host to start a room's session early, over its control port (`warmOverControlPort`). */
   warm: (agentId: string, roomId: string) => Promise<void>;
-  /** Puts a Cursor or Antigravity login's files in the agents' home (`writeKeptLogin`). */
-  keepLogin: (provider: 'cursor' | 'antigravity', files: Record<string, string>) => Promise<void>;
-  /** Removes a Cursor or Antigravity login's files from the agents' home (`forgetKeptLogin`). */
-  forgetLogin: (provider: 'cursor' | 'antigravity') => Promise<void>;
+  /** Puts a kept login's files (Cursor's, Antigravity's) in the agents' home (`writeKeptLogin`). */
+  keepLogin: (provider: KeptLoginProvider, files: Record<string, string>) => Promise<void>;
+  /** Removes a kept login's files from the agents' home (`forgetKeptLogin`). */
+  forgetLogin: (provider: KeptLoginProvider) => Promise<void>;
   /** The workspaces folder: a launch's `directory` is made only inside it. */
   workspacesRoot?: string;
   /** The agents' data folder: a launch's `directory` may also be an existing one inside it. */

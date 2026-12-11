@@ -38,9 +38,9 @@ class TestSource:
         sink = RecordingSink()
         service = _service(sink)
 
-        service.emit("deployment_started", tenant_count=1)
+        service.emit("deployment_started")
         with attributed("console", person=None):
-            service.emit("deployment_started", tenant_count=1)
+            service.emit("deployment_started")
 
         assert [record.properties["source"] for record in sink.sent] == [
             "system",
@@ -59,8 +59,8 @@ class TestPerson:
         ids = Pseudonyms(_KEY).of("user-1")
 
         with attributed("web", person="user-1"):
-            service.emit("deployment_started", tenant_count=1)
-        service.emit("deployment_started", tenant_count=1)
+            service.emit("deployment_started")
+        service.emit("deployment_started")
 
         assert sink.sent[0].identity == {
             "user_id": ids.user_id,
@@ -86,7 +86,7 @@ class TestPerson:
         account = "3f2a9c41-8d7e-4b16-9a55-c0e1d2f47b83"
 
         with attributed("web", person=account):
-            service.emit("deployment_started", tenant_count=1)
+            service.emit("deployment_started")
         await service.aclose()
         await http.aclose()
 
@@ -112,9 +112,7 @@ class TestPerson:
         sink = RecordingSink()
         service = _service(sink)
 
-        service.emit_as(
-            "deployment_started", Attribution("agent", "user-1"), tenant_count=1
-        )
+        service.emit_as("deployment_started", Attribution("agent", "user-1"))
 
         (record,) = sink.sent
         assert record.properties["source"] == "agent"
@@ -142,6 +140,7 @@ class TestWebEvents:
             "page": "/chats/agents/:id",
             "flint.session_id": 1_795_000_000_000,
             "deployment_kind": "switch_cloud",
+            "deployment_ref": "deployment-uuid",
             "source": "web",
         }
         assert "flint.session_id" not in without.properties

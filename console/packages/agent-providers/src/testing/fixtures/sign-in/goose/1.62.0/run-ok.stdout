@@ -1,0 +1,50 @@
+
+    __( O)>  ● new session · openai test-model
+   \____)    20261209_1 · /work
+     L L     goose is ready
+{
+  "messages": [
+    {
+      "id": null,
+      "role": "user",
+      "created": 1796839287,
+      "content": [
+        {
+          "type": "text",
+          "text": "Reply with the word OK and nothing else."
+        }
+      ],
+      "metadata": {
+        "userVisible": true,
+        "agentVisible": true
+      }
+    },
+    {
+      "id": "c1",
+      "role": "assistant",
+      "created": 1796839287,
+      "content": [
+        {
+          "type": "text",
+          "text": "OK"
+        }
+      ],
+      "metadata": {
+        "userVisible": true,
+        "agentVisible": true,
+        "inference": {
+          "provider": "openai",
+          "requestedModel": "test-model"
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "total_tokens": 6,
+    "input_tokens": 5,
+    "output_tokens": 1,
+    "cache_read_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "status": "completed"
+  }
+}

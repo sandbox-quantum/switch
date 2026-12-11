@@ -33,6 +33,7 @@ vi.hoisted(() => {
 
 vi.mock('@renderer/lib/ipc', () => ({
   rpc: {
+    featureFlags: { get: async () => ({ success: false }) },
     managedAgents: {
       startMachineBrowserSignIn,
       machineBrowserSignIn,
@@ -53,6 +54,7 @@ import {
   GiveMachineLogin,
   machineLoginKinds,
 } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
+import { allFeatureFlagsOff } from '@shared/core/feature-flags/feature-flags';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 import '@renderer/index.css';
@@ -164,14 +166,18 @@ async function until(check: () => void): Promise<void> {
 describe('signing a machine in through a browser', () => {
   it('offers it first where the machine can, and only there', () => {
     const kinds = (machine: Pick<OwnedMachine, 'cloud' | 'browserSignIn'>, id: AgentProviderId) =>
-      machineLoginKinds(machine, id).kinds.map((kind) => kind.value);
+      machineLoginKinds(machine, id, allFeatureFlagsOff()).kinds.map((kind) => kind.value);
     expect(kinds(BOX, 'claude')).toEqual(['browser', 'setup-token', 'api-key', 'vertex']);
     // Cursor takes nothing pasted on a cloud box: the browser is its only way in.
     expect(kinds(BOX, 'cursor')).toEqual(['browser']);
     expect(kinds({ ...BOX, browserSignIn: false }, 'cursor')).toEqual([]);
     expect(kinds({ ...BOX, browserSignIn: null }, 'cursor')).toEqual([]);
-    expect(machineLoginKinds({ ...BOX, browserSignIn: null }, 'claude').browserNote).toBeNull();
-    expect(machineLoginKinds({ ...BOX, browserSignIn: false }, 'claude')).toEqual({
+    expect(
+      machineLoginKinds({ ...BOX, browserSignIn: null }, 'claude', allFeatureFlagsOff()).browserNote
+    ).toBeNull();
+    expect(
+      machineLoginKinds({ ...BOX, browserSignIn: false }, 'claude', allFeatureFlagsOff())
+    ).toEqual({
       kinds: [
         { value: 'setup-token', label: 'Setup token' },
         { value: 'api-key', label: 'API key' },
@@ -179,6 +185,22 @@ describe('signing a machine in through a browser', () => {
       ],
       browserNote: BROWSER_SIGN_IN_UPDATE_NOTE,
     });
+  });
+
+  it('offers a provider the server does not offer nothing to give, as before; with its flag on, its sign-ins', () => {
+    const headless = { cloud: false, browserSignIn: true } as const;
+    const off = allFeatureFlagsOff();
+    const on = { ...off, additional_agent_providers: true };
+    expect(machineLoginKinds(headless, 'copilot', off).kinds).toEqual([]);
+    expect(machineLoginKinds(headless, 'kiro', off).kinds).toEqual([]);
+    expect(machineLoginKinds(headless, 'copilot', on).kinds.map((kind) => kind.value)).toEqual([
+      'browser',
+      'api-key',
+    ]);
+    // A GA provider is offered the same either way.
+    expect(machineLoginKinds(headless, 'codex', on)).toEqual(
+      machineLoginKinds(headless, 'codex', off)
+    );
   });
 
   it('starts it on the machine, opens its page in the system browser, sends the code, and says it signed in', async () => {

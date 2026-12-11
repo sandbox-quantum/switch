@@ -64,7 +64,11 @@ export default function OrganizationSkillsSection({ orgName }: Props) {
     <Stack spacing={1.5} sx={{ maxWidth: 560 }}>
       <Typography variant="h6">Skills</Typography>
       <Paper variant="outlined" sx={{ p: 2 }}>
-        <Stack direction="row" spacing={2} alignItems="flex-start" justifyContent="space-between">
+        <Stack
+          direction="row"
+          spacing={2}
+          sx={{ alignItems: "flex-start", justifyContent: "space-between" }}
+        >
           <Box>
             <Typography variant="subtitle2">Allow importing skills from GitHub</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>

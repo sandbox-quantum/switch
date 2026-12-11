@@ -387,7 +387,11 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
     const extra = skipped.length - shown.length;
     return (
       <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
-        <Typography variant="caption" color="text.secondary" fontWeight={500} display="block" mb={0.5}>
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ fontWeight: 500, display: "block", mb: 0.5 }}
+        >
           {skipped.length} {skipped.length === 1 ? "file" : "files"} will be left out:
         </Typography>
         <Stack spacing={0.5}>
@@ -395,8 +399,8 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
             <Stack
               key={`${item.path}-${item.reason}`}
               direction="row"
-              justifyContent="space-between"
               spacing={2}
+              sx={{ justifyContent: "space-between" }}
             >
               <Typography variant="caption" color="text.secondary" noWrap sx={MONO_SX}>
                 – {item.path}
@@ -481,8 +485,8 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                       <Stack
                         key={item.path}
                         direction="row"
-                        justifyContent="space-between"
                         spacing={2}
+                        sx={{ justifyContent: "space-between" }}
                       >
                         <Typography variant="caption" noWrap sx={MONO_SX}>
                           ✓ {item.path}
@@ -508,7 +512,11 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
               </Typography>
               <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
                 <Typography variant="subtitle2">{importPreview.result.title}</Typography>
-                <Typography variant="caption" color="text.secondary" sx={MONO_SX} display="block">
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ ...MONO_SX, display: "block" }}
+                >
                   {importPreview.result.slug}
                 </Typography>
                 {importPreview.result.description && (
@@ -559,8 +567,8 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                       <Stack
                         key={item.path}
                         direction="row"
-                        justifyContent="space-between"
                         spacing={2}
+                        sx={{ justifyContent: "space-between" }}
                       >
                         <Typography variant="caption" noWrap sx={MONO_SX}>
                           ✓ {item.path}
@@ -595,14 +603,14 @@ export default function SkillImportDialog({ open, reimportTarget, onClose, onImp
                   transition: "border-color 120ms ease, background-color 120ms ease",
                 }}
               >
-                <Typography variant="body2" mb={1.5}>
+                <Typography variant="body2" sx={{ mb: 1.5 }}>
                   {selectedSource?.kind === "folder"
                     ? `Selected folder: ${selectedSource.prepared.folderName} (${Object.keys(selectedSource.prepared.files).length} files)`
                     : selectedSource?.kind === "zip"
                       ? `Selected archive: ${selectedSource.file.name}`
                       : "Drop a folder or a .zip here"}
                 </Typography>
-                <Stack direction="row" spacing={1.5} justifyContent="center">
+                <Stack direction="row" spacing={1.5} sx={{ justifyContent: "center" }}>
                   <Button
                     type="button"
                     variant="outlined"

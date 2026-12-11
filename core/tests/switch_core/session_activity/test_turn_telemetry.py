@@ -158,6 +158,7 @@ async def test_a_turn_that_posted_in_its_room_replied_and_is_counted_once(
 
     assert sink.events("turn_ended") == [
         {
+            "agent_ref": Pseudonyms(bytes(32)).ref("agent", agent.id),
             "known_agent_type": "none",
             "agent_origin": "other",
             "placement": "none",
@@ -172,6 +173,8 @@ async def test_a_turn_that_posted_in_its_room_replied_and_is_counted_once(
     (record,) = [r for r in sink.sent if r.name == "switch_core.turn_ended"]
     assert _user_id(record) == _ids(agent.owner_id)
     assert record.properties["source"] == "agent"
+    # The agent's turn, never the owner being active: on their behalf.
+    assert record.properties["on_behalf"] is True
 
 
 async def test_a_turn_that_left_only_the_hosts_line_posted_ended_without_a_reply(

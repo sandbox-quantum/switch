@@ -21,6 +21,7 @@ import {
 } from '../runtime';
 import type { Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
+import { keptLoginVariables } from './kept-logins';
 import type { LauncherLink } from './launcher-link';
 import { credentialsCrossing, type LauncherRunner } from './launcher-runner';
 
@@ -200,13 +201,14 @@ export class SplitRuntime implements AgentRuntime {
   }
 
   /**
-   * Nothing to remove: on a split box no given login reaches the agents
+   * Nothing to remove: on a split box no given login is written in the agents
    * container. The launcher writes each host's credentials with no login, a
    * given login goes only through the provider gateway (whose token stops
-   * working the moment the login is withdrawn), and a launch or probe that
-   * would carry one is refused (`credentialsCrossing`). Cursor's and
-   * Antigravity's browser sign-ins are kept in the agents' home instead
-   * (`kept-logins.ts`): no agent's own.
+   * working the moment the login is withdrawn) or, for a kept key, in the
+   * host's environment alone (gone with the host, which a withdrawn login
+   * restarts), and a launch or probe that would carry any other is refused
+   * (`credentialsCrossing`). Cursor's and Antigravity's browser sign-ins are
+   * kept in the agents' home instead (`kept-logins.ts`): no agent's own.
    */
   async forgetProviderLogin(_agentId: string): Promise<void> {}
 
@@ -264,7 +266,7 @@ export class SplitRuntime implements AgentRuntime {
     try {
       // The same rule as a launch: only empty values or gateway tokens
       // in credential-carrying variables, or nothing is sent.
-      const crossing = credentialsCrossing(probe?.env ?? {});
+      const crossing = credentialsCrossing(probe?.env ?? {}, keptLoginVariables(provider));
       if (crossing.length > 0)
         return unknown(
           `Not checked: the probe would carry a credential (${crossing.join(', ')}) into the agents container.`

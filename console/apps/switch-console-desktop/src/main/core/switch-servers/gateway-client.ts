@@ -2823,6 +2823,7 @@ export async function fetchBridgeTypes(server: SwitchServer): Promise<RemoteBrid
     docs_slug?: string | null;
     icon_svg?: string | null;
     receives_webhooks?: boolean;
+    public_address?: boolean | null;
     config_schema: BridgeConfigSchema;
     channel_creation_supported?: boolean;
     directory_search_supported?: boolean;
@@ -2836,6 +2837,7 @@ export async function fetchBridgeTypes(server: SwitchServer): Promise<RemoteBrid
     docsSlug: t.docs_slug ?? null,
     iconSvg: t.icon_svg ?? null,
     receivesWebhooks: t.receives_webhooks ?? false,
+    publicAddress: t.public_address ?? null,
     fields: bridgeConfigFields(t.config_schema ?? {}),
     // Absent on a server predating the capability — every platform could be
     // registered to create channels before it existed, so default true.
@@ -6786,8 +6788,8 @@ type ApiKeyDetailJson = ApiKeyJson & {
 
 /**
  * The signed-in person's own API keys (`GET /api-keys`): the registration
- * keys they made, their agents' keys, and the deployment's bootstrap key when
- * it was issued to them. Nobody else's.
+ * keys they made and their agents' keys. Nobody else's: the deployment's
+ * bootstrap key belongs to the agent-registration service account.
  */
 export async function fetchMyApiKeys(server: SwitchServer): Promise<SwitchApiKey[]> {
   const res = await gatewayFetch(server, '/api-keys', { authenticated: true });
