@@ -110,6 +110,7 @@ from switch_core.clients.admin_messages import (
     AdminMessageType,
     OnBehalfOf,
     platform_on_behalf_of,
+    stays_in_room,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
 from switch_core.db.fingerprint import Fingerprint
@@ -6274,6 +6275,12 @@ class CollaborationCore:
                 event.event_id,
             )
             return
+        if stays_in_room(event_content):
+            logger.debug(
+                "[BRIDGE-OUT] %s is marked room-only; it stays in the room",
+                event.event_id,
+            )
+            return
 
         logger.debug(
             "[BRIDGE-OUT] sending to channel=%s sender=%s admin=%s platform=%s",
@@ -6576,16 +6583,39 @@ class CollaborationCore:
             return None
         thread_root_ref = await self._external_post_for_event(str(root_event_id))
         if thread_root_ref is None:
-            logger.warning(
-                "[BRIDGE-OUT] no external post mapped for thread root %s; "
-                "posting top-level in channel %s",
-                root_event_id,
-                channel_id,
-            )
+            if await self._root_stayed_in_room(channel_id, str(root_event_id)):
+                logger.debug(
+                    "[BRIDGE-OUT] thread root %s stayed in the room; posting "
+                    "top-level in channel %s",
+                    root_event_id,
+                    channel_id,
+                )
+            else:
+                logger.warning(
+                    "[BRIDGE-OUT] no external post mapped for thread root %s; "
+                    "posting top-level in channel %s",
+                    root_event_id,
+                    channel_id,
+                )
             return None
         if not _said_by_switch(event_content):
             return thread_root_ref
         return await self._adapter.answer_thread(channel_id, thread_root_ref)
+
+    async def _root_stayed_in_room(self, channel_id: str, root_event_id: str) -> bool:
+        """Whether a thread root was never meant for the platform, such as a
+        quiet schedule's post: answers to it land in the channel by design."""
+        rooms = self._channel_to_room.get(channel_id)
+        if rooms is None:
+            return False
+        room_id, _ = rooms
+        async with tenant_session(
+            self._session_factory, await self._room_tenant(room_id)
+        ) as session:
+            root = await self._message_store.get_by_transport_event_id(
+                session, root_event_id
+            )
+        return root is not None and stays_in_room(root.content)
 
     async def handle_outbound_media(
         self,

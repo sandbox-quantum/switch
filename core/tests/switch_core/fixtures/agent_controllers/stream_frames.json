@@ -64,7 +64,8 @@
           "switch_notice": null,
           "routed": false,
           "routed_reason": null,
-          "follow_up": null
+          "follow_up": null,
+          "scheduled": false
         },
         "sequence": 1,
         "missed": {

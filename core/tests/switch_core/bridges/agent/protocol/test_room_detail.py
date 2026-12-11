@@ -129,6 +129,8 @@ class _FakeAgentStore:
 
     async def get(self, session: Any, agent_id: str) -> Any:
         agent = self._agents.get(agent_id)
+        if agent is not None and not hasattr(agent, "id"):
+            agent.id = agent_id
         if agent is not None and not hasattr(agent, "addressing_policy"):
             # Takes requests from its owner and their agents only, so it acts
             # with its owner's rights on the room.

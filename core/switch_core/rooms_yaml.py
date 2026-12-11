@@ -35,7 +35,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import regex
@@ -48,13 +48,22 @@ from switch_core.bridges.collaboration.models import ChannelType
 from switch_core.bridges.resource.registry import validate_reference_value
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
-from switch_core.db.models import User, require_tenant_id
+from switch_core.db.models import RoomSchedule, User, require_tenant_id
+from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.names import Name
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
     require_user_may_add_to_new_room,
 )
 from switch_core.room_policy import visible_from_outside
+from switch_core.room_schedules import (
+    TEXT_LIMIT,
+    ScheduleError,
+    ScheduleLimits,
+    addressed_first_run,
+    first_run,
+    report_schedule_created,
+)
 from switch_core.room_service import ROOM_AGENTS_MAX, RoleSpec, RoomCreateConfig
 from switch_core.telemetry import TelemetryService, emit_after_commit
 from switch_core.template_yaml import load_template_yaml
@@ -495,6 +504,36 @@ class DocSpec(BaseModel):
     content: str
 
 
+class ScheduleSpec(BaseModel):
+    """A recurring message the room is made with, as the room's Schedules
+    would set it up: posted on behalf of whoever ran the template (the agent,
+    when an agent ran it), to the agents it names, on a cron rule read in
+    `timezone`. `quiet` keeps its posts off the room's messaging app."""
+
+    model_config = {"extra": "forbid"}
+    agents: list[str] = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=TEXT_LIMIT)
+    cron: str
+    timezone: str
+    quiet: bool = False
+
+    @model_validator(mode="after")
+    def _check_timing(self) -> ScheduleSpec:
+        # How often it runs, and how many schedules the room and workspace
+        # hold, are checked when the room is made, against the server's
+        # limits; a rule or zone that cannot work at all is refused here.
+        try:
+            first_run(
+                cron=self.cron,
+                run_at=None,
+                timezone=self.timezone,
+                now=datetime.now(UTC),
+            )
+        except ScheduleError as e:
+            raise ValueError(str(e)) from e
+        return self
+
+
 # The most rooms a group document creates, and agents and people a room
 # document names. Each is created or added on its own, with platform calls, by
 # the request that asked.
@@ -525,6 +564,7 @@ class RoomSpec(BaseModel):
     references: list[ExternalReferenceEntry] = []
     packages: list[PackageEntry] = []
     docs: list[DocSpec] = []
+    schedules: list[ScheduleSpec] = []
     # Agent name to the alias it can be addressed by in this room.
     aliases: dict[str, str] | None = None
     # Used only for a room inside a group's ``rooms:`` list, where each room
@@ -602,6 +642,7 @@ class ProvisionResult(BaseModel):
     attached_package_ids: list[str] = []
     created_reference_ids: list[str] = []
     created_document_ids: list[str] = []
+    created_schedule_ids: list[str] = []
     role_names: list[str] = []
     failed_attachments: list[dict[str, Any]] = []
 
@@ -682,9 +723,11 @@ class RoomYamlService:
         console_rooms: ConsoleRooms | None,
         client_lifecycle: ClientLifecycleService | None = None,
         telemetry: TelemetryService | None,
+        schedule_limits: ScheduleLimits,
     ) -> None:
         self._rooms = room_service
         self._telemetry = telemetry
+        self._schedule_limits = schedule_limits
         self._resources = resource_service
         self._room_store = room_store
         self._agent_store = agent_store
@@ -1309,6 +1352,14 @@ class RoomYamlService:
             except Exception as e:  # noqa: BLE001 - reported on the result
                 failures.append({"kind": "kickoff", "id": "kickoff", "error": str(e)})
 
+        created_schedule_ids = await self._create_schedules(
+            room_id,
+            spec.schedules,
+            user_id=user_id,
+            origin=origin,
+            failures=failures,
+        )
+
         return ProvisionResult(
             room_id=room_id,
             room_name=result.room.name,
@@ -1316,6 +1367,7 @@ class RoomYamlService:
             attached_package_ids=attached_package_ids,
             created_reference_ids=created_ref_ids,
             created_document_ids=created_doc_ids,
+            created_schedule_ids=created_schedule_ids,
             role_names=[r.name for r in spec.roles],
             failed_attachments=failures,
         )
@@ -1698,6 +1750,90 @@ class RoomYamlService:
                 except Exception as e:
                     failures.append(
                         {"kind": "document", "id": doc.name, "error": str(e)}
+                    )
+            await session.commit()
+        return created
+
+    async def _create_schedules(
+        self,
+        room_id: str,
+        schedules: list[ScheduleSpec],
+        *,
+        user_id: str,
+        origin: AgentOrigin | None,
+        failures: list[dict[str, Any]],
+    ) -> list[str]:
+        """Set up the room's schedules, each as the room's Schedules would.
+
+        A schedule speaks for whoever ran the template: the person, or the
+        agent with ``origin``, which then has to be in the room, since a
+        schedule set by an agent stops once that agent is not. Best-effort
+        like docs: one that cannot be set up (an agent not in the room, a rule
+        that runs too often, a full room or workspace) is reported in
+        ``failures`` and the rest go ahead.
+        """
+        created: list[str] = []
+        if not schedules:
+            return created
+        async with self._session_factory() as session:
+            present = await self._room_store.get_agent_ids(session, room_id)
+            by_name: dict[str, str] = {}
+            for agent_id in present:
+                agent = await self._agent_store.get(session, agent_id)
+                if agent is not None:
+                    by_name[agent.name] = agent.id
+            for index, spec in enumerate(schedules, start=1):
+                try:
+                    if origin is not None and origin.agent_id not in present:
+                        raise ScheduleError(
+                            f"It would speak as {origin.agent_name}, which is not "
+                            "in the room: list it in the room's agents."
+                        )
+                    missing = [name for name in spec.agents if name not in by_name]
+                    if missing:
+                        raise ScheduleError(
+                            "A schedule can only address agents in its room. Not "
+                            "here: " + ", ".join(missing)
+                        )
+                    agent_ids = list(dict.fromkeys(by_name[n] for n in spec.agents))
+                    async with session.begin_nested():
+                        next_run_at = await addressed_first_run(
+                            session,
+                            self._room_store,
+                            room_id,
+                            agent_ids=agent_ids,
+                            cron=spec.cron,
+                            run_at=None,
+                            timezone=spec.timezone,
+                            now=datetime.now(UTC),
+                            limits=self._schedule_limits,
+                            adding=True,
+                        )
+                        schedule = await RoomScheduleStore().create(
+                            session,
+                            RoomSchedule(
+                                room_id=room_id,
+                                author_id=user_id,
+                                author_agent_id=(
+                                    origin.agent_id if origin is not None else None
+                                ),
+                                agent_ids=agent_ids,
+                                text=spec.text,
+                                cron=spec.cron,
+                                run_at=None,
+                                timezone=spec.timezone,
+                                paused=False,
+                                quiet=spec.quiet,
+                                next_run_at=next_run_at,
+                            ),
+                        )
+                        await report_schedule_created(
+                            session, self._telemetry, schedule
+                        )
+                    created.append(schedule.id)
+                except Exception as e:  # noqa: BLE001 - reported on the result
+                    failures.append(
+                        {"kind": "schedule", "id": f"schedule {index}", "error": str(e)}
                     )
             await session.commit()
         return created

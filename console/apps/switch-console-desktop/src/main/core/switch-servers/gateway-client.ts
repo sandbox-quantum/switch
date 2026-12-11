@@ -4816,6 +4816,7 @@ type RoomScheduleJson = {
   run_at: string | null;
   timezone: string;
   paused: boolean;
+  quiet?: boolean;
   next_run_at: string | null;
   last_run_at: string | null;
 };
@@ -4831,6 +4832,7 @@ function mapRoomSchedule(json: RoomScheduleJson): RemoteRoomSchedule {
     runAt: json.run_at,
     timezone: json.timezone,
     paused: json.paused,
+    quiet: json.quiet ?? false,
     nextRunAt: json.next_run_at,
     lastRunAt: json.last_run_at,
   };
@@ -4843,6 +4845,7 @@ function roomScheduleBody(draft: RoomScheduleDraft) {
     cron: draft.cron,
     run_at: draft.runAt,
     timezone: draft.timezone,
+    quiet: draft.quiet,
   };
 }
 

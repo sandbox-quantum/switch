@@ -491,7 +491,12 @@ class AddressingResolver:
             )
             return AddressingDecision(allowed=False, refusal=ADDRESSING_DENIED_MESSAGE)
 
-        if principal.kind == "platform" and principal.on_behalf_of is not None:
+        if principal.kind == "agent" and principal.id == agent.id:
+            # The agent asking something of itself, such as its own schedule
+            # firing: it carries nobody else's authority, so no policy is in
+            # the way, whatever the policy says about other agents.
+            allowed = True
+        elif principal.kind == "platform" and principal.on_behalf_of is not None:
             allowed = allows_on_behalf_of(
                 policy,
                 room_id=room_id,

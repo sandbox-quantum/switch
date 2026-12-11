@@ -137,6 +137,8 @@ class _Admin(SystemActor):
 
     def __init__(self) -> None:
         self.posts: list[tuple[str, str, OnBehalfOf | None]] = []
+        # Per post: the schedule it marks and whether it stays in Switch.
+        self.marks: list[tuple[str | None, bool]] = []
         self.notices: list[tuple[str, str]] = []
 
     async def send_platform_message(  # type: ignore[override]
@@ -145,9 +147,12 @@ class _Admin(SystemActor):
         body: str,
         *,
         on_behalf_of: OnBehalfOf | None = None,
+        schedule_id: str | None = None,
+        room_only: bool = False,
         **_: Any,
     ) -> str:
         self.posts.append((room_id, body, on_behalf_of))
+        self.marks.append((schedule_id, room_only))
         return f"$posted-{len(self.posts)}"
 
     async def send_notice(self, room_id: str, body: str) -> None:
@@ -222,6 +227,7 @@ async def _schedule(
     author_owns_room: bool = True,
     setter: str | None = None,
     author_email: str = "priya@test",
+    quiet: bool = False,
 ) -> tuple[str, str, str]:
     """A room holding `in_room`, and a schedule in it for `agents`, set by
     the room's owner unless `author_owns_room` is false.
@@ -260,6 +266,7 @@ async def _schedule(
                 run_at=None if cron else due_at,
                 timezone=LONDON,
                 paused=False,
+                quiet=quiet,
                 next_run_at=due_at,
             ),
         )
@@ -288,9 +295,25 @@ async def test_a_due_run_is_posted_to_its_agents_on_behalf_of_its_author(
     assert admin.posts == [
         (room, "@triage Summarise the new issues.", OnBehalfOf(author, "Priya"))
     ]
+    assert admin.marks == [(schedule_id, False)]
     stored = await _stored(session_factory, schedule_id)
     assert stored.next_run_at == _utc(2026, 11, 5, 9, 0)
     assert stored.last_run_at == due + timedelta(seconds=5)
+
+
+async def test_a_quiet_schedules_run_is_kept_in_switch(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    due = _utc(2026, 11, 4, 9, 0)
+    room, schedule_id, author = await _schedule(session_factory, due_at=due, quiet=True)
+    admin = _Admin()
+
+    await _scheduler(session_factory, admin).fire_due(due)
+
+    assert admin.posts == [
+        (room, "@triage Summarise the new issues.", OnBehalfOf(author, "Priya"))
+    ]
+    assert admin.marks == [(schedule_id, True)]
 
 
 async def test_two_processes_firing_at_once_post_a_run_once(

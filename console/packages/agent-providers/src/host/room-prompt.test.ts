@@ -4,6 +4,7 @@ import {
   FOLLOW_UP_NOTE,
   REPLY_REMINDER,
   ROUTED_NOTE,
+  SCHEDULED_NOTE,
   roomCommand,
   roomCommandId,
   roomMessageSchema,
@@ -171,6 +172,15 @@ describe('a room command', () => {
     const said = text(unknown);
     expect(said).toContain('[Switch] Owner addressed you');
     expect(said).not.toContain(FOLLOW_UP_NOTE);
+  });
+
+  it('says a schedule posted the message, and that nothing needs posting when there is nothing to say', () => {
+    const scheduled = { ...event, payload: { ...event.payload, scheduled: true } };
+    const said = text(scheduled);
+    expect(said).toContain(SCHEDULED_NOTE);
+    expect(said.indexOf(SCHEDULED_NOTE)).toBeGreaterThan(said.indexOf('END SWITCH MESSAGE'));
+    expect(said.endsWith(REPLY_REMINDER)).toBe(true);
+    expect(text(event)).not.toContain(SCHEDULED_NOTE);
   });
 
   it('reads a routing reason it does not know as Switch’s pick, rather than losing the message', () => {

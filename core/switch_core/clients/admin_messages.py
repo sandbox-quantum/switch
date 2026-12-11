@@ -62,6 +62,13 @@ SENDER_IS_APP_MARKER = "com.switch.sender_is_app"
 # to an agent as well; the room still sees it.
 CARD_ANSWER_MARKER = "com.switch.card_answer"
 
+# Set on a message that stays in Switch: the room's agents and Switch's own
+# chats see it, and the collaboration bridge does not send it to the
+# messaging app. A quiet schedule's post carries it, and so does anything
+# Switch posts in an agent's name in answer to one (`_post_auto_reply`), so
+# "Starting a session" every few minutes stays out of the channel too.
+ROOM_ONLY_FLAG = "com.switch.room_only"
+
 
 # On a `RELAY_FAILED` notice: the id of the agent whose own message did not
 # reach the messaging app. That agent, and no one else, is addressed by the
@@ -120,6 +127,22 @@ def platform_replies_in_channel(content: Mapping[str, object]) -> bool:
     """
     marker = content.get(PLATFORM_MARKER)
     return isinstance(marker, dict) and marker.get("reply_in_channel") is True
+
+
+def stays_in_room(content: Mapping[str, object]) -> bool:
+    """Whether a message stays in Switch, off the messaging app
+    (`ROOM_ONLY_FLAG`)."""
+    return content.get(ROOM_ONLY_FLAG) is True
+
+
+def platform_schedule_id(content: Mapping[str, object]) -> str | None:
+    """The schedule that posted a platform message, or None for any other
+    message."""
+    marker = content.get(PLATFORM_MARKER)
+    if not isinstance(marker, dict):
+        return None
+    schedule_id = marker.get("schedule_id")
+    return schedule_id if isinstance(schedule_id, str) and schedule_id else None
 
 
 def platform_on_behalf_of(content: Mapping[str, object]) -> OnBehalfOf | None:

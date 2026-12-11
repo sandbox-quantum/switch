@@ -1557,6 +1557,7 @@ async def create_room_schedule(
     timezone: str,
     cron: str | None = None,
     run_at: str | None = None,
+    quiet: bool = False,
 ) -> dict[str, Any]:
     """Set up a message Switch posts in a room, addressed to some of its agents,
     once or on a repeating rule.
@@ -1567,7 +1568,8 @@ async def create_room_schedule(
     room admin). Give exactly one of `cron` and `run_at`. A room and a
     workspace hold a limited number of schedules, one addresses a limited
     number of agents, and a recurring one runs at most so often; a refusal
-    says which limit it met.
+    says which limit it met. An agent woken by a schedule is not expected to
+    answer it: when there is nothing to say, it may post nothing.
 
     Args:
         room_id: The Switch room id.
@@ -1580,6 +1582,9 @@ async def create_room_schedule(
             09:00.
         run_at: For a one-off: an ISO 8601 time with its offset, in the
             future.
+        quiet: True to keep its posts in Switch: the agents get them, and
+            the room's messaging app does not, so a frequent check does not
+            fill the channel people read.
 
     Returns:
         The schedule, shaped as `list_room_schedules` lists it.
@@ -1592,6 +1597,7 @@ async def create_room_schedule(
         cron=cron,
         run_at=_moment(run_at),
         timezone=timezone,
+        quiet=quiet,
     )
 
 
@@ -1604,6 +1610,7 @@ async def update_room_schedule(
     timezone: str,
     cron: str | None = None,
     run_at: str | None = None,
+    quiet: bool = False,
 ) -> dict[str, Any]:
     """Replace what one of your own schedules says, to whom and when.
 
@@ -1622,6 +1629,7 @@ async def update_room_schedule(
         cron=cron,
         run_at=_moment(run_at),
         timezone=timezone,
+        quiet=quiet,
     )
 
 

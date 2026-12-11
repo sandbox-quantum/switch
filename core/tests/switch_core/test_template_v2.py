@@ -138,6 +138,31 @@ resources:
     ]
 
 
+def test_a_rooms_schedules_name_agents_by_key():
+    text = EXPERT.replace(
+        '    kickoff: "@{expert.name} hi."\n',
+        '    kickoff: "@{expert.name} hi."\n'
+        "    schedules:\n"
+        "      - agents: [expert]\n"
+        "        text: Sweep the channel.\n"
+        "        cron: '*/10 * * * *'\n"
+        "        timezone: UTC\n"
+        "        quiet: true\n",
+    )
+    doc = _compiled({"start_in": "new_room"}, text)
+    assert doc["room"]["schedules"] == [
+        {
+            "agents": ["switch-expert"],
+            "text": "Sweep the channel.",
+            "cron": "*/10 * * * *",
+            "timezone": "UTC",
+            "quiet": True,
+        }
+    ]
+    [schedule] = RoomSpec.model_validate(doc["room"]).schedules
+    assert (schedule.agents, schedule.quiet) == (["switch-expert"], True)
+
+
 def test_several_rooms_need_a_group_and_links_name_rooms_by_key():
     text = """\
 version: 2

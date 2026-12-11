@@ -2056,6 +2056,12 @@ class RoomSchedule(TenantScoped, Base):
     )
     timezone: Mapped[str] = mapped_column(Text, nullable=False)
     paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Posted in Switch only: the room's messaging app is not sent it, so a
+    # schedule that wakes an agent every few minutes does not fill the
+    # channel people read.
+    quiet: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
     next_run_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

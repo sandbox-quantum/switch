@@ -22,7 +22,7 @@ async def others_can_address(session: AsyncSession, agent: Agent) -> bool:
     # Counting none of the owner's identities as theirs can only widen the
     # answer, so a "no" here is final and the usual policies (owner only,
     # owner and their agents) need no read.
-    if not policy.admits_others(owner_identity_ids=set()):
+    if not policy.admits_others(owner_identity_ids=set(), agent_id=agent.id):
         return False
     identities = (
         await ExternalUserStore().get_by_user(session, agent.owner_id)
@@ -30,5 +30,6 @@ async def others_can_address(session: AsyncSession, agent: Agent) -> bool:
         else []
     )
     return policy.admits_others(
-        owner_identity_ids={identity.id for identity in identities}
+        owner_identity_ids={identity.id for identity in identities},
+        agent_id=agent.id,
     )

@@ -659,7 +659,7 @@ class TestPolicyKind:
 class TestAdmitsOthers:
     """Whether anyone but the owner can address the agent."""
 
-    OWN = {"owner_identity_ids": {"ext-owner"}}
+    OWN = {"owner_identity_ids": {"ext-owner"}, "agent_id": "the-agent"}
 
     def test_open_policy_admits_others(self) -> None:
         assert AddressingPolicy().admits_others(**self.OWN) is True
@@ -673,6 +673,24 @@ class TestAdmitsOthers:
 
     def test_an_agent_named_by_id_does(self) -> None:
         assert owner_only_policy(["own-agent"]).admits_others(**self.OWN) is True
+
+    def test_the_agent_itself_named_by_id_does_not(self) -> None:
+        # A rule letting the agent reach itself (its own schedule) lets nobody
+        # else in.
+        assert owner_only_policy(["the-agent"]).admits_others(**self.OWN) is False
+        room_rule = AddressingPolicy(
+            rules=[
+                *owner_only_policy([]).rules,
+                AddressingRule(rooms=["room-x"], users=[], agents=["the-agent"]),
+            ]
+        )
+        assert room_rule.admits_others(**self.OWN) is False
+
+    def test_another_agent_beside_itself_does(self) -> None:
+        assert (
+            owner_only_policy(["the-agent", "own-agent"]).admits_others(**self.OWN)
+            is True
+        )
 
     def test_the_owners_agents_are_still_allowed_to_address_it(self) -> None:
         assert owner_and_owner_agents_policy().allows(

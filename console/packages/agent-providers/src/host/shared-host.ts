@@ -1090,7 +1090,11 @@ export async function runSharedHost(
           firstOfConversation: !startedHere(),
           canSteer: snapshot.session.capabilities.input === 'steer',
         });
-        if (message.data.payload.routed || message.data.payload.follow_up)
+        if (
+          message.data.payload.routed ||
+          message.data.payload.follow_up ||
+          message.data.payload.scheduled
+        )
           host!.unaskedRoomTurn(command.commandId);
         // Taken by the host before the delivery is acknowledged: the host's
         // inbox is durable, so a crash between the two runs the message once

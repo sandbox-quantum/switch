@@ -659,6 +659,9 @@ export type RemoteRoomSchedule = {
   runAt: string | null;
   timezone: string;
   paused: boolean;
+  /** Its posts stay in Switch and are not sent to the room's messaging app;
+   * false from a server that predates it. */
+  quiet: boolean;
   /** Null once a one-off has been sent. */
   nextRunAt: string | null;
   lastRunAt: string | null;
@@ -671,6 +674,8 @@ export type RoomScheduleDraft = {
   cron: string | null;
   runAt: string | null;
   timezone: string;
+  /** Keep its posts in Switch, off the room's messaging app. */
+  quiet: boolean;
 };
 
 /** What deleting a room did to its platform channel when asked to retire it

@@ -24,7 +24,12 @@ from switch_core.db.stores.user_store import UserStore
 
 ROOMS = RoomStore()
 SCHEDULES = RoomScheduleStore()
-WEEKDAYS = {"cron": "0 9 * * 1-5", "run_at": None, "timezone": "Europe/London"}
+WEEKDAYS = {
+    "cron": "0 9 * * 1-5",
+    "run_at": None,
+    "timezone": "Europe/London",
+    "quiet": False,
+}
 
 
 def _core(
@@ -124,10 +129,39 @@ async def test_an_agent_sets_up_a_schedule_that_speaks_as_it(
 
     assert view["agents"] == [caller.name, other.name]
     assert view["set_up_by_you"] is True and view["next_run_at"] is not None
+    assert view["quiet"] is False
     async with session_factory() as session:
         stored = await SCHEDULES.get(session, view["id"])
     assert stored is not None
     assert (stored.author_id, stored.author_agent_id) == (owner.id, caller.id)
+
+
+async def test_an_agent_keeps_its_schedule_quiet_and_changes_its_mind(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room, _, caller, _ = await _room_with(session_factory, caller_owns_room=True)
+    core = _core(session_factory)
+
+    quiet = await core.create_room_schedule(
+        caller.id,
+        room.id,
+        agents=[caller.name],
+        text="Sweep the channel.",
+        **{**WEEKDAYS, "quiet": True},
+    )
+    loud = await core.update_room_schedule(
+        caller.id,
+        room.id,
+        quiet["id"],
+        agents=[caller.name],
+        text="Sweep the channel.",
+        **WEEKDAYS,
+    )
+
+    assert (quiet["quiet"], loud["quiet"]) == (True, False)
+    async with session_factory() as session:
+        stored = await SCHEDULES.get(session, quiet["id"])
+    assert stored is not None and stored.quiet is False
 
 
 async def test_an_agent_whose_owner_may_not_manage_the_room_is_refused(

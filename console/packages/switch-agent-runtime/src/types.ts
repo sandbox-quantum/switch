@@ -58,6 +58,8 @@ export interface MessagePayload {
    * came from a server that predates it.
    */
   follow_up?: 'thread_follow_up' | 'channel_follow_up' | 'main_agent' | 'one_to_one' | null;
+  /** True when a room schedule posted the message, so nobody waits on an answer. Absent from servers that predate it. */
+  scheduled?: boolean;
 }
 
 export interface CommandPayload {

@@ -36,6 +36,7 @@ from switch_core.bridges.collaboration.models import (
     PrivateChannelBindRefused,
     PrivateChannelOwnerMissing,
 )
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     Client,
     CollaborationBridge,
@@ -46,6 +47,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.room_schedules import ScheduleLimits
 from switch_core.room_service import (
     PUBLIC_NO_LINKED_ACCOUNT,
     RoomCreateConfig,
@@ -1391,6 +1393,7 @@ async def test_an_agents_room_from_a_template_leaves_its_owner_out_too(
         room_group_store=RoomGroupStore(),
         telemetry=None,
         console_rooms=None,
+        schedule_limits=ScheduleLimits.from_config(SwitchConfig.model_construct()),
     )
     # The fixture's bridge is named "Teams"; this adapter has Slack's flags.
     spec, _ = yaml.parse(

@@ -21,7 +21,11 @@ from switch_core.bridges.agent.protocol.types import (
     RoomJoinPayload,
     RoomLeavePayload,
 )
-from switch_core.clients.admin_messages import PLATFORM_MARKER, platform_on_behalf_of
+from switch_core.clients.admin_messages import (
+    PLATFORM_MARKER,
+    platform_on_behalf_of,
+    platform_schedule_id,
+)
 
 if TYPE_CHECKING:
     from switch_core.transport.types import InboundMedia, InboundMessage
@@ -67,12 +71,14 @@ def message_event(
     """
     sender_kind: str | None = None
     on_behalf_of: str | None = None
+    scheduled = False
     if PLATFORM_MARKER in event.content:
         sender_kind = "platform"
         person = platform_on_behalf_of(event.content)
         if person is not None:
             on_behalf_of = person.name
             sender_name = person.name
+        scheduled = platform_schedule_id(event.content) is not None
     return AgentEvent(
         type="message",
         room_id=room_id,
@@ -96,6 +102,7 @@ def message_event(
             routed=routed_reason is not None,
             routed_reason=routed_reason,
             follow_up=follow_up,
+            scheduled=scheduled,
         ),
     )
 

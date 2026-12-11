@@ -60,10 +60,12 @@ from switch_core.budgets import BudgetExceeded, BudgetGuard
 from switch_core.clients.admin_messages import (
     AUTO_REPLY_FLAG,
     PLATFORM_MARKER,
+    ROOM_ONLY_FLAG,
     SAID_FOR_AGENT_FLAG,
     SENDER_IS_APP_MARKER,
     platform_on_behalf_of,
     platform_replies_in_channel,
+    stays_in_room,
 )
 from switch_core.clients.mentions import (
     mention_pattern as _mention_pattern,
@@ -2277,16 +2279,20 @@ class AgentRecipient:
         thread_root_id: str | None,
     ) -> None:
         """Post a reply addressed at the sender and flagged as an auto-reply, so
-        another offline agent it tags does not answer it in turn."""
+        another offline agent it tags does not answer it in turn. A reply to
+        a message that stays in Switch stays there too."""
         handle = self._sender_handle(event)
         already_tagged = _mention_regex(handle).search(msg) is not None
+        extra_content: dict[str, object] = {AUTO_REPLY_FLAG: True}
+        if stays_in_room(event.content):
+            extra_content[ROOM_ONLY_FLAG] = True
         await self.actor.send_message(
             transport_room_id,
             msg if already_tagged else f"@{handle} {msg}",
             format="markdown",
             mentions=[event.sender],
             thread_root_id=thread_root_id,
-            extra_content={AUTO_REPLY_FLAG: True},
+            extra_content=extra_content,
             metered=False,
         )
 

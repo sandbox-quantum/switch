@@ -1717,7 +1717,7 @@ it('posts for a room turn that ended without the agent posting, and not for one 
   }
 });
 
-it('posts for a silent room turn that named the agent, not for a routed message or a follow-up', async () => {
+it('posts for a silent room turn that named the agent, not for a routed message, a follow-up or a schedule', async () => {
   const host = await start({ rooms: true });
   const replies = () =>
     host.parent.sent.filter(
@@ -1743,12 +1743,13 @@ it('posts for a silent room turn that named the agent, not for a routed message 
       [2, { follow_up: 'thread_follow_up' }],
       [3, { follow_up: 'channel_follow_up' }],
       [4, { follow_up: 'main_agent' }],
+      [5, { scheduled: true }],
     ] as const) {
       const silent = await turn(untagged(sequence, fields));
       host.emit({ type: 'turn.completed', turnId: silent, outcome: 'completed', usage: [] });
     }
 
-    const addressed = await turn(roomMessage(5, 'hi'));
+    const addressed = await turn(roomMessage(6, 'hi'));
     host.emit({ type: 'turn.completed', turnId: addressed, outcome: 'completed', usage: [] });
     await until(() => expect(replies().length).toBeGreaterThan(0));
     await new Promise((resolve) => setTimeout(resolve, 300));

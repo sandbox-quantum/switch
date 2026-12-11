@@ -53,6 +53,8 @@ export const roomMessageSchema = z.object({
       .enum(['thread_follow_up', 'channel_follow_up', 'main_agent', 'one_to_one'])
       .nullish()
       .catch(null),
+    // A room schedule posted it; absent from a server that predates the flag.
+    scheduled: z.boolean().nullish(),
   }),
   missed: z
     .object({ count: z.number().int().nonnegative().nullable(), reason: z.string().nullable() })
@@ -147,6 +149,13 @@ export const FALLBACK_NOTE =
  */
 export const FOLLOW_UP_NOTE =
   'Nobody was tagged in this message. Treat it as meant for you, but if it is clearly people talking to each other, stay silent and post nothing.';
+
+/**
+ * Said under a message a room schedule posted: nobody is waiting on an
+ * answer, so a turn with nothing to report ends without a post.
+ */
+export const SCHEDULED_NOTE =
+  'A room schedule posted this message; nobody is waiting on an answer. If there is nothing worth telling the room, post nothing.';
 
 const FOLLOW_UP_REASONS = {
   thread_follow_up: 'you spoke or were tagged in this thread more recently than any other agent',
@@ -265,7 +274,9 @@ export function roomCommand(input: {
       ? ROUTED_NOTE
       : followUp !== null
         ? FOLLOW_UP_NOTE
-        : null;
+        : payload.scheduled
+          ? SCHEDULED_NOTE
+          : null;
   const text =
     (input.preface === null ? '' : `${input.preface}\n\n`) +
     notice +
