@@ -79,7 +79,8 @@ version of their own to them without also giving them a release of their own.
 - **The note before Google's unverified-app warning names the link to
   choose, not where it sits.** Google's page now shows "Go to … (unsafe)"
   straight away rather than under Advanced, so the connector card and page say
-  to choose it, and that it may be under Advanced.
+  to choose the link that starts Go to and ends (unsafe), and to look under
+  Advanced only if it isn't there.
 - **The dashboard runs on current versions of its libraries**, the same as
   Switch Trust's: MUI 9 and Data Grid 9, TypeScript 6, React 19.3, React
   Router 8, Vite 8 and lucide icons 1.x. A few icons are drawn slightly

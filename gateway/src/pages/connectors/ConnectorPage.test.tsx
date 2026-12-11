@@ -183,7 +183,7 @@ describe("a connector's page", () => {
     expect(screen.getByTestId("app-in-review").textContent).toContain(
       "Google will warn that this app isn't verified",
     );
-    expect(screen.getByTestId("app-in-review").textContent).toContain("choose Go to … (unsafe)");
+    expect(screen.getByTestId("app-in-review").textContent).toContain("choose the link that starts Go to and ends (unsafe)");
     const general = screen.getByRole("heading", { name: "General" }).closest("section") as HTMLElement;
     expect(within(general).getByText("Sign in at Google, through Switch's app")).toBeTruthy();
   });
