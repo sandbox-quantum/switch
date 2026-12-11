@@ -60,7 +60,7 @@ function card(
 afterEach(cleanup);
 
 describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
-  it('loads tool tiers inline inside Read, Write, and Destructive cards and grays out Write & Destructive at Read', async () => {
+  it('keeps tool lists collapsed in per-tier dropdowns until expanded and dims Write & Destructive at Read', async () => {
     const read = vi.fn(async () => LEVELS);
     const onTurnOn = vi.fn();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -80,12 +80,22 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
       </QueryClientProvider>
     );
 
-    expect(await screen.findByText('stripe_api_read')).toBeTruthy();
+    const readTrigger = await screen.findByRole('button', { name: /View 2 read tools/i });
     expect(read).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Tools Stripe marks as read-only.')).toBeTruthy();
-    // Write tool is shown dimmed at Read; Destructive requires Write
+    // Tools are hidden until the tier dropdown is expanded
+    expect(screen.queryByText('stripe_api_read')).toBeNull();
+    expect(screen.queryByText('stripe_api_write')).toBeNull();
+
+    await userEvent.click(readTrigger);
+    expect(screen.getByText('stripe_api_read')).toBeTruthy();
+
+    // Expanding Write dropdown inspects dimmed Write tools without toggling Write on
+    await userEvent.click(screen.getByRole('button', { name: /View 1 write tool/i }));
+    expect(onTurnOn).not.toHaveBeenCalled();
     expect(screen.getByText('stripe_api_write').className).toContain('text-foreground-passive');
     expect(screen.getByText('Requires Write access above.')).toBeTruthy();
+
     // Restricted (`never`) tools stay collapsed until clicked
     expect(screen.queryByText('send_money')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: /restricted tool/i }));
@@ -94,6 +104,18 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
     // Toggling Write switches access to write
     await userEvent.click(screen.getByRole('switch', { name: 'Write access for Stripe' }));
     expect(onTurnOn).toHaveBeenCalledWith('write');
+  });
+
+  it('shows a filter input when an expanded tier has more than 15 tools', async () => {
+    const manyRead = Array.from({ length: 18 }, (_, i) => `tool_${i + 1}`);
+    const read = vi.fn(async () => ({ ...LEVELS, read: manyRead }));
+    card(read);
+
+    await userEvent.click(await screen.findByRole('button', { name: /View 18 read tools/i }));
+    const filter = screen.getByRole('searchbox', { name: /Filter read tools/i });
+    await userEvent.type(filter, 'tool_18');
+    expect(screen.getByText('tool_18')).toBeTruthy();
+    expect(screen.queryByText('tool_1')).toBeNull();
   });
 
   it('says so when the tools cannot be read', async () => {
@@ -128,7 +150,7 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
       </QueryClientProvider>
     );
 
-    expect(await screen.findByText('delete_customer')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /View 1 destructive tool/i })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
     expect(onSetDestructive).not.toHaveBeenCalled();
 

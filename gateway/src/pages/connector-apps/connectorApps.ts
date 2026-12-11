@@ -73,6 +73,8 @@ const GITLAB = "gitlab";
 const SALESFORCE = "salesforce";
 const ASANA = "asana";
 const SNOWFLAKE = "snowflake";
+const HUBSPOT = "hubspot";
+const PAGERDUTY = "pagerduty";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
@@ -694,6 +696,54 @@ export function setupInstructions(
         fields: [],
       },
     ];
+  if (app.slug === HUBSPOT)
+    return [
+      {
+        title: "Open a HubSpot Developer account",
+        text: "Create a free HubSpot App Developer account (separate from a CRM account; any email works, and a placeholder domain like example.com is accepted if onboarding asks for a website), then open Apps and choose Create app.",
+        copy: [],
+        link: { label: "Open HubSpot Developer Portal", href: "https://developers.hubspot.com/get-started" },
+        items: [],
+        fields: [],
+      },
+      redirectStep("In your app's Auth tab, add this under Redirect URLs:", app.redirect_uris),
+      {
+        title: "Select CRM scopes and copy credentials",
+        text: "HubSpot's MCP server uses the scopes configured on your app. Add the CRM read and write scopes your workspace needs (for example):",
+        copy: [],
+        link: null,
+        items: [
+          "crm.objects.contacts.read",
+          "crm.objects.contacts.write",
+          "crm.objects.companies.read",
+          "crm.objects.deals.read",
+          "crm.objects.deals.write",
+        ],
+        fields: [],
+        after: "Save the app, then copy its Client ID and Client secret from the Auth tab.",
+      },
+    ];
+  if (app.slug === PAGERDUTY)
+    return [
+      {
+        title: "Register an OAuth 2.0 app in PagerDuty",
+        text: "In PagerDuty, open Integrations → App Registration → New App, name it Switch, and enable OAuth 2.0.",
+        copy: [],
+        link: { label: "Open PagerDuty App Registration Guide", href: "https://developer.pagerduty.com/docs/register-an-app" },
+        items: [],
+        fields: [],
+      },
+      redirectStep("Under Redirect URLs, add this one:", app.redirect_uris),
+      {
+        title: "Select minimal scopes and copy credentials",
+        text: "Tick exactly these scopes (leave user, team, service, and webhook admin scopes off):",
+        copy: [],
+        link: null,
+        items: scopeRows(app.scopes),
+        fields: [],
+        after: "Save the app and copy its Client ID and Client Secret (the secret is shown only once).",
+      },
+    ];
   const steps = [
     redirectStep(
       `Register an OAuth client for Switch at ${app.name}, with ${app.redirect_uris.length > 1 ? "these redirect URIs" : "this redirect URI"}:`,
@@ -846,6 +896,8 @@ const HELM_VALUES: Record<string, string> = {
   [GITLAB]: "switchCore.gitlabClientSecret",
   [SALESFORCE]: "switchCore.salesforceClientSecret",
   [ASANA]: "switchCore.asanaClientSecret",
+  [HUBSPOT]: "switchCore.hubspotClientSecret",
+  [PAGERDUTY]: "switchCore.pagerdutyClientSecret",
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */
