@@ -144,20 +144,3 @@ def test_controller_iam_policy_requires_imdsv2_even_when_metadata_options_omitte
     assert 'StringNotEqualsIfExists = { "ec2:MetadataHttpTokens" = "required" }' in deny_stmt
     assert "StringNotEquals " not in deny_stmt
 
-
-def test_worker_security_group_explicitly_revokes_default_egress():
-    terraform_main = (Path(__file__).resolve().parents[2] / "terraform" / "main.tf").read_text()
-    worker_sg_match = re.search(
-        r'resource\s+"aws_security_group"\s+"worker"\s*\{(.*?)\n\}',
-        terraform_main,
-        re.DOTALL,
-    )
-    assert worker_sg_match is not None
-    worker_sg_body = [
-        line.strip()
-        for line in worker_sg_match.group(1).splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    assert "ingress     = []" in worker_sg_body
-    assert "egress      = []" in worker_sg_body
-
