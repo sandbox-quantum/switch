@@ -1,7 +1,94 @@
 slug: grafana
 name: Grafana
 category: Observability
-description: Query Grafana dashboards, data sources and alerts.
-enabled: false
+description: Query Grafana Cloud dashboards, metrics, logs, traces and alerts, and manage dashboards and alert rules, as you.
+enabled: true
+feature_flag: experimental_connectors
+publisher: Grafana Labs
+links:
+  documentation: https://grafana.com/docs/grafana-cloud/ai-tools/mcp-servers/cloud-mcp/
+  support: https://grafana.com/support/
+  privacy: https://grafana.com/legal/privacy-policy
+adapter: oauth
 auth:
   type: oauth
+  # Live-measured 2026-12-11: `/mcp/oauth/token` returns a new refresh token
+  # on refresh (`expires_in: 3600`); the prior refresh token still answered
+  # `200` immediately after.
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-11:
+    # https://mcp.grafana.com/.well-known/oauth-protected-resource/mcp points to
+    # authorization server https://mcp.grafana.com/mcp, whose path-inserted
+    # RFC 8414 metadata at
+    # https://mcp.grafana.com/.well-known/oauth-authorization-server/mcp
+    # advertises dynamic client registration (https://mcp.grafana.com/mcp/oauth/register),
+    # PKCE S256, and no RFC 7009 revocation endpoint (`revocation_endpoint: null`).
+    # Live DCR (`201`) accepts both loopback (`127.0.0.1`) and HTTPS redirect
+    # URIs as a public PKCE client (`token_endpoint_auth_method: none`), and
+    # `/mcp/oauth/authorize` renders Grafana Cloud sign-in (`200`) for both.
+    registration: dynamic
+    # Grafana encodes registered redirect_uris inside a stateless ES256 JWT
+    # client_id capped at 768 characters; listing fixed loopback_ports exceeds
+    # that cap. Live-verified 2026-12-11: registering portless
+    # `http://127.0.0.1/switch-services/callback` + HTTPS Core callback keeps
+    # `client_id` well under 768 chars, and `/mcp/oauth/authorize` honors RFC
+    # 8252 arbitrary loopback ports (`200`) alongside HTTPS (`200`).
+    redirect: [loopback, core]
+    # Grafana Cloud MCP advertises no RFC 7009 revocation endpoint.
+    remove_access: >-
+      Remove Switch in Grafana Cloud under Assistant → Settings → Connectors →
+      MCP clients → Your connections → Revoke. Until then, issued tokens can
+      still reach your Grafana Cloud stack.
+  identity:
+    # Live-verified 2026-12-11: `user_info` (readOnlyHint: true) returns
+    # `{"currentOrgId", "email", "isGrafanaAdmin", "login", "name", "orgs"}`.
+    mcp_tool: user_info
+    account_id: [login, currentOrgId]
+    label: email
+# Live-measured 2026-12-11: `/mcp/oauth/token` returns `expires_in: 3600` on
+# both sign-in and refresh.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    - { name: grafana, url: "https://mcp.grafana.com/mcp" }
+# People pick Read only or Read and write when connecting (sets the maximal
+# OAuth scope ceiling); per-agent grants narrow Read / Write / Destructive
+# within that connection.
+pick_level_at_connect: true
+access:
+  # Live-probed PRM `scopes_supported`: grafana:read, grafana:query, grafana:write.
+  # Read excludes `grafana:write` so read-only connections cannot mutate
+  # dashboards, alerts, annotations, or incidents.
+  read:
+    scopes:
+      - grafana:read
+      - grafana:query
+  write:
+    scopes:
+      - grafana:read
+      - grafana:query
+      - grafana:write
+tools:
+  # Live-captured 2026-12-11 (164 tools on https://mcp.grafana.com/mcp; see
+  # snapshots/grafana.tools.json). Vendor annotates all 164 tools with
+  # readOnlyHint / destructiveHint; Switch hard-blocks raw API proxy, CLI
+  # escape hatches, and plugin installation (`never`), and pins key deletion
+  # and clobbering mutations in `destructive` as defense-in-depth.
+  mode: classified
+  destructive:
+    - delete_annotation
+    - delete_notebook
+    - delete_snapshot
+    - alerting_rules_write
+    - alerting_routing_write
+    - alerting_silences_write
+    - create_datasource
+    - create_snapshot
+    - update_dashboard
+    - update_datasource
+    - publish_page_draft
+  never:
+    - grafana_api_request
+    - run_gcx_command
+    - install_plugin
