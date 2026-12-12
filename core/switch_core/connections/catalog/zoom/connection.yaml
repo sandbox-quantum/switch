@@ -3,7 +3,7 @@ name: Zoom
 category: Meetings
 description: Search and manage Zoom meetings, cloud recordings, notes and docs, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: Zoom
 links:
   documentation: https://developers.zoom.us/docs/mcp
