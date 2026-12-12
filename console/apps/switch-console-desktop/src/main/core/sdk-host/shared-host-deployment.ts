@@ -140,7 +140,7 @@ async function stagePrivateFile(
       if (remote && remoteDir)
         await remote.ctx.exec('node', [
           '-e',
-          "require('node:fs').rmSync(process.argv[2]??process.argv[1],{recursive:true,force:true})",
+          "require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})",
           remoteDir,
         ]);
     } finally {
@@ -163,7 +163,7 @@ async function stagePrivateFile(
     const path = `${remoteDir}/${name}`;
     await remote.ctx.exec('node', [
       '-e',
-      "require('node:fs').chmodSync(process.argv[2]??process.argv[1],0o600)",
+      "require('node:fs').chmodSync(process.argv[1],0o600)",
       path,
     ]);
     return { path, remove };

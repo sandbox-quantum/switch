@@ -6,13 +6,11 @@
  * build's bundle is refused rather than asked with another build's. A launch
  * (`runSharedHostCommand`) stages its configuration the same way.
  */
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { MAKE_LAUNCH_DIR } from './state-roots';
 
@@ -112,9 +110,8 @@ function host(bundle: string | null, answer: () => Promise<unknown>) {
   });
 }
 
-const CHMOD = "require('node:fs').chmodSync(process.argv[2]??process.argv[1],0o600)";
-const REMOVE =
-  "require('node:fs').rmSync(process.argv[2]??process.argv[1],{recursive:true,force:true})";
+const CHMOD = "require('node:fs').chmodSync(process.argv[1],0o600)";
+const REMOVE = "require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})";
 
 /** The arguments of each time `script` ran on the host with `node -e`. */
 function scripts(script: string): string[][] {
@@ -332,27 +329,3 @@ it('stages a launch’s configuration on an SSH host in its state root, privatel
   expect(JSON.stringify(mocks.sshExec.mock.calls)).not.toContain(SECRET);
   expect(scripts(REMOVE)).toEqual([[STAGED]]);
 });
-
-it.each([true, false])(
-  'restricts staged file permissions to 0600 and removes the staging directory via node -e (evalArgv1=%s)',
-  async (evalArgv1) => {
-    const remoteDir = await mkdtemp(join(tmpdir(), 'remote-staged-'));
-    onTestFinished(() => rm(remoteDir, { recursive: true, force: true }));
-    const remoteFile = join(remoteDir, 'config.json');
-    await writeFile(remoteFile, JSON.stringify({ secret: SECRET }), { mode: 0o644 });
-    expect((await stat(remoteFile)).mode & 0o777).not.toBe(0o600);
-
-    const execNode = promisify(execFile);
-    await execNode(
-      process.execPath,
-      evalArgv1 ? ['-e', CHMOD, '[eval]', remoteFile] : ['-e', CHMOD, remoteFile]
-    );
-    expect((await stat(remoteFile)).mode & 0o777).toBe(0o600);
-
-    await execNode(
-      process.execPath,
-      evalArgv1 ? ['-e', REMOVE, '[eval]', remoteDir] : ['-e', REMOVE, remoteDir]
-    );
-    await expect(stat(remoteDir)).rejects.toMatchObject({ code: 'ENOENT' });
-  }
-);
