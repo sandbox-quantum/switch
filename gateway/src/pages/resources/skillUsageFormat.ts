@@ -14,6 +14,9 @@ const SHORT_MONTHS = [
 ] as const;
 
 export function formatUsageCount(count: number): string {
+  if (count >= 999_950) {
+    return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
   if (count >= 1000) {
     return `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k`;
   }
@@ -110,14 +113,22 @@ export function formatAgentChipUses(count: number): string {
 export function formatAgentSkillUsage(
   count: number,
   lastUsedAt: string | null | undefined,
+  attachedAt: string | null | undefined,
   createdAt: string,
   agentName: string,
   now: Date = new Date(),
 ): { text: string; tone: "muted" | "amber" } {
   if (count <= 0) {
-    return isNewSkill(createdAt, now)
-      ? { text: "New", tone: "muted" }
-      : { text: `Never used by ${agentName} in 30 days`, tone: "amber" };
+    if (attachedAt && isNewSkill(attachedAt, now)) {
+      return {
+        text: `New · attached ${formatRelativeUsedAt(attachedAt, now)}`,
+        tone: "muted",
+      };
+    }
+    if (!attachedAt && isNewSkill(createdAt, now)) {
+      return { text: "New", tone: "muted" };
+    }
+    return { text: `Never used by ${agentName} in 30 days`, tone: "amber" };
   }
   const head =
     count === 1

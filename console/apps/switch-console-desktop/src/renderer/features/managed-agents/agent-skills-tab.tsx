@@ -221,6 +221,7 @@ export function AgentSkillsTab({
                       const usage = formatAgentSkillUsage(
                         skill.usage30dCount ?? 0,
                         skill.lastUsedAt,
+                        skill.attachedAt,
                         skill.createdAt,
                         agentName
                       );

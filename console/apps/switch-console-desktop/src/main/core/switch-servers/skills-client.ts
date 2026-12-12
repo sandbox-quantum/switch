@@ -36,6 +36,7 @@ type SkillSummaryJson = {
   template_update_available?: boolean;
   usage_30d_count?: number;
   last_used_at?: string | null;
+  attached_at?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -112,6 +113,7 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     templateUpdateAvailable: r.template_update_available ?? false,
     usage30dCount: r.usage_30d_count ?? 0,
     lastUsedAt: r.last_used_at ?? null,
+    attachedAt: r.attached_at ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };

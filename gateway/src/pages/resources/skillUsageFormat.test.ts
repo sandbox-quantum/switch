@@ -3,6 +3,7 @@ import {
   formatAgentChipUses,
   formatAgentSkillUsage,
   formatSkillDetailUsage,
+  formatUsageCount,
   formatWebTableUsage,
 } from "./skillUsageFormat";
 
@@ -35,9 +36,15 @@ describe("skillUsageFormat", () => {
       text: "Used once in 30 days, last used today at 09:12",
       tone: "muted",
     });
+    expect(formatUsageCount(999_950)).toBe("1M");
+    expect(formatUsageCount(1_240_000)).toBe("1.2M");
     expect(formatAgentChipUses(1)).toBe("1 use");
     expect(formatAgentChipUses(8)).toBe("8 uses");
-    expect(formatAgentSkillUsage(2, yesterday, oldCreated, "coder", now)).toEqual({
+    expect(formatAgentSkillUsage(0, null, todayAt0912, oldCreated, "coder", now)).toEqual({
+      text: "New · attached today at 09:12",
+      tone: "muted",
+    });
+    expect(formatAgentSkillUsage(2, yesterday, dec4, oldCreated, "coder", now)).toEqual({
       text: "Used 2 times by coder in 30 days · last yesterday",
       tone: "muted",
     });

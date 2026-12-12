@@ -21,6 +21,8 @@ describe('skill-usage-format', () => {
     expect(formatUsageCount(14)).toBe('14');
     expect(formatUsageCount(1000)).toBe('1k');
     expect(formatUsageCount(1240)).toBe('1.2k');
+    expect(formatUsageCount(999_950)).toBe('1M');
+    expect(formatUsageCount(1_240_000)).toBe('1.2M');
   });
 
   it('formats relative dates for today, yesterday, and earlier', () => {
@@ -53,11 +55,15 @@ describe('skill-usage-format', () => {
     expect(formatAgentChipUses(0)).toBe('0 uses');
     expect(formatAgentChipUses(1)).toBe('1 use');
     expect(formatAgentChipUses(14)).toBe('14 uses');
-    expect(formatAgentSkillUsage(0, null, oldCreated, 'reviewer', now)).toEqual({
+    expect(formatAgentSkillUsage(0, null, todayAt0912, oldCreated, 'reviewer', now)).toEqual({
+      text: 'New · attached today at 09:12',
+      tone: 'muted',
+    });
+    expect(formatAgentSkillUsage(0, null, dec4, oldCreated, 'reviewer', now)).toEqual({
       text: 'Never used by reviewer in 30 days',
       tone: 'amber',
     });
-    expect(formatAgentSkillUsage(3, yesterday, oldCreated, 'reviewer', now)).toEqual({
+    expect(formatAgentSkillUsage(3, yesterday, dec4, oldCreated, 'reviewer', now)).toEqual({
       text: 'Used 3 times by reviewer in 30 days · last yesterday',
       tone: 'muted',
     });

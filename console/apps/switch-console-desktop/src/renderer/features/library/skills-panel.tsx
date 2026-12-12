@@ -69,7 +69,7 @@ export function SkillsPanel({
   importNonce = 0,
   importSupported = true,
   savedBySupported = true,
-  usageSupported = true,
+  usageSupported = false,
   resetNonce = 0,
 }: {
   serverId: string;

@@ -34,6 +34,7 @@ export type LibrarySkillSummary = {
   templateUpdateAvailable?: boolean;
   usage30dCount?: number;
   lastUsedAt?: string | null;
+  attachedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };

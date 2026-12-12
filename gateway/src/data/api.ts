@@ -3698,6 +3698,7 @@ export interface SkillSummary {
   template_update_available?: boolean;
   usage_30d_count?: number;
   last_used_at?: string | null;
+  attached_at?: string | null;
   created_at: string;
   updated_at: string;
 }
