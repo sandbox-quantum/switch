@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -51,6 +52,85 @@ def core_callback(public_url: str, service: str) -> str:
     return (
         f"{public_url.rstrip('/')}/gateway/service-connections/{service}/flows/callback"
     )
+
+
+def is_https_url(url: str | None) -> bool:
+    """Whether `url` is a valid https:// URL with a hostname and no userinfo."""
+    if not url:
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+    )
+
+
+def cimd_client_id(public_url: str, service: str) -> str:
+    """Core's HTTPS Client ID Metadata Document URL for `service`."""
+    return (
+        f"{public_url.rstrip('/')}/gateway/service-connections/"
+        f"{service}/client-metadata.json"
+    )
+
+
+def cimd_document(
+    *,
+    public_url: str,
+    server_name: str,
+    service: str,
+    modes: list[RedirectMode],
+    loopback_ports: list[int] | None,
+) -> dict[str, Any]:
+    """Static Client ID Metadata Document (MCP CIMD) served for `service`.
+
+    Constructed strictly from server configuration (`public_url` and
+    `server_name`), never from request headers, carrying no secrets or
+    per-tenant state.
+    """
+    origin = public_url.rstrip("/")
+    return {
+        "client_id": cimd_client_id(origin, service),
+        "client_name": client_name(origin, server_name),
+        "client_uri": origin,
+        "redirect_uris": redirect_uris(service, modes, origin, loopback_ports),
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    }
+
+
+@dataclass(frozen=True)
+class CimdClient:
+    """A public OAuth client identified by Core's HTTPS Client ID Metadata
+    Document URL (MCP CIMD). Uses PKCE S256 with no client secret."""
+
+    service: str
+    name: str
+    client_id: str
+
+    def known_client_id(self, choice: str) -> str | None:
+        return self.client_id
+
+    async def credentials(
+        self, endpoints: AuthorizationEndpoints, choice: str
+    ) -> OAuthClientCredentials:
+        if not endpoints.cimd_supported:
+            raise ServiceAdapterError(
+                f"{self.name}'s authorization server does not advertise "
+                "Client ID Metadata Document support "
+                "(client_id_metadata_document_supported)."
+            )
+        return OAuthClientCredentials(
+            client_id=self.client_id,
+            client_secret=None,
+            authentication=None,
+            pinned_choices={},
+        )
 
 
 def loopback_redirect(port: int) -> str:

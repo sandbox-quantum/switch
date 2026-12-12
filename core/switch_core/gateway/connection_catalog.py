@@ -34,7 +34,7 @@ async def catalog(
     entries = []
     for entry in broker.catalog.values():
         definition = entry.definition
-        enabled = definition.enabled
+        enabled = broker.is_enabled(definition.slug)
         entries.append(
             {
                 "slug": definition.slug,

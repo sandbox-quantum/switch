@@ -92,6 +92,7 @@ async def service_token(
     session: Annotated[AsyncSession, Depends(get_session)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     tool_levels: Annotated[bool, Query()] = False,
+    destructive_tiers: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
     """A token for `service`, to use until `use_until`, at most an hour away.
     Each call issues one.
@@ -110,8 +111,13 @@ async def service_token(
     """
     response.headers.update(NO_STORE)
     _require_path_agent(agent, agent_id)
-    # `tool_levels`: the host offers a grant only its level's vendor tools.
-    broker.require_level_enforcement(service, enforces=tool_levels)
+    # `tool_levels` and `destructive_tiers`: the host enforces access levels
+    # and Read/Write/Destructive tool classification before calling vendor tools.
+    broker.require_level_enforcement(
+        service,
+        enforces=tool_levels,
+        enforces_destructive=destructive_tiers,
+    )
     token = await broker.issue(session, agent_id, _principal(request), service)
     now = datetime.now(UTC)
     return {

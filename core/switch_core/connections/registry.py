@@ -36,8 +36,11 @@ from switch_core.connections.loader import (
     ConnectionDefinition,
 )
 from switch_core.connections.oauth_clients import (
+    CimdClient,
     RegisteredClient,
+    cimd_client_id,
     client_name,
+    is_https_url,
     redirect_uris,
 )
 from switch_core.keys import Keyring
@@ -166,6 +169,19 @@ def build_adapter(
                 ),
                 http,
             )
+        if oauth.registration == "cimd":
+            if not is_https_url(registration.public_url):
+                return None
+            assert registration.public_url is not None
+            return OAuthAdapter(
+                definition,
+                CimdClient(
+                    service=slug,
+                    name=definition.name,
+                    client_id=cimd_client_id(registration.public_url, slug),
+                ),
+                http,
+            )
         if oauth_client is None:
             return None
         return OAuthAdapter(definition, StaticClient(oauth_client), http)
@@ -185,6 +201,7 @@ def build_adapters(
     oauth_clients: Mapping[str, OAuthClientCredentials],
     http: httpx.AsyncClient,
     registration: ClientRegistration,
+    feature_flags: Mapping[str, bool] | None = None,
 ) -> dict[str, ServiceAdapter]:
     """An adapter for each enabled entry this server is set up for.
 
@@ -192,9 +209,13 @@ def build_adapters(
     `http` is how OAuth/MCP adapters reach their vendors: one client, held to
     the server's outbound policy.
     """
+    flags = feature_flags or {}
     adapters: dict[str, ServiceAdapter] = {}
     for slug, entry in catalog.items():
         if not entry.definition.enabled:
+            continue
+        flag = entry.definition.feature_flag
+        if flag is not None and not flags.get(flag, False):
             continue
         adapter = build_adapter(
             slug,

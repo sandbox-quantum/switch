@@ -5205,6 +5205,7 @@ export async function getConnectionCatalog(
     publisher: entry.publisher,
     links: entry.links,
     enabled: entry.enabled,
+    beta: entry.beta,
     auth_type: entry.auth_type,
     connectable: entry.connectable,
     status: !entry.enabled ? 'coming_soon' : entry.status === 'active' ? 'connected' : entry.status,
@@ -5520,10 +5521,27 @@ export async function setServiceGrant(
   server: SwitchServer,
   agentId: string,
   service: string,
-  grant: { access: 'read' | 'write' | null; resources: Record<string, unknown> }
+  grant: {
+    access: 'read' | 'write' | null;
+    resources: Record<string, unknown>;
+    destructive_mode?: 'off' | 'ask' | 'allow';
+    allowed_destructive_tools?: string[];
+  }
 ): Promise<string | null> {
   // An on/off grant names no level: Switch gives it the connection's.
-  const body = grant.access === null ? { resources: grant.resources } : grant;
+  const body =
+    grant.access === null
+      ? { resources: grant.resources }
+      : {
+          access: grant.access,
+          resources: grant.resources,
+          ...(grant.destructive_mode !== undefined
+            ? { destructive_mode: grant.destructive_mode }
+            : {}),
+          ...(grant.allowed_destructive_tools !== undefined
+            ? { allowed_destructive_tools: grant.allowed_destructive_tools }
+            : {}),
+        };
   const response = await gatewayFetch(
     server,
     `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}`,
@@ -5535,6 +5553,7 @@ export async function setServiceGrant(
 const toolLevelsSchema = z.object({
   read: z.array(z.string()),
   write: z.array(z.string()),
+  destructive: z.array(z.string()).default([]),
   never: z.array(z.string()),
 });
 

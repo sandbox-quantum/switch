@@ -3,6 +3,7 @@ name: Stripe
 category: Payments
 description: Look up and manage Stripe customers, payments and subscriptions, as you. Connect one account, and try it in a sandbox first. Pick Write on Stripe's page to let agents make changes.
 enabled: true
+feature_flag: beta_connectors
 publisher: Stripe
 links:
   documentation: https://docs.stripe.com/mcp

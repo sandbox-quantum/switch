@@ -17,11 +17,12 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.addressing import parse_policy
+from switch_core.config import SwitchConfig
 from switch_core.connections.adapters import ServiceAdapter
 from switch_core.connections.adapters.github import GitHubAdapter
 from switch_core.connections.adapters.github_placement import grant_state
@@ -49,7 +50,11 @@ from switch_core.connections.loader import (
     app_name,
     app_owner,
 )
-from switch_core.connections.oauth_clients import core_callback
+from switch_core.connections.oauth_clients import (
+    cimd_document,
+    core_callback,
+    is_https_url,
+)
 from switch_core.db.models import (
     Agent,
     ServiceConnection,
@@ -60,7 +65,11 @@ from switch_core.db.models import (
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.gateway.auth import get_current_user, require_tenant_admin
-from switch_core.gateway.dependencies import current_telemetry, get_session
+from switch_core.gateway.dependencies import (
+    current_telemetry,
+    get_config,
+    get_session,
+)
 from switch_core.gateway.known_agents import known_agent_for
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.ages import age_days
@@ -112,6 +121,8 @@ async def _grant_view(
         "access": grant.access,
         "tool_mode": grant.tool_mode,
         "tools": list(grant.tools),
+        "destructive_mode": grant.destructive_mode,
+        "allowed_destructive_tools": list(grant.allowed_destructive_tools),
         "effective_tools": (
             []
             if entry is None
@@ -196,7 +207,8 @@ async def list_service_connections(
                 "mcp_urls": []
                 if definition.mcp is None
                 else [server.url for server in definition.mcp.servers],
-                "enabled": definition.enabled,
+                "enabled": broker.is_enabled(definition.slug),
+                "beta": broker.is_beta(definition.slug),
                 "auth_type": definition.auth.type,
                 "connectable": standing.connectable,
                 "configured": unavailable is None,
@@ -278,10 +290,7 @@ async def list_service_connections(
                 ),
                 # The levels follow the vendor's own labels on its tools
                 # (MCP annotations), not lists in Switch, for people to be told.
-                "levels_from_vendor": (
-                    definition.tools is not None
-                    and definition.tools.mode == "vendor_labels"
-                ),
+                "levels_from_vendor": definition.uses_vendor_tool_labels,
                 "token_lifetime": (
                     None if definition.token is None else definition.token.max_lifetime
                 ),
@@ -473,9 +482,40 @@ async def get_tool_levels(
 
 
 def _enabled_entry(broker: ServiceBroker, service: str) -> None:
-    entry = broker.catalog.get(service)
-    if entry is None or not entry.definition.enabled:
+    if not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
+
+
+@router.get("/service-connections/{service}/client-metadata.json")
+async def get_client_metadata(
+    service: str,
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    flows: Annotated[ServiceFlows, Depends(get_service_flows)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+) -> JSONResponse:
+    """Public OAuth Client ID Metadata Document (MCP CIMD) for `service`.
+
+    Fetched by the vendor's authorization server during OAuth authorization.
+    Constructed strictly from server configuration (`GATEWAY_PUBLIC_URL` and
+    `ID_SERVER_NAME`), never from request headers, and performs no database
+    queries or secret access. Returns 404 for unknown, disabled, non-CIMD, or
+    feature-flag-off services, or when `GATEWAY_PUBLIC_URL` is not `https://`.
+    """
+    definition = broker.cimd_definition(service)
+    if definition is None or not is_https_url(flows.public_url):
+        raise HTTPException(status_code=404, detail="Not found.")
+    assert definition.auth.oauth is not None
+    assert flows.public_url is not None
+    return JSONResponse(
+        content=cimd_document(
+            public_url=flows.public_url,
+            server_name=config.id_server_name,
+            service=service,
+            modes=definition.auth.oauth.redirect,
+            loopback_ports=definition.auth.oauth.loopback_ports,
+        ),
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @router.get("/service-connections/{service}/workspace")
@@ -859,6 +899,10 @@ class GrantBody(BaseModel):
     access: Literal["read", "write"] | None = None
     tool_mode: Literal["allow", "deny"] | None = None
     tools: list[str] | None = None
+    destructive_mode: Literal["off", "ask", "allow"] | None = None
+    allowed_destructive_tools: (
+        list[Annotated[str, Field(min_length=1, max_length=256)]] | None
+    ) = Field(default=None, max_length=256)
     resources: dict[str, Any]
 
 
@@ -892,6 +936,8 @@ async def set_service_grant(
             tool_mode=body.tool_mode,
             tools=body.tools,
             resources=body.resources,
+            destructive_mode=body.destructive_mode,
+            allowed_destructive_tools=body.allowed_destructive_tools,
         )
     except ServiceError as error:
         return service_refusal(error)

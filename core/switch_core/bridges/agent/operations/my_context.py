@@ -479,7 +479,7 @@ async def _services(
     entries = []
     for entry in broker.catalog.values():
         definition = entry.definition
-        if not definition.enabled:
+        if not broker.is_enabled(definition.slug):
             continue
         connection = connections.get(definition.slug)
         # Replaced by other entries (`replaced_by`): listed only for someone

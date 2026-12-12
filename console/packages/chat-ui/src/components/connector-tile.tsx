@@ -16,7 +16,9 @@ export function ConnectorTile({
   Icon,
   slug,
   name,
+  badge,
   inert,
+  muted,
   onOpen,
   control,
   children,
@@ -24,8 +26,12 @@ export function ConnectorTile({
   Icon: ConnectorIcon;
   slug: string;
   name: string;
+  /** Optional inline badge beside the title (e.g. Beta). */
+  badge?: ReactNode;
   /** Opening nothing: a service not built yet. Its section and badge say so. */
   inert: boolean;
+  /** Subtle muted surface for connectors that are blocked or waiting on setup. */
+  muted?: boolean;
   /** What the whole tile opens; null for a tile whose control is all it offers. */
   onOpen: (() => void) | null;
   control: ReactNode;
@@ -33,15 +39,19 @@ export function ConnectorTile({
 }) {
   const lines = (
     <>
-      <span className="block truncate text-sm font-medium text-foreground">{name}</span>
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="truncate text-sm font-medium text-foreground">{name}</span>
+        {badge}
+      </span>
       {children}
     </>
   );
   return (
     <div
       className={cn(
-        'relative isolate flex items-start gap-3 rounded-lg border border-border p-4 transition-colors',
-        !inert && onOpen && 'hover:bg-background-tertiary-2'
+        'relative isolate flex items-start gap-3.5 rounded-xl border border-border p-4 transition-colors',
+        muted ? 'bg-background-1' : 'bg-background',
+        !inert && onOpen && 'hover:border-border-1 hover:bg-background-tertiary-2'
       )}
     >
       <Icon slug={slug} name={name} size="lg" />

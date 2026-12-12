@@ -21,7 +21,7 @@ import {
   Typography,
 } from "@mui/material";
 import { ArrowLeft, ArrowUpRight, Copy, ExternalLink, FileX, RotateCw, ShieldCheck } from "lucide-react";
-import { Fragment, type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   type ConnectLevel,
@@ -106,6 +106,7 @@ export default function ConnectWayDialog({
   const name = connection.name;
   const vendor = connection.publisher ?? name;
   const fields = connection.sign_in_choices ?? [];
+  const manualOnly = connection.manual_sign_in && !connection.web_sign_in && fields.length === 0;
   const [choices, setChoices] = useState<Record<string, string>>(() => initialChoices(connection));
   const [way, setWay] = useState<Way>(connection.manual_sign_in ? "manual" : "direct");
   const [step, setStep] = useState<Step>(() => {
@@ -119,16 +120,13 @@ export default function ConnectWayDialog({
   // The sign-in is gone (expired, or replaced by a newer one): only a new
   // one can go on.
   const [stale, setStale] = useState(false);
+  const autoStarted = useRef(false);
 
-  const signIn = async () => {
+  const startManual = async () => {
     setBusy(true);
     setError(null);
     setStale(false);
     try {
-      if (way === "direct") {
-        await onDirect(choices);
-        return;
-      }
       const started = await startManualSignIn(connection.slug, choices, level);
       keepPending({ slug: connection.slug, ...started, startedAt: Date.now() });
       setAddress("");
@@ -138,6 +136,30 @@ export default function ConnectWayDialog({
     } finally {
       setBusy(false);
     }
+  };
+
+  useEffect(() => {
+    if (!manualOnly || step.at !== "choose" || autoStarted.current) return;
+    autoStarted.current = true;
+    void startManual();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manualOnly, step.at]);
+
+  const signIn = async () => {
+    if (way === "direct") {
+      setBusy(true);
+      setError(null);
+      setStale(false);
+      try {
+        await onDirect(choices);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    await startManual();
   };
 
   const finish = async () => {
@@ -297,15 +319,56 @@ export default function ConnectWayDialog({
         {consoleLink && (
           <>
             <Divider />
-            <Typography variant="body2" sx={{ color: "text.secondary", textAlign: "center", py: 1.5, px: 3 }}>
-              Admin approval required?{" "}
-              <Link href={consoleLink}>
-                Connect in Switch Console instead
-                <ArrowUpRight size="0.9em" aria-hidden="true" style={{ marginLeft: 2, verticalAlign: "-1px" }} />
-              </Link>
-            </Typography>
+            <Stack spacing={0.5} sx={{ textAlign: "center", py: 1.5, px: 3 }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                {connection.web_allow_list ? "Admin approval required?" : "Prefer 1-click sign-in?"}{" "}
+                <Link href={consoleLink}>
+                  Connect in Switch Console instead
+                  <ArrowUpRight size="0.9em" aria-hidden="true" style={{ marginLeft: 2, verticalAlign: "-1px" }} />
+                </Link>
+              </Typography>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                Don't have Switch Console?{" "}
+                <Link href={GET_SWITCH_CONSOLE_URL} target="_blank" rel="noreferrer">
+                  Get Switch Console
+                </Link>
+              </Typography>
+            </Stack>
           </>
         )}
+      </Dialog>
+    );
+  }
+
+  if (manualOnly) {
+    return (
+      <Dialog open onClose={busy ? undefined : close} maxWidth="sm" fullWidth aria-labelledby="manual-start-title">
+        <DialogTitle id="manual-start-title" sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+          <ConnectorIcon slug={connection.slug} name={name} size="md" />
+          Connect {name}
+        </DialogTitle>
+        <DialogContent>
+          {error ? (
+            <Alert severity="error">{error}</Alert>
+          ) : (
+            <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", py: 1 }}>
+              <CircularProgress size={18} />
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                Preparing your {vendor} sign-in…
+              </Typography>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={close} disabled={busy}>
+            Cancel
+          </Button>
+          {error && (
+            <Button variant="contained" onClick={() => void startManual()} disabled={busy}>
+              Try again
+            </Button>
+          )}
+        </DialogActions>
       </Dialog>
     );
   }
@@ -357,22 +420,21 @@ export default function ConnectWayDialog({
                   }
                 />
               )}
-              <FormControlLabel
-                value="direct"
-                disabled={!connection.web_sign_in}
-                sx={optionBox(way === "direct")}
-                control={<Radio sx={radioInBox} />}
-                label={
-                  <Stack spacing={0.5}>
-                    <Typography sx={{ fontWeight: 600 }}>Sign in directly</Typography>
-                    <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                      {connection.web_sign_in
-                        ? `Comes straight back here once your ${vendor} admin has approved Switch.`
-                        : "Not available here."}
-                    </Typography>
-                  </Stack>
-                }
-              />
+              {connection.web_sign_in && (
+                <FormControlLabel
+                  value="direct"
+                  sx={optionBox(way === "direct")}
+                  control={<Radio sx={radioInBox} />}
+                  label={
+                    <Stack spacing={0.5}>
+                      <Typography sx={{ fontWeight: 600 }}>Sign in directly</Typography>
+                      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                        {`Comes straight back here once your ${vendor} admin has approved Switch.`}
+                      </Typography>
+                    </Stack>
+                  }
+                />
+              )}
             </RadioGroup>
           </FormControl>
           {otherWays}

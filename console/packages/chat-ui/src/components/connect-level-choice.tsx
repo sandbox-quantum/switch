@@ -36,7 +36,7 @@ export function ConnectLevelChoice({
   const raises = connectedAt === 'read' && value === 'write' && agentsOn.length > 0;
   return (
     <div className="flex flex-col items-start gap-2" data-testid="connect-level-choice">
-      <p className="text-sm text-foreground-muted">Access level</p>
+      <p className="text-sm text-foreground-muted">Maximum connection access</p>
       <SegmentedControl
         value={value}
         onChange={onChange}
@@ -98,7 +98,7 @@ export function levelReach(slug: string, name: string, level: ConnectLevel): str
 /** The connect step's opening line, before the sign-in. */
 export function connectIntro(connection: { slug: string; name: string }): string {
   const reaches = PRODUCT_WORDS[connection.slug]?.reaches ?? connection.name;
-  return `Choose which agents can access ${reaches} after connecting.`;
+  return `Sets the maximum access for ${reaches}. Fine-tune each agent's permissions after connecting.`;
 }
 
 /** Who a move from Read to Read and write lets write, in one sentence. */

@@ -29,6 +29,10 @@ export const serviceGrantSchema = z.object({
   resources: z.record(z.string(), z.unknown()),
   /** What the grant lets the agent do, in a sentence. */
   summary: z.string(),
+  /** Destructive tool policy for write grants (`off` | `ask` | `allow`); absent from older servers. */
+  destructive_mode: z.enum(['off', 'ask', 'allow']).optional(),
+  /** Destructive tool names explicitly confirmed under `allow`; absent from older servers. */
+  allowed_destructive_tools: z.array(z.string()).optional(),
   /**
    * The grant was made for another account than the one connected now, so it
    * gives no access until it is made again. An older server leaves it out.

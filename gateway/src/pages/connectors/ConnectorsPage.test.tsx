@@ -117,12 +117,11 @@ describe("the Connectors catalogue", () => {
 
     expect(await screen.findByRole("img", { name: "Atlassian connected" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
-    const shown = screen.getAllByText(/^(Google Workspace|Atlassian|Datadog|Asana)$/).map((node) => node.textContent);
-    expect(shown).toEqual(["Atlassian", "Datadog", "Google Workspace", "Asana"]);
-    expect(screen.getByRole("heading", { name: /^Supported/ })).toBeTruthy();
     const soon = screen.getByRole("region", { name: /^Coming soon/ });
     expect(within(soon).getByText("Asana")).toBeTruthy();
     expect(within(soon).queryByText("Datadog")).toBeNull();
+    const shown = screen.getAllByText(/^(Google Workspace|Atlassian|Datadog|Asana)$/).map((node) => node.textContent);
+    expect(shown).toEqual(["Atlassian", "Datadog", "Google Workspace", "Asana"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Yours" }));
     expect(screen.getByText("Atlassian")).toBeTruthy();
@@ -524,7 +523,10 @@ describe("the Connectors catalogue", () => {
     answer({ "GET /service-connections": { connections: [docs] } });
     renderPage();
 
-    expect(await screen.findByText("Set up the Google app once, and everyone here can connect Docs.")).toBeTruthy();
+    expect(await screen.findByText("Needs setup")).toBeTruthy();
+    expect(screen.getByText("Needs setup").getAttribute("title")).toBe(
+      "Set up the Google app once, and everyone here can connect Docs.",
+    );
     fireEvent.click(screen.getByRole("button", { name: /^Set up / }));
     expect(screen.getByTestId("where").textContent).toBe("/settings/org/connector-apps?set_up=google-workspace");
 
@@ -547,11 +549,9 @@ describe("the Connectors catalogue", () => {
     renderPage();
 
     expect(await screen.findByText("Needs setup")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Set up Google Workspace's app for your organization once, and everyone in it can connect Google Workspace.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("Needs setup").getAttribute("title")).toBe(
+      "Set up Google Workspace's app for your organization once, and everyone in it can connect Google Workspace.",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Set up Google Workspace" }));
     expect(screen.getByTestId("where").textContent).toBe(
       "/settings/org/connectors?tab=apps&app=google-workspace&setup=google-workspace",
@@ -623,14 +623,16 @@ describe("the Connectors catalogue", () => {
       },
     });
     renderPage();
-    expect(await screen.findByText("Productivity · 3 people connected")).toBeTruthy();
-    expect(screen.getByText("Project management · 1 person connected")).toBeTruthy();
+    expect(await screen.findByLabelText("3 people connected")).toBeTruthy();
+    expect(screen.getByLabelText("1 person connected")).toBeTruthy();
+    expect(screen.getAllByText("Docs & Files").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Projects").length).toBeGreaterThan(0);
 
     cleanup();
     signedIn();
     const calls = answer({ "GET /service-connections": { connections: [google] } });
     renderPage();
-    expect(await screen.findByText("Productivity")).toBeTruthy();
+    expect(await screen.findByText("Docs & Files")).toBeTruthy();
     expect(calls.map((call) => call.path)).not.toContain("/workspace/services");
   });
 
@@ -643,7 +645,7 @@ describe("the Connectors catalogue", () => {
     renderPage();
 
     expect(await screen.findByText(/couldn't be read: Database unavailable/)).toBeTruthy();
-    expect(screen.getByText("Productivity")).toBeTruthy();
+    expect(screen.getByText("Docs & Files")).toBeTruthy();
   });
 
   it("searches by name or category", async () => {
@@ -680,6 +682,62 @@ describe("the Connectors catalogue", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Atlassian/ }));
     expect(screen.getByTestId("where").textContent).toBe("/connectors/atlassian");
+  });
+
+  it("supports multi-select toggle filters, auto-reverts to All, and rescues hidden Stable/Beta matches", async () => {
+    signedIn();
+    const stripe = serviceConnection({
+      slug: "stripe",
+      name: "Stripe",
+      category: "Payments",
+      beta: true,
+    });
+    const zoom = serviceConnection({
+      slug: "zoom",
+      name: "Zoom",
+      category: "Meetings",
+      beta: true,
+    });
+    answer({ "GET /service-connections": { connections: [google, datadog, stripe, zoom, asana] } });
+    renderPage();
+
+    expect(await screen.findByText("Stripe")).toBeTruthy();
+    const categories = screen.getByRole("group", { name: "Connector categories" });
+    const docsBtn = within(categories).getByRole("button", { name: /^Docs & Files/ });
+    const obsBtn = within(categories).getByRole("button", { name: /^Observability/ });
+
+    // Multi-select two categories, then deselect both to auto-revert to All
+    fireEvent.click(docsBtn);
+    expect(screen.getByText("Google Workspace")).toBeTruthy();
+    expect(screen.queryByText("Datadog")).toBeNull();
+    fireEvent.click(obsBtn);
+    expect(screen.getByText("Google Workspace")).toBeTruthy();
+    expect(screen.getByText("Datadog")).toBeTruthy();
+    expect(screen.queryByText("Stripe")).toBeNull();
+    fireEvent.click(docsBtn);
+    fireEvent.click(obsBtn);
+    expect(within(categories).getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Stripe")).toBeTruthy();
+
+    // Pick Stable only from the top-toolbar dropdown; rescues searching for a beta connector
+    fireEvent.click(screen.getByRole("button", { name: "Stability filter" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Stable only/ }));
+    expect(screen.getByText("Google Workspace")).toBeTruthy();
+    expect(screen.queryByText("Zoom")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "zoom" } });
+    expect(screen.getByText(/No stable matches/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show beta result" }));
+    expect(screen.getByText("Zoom")).toBeTruthy();
+
+    // Clear search and pick Beta only from the dropdown
+    fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Stability filter" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Beta only/ }));
+    expect(screen.getByText("Stripe")).toBeTruthy();
+    expect(screen.queryByText("Google Workspace")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByText("Google Workspace")).toBeTruthy();
   });
 });
 
