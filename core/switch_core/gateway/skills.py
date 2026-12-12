@@ -36,6 +36,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.server_settings_store import ServerSettingsStore
 from switch_core.db.stores.skill_store import SkillBundle, SkillStore
 from switch_core.db.stores.skill_usage_store import SkillUsageStats, SkillUsageStore
 from switch_core.db.stores.user_store import UserStore
@@ -85,6 +86,7 @@ from switch_core.skills_notify import (
 from switch_core.skills_notify import (
     set_skills_change_notifier as set_skills_change_notifier,
 )
+from switch_core.telemetry.skills import agent_usage_tracked
 from switch_core.trust.client import NullTrustClient, TrustClient
 from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
 
@@ -92,6 +94,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 _skill_store = SkillStore()
 _skill_usage_store = SkillUsageStore()
+_server_settings_store = ServerSettingsStore()
 _definition_store = AgentDefinitionStore()
 
 
@@ -109,6 +112,7 @@ class SkillAttachedAgent(BaseModel):
     controller_supports_skills: bool | None = None
     usage_30d_count: int = 0
     last_used_at: str | None = None
+    usage_tracked: bool = True
 
 
 class SkillSummary(BaseModel):
@@ -134,6 +138,10 @@ class SkillSummary(BaseModel):
     usage_30d_count: int = 0
     # Latest UTC load timestamp within the 30-day window (same scope as `usage_30d_count`).
     last_used_at: str | None = None
+    # UTC timestamp when usage counting began on this deployment.
+    usage_counted_since: str | None = None
+    # Populated on `/gateway/agents/{agent_id}/skills`: whether loads are tracked for that agent.
+    usage_tracked: bool | None = None
     # When this skill was attached to the agent (populated on `/gateway/agents/{agent_id}/skills`).
     attached_at: str | None = None
     created_at: str
@@ -300,6 +308,45 @@ def _effective_trust_fields(
     return skill.trust_status, skill.trust_note
 
 
+def _iso(value: datetime | str | None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
+async def _get_usage_counted_since_iso(session: AsyncSession) -> str:
+    (
+        started_at,
+        inserted,
+    ) = await _server_settings_store.ensure_skill_usage_counted_since(session)
+    if inserted:
+        await session.commit()
+    return started_at.isoformat()
+
+
+async def _agent_usage_tracked_map(
+    session: AsyncSession, agents: list[Agent]
+) -> dict[str, bool]:
+    if not agents:
+        return {}
+    tenant_id = require_tenant_id()
+    agent_ids = [a.id for a in agents]
+    rows = (
+        await session.execute(
+            select(AgentDefinition.agent_id, AgentDefinition.definition).where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id.in_(agent_ids),
+            )
+        )
+    ).all()
+    defs: dict[str, dict[str, Any]] = {
+        aid: defn for aid, defn in rows if isinstance(defn, dict)
+    }
+    return {a.id: agent_usage_tracked(a, defs.get(a.id)) for a in agents}
+
+
 def _to_summary(
     skill: Skill,
     *,
@@ -310,6 +357,8 @@ def _to_summary(
     saved_by_agent_name: str | None = None,
     template_update_available: bool = False,
     usage: SkillUsageStats | None = None,
+    usage_counted_since: str | None = None,
+    usage_tracked: bool | None = None,
     attached_at: datetime | None = None,
 ) -> SkillSummary:
     trust_status, trust_note = _effective_trust_fields(
@@ -326,7 +375,7 @@ def _to_summary(
         file_count=file_count,
         source_url=skill.source_url,
         source_kind=skill.source_kind,
-        imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
+        imported_at=_iso(skill.imported_at),
         trust_status=trust_status,
         trust_note=trust_note,
         saved_by_agent_id=skill.saved_by_agent_id,
@@ -339,9 +388,11 @@ def _to_summary(
             if usage is not None and usage.last_used_at is not None
             else None
         ),
+        usage_counted_since=usage_counted_since,
+        usage_tracked=usage_tracked,
         attached_at=attached_at.isoformat() if attached_at is not None else None,
-        created_at=str(skill.created_at),
-        updated_at=str(skill.updated_at),
+        created_at=_iso(skill.created_at) or "",
+        updated_at=_iso(skill.updated_at) or "",
     )
 
 
@@ -395,10 +446,13 @@ def _to_detail(
     template_update_available: bool = False,
     usage: SkillUsageStats | None = None,
     usage_by_agent: dict[str, SkillUsageStats] | None = None,
+    usage_counted_since: str | None = None,
+    usage_tracked_by_agent: dict[str, bool] | None = None,
 ) -> SkillDetail:
     skill = bundle.skill
     support = skill_support or {}
     per_agent_usage = usage_by_agent or {}
+    tracked_map = usage_tracked_by_agent or {}
     current_bundle_sha = skill_bundle_sha256(bundle.content, bundle.files)
     trust_status, trust_note = _effective_trust_fields(
         skill, current_bundle_sha256=current_bundle_sha
@@ -414,15 +468,16 @@ def _to_detail(
         file_count=bundle.file_count,
         source_url=skill.source_url,
         source_kind=skill.source_kind,
-        imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
+        imported_at=_iso(skill.imported_at),
         trust_status=trust_status,
         trust_note=trust_note,
         saved_by_agent_id=skill.saved_by_agent_id,
         saved_by_agent_name=saved_by_agent_name,
         usage_30d_count=usage.load_count if usage is not None else 0,
         last_used_at=_usage_last_used_iso(usage),
-        created_at=str(skill.created_at),
-        updated_at=str(skill.updated_at),
+        usage_counted_since=usage_counted_since,
+        created_at=_iso(skill.created_at) or "",
+        updated_at=_iso(skill.updated_at) or "",
         content=bundle.content,
         files=dict(bundle.files),
         attached_agents=[
@@ -435,6 +490,7 @@ def _to_detail(
                     per_agent_usage[a.id].load_count if a.id in per_agent_usage else 0
                 ),
                 last_used_at=_usage_last_used_iso(per_agent_usage.get(a.id)),
+                usage_tracked=tracked_map.get(a.id, True),
             )
             for a in attached_agents
         ],
@@ -488,6 +544,7 @@ async def list_skills(
     bundle_hashes = await store.bundle_hashes(session, ids)
     agent_names = await store.saved_by_agent_names(session, skills)
     usage_by_skill = await _skill_usage_store.usage_for_skills(session, ids)
+    counted_since = await _get_usage_counted_since_iso(session)
     return [
         _to_summary(
             s,
@@ -501,6 +558,7 @@ async def list_skills(
                 else None
             ),
             usage=usage_by_skill.get(s.id),
+            usage_counted_since=counted_since,
         )
         for s in skills
     ]
@@ -893,7 +951,13 @@ async def create_skill(
                 detail=f"You already have a skill named '{body.slug}'",
             ) from exc
         raise
-    return _to_detail(created, owner_name=user.name, attached_agents=[])
+    counted_since = await _get_usage_counted_since_iso(session)
+    return _to_detail(
+        created,
+        owner_name=user.name,
+        attached_agents=[],
+        usage_counted_since=counted_since,
+    )
 
 
 @router.post("/skills/import", response_model=SkillImportResponse)
@@ -1026,7 +1090,13 @@ async def import_skill(
             ) from exc
         raise
     response.status_code = 201
-    detail = _to_detail(created, owner_name=user.name, attached_agents=[])
+    counted_since = await _get_usage_counted_since_iso(session)
+    detail = _to_detail(
+        created,
+        owner_name=user.name,
+        attached_agents=[],
+        usage_counted_since=counted_since,
+    )
     return SkillImportResponse(
         status="imported",
         slug=detail.slug,
@@ -1206,6 +1276,8 @@ async def reimport_skill(
     usage_by_agent = await _skill_usage_store.usage_for_skill_by_agent(
         session, updated.skill.id
     )
+    usage_tracked = await _agent_usage_tracked_map(session, agents)
+    counted_since = await _get_usage_counted_since_iso(session)
     detail = _to_detail(
         updated,
         owner_name=user.name,
@@ -1213,6 +1285,8 @@ async def reimport_skill(
         skill_support=support,
         usage=usage_map.get(updated.skill.id),
         usage_by_agent=usage_by_agent,
+        usage_counted_since=counted_since,
+        usage_tracked_by_agent=usage_tracked,
     )
     return SkillReimportResponse(
         status="reimported",
@@ -1245,6 +1319,8 @@ async def get_skill(
     usage_by_agent = await _skill_usage_store.usage_for_skill_by_agent(
         session, bundle.skill.id
     )
+    usage_tracked = await _agent_usage_tracked_map(session, agents)
+    counted_since = await _get_usage_counted_since_iso(session)
     return _to_detail(
         bundle,
         owner_name=owner.name if owner else None,
@@ -1257,6 +1333,8 @@ async def get_skill(
         ),
         usage=usage_map.get(bundle.skill.id),
         usage_by_agent=usage_by_agent,
+        usage_counted_since=counted_since,
+        usage_tracked_by_agent=usage_tracked,
     )
 
 
@@ -1407,6 +1485,8 @@ async def update_skill(
     usage_by_agent = await _skill_usage_store.usage_for_skill_by_agent(
         session, updated.skill.id
     )
+    usage_tracked = await _agent_usage_tracked_map(session, agents)
+    counted_since = await _get_usage_counted_since_iso(session)
     return _to_detail(
         updated,
         owner_name=user.name,
@@ -1419,6 +1499,8 @@ async def update_skill(
         ),
         usage=usage_map.get(updated.skill.id),
         usage_by_agent=usage_by_agent,
+        usage_counted_since=counted_since,
+        usage_tracked_by_agent=usage_tracked,
     )
 
 
@@ -1445,7 +1527,7 @@ async def list_agent_skills(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> list[SkillSummary]:
-    await _require_owned_agent(session, agent_store, agent_id, user)
+    agent = await _require_owned_agent(session, agent_store, agent_id, user)
     skills = await store.list_agent_skills(session, agent_id)
     ids = [s.id for s in skills]
     counts = await store.attached_agent_counts(session, ids)
@@ -1456,6 +1538,9 @@ async def list_agent_skills(
         session, agent_id, ids
     )
     attached_at_map = await store.agent_skill_attached_at(session, agent_id, ids)
+    tracked_map = await _agent_usage_tracked_map(session, [agent])
+    tracked = tracked_map.get(agent.id, True)
+    counted_since = await _get_usage_counted_since_iso(session)
     return [
         _to_summary(
             s,
@@ -1469,6 +1554,8 @@ async def list_agent_skills(
                 else None
             ),
             usage=usage_by_skill.get(s.id),
+            usage_counted_since=counted_since,
+            usage_tracked=tracked,
             attached_at=attached_at_map.get(s.id),
         )
         for s in skills
@@ -1488,7 +1575,7 @@ async def attach_skill_to_agent(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillSummary:
-    await _require_owned_agent(session, agent_store, agent_id, user)
+    agent = await _require_owned_agent(session, agent_store, agent_id, user)
     skill = await _require_owned_skill(session, store, skill_id, user)
     existing = await store.list_agent_skills(session, agent_id)
     already = any(s.id == skill.id for s in existing)
@@ -1528,6 +1615,9 @@ async def attach_skill_to_agent(
         session, agent_id, [skill.id]
     )
     attached_at_map = await store.agent_skill_attached_at(session, agent_id, [skill.id])
+    tracked_map = await _agent_usage_tracked_map(session, [agent])
+    tracked = tracked_map.get(agent.id, True)
+    counted_since = await _get_usage_counted_since_iso(session)
     return _to_summary(
         skill,
         owner_name=user.name,
@@ -1540,6 +1630,8 @@ async def attach_skill_to_agent(
             else None
         ),
         usage=usage_by_skill.get(skill.id),
+        usage_counted_since=counted_since,
+        usage_tracked=tracked,
         attached_at=attached_at_map.get(skill.id),
     )
 

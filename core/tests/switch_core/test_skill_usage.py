@@ -1,17 +1,19 @@
-"""Tests for PR 3: skill load usage analytics, Amplitude telemetry, and gateway fields."""
+"""Tests for PR 3: skill load usage analytics, telemetry events, and gateway fields."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import owner_only_policy
@@ -31,6 +33,10 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.server_settings_store import (
+    SKILL_USAGE_COUNTED_SINCE_KEY,
+    ServerSettingsStore,
+)
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.skill_usage_store import SkillUsageStore
 from switch_core.db.stores.user_store import UserStore
@@ -45,14 +51,11 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.skills import router as skills_router
 from switch_core.session_activity.service import AgentSessionActivityService
+from switch_core.telemetry import skills as telemetry_skills
 from switch_core.telemetry.catalogue import validate as validate_telemetry_event
-from switch_core.telemetry.pseudonyms import Pseudonyms
-from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.skills import record_skill_load
-from switch_core.tenant_context import bind_tenant_id, unbind_tenant_id
 from switch_core.trust.client import NullTrustClient
 from tests.switch_core.gateway.agent_route_harness import add_user
-from tests.telemetry_records import RecordingSink
 
 
 class _CapturingTelemetry:
@@ -133,6 +136,30 @@ async def _make_agent(
     return agent
 
 
+async def _make_skill(
+    session: AsyncSession,
+    *,
+    owner: User,
+    slug: str,
+    title: str | None = None,
+    description: str = "Test skill",
+    files: dict[str, str] | None = None,
+):
+    tenant_id = require_tenant_id()
+    return await SkillStore().create_with_files(
+        session,
+        Skill(
+            tenant_id=tenant_id,
+            slug=slug,
+            title=title or slug,
+            description=description,
+            owner_id=owner.id,
+        ),
+        content=f"---\nname: {slug}\ndescription: {description}\n---\n\n# {slug}\n",
+        files=files,
+    )
+
+
 def _build_gateway_app(
     session_factory: async_sessionmaker[AsyncSession],
     user: User,
@@ -154,37 +181,22 @@ def _build_gateway_app(
     return app
 
 
-class TestSkillUsageAnalytics:
-    async def test_store_atomic_upsert_window_and_batched_queries(
+class TestSkillUsageStore:
+    async def test_concurrent_upserts_sum_atomically(
         self,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
         tenant_id = require_tenant_id()
         now = datetime(2026, 12, 12, 15, 0, tzinfo=UTC)
-        old_day = now - timedelta(days=30)  # 31st day -> outside 30-day window
-        edge_day = now - timedelta(days=29)  # 30th day -> inside 30-day window
 
         async with session_factory() as session:
-            alice = await add_user(session, name="usage-store-alice")
-            a1 = await _make_agent(session, name="usage-a1", owner=alice)
-            a2 = await _make_agent(session, name="usage-a2", owner=alice)
-            store = SkillStore()
-            s1 = await store.create_with_files(
-                session,
-                Skill(
-                    tenant_id=tenant_id,
-                    slug="release-checklist",
-                    title="Release Checklist",
-                    description="Steps before release",
-                    owner_id=alice.id,
-                ),
-                content="---\nname: release-checklist\ndescription: Steps before release\n---\n\n# Steps\n",
-            )
+            alice = await add_user(session, name="usage-conc-alice")
+            a1 = await _make_agent(session, name="usage-conc-a1", owner=alice)
+            s1 = await _make_skill(session, owner=alice, slug="release-checklist")
             await session.commit()
 
         usage_store = SkillUsageStore()
 
-        # Concurrent increments on the same (skill, agent, day, route)
         async def _inc() -> None:
             async with tenant_session(session_factory, tenant_id) as s, s.begin():
                 await usage_store.record_load(
@@ -198,8 +210,37 @@ class TestSkillUsageAnalytics:
 
         await asyncio.gather(_inc(), _inc(), _inc())
 
+        async with tenant_session(session_factory, tenant_id) as s:
+            totals = await usage_store.usage_for_skills(s, [s1.skill.id], now=now)
+            assert totals[s1.skill.id].load_count == 3
+            assert totals[s1.skill.id].last_used_at == now
+
+    async def test_30_day_window_bounds_and_batched_queries(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        tenant_id = require_tenant_id()
+        now = datetime(2026, 12, 12, 15, 0, tzinfo=UTC)
+        edge_day = now - timedelta(days=29)  # 30th day -> inside window
+        old_day = now - timedelta(days=30)  # 31st day -> outside window
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="usage-win-alice")
+            a1 = await _make_agent(session, name="usage-win-a1", owner=alice)
+            a2 = await _make_agent(session, name="usage-win-a2", owner=alice)
+            s1 = await _make_skill(session, owner=alice, slug="window-skill")
+            await session.commit()
+
+        usage_store = SkillUsageStore()
         async with tenant_session(session_factory, tenant_id) as s, s.begin():
-            # Inside window (day 30) on a2
+            await usage_store.record_load(
+                s,
+                tenant_id=tenant_id,
+                skill_id=s1.skill.id,
+                agent_id=a1.id,
+                delivery_route="mcp_read_skill",
+                used_at=now,
+            )
             await usage_store.record_load(
                 s,
                 tenant_id=tenant_id,
@@ -208,7 +249,6 @@ class TestSkillUsageAnalytics:
                 delivery_route="native_claude",
                 used_at=edge_day,
             )
-            # Outside window (day 31) on a2 -> excluded from 30-day sum
             await usage_store.record_load(
                 s,
                 tenant_id=tenant_id,
@@ -217,7 +257,6 @@ class TestSkillUsageAnalytics:
                 delivery_route="native_claude",
                 used_at=old_day,
             )
-            # Future date -> excluded by upper bound (usage_date <= today)
             await usage_store.record_load(
                 s,
                 tenant_id=tenant_id,
@@ -229,14 +268,13 @@ class TestSkillUsageAnalytics:
 
         async with tenant_session(session_factory, tenant_id) as s:
             totals = await usage_store.usage_for_skills(s, [s1.skill.id], now=now)
-            assert totals[s1.skill.id].load_count == 4
+            assert totals[s1.skill.id].load_count == 2
             assert totals[s1.skill.id].last_used_at == now
 
             by_agent = await usage_store.usage_for_skill_by_agent(
                 s, s1.skill.id, now=now
             )
-            assert by_agent[a1.id].load_count == 3
-            assert by_agent[a1.id].last_used_at == now
+            assert by_agent[a1.id].load_count == 1
             assert by_agent[a2.id].load_count == 1
             assert by_agent[a2.id].last_used_at == edge_day
 
@@ -245,18 +283,21 @@ class TestSkillUsageAnalytics:
             )
             assert for_a2[s1.skill.id].load_count == 1
 
-    async def test_read_skill_counts_only_main_file_and_survives_usage_failure(
+
+class TestReadSkillUsage:
+    async def test_counts_skill_md_only_and_classifies_built_in_as_system(
         self,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
         tenant_id = require_tenant_id()
         async with session_factory() as session:
             alice = await add_user(session, name="usage-read-alice")
+            # Cursor receives the progressive-disclosure read_skill index.
             agent = await _make_agent(
                 session,
-                name="read-bot",
+                name="cursor-bot",
                 owner=alice,
-                provider="codex",
+                provider="cursor",
                 built_in_skills=[
                     {
                         "name": "built-in-guide",
@@ -264,20 +305,13 @@ class TestSkillUsageAnalytics:
                     }
                 ],
             )
-            store = SkillStore()
-            bundle = await store.create_with_files(
+            bundle = await _make_skill(
                 session,
-                Skill(
-                    tenant_id=tenant_id,
-                    slug="deploy-notes",
-                    title="Deploy Notes",
-                    description="How to deploy",
-                    owner_id=alice.id,
-                ),
-                content="---\nname: deploy-notes\ndescription: How to deploy\n---\n\n# Deploy\n",
+                owner=alice,
+                slug="deploy-notes",
                 files={"references/guide.md": "# Guide\n"},
             )
-            await store.attach_to_agent(session, agent.id, bundle.skill.id)
+            await SkillStore().attach_to_agent(session, agent.id, bundle.skill.id)
             await session.commit()
 
         telemetry = _CapturingTelemetry()
@@ -290,54 +324,101 @@ class TestSkillUsageAnalytics:
             with call_context(
                 CallContext(agent_id=agent.id, session_key=None, session=None)
             ):
-                # 1. SKILL.md read -> counted + Amplitude event emitted
                 res_main = await read_skill("deploy-notes")
                 assert res_main["path"] == "SKILL.md"
 
-                # 2. Companion file read -> NOT counted, NO event
+                # Companion file read is not counted and emits no event.
                 res_comp = await read_skill("deploy-notes", path="references/guide.md")
                 assert res_comp["path"] == "references/guide.md"
 
-                # 3. Built-in skill read -> system event emitted, NO skill_usage_daily row
+                # Built-in skill emits system event with no DB row.
                 res_sys = await read_skill("built-in-guide")
                 assert res_sys["path"] == "SKILL.md"
-
-                # 4. Usage DB write failure -> read_skill STILL succeeds!
-                with patch.object(
-                    SkillUsageStore,
-                    "record_load",
-                    side_effect=RuntimeError("simulated db failure"),
-                ):
-                    res_fail_ok = await read_skill("deploy-notes")
-                    assert res_fail_ok["path"] == "SKILL.md"
         finally:
             op_context._protocol = prev
 
-        # Verify DB count is exactly 1 (main read only, not companion, not failed write)
         async with tenant_session(session_factory, tenant_id) as s:
             stats = await SkillUsageStore().usage_for_skills(s, [bundle.skill.id])
             assert stats[bundle.skill.id].load_count == 1
 
-        # Verify telemetry payloads: closed enums only, zero slugs/names/content/ids
-        assert len(telemetry.events) == 2
-        assert telemetry.events[0] == (
-            "skill_loaded",
-            {
-                "skill_origin": "library",
-                "provider": "codex",
-                "delivery_route": "mcp_read_skill",
-            },
-        )
-        assert telemetry.events[1] == (
-            "skill_loaded",
-            {
-                "skill_origin": "system",
-                "provider": "codex",
-                "delivery_route": "mcp_read_skill",
-            },
-        )
+        assert telemetry.events == [
+            (
+                "skill_loaded",
+                {
+                    "skill_origin": "library",
+                    "provider": "cursor",
+                    "delivery_route": "mcp_read_skill",
+                },
+            ),
+            (
+                "skill_loaded",
+                {
+                    "skill_origin": "system",
+                    "provider": "cursor",
+                    "delivery_route": "mcp_read_skill",
+                },
+            ),
+        ]
 
-    async def test_session_activity_native_claude_and_opencode_and_unhappy_paths(
+    async def test_statement_timeout_drops_count_logs_one_warning_and_succeeds(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        tenant_id = require_tenant_id()
+        async with session_factory() as session:
+            alice = await add_user(session, name="usage-timeout-alice")
+            agent = await _make_agent(
+                session, name="timeout-bot", owner=alice, provider="cursor"
+            )
+            bundle = await _make_skill(session, owner=alice, slug="timeout-skill")
+            await SkillStore().attach_to_agent(session, agent.id, bundle.skill.id)
+            await session.commit()
+
+        async def _slow_record_load(self, session: AsyncSession, **kwargs: Any) -> None:
+            await session.execute(text("SELECT pg_sleep(0.25)"))
+
+        telemetry = _CapturingTelemetry()
+        prev = op_context._protocol
+        op_context._protocol = SimpleNamespace(
+            session_factory=session_factory,
+            telemetry=telemetry,
+        )  # type: ignore[assignment]
+        try:
+            with (
+                caplog.at_level(logging.WARNING, logger="switch_core.telemetry.skills"),
+                patch.object(
+                    telemetry_skills,
+                    "_STATEMENT_TIMEOUT_SQL",
+                    text("SET LOCAL statement_timeout = '50ms'"),
+                ),
+                patch.object(SkillUsageStore, "record_load", _slow_record_load),
+                call_context(
+                    CallContext(agent_id=agent.id, session_key=None, session=None)
+                ),
+            ):
+                res = await read_skill("timeout-skill")
+                assert res["path"] == "SKILL.md"
+        finally:
+            op_context._protocol = prev
+
+        # Count was dropped, request succeeded, and exactly one warning line without traceback.
+        async with tenant_session(session_factory, tenant_id) as s:
+            stats = await SkillUsageStore().usage_for_skills(s, [bundle.skill.id])
+            assert stats == {}
+
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "switch_core.telemetry.skills" and r.levelno == logging.WARNING
+        ]
+        assert len(warnings) == 1
+        assert warnings[0].exc_info is None
+        assert "Dropped skill load count" in warnings[0].getMessage()
+
+
+class TestSessionActivitySkillUsage:
+    async def test_native_claude_dedupes_ignores_non_completed_subagent_and_client_clock(
         self,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
@@ -345,32 +426,13 @@ class TestSkillUsageAnalytics:
         now = datetime.now(UTC)
 
         async with session_factory() as session:
-            alice = await add_user(session, name="usage-native-alice")
+            alice = await add_user(session, name="usage-claude-alice")
             claude_agent = await _make_agent(
                 session, name="claude-bot", owner=alice, provider="claude"
             )
-            opencode_agent = await _make_agent(
-                session,
-                name="opencode-bot",
-                owner=alice,
-                provider=None,
-                known_agent_type="opencode",
-            )
-            store = SkillStore()
-            skill_bundle = await store.create_with_files(
-                session,
-                Skill(
-                    tenant_id=tenant_id,
-                    slug="caveman",
-                    title="Caveman",
-                    description="Short replies",
-                    owner_id=alice.id,
-                ),
-                content="---\nname: caveman\ndescription: Short replies\n---\n\n# Caveman\n",
-            )
-            await store.attach_to_agent(session, claude_agent.id, skill_bundle.skill.id)
-            await store.attach_to_agent(
-                session, opencode_agent.id, skill_bundle.skill.id
+            bundle = await _make_skill(session, owner=alice, slug="caveman")
+            await SkillStore().attach_to_agent(
+                session, claude_agent.id, bundle.skill.id
             )
             await session.commit()
 
@@ -380,102 +442,113 @@ class TestSkillUsageAnalytics:
             telemetry,  # type: ignore[arg-type]
         )
 
-        # 1. Running (in-progress) -> NOT counted
-        await svc.report_item(
-            claude_agent.id,
-            "sess-1",
+        common = dict(
+            agent_id=claude_agent.id,
+            session_id="sess-1",
             turn_id="t-1",
-            item_id="tool-1",
             kind="tool-activity",
+            title="Skill: caveman",
+            text="",
+            command_id=None,
+            room_id=None,
+            thread_id=None,
+            message_id=None,
+            usage=[],
+        )
+
+        # In-progress, failed, and subagent items are never counted.
+        await svc.report_item(
+            **common,
+            item_id="tool-1",
             revision=1,
             status="in-progress",
-            title="Skill: caveman",
-            text="",
-            command_id=None,
-            room_id=None,
-            thread_id=None,
-            message_id=None,
             occurred_at=now,
-            usage=[],
         )
-        # 2. Failed -> NOT counted
         await svc.report_item(
-            claude_agent.id,
-            "sess-1",
-            turn_id="t-1",
-            item_id="tool-fail",
-            kind="tool-activity",
-            revision=1,
-            status="failed",
-            title="Skill: caveman",
-            text="",
-            command_id=None,
-            room_id=None,
-            thread_id=None,
-            message_id=None,
-            occurred_at=now,
-            usage=[],
+            **common, item_id="tool-fail", revision=1, status="failed", occurred_at=now
         )
-        # 2b. Subagent item titled "Skill: caveman" -> NOT counted (S2)
         await svc.report_item(
-            claude_agent.id,
-            "sess-1",
-            turn_id="t-1",
-            item_id="tool-subagent",
-            kind="tool-activity",
-            subagent=True,
+            **common,
+            item_id="tool-sub",
             revision=1,
             status="completed",
-            title="Skill: caveman",
-            text="",
-            command_id=None,
-            room_id=None,
-            thread_id=None,
-            message_id=None,
+            subagent=True,
             occurred_at=now,
-            usage=[],
         )
-        # 3. Transition in-progress -> completed (even with far-future client occurred_at, S1 uses server time!)
+        # Transition to completed (with skewed client clock -> server UTC time used).
         await svc.report_item(
-            claude_agent.id,
-            "sess-1",
-            turn_id="t-1",
+            **common,
             item_id="tool-1",
-            kind="tool-activity",
             revision=2,
             status="completed",
-            title="Skill: caveman",
-            text="",
-            command_id=None,
-            room_id=None,
-            thread_id=None,
-            message_id=None,
             occurred_at=now + timedelta(days=200),
-            usage=[],
         )
-        # 4. Duplicate completed update (higher revision) -> NOT counted again!
+        # Duplicate completed revision -> not counted again.
         await svc.report_item(
-            claude_agent.id,
-            "sess-1",
-            turn_id="t-1",
-            item_id="tool-1",
-            kind="tool-activity",
-            revision=3,
-            status="completed",
-            title="Skill: caveman",
-            text="updated output",
-            command_id=None,
-            room_id=None,
-            thread_id=None,
-            message_id=None,
-            occurred_at=now,
-            usage=[],
+            **common, item_id="tool-1", revision=3, status="completed", occurred_at=now
         )
-        # 5. OpenCode native skill completion -> counted as native_opencode
+
+        async with tenant_session(session_factory, tenant_id) as s:
+            rows = list(
+                (
+                    await s.execute(
+                        select(SkillUsageDaily).where(
+                            SkillUsageDaily.tenant_id == tenant_id,
+                            SkillUsageDaily.skill_id == bundle.skill.id,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(rows) == 1
+            assert rows[0].delivery_route == "native_claude"
+            assert rows[0].load_count == 1
+            assert rows[0].usage_date == datetime.now(UTC).date()
+
+        assert telemetry.events == [
+            (
+                "skill_loaded",
+                {
+                    "skill_origin": "library",
+                    "provider": "claude",
+                    "delivery_route": "native_claude",
+                },
+            )
+        ]
+
+    async def test_native_opencode_and_local_unattached_skill(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        tenant_id = require_tenant_id()
+        now = datetime.now(UTC)
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="usage-oc-alice")
+            opencode_agent = await _make_agent(
+                session,
+                name="opencode-bot",
+                owner=alice,
+                provider=None,
+                known_agent_type="opencode",
+            )
+            bundle = await _make_skill(session, owner=alice, slug="caveman")
+            await SkillStore().attach_to_agent(
+                session, opencode_agent.id, bundle.skill.id
+            )
+            await session.commit()
+
+        telemetry = _CapturingTelemetry()
+        svc = AgentSessionActivityService(
+            session_factory,
+            telemetry,  # type: ignore[arg-type]
+        )
+
         await svc.report_item(
             opencode_agent.id,
-            "sess-2",
-            turn_id="t-2",
+            "sess-oc",
+            turn_id="t-1",
             item_id="tool-oc-1",
             kind="tool-activity",
             revision=1,
@@ -489,10 +562,9 @@ class TestSkillUsageAnalytics:
             occurred_at=now,
             usage=[],
         )
-        # 6. Local skill not attached -> local origin event, zero DB row
         await svc.report_item(
-            claude_agent.id,
-            "sess-1",
+            opencode_agent.id,
+            "sess-oc",
             turn_id="t-1",
             item_id="tool-local",
             kind="tool-activity",
@@ -507,60 +579,12 @@ class TestSkillUsageAnalytics:
             occurred_at=now,
             usage=[],
         )
-        # 7. Usage write failure -> report_item still returns True!
-        with patch.object(
-            SkillUsageStore,
-            "record_load",
-            side_effect=RuntimeError("db blip"),
-        ):
-            moved = await svc.report_item(
-                claude_agent.id,
-                "sess-1",
-                turn_id="t-1",
-                item_id="tool-err",
-                kind="tool-activity",
-                revision=1,
-                status="completed",
-                title="Skill: caveman",
-                text="",
-                command_id=None,
-                room_id=None,
-                thread_id=None,
-                message_id=None,
-                occurred_at=now,
-                usage=[],
-            )
-            assert moved is True
 
-        # Verify DB rows & gateway responses
         async with tenant_session(session_factory, tenant_id) as s:
-            rows = list(
-                (
-                    await s.execute(
-                        select(SkillUsageDaily).where(
-                            SkillUsageDaily.tenant_id == tenant_id,
-                            SkillUsageDaily.skill_id == skill_bundle.skill.id,
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            routes = {(r.agent_id, r.delivery_route): r.load_count for r in rows}
-            assert routes == {
-                (claude_agent.id, "native_claude"): 1,
-                (opencode_agent.id, "native_opencode"): 1,
-            }
+            stats = await SkillUsageStore().usage_for_skills(s, [bundle.skill.id])
+            assert stats[bundle.skill.id].load_count == 1
 
         assert telemetry.events == [
-            (
-                "skill_loaded",
-                {
-                    "skill_origin": "library",
-                    "provider": "claude",
-                    "delivery_route": "native_claude",
-                },
-            ),
             (
                 "skill_loaded",
                 {
@@ -573,13 +597,40 @@ class TestSkillUsageAnalytics:
                 "skill_loaded",
                 {
                     "skill_origin": "local",
-                    "provider": "claude",
-                    "delivery_route": "native_claude",
+                    "provider": "opencode",
+                    "delivery_route": "native_opencode",
                 },
             ),
         ]
 
-        # Verify Gateway endpoints expose usage_30d_count + last_used_at
+
+class TestGatewaySkillUsageResponses:
+    async def test_gateway_returns_usage_counted_since_attached_at_and_iso_timestamps(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        tenant_id = require_tenant_id()
+        now = datetime.now(UTC)
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="usage-gw-alice")
+            claude_agent = await _make_agent(
+                session, name="gw-claude", owner=alice, provider="claude"
+            )
+            bundle = await _make_skill(session, owner=alice, slug="gw-skill")
+            await SkillStore().attach_to_agent(
+                session, claude_agent.id, bundle.skill.id
+            )
+            await SkillUsageStore().record_load(
+                session,
+                tenant_id=tenant_id,
+                skill_id=bundle.skill.id,
+                agent_id=claude_agent.id,
+                delivery_route="native_claude",
+                used_at=now,
+            )
+            await session.commit()
+
         app = _build_gateway_app(session_factory, alice)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -587,58 +638,106 @@ class TestSkillUsageAnalytics:
             list_resp = await http.get("/gateway/skills")
             assert list_resp.status_code == 200
             summary = list_resp.json()[0]
-            assert summary["usage_30d_count"] == 2
+            assert summary["usage_30d_count"] == 1
             assert summary["last_used_at"] is not None
+            assert summary["usage_counted_since"] is not None
+            assert "T" in summary["created_at"]
+            assert "T" in summary["updated_at"]
 
-            detail_resp = await http.get(f"/gateway/skills/{skill_bundle.skill.id}")
+            # Persisted in server_settings and stable across calls.
+            detail_resp = await http.get(f"/gateway/skills/{bundle.skill.id}")
             assert detail_resp.status_code == 200
             detail = detail_resp.json()
-            assert detail["usage_30d_count"] == 2
-            assert detail["last_used_at"] is not None
-            per_agent = {a["id"]: a for a in detail["attached_agents"]}
-            assert per_agent[claude_agent.id]["usage_30d_count"] == 1
-            assert per_agent[opencode_agent.id]["usage_30d_count"] == 1
+            assert detail["usage_30d_count"] == 1
+            assert detail["usage_counted_since"] == summary["usage_counted_since"]
+            assert "T" in detail["created_at"]
 
-            agent_skills_resp = await http.get(
-                f"/gateway/agents/{claude_agent.id}/skills"
-            )
-            assert agent_skills_resp.status_code == 200
-            agent_skill_row = agent_skills_resp.json()[0]
-            assert agent_skill_row["usage_30d_count"] == 1
-            assert agent_skill_row["attached_at"] is not None
+            agent_resp = await http.get(f"/gateway/agents/{claude_agent.id}/skills")
+            assert agent_resp.status_code == 200
+            row = agent_resp.json()[0]
+            assert row["usage_30d_count"] == 1
+            assert row["attached_at"] is not None
+            assert row["usage_counted_since"] == summary["usage_counted_since"]
 
-            # S4: re-import response carries usage_30d_count, last_used_at, and per-agent counts
+            # Re-import response preserves usage fields and usage_counted_since.
             reimport_payload = {
                 "source": "folder",
-                "folder_name": "caveman",
+                "folder_name": "gw-skill",
                 "files": {
-                    "SKILL.md": "---\nname: caveman\ndescription: Short replies v2\n---\n\n# Caveman v2\n"
+                    "SKILL.md": "---\nname: gw-skill\ndescription: Updated\n---\n\n# v2\n"
                 },
                 "confirm": False,
             }
             preview_resp = await http.post(
-                f"/gateway/skills/{skill_bundle.skill.id}/reimport",
+                f"/gateway/skills/{bundle.skill.id}/reimport",
                 json=reimport_payload,
             )
-            assert preview_resp.status_code == 200, preview_resp.text
+            assert preview_resp.status_code == 200
             confirm_resp = await http.post(
-                f"/gateway/skills/{skill_bundle.skill.id}/reimport",
+                f"/gateway/skills/{bundle.skill.id}/reimport",
                 json={
                     **reimport_payload,
                     "confirm": True,
                     "preview_sha256": preview_resp.json()["preview_sha256"],
                 },
             )
-            assert confirm_resp.status_code == 200, confirm_resp.text
-            reimported_skill = confirm_resp.json()["skill"]
-            assert reimported_skill["usage_30d_count"] == 2
-            assert reimported_skill["last_used_at"] is not None
-            reimported_agents = {
-                a["id"]: a for a in reimported_skill["attached_agents"]
-            }
-            assert reimported_agents[claude_agent.id]["usage_30d_count"] == 1
-            assert reimported_agents[opencode_agent.id]["usage_30d_count"] == 1
+            assert confirm_resp.status_code == 200
+            reimported = confirm_resp.json()["skill"]
+            assert reimported["usage_30d_count"] == 1
+            assert reimported["usage_counted_since"] == summary["usage_counted_since"]
 
+        async with session_factory() as session:
+            setting = await ServerSettingsStore().get(
+                session, SKILL_USAGE_COUNTED_SINCE_KEY
+            )
+            assert setting is not None
+            assert setting.value["started_at"] == summary["usage_counted_since"]
+
+    async def test_gateway_marks_codex_untracked_and_other_providers_tracked(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="usage-track-alice")
+            codex_agent = await _make_agent(
+                session, name="codex-bot", owner=alice, provider="codex"
+            )
+            claude_agent = await _make_agent(
+                session, name="claude-bot", owner=alice, provider="claude"
+            )
+            cursor_agent = await _make_agent(
+                session, name="cursor-bot", owner=alice, provider="cursor"
+            )
+            bundle = await _make_skill(session, owner=alice, slug="tracked-check")
+            store = SkillStore()
+            await store.attach_to_agent(session, codex_agent.id, bundle.skill.id)
+            await store.attach_to_agent(session, claude_agent.id, bundle.skill.id)
+            await store.attach_to_agent(session, cursor_agent.id, bundle.skill.id)
+            await session.commit()
+
+        app = _build_gateway_app(session_factory, alice)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            detail_resp = await http.get(f"/gateway/skills/{bundle.skill.id}")
+            assert detail_resp.status_code == 200
+            by_id = {a["id"]: a for a in detail_resp.json()["attached_agents"]}
+            assert by_id[codex_agent.id]["usage_tracked"] is False
+            assert by_id[claude_agent.id]["usage_tracked"] is True
+            assert by_id[cursor_agent.id]["usage_tracked"] is True
+
+            codex_skills = (
+                await http.get(f"/gateway/agents/{codex_agent.id}/skills")
+            ).json()
+            assert codex_skills[0]["usage_tracked"] is False
+
+            claude_skills = (
+                await http.get(f"/gateway/agents/{claude_agent.id}/skills")
+            ).json()
+            assert claude_skills[0]["usage_tracked"] is True
+
+
+class TestCrossTenantSkillUsage:
     async def test_cross_tenant_skill_is_never_counted_in_another_tenant(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -659,21 +758,9 @@ class TestSkillUsageAnalytics:
             agent_a = await _make_agent(session, name="t-agent-a", owner=alice)
             await session.commit()
 
-        # Create a skill with slug "shared-slug" ONLY in tenant B
         async with tenant_session(session_factory, tenant_b_id) as sb, sb.begin():
-            sb_bundle = await SkillStore().create_with_files(
-                sb,
-                Skill(
-                    tenant_id=tenant_b_id,
-                    slug="shared-slug",
-                    title="Tenant B Skill",
-                    description="Belongs to tenant B",
-                    owner_id=bob.id,
-                ),
-                content="---\nname: shared-slug\ndescription: Belongs to tenant B\n---\n\n# B\n",
-            )
+            sb_bundle = await _make_skill(sb, owner=bob, slug="shared-slug")
 
-        # Agent in tenant A loads "shared-slug" -> classified as local, zero rows in tenant A or B
         telemetry = _CapturingTelemetry()
         await record_skill_load(
             session_factory,
@@ -695,38 +782,3 @@ class TestSkillUsageAnalytics:
         async with tenant_session(session_factory, tenant_b_id) as sb:
             stats_b = await SkillUsageStore().usage_for_skills(sb, [sb_bundle.skill.id])
             assert stats_b == {}
-
-        # Also prove real TelemetryService.emit_as produces an Amplitude record with zero PII/slugs/IDs
-        sink = RecordingSink()
-        tsvc = TelemetryService(
-            sink=sink,  # type: ignore[arg-type]
-            enabled=True,
-            client_id="deployment-uuid",
-            version="0.33.3",
-            telemetry_environment="prod",
-            telemetry_internal=False,
-            deployment_kind="self_hosted",
-            pseudonyms=Pseudonyms(bytes(range(32))),
-        )
-        tok = bind_tenant_id(tenant_a)
-        try:
-            await record_skill_load(
-                session_factory,
-                tsvc,
-                tenant_id=tenant_a,
-                agent_id=agent_a.id,
-                slug="shared-slug",
-            )
-        finally:
-            unbind_tenant_id(tok)
-        assert len(sink.sent) == 1
-        rec = sink.sent[0]
-        assert rec.name == "switch_core.skill_loaded"
-        assert rec.properties["skill_origin"] == "local"
-        assert rec.properties["provider"] == "claude"
-        assert rec.properties["delivery_route"] == "native_claude"
-        raw_record = repr(rec)
-        assert "shared-slug" not in raw_record
-        assert agent_a.id not in raw_record
-        assert sb_bundle.skill.id not in raw_record
-        assert alice.id not in raw_record

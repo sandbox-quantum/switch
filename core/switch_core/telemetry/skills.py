@@ -1,9 +1,10 @@
 """Server-side recording and pseudonymous product telemetry for skill loads.
 
-Runs in its own short transaction (with `SET LOCAL lock_timeout = '2s'`) after a
-`read_skill` (`SKILL.md` only) or a native `Skill: <slug>` tool-activity
-completion has committed. A database, lock-timeout, or telemetry error is logged
-and swallowed so recording usage never breaks or stalls an agent's tool call or
+Runs in its own short transaction (with `SET LOCAL lock_timeout = '2s'` and
+`SET LOCAL statement_timeout = '2s'`) after a `read_skill` (`SKILL.md` only) or
+a native `Skill: <slug>` tool-activity completion has committed. A database,
+timeout, or telemetry error logs one warning line (no traceback) and is
+swallowed so recording usage never breaks or stalls an agent's tool call or
 session activity stream.
 
 Amplitude receives only closed-enum values (`skill_origin`, `provider`,
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -34,10 +35,15 @@ logger = logging.getLogger(__name__)
 _USAGE_STORE = SkillUsageStore()
 
 _LOCK_TIMEOUT_SQL = text("SET LOCAL lock_timeout = '2s'")
+_STATEMENT_TIMEOUT_SQL = text("SET LOCAL statement_timeout = '2s'")
 
 _RUNTIME_TO_PROVIDER: dict[str, str] = {
     "claude-code": "claude",
 }
+
+# Codex reads Library skills directly off disk without a `read_skill` call or a
+# native `Skill:` activity item, so its loads are not counted yet.
+_UNTRACKED_USAGE_PROVIDERS: frozenset[str] = frozenset({"codex"})
 
 
 def _normalise_provider(raw: object) -> str:
@@ -49,6 +55,21 @@ def _normalise_provider(raw: object) -> str:
         if mapped and mapped in PROVIDER.values:
             return mapped
     return "other"
+
+
+def agent_provider(agent: Agent, definition: dict[str, Any] | None = None) -> str:
+    """Resolve an agent's normalised provider from its definition or metadata."""
+    raw_provider = (
+        definition.get("provider")
+        if isinstance(definition, dict) and definition.get("provider")
+        else normalise_known_agent_type(agent.metadata_)
+    )
+    return _normalise_provider(raw_provider)
+
+
+def agent_usage_tracked(agent: Agent, definition: dict[str, Any] | None = None) -> bool:
+    """Whether Library skill loads are currently tracked for this agent."""
+    return agent_provider(agent, definition) not in _UNTRACKED_USAGE_PROVIDERS
 
 
 async def record_skill_load(
@@ -79,6 +100,7 @@ async def record_skill_load(
     try:
         async with tenant_session(session_factory, tenant_id) as db, db.begin():
             await db.execute(_LOCK_TIMEOUT_SQL)
+            await db.execute(_STATEMENT_TIMEOUT_SQL)
             agent = (
                 await db.execute(
                     select(Agent).where(
@@ -104,10 +126,7 @@ async def record_skill_load(
                 if def_row is not None and isinstance(def_row.definition, dict)
                 else {}
             )
-            raw_provider = definition.get("provider") or normalise_known_agent_type(
-                agent.metadata_
-            )
-            provider = _normalise_provider(raw_provider)
+            provider = agent_provider(agent, definition)
 
             if delivery_route is None:
                 resolved_route = (
@@ -161,11 +180,12 @@ async def record_skill_load(
                     delivery_route=resolved_route,
                     used_at=used_at,
                 )
-    except Exception:
+    except Exception as exc:
         logger.warning(
-            "Failed to record skill load for agent %s; continuing.",
+            "Dropped skill load count for agent %s: %s: %s",
             agent_id,
-            exc_info=True,
+            type(exc).__name__,
+            exc,
         )
         return
 

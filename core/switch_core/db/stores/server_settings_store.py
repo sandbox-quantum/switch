@@ -13,7 +13,7 @@ replica reads it (`decision/gate.py`).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.db.models import ServerSetting
 
 AUTO_ROUTE_DISABLED_KEY = "auto_route_disabled"
+SKILL_USAGE_COUNTED_SINCE_KEY = "skill_usage_counted_since"
 
 
 @dataclass(frozen=True)
@@ -93,3 +94,40 @@ class ServerSettingsStore:
             {"disabled": disabled, "reason": reason},
         )
         return _auto_route(row)
+
+    async def ensure_skill_usage_counted_since(
+        self, session: AsyncSession, *, now: datetime | None = None
+    ) -> tuple[datetime, bool]:
+        """Return `(started_at, inserted)` for when skill usage counting began.
+
+        Stored once in `server_settings['skill_usage_counted_since']` using
+        `ON CONFLICT DO NOTHING` so replicas never overwrite the initial
+        timestamp and subsequent reads issue zero writes.
+        """
+        row = await self.get(session, SKILL_USAGE_COUNTED_SINCE_KEY)
+        if row is not None and isinstance(row.value, dict):
+            raw = row.value.get("started_at")
+            if isinstance(raw, str):
+                try:
+                    return datetime.fromisoformat(raw).astimezone(UTC), False
+                except ValueError:
+                    pass
+        ts = (now or datetime.now(UTC)).astimezone(UTC)
+        await session.execute(
+            insert(ServerSetting)
+            .values(
+                key=SKILL_USAGE_COUNTED_SINCE_KEY,
+                value={"started_at": ts.isoformat()},
+            )
+            .on_conflict_do_nothing(index_elements=[ServerSetting.key])
+        )
+        await session.flush()
+        saved = await self.get(session, SKILL_USAGE_COUNTED_SINCE_KEY)
+        if saved is not None and isinstance(saved.value, dict):
+            raw = saved.value.get("started_at")
+            if isinstance(raw, str):
+                try:
+                    return datetime.fromisoformat(raw).astimezone(UTC), True
+                except ValueError:
+                    pass
+        return ts, True

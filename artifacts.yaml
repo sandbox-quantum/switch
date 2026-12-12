@@ -312,7 +312,8 @@ contracts:
     # agent-saved skills.
     #
     # Revision 18 adds 30-day usage analytics fields (`usage_30d_count`,
-    # `last_used_at`) on Library skill responses (`SkillSummary`, `SkillDetail`,
+    # `last_used_at`, `usage_counted_since`, `usage_tracked`, and `attached_at`)
+    # on Library skill responses (`SkillSummary`, `SkillDetail`,
     # `SkillAttachedAgent`).
     #
     # A strict request body changing is the change most easily missed, so
