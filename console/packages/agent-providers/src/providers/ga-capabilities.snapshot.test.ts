@@ -72,15 +72,21 @@ describe('the GA five, as before provider capabilities became data', () => {
       ANTHROPIC_API_KEY: '',
       CLAUDE_CODE_OAUTH_TOKEN: 'given-credential',
       CLAUDE_CODE_USE_VERTEX: '',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
     });
     expect(env('claude', 'api-key')).toEqual({
       ANTHROPIC_API_KEY: 'given-credential',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_VERTEX: '',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
     });
     expect(env('claude', 'vertex', vertex)).toEqual({
       ANTHROPIC_API_KEY: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
       CLAUDE_CODE_USE_VERTEX: '1',
       ANTHROPIC_VERTEX_PROJECT_ID: 'acme-ai',
       CLOUD_ML_REGION: 'global',

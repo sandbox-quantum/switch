@@ -45,6 +45,13 @@ export function applyHostedProvider(
     throw new Error(
       'The provider was disconnected. Reconnect it in Console before resuming this session.'
     );
+  // Claude Code's Bedrock mode, inherited from the host or a Bedrock login
+  // before this one, would win over any other login (a `bedrock` login sets it
+  // again below).
+  if (credential.provider === 'claude') {
+    delete env.CLAUDE_CODE_USE_BEDROCK;
+    delete env.AWS_BEARER_TOKEN_BEDROCK;
+  }
   if (signsInThroughVertex(credential.provider))
     for (const key of VERTEX_VARIABLES[credential.provider]) delete env[key];
   if (credential.kind === 'vertex') {

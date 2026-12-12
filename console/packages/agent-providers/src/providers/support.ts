@@ -287,8 +287,14 @@ export const CLAUDE_SUPPORT: ProviderSupport = {
   loginKinds: ['setup-token', 'api-key', 'vertex', 'bedrock'],
   loginEnvironment: (root, login) => {
     // Blank is unset to Claude Code: a variable the sessions inherit for
-    // another way of signing in would otherwise be used instead of this one.
-    const cleared = { ANTHROPIC_API_KEY: '', CLAUDE_CODE_OAUTH_TOKEN: '' };
+    // another way of signing in would otherwise be used instead of this one,
+    // Bedrock mode included (`claudeBedrockEnvironment` sets it again).
+    const cleared = {
+      ANTHROPIC_API_KEY: '',
+      CLAUDE_CODE_OAUTH_TOKEN: '',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
+    };
     if (login.kind === 'bedrock')
       return { ...cleared, ...claudeBedrockEnvironment(login.credential) };
     if (login.kind === 'vertex')
