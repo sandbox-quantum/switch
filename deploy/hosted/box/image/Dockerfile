@@ -2,7 +2,7 @@
 # the provider CLIs. Built for linux/arm64 and linux/amd64 by build.sh (stage 1). Dockerfile.controller-update (stage 2)
 # then puts the controller package and the entrypoint in, so a controller update never changes anything else.
 # Public bases are pinned by digest; CONTROLLER_TGZ is required (the packed switch-agent-controller).
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
+FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
 
 ARG CLAUDE_CODE_VERSION=2.1.308
 ARG CODEX_VERSION=0.163.0
