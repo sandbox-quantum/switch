@@ -54,7 +54,10 @@ function checkWith(answer: { status: number; body: unknown } | 'network') {
 
 describe('the given-login check', () => {
   it('passes a Vertex key Google gives a token for, asking Google once', async () => {
-    const { calls, check } = checkWith({ status: 200, body: { access_token: 'ya29.OK' } });
+    const { calls, check } = checkWith({
+      status: 200,
+      body: { access_token: 'fake-google-access-token' },
+    });
     expect(await check(vertex())).toBe('ok');
     expect(calls).toEqual(['https://oauth2.googleapis.com/token']);
   });
@@ -66,13 +69,19 @@ describe('the given-login check', () => {
 
   it('rejects a key that cannot sign the request, without asking Google', async () => {
     // The fixture's private key is a placeholder that signs nothing.
-    const { calls, check } = checkWith({ status: 200, body: { access_token: 'ya29.OK' } });
+    const { calls, check } = checkWith({
+      status: 200,
+      body: { access_token: 'fake-google-access-token' },
+    });
     expect(await check(vertex({ ...SIGNING_KEY, private_key: 'not a key' }))).toBe('rejected');
     expect(calls).toEqual([]);
   });
 
   it('rejects a key naming a token endpoint other than Google’s, without asking', async () => {
-    const { calls, check } = checkWith({ status: 200, body: { access_token: 'ya29.OK' } });
+    const { calls, check } = checkWith({
+      status: 200,
+      body: { access_token: 'fake-google-access-token' },
+    });
     expect(await check(vertex({ ...SIGNING_KEY, token_uri: 'https://example.test/token' }))).toBe(
       'rejected'
     );
@@ -103,7 +112,10 @@ describe('the given-login check', () => {
   });
 
   it('rejects a Vertex login whose credential is not one', async () => {
-    const { check } = checkWith({ status: 200, body: { access_token: 'ya29.OK' } });
+    const { check } = checkWith({
+      status: 200,
+      body: { access_token: 'fake-google-access-token' },
+    });
     expect(await check({ ...vertex(), credential: '{"not":"vertex"}' })).toBe('rejected');
   });
 
@@ -290,7 +302,7 @@ describe('the given-login check of a model provider key', () => {
     };
     const tokens = (credentials: object) =>
       new VertexTokens(credentials as never, {
-        post: async () => ({ status: 200, body: { access_token: 'ya29.OK' } }),
+        post: async () => ({ status: 200, body: { access_token: 'fake-google-access-token' } }),
       });
     return {
       asked,

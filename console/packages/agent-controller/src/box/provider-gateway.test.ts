@@ -137,7 +137,7 @@ function vertexRoute(): GatewayRoute {
   return {
     provider: 'vertex',
     upstream: VERTEX_GLOBAL,
-    credential: async () => ({ header: 'authorization', value: 'Bearer ya29.SHORT-LIVED' }),
+    credential: async () => ({ header: 'authorization', value: 'Bearer fake-google-access-token' }),
     vertex: { project: 'p1', region: 'global' },
   };
 }
@@ -355,7 +355,7 @@ describe('what reaches the provider', () => {
     expect(upstream.seen[1]!.headers.originator).toBe('codex_cli_rs');
     expect(upstream.seen[1]!.headers.authorization).toBe('Bearer sk-proj-REAL');
     expect(upstream.seen[2]!.headers['anthropic-beta']).toBe('b');
-    expect(upstream.seen[2]!.headers.authorization).toBe('Bearer ya29.SHORT-LIVED');
+    expect(upstream.seen[2]!.headers.authorization).toBe('Bearer fake-google-access-token');
   });
 
   it('streams the answer as it comes, not once it ends', async () => {
@@ -914,7 +914,7 @@ describe('Gemini on Vertex AI', () => {
       const answer = await call(baseUrlWithToken(gateway.endpoint, token), `${path}?alt=sse&key=x`);
       expect(answer.status).toBe(200);
       expect(chosen.map(String)).toEqual([`${REGIONAL}${path}?alt=sse`]);
-      expect(upstream.seen[0]!.headers.authorization).toBe('Bearer ya29.SHORT-LIVED');
+      expect(upstream.seen[0]!.headers.authorization).toBe('Bearer fake-google-access-token');
     }
   );
 
@@ -1340,7 +1340,7 @@ describe('Gemini on Vertex AI as Pi calls it', () => {
         `${REGIONAL}/v1/projects/p1/locations/europe-west1/publishers/google/models/gemini-2.5-pro:${method}?alt=sse`,
       ]);
       const seen = upstream.seen[0]!;
-      expect(seen.headers.authorization).toBe('Bearer ya29.SHORT-LIVED');
+      expect(seen.headers.authorization).toBe('Bearer fake-google-access-token');
       expect(seen.headers['x-goog-api-key']).toBeUndefined();
     }
   );
@@ -1382,7 +1382,7 @@ describe('a token in the base URL', () => {
     const res = await call(base, path);
     expect(res.status).toBe(200);
     expect(upstream.seen[0]!.path).toBe(path);
-    expect(upstream.seen[0]!.headers.authorization).toBe('Bearer ya29.SHORT-LIVED');
+    expect(upstream.seen[0]!.headers.authorization).toBe('Bearer fake-google-access-token');
     expect(JSON.stringify(upstream.seen[0])).not.toContain(GATEWAY_TOKEN_PREFIX);
   });
 
@@ -1431,7 +1431,7 @@ describe('what it refuses', () => {
     expect((await call(gateway.endpoint, own, { headers })).status).toBe(200);
     expect((await call(gateway.endpoint, other, { headers })).status).toBe(403);
     expect(upstream.seen).toHaveLength(1);
-    expect(upstream.seen[0]!.headers.authorization).toBe('Bearer ya29.SHORT-LIVED');
+    expect(upstream.seen[0]!.headers.authorization).toBe('Bearer fake-google-access-token');
   });
 
   it('refuses a body larger than the limit, without calling the provider', async () => {
