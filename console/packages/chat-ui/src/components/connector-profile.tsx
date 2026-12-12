@@ -113,7 +113,9 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
 /**
  * Before someone signs in through the server's own app while the vendor is
  * still reviewing it: the vendor's consent page will warn that the app is
- * unverified, so this names the warning and the two clicks past it.
+ * unverified, so this names the warning and the link that goes on past it.
+ * It names the link's wording, never where it sits, because the vendor
+ * rearranges that page.
  */
 export function AppInReviewNotice({ vendor }: { vendor: string }) {
   return (
@@ -121,15 +123,12 @@ export function AppInReviewNotice({ vendor }: { vendor: string }) {
       <TriangleAlert aria-hidden />
       <AlertTitle>{vendor} will warn that this app isn&apos;t verified</AlertTitle>
       <AlertDescription>
-        <div>{vendor} is still reviewing Switch&apos;s app. You can continue past the warning:</div>
-        <ol className="mt-1.5 list-decimal space-y-0.5 pl-5">
-          <li>
-            Choose <span className="font-medium">Advanced</span>.
-          </li>
-          <li>
-            Choose <span className="font-medium">Go to … (unsafe)</span> under it.
-          </li>
-        </ol>
+        <div>
+          {vendor} is still reviewing Switch&apos;s app, so it shows a warning page before you sign
+          in. To continue, choose the link that starts <span className="font-medium">Go to</span>{' '}
+          and ends <span className="font-medium">(unsafe)</span>. If you don&apos;t see it, look
+          under <span className="font-medium">Advanced</span>.
+        </div>
       </AlertDescription>
     </Alert>
   );

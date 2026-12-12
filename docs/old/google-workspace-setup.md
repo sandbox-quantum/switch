@@ -123,7 +123,7 @@ switchCore:
 
 Until Google verifies an External app, its consent page warns people that
 Google hasn't verified it. To tell them before they reach that page, and how
-to go on (Advanced, then the "Go to …" link), name the service in
+to go on (the "Go to … (unsafe)" link), name the service in
 `SERVICE_APPS_IN_REVIEW`:
 
 ```bash
