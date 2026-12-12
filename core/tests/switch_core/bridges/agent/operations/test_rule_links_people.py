@@ -17,10 +17,19 @@ from switch_core.bridges.agent.operations.callctx import CallContext, call_conte
 from switch_core.bridges.agent.operations.rule_links import (
     _Named,
     _people,
+    _resolve,
     request_agent_rule,
+    suggest_agent_rule,
 )
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
-from switch_core.db.models import Agent, ExternalUser, Room, TenantMember, User
+from switch_core.db.models import (
+    Agent,
+    ExternalUser,
+    Room,
+    RoomGroup,
+    TenantMember,
+    User,
+)
 
 
 def _eval_expr(expr: Any, row: dict[str, Any]) -> bool:
@@ -121,6 +130,7 @@ def _install_protocol(
     in_room: list[ExternalUser] | None = None,
     agents: list[Agent] | None = None,
     rooms: dict[str, Room] | None = None,
+    room_groups: list[RoomGroup] | None = None,
 ) -> None:
     session = _FakeSession(
         users=users,
@@ -135,8 +145,8 @@ def _install_protocol(
     async def get_by_room(_session: Any, _room_id: str) -> list[ExternalUser]:
         return list(in_room or [])
 
-    agent_by_id = {agent.id: agent for agent in (agents or [])}
-    agent_by_name = {agent.name: agent for agent in (agents or [])}
+    all_agents = list(agents or [])
+    agent_by_id = {agent.id: agent for agent in all_agents}
     user_by_id = {user.id: user for user in users}
     rooms_by_id = dict(rooms or {})
 
@@ -144,7 +154,8 @@ def _install_protocol(
         return agent_by_id.get(agent_id)
 
     async def get_by_names(_session: Any, names: list[str]) -> list[Agent]:
-        return [agent_by_name[n] for n in names if n in agent_by_name]
+        wanted = set(names)
+        return [agent for agent in all_agents if agent.name in wanted]
 
     async def get_user(_session: Any, user_id: str) -> User | None:
         return user_by_id.get(user_id)
@@ -153,7 +164,7 @@ def _install_protocol(
         return rooms_by_id.get(room_id)
 
     async def get_all_groups(_session: Any) -> list[Any]:
-        return []
+        return list(room_groups or [])
 
     protocol = SimpleNamespace(
         session_factory=session_factory,
@@ -324,3 +335,207 @@ async def test_request_agent_rule_rejects_cross_tenant_external_user_and_accepts
         assert len(held_calls) == 1
         assert held_calls[0]["rule"].users == ["ext-a"]
         assert held_calls[0]["who"] == ["local_user_a"]
+
+
+def _make_test_agent(
+    agent_id: str, tenant_id: str, name: str, owner_id: str = "owner-a"
+) -> Agent:
+    return Agent(
+        id=agent_id,
+        tenant_id=tenant_id,
+        name=name,
+        description="desc",
+        agent_type="always_on",
+        connector_type="claude_code",
+        integration_profile={"connection_model": "always_on"},
+        client_id=f"client-{agent_id}",
+        api_key_id=f"key-{agent_id}",
+        owner_id=owner_id,
+        addressing_policy=addressing_policy_for("owner_only"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_resolve_scopes_agents_rooms_and_groups_to_caller_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caller = _make_test_agent("agent-a", "tenant-a", "my_agent")
+    peer_a = _make_test_agent("peer-a", "tenant-a", "shared_peer")
+    peer_b = _make_test_agent("peer-b", "tenant-b", "shared_peer")
+    foreign_only = _make_test_agent("foreign-b", "tenant-b", "private_agent_tenant_b")
+
+    room_a = Room(
+        id="room-a",
+        tenant_id="tenant-a",
+        transport_room_id="!a:test",
+        name="Room A",
+        description="",
+    )
+    room_b = Room(
+        id="room-b",
+        tenant_id="tenant-b",
+        transport_room_id="!b:test",
+        name="Room B",
+        description="",
+    )
+    group_a = RoomGroup(id="group-a", tenant_id="tenant-a", name="Incidents")
+    group_b = RoomGroup(id="group-b", tenant_id="tenant-b", name="Incidents")
+    secret_group_b = RoomGroup(
+        id="group-secret-b", tenant_id="tenant-b", name="Confidential"
+    )
+
+    _install_protocol(
+        monkeypatch,
+        users=[],
+        memberships=[],
+        external_users=[],
+        agents=[caller, peer_a, peer_b, foreign_only],
+        rooms={"room-a": room_a, "room-b": room_b},
+        room_groups=[group_a, group_b, secret_group_b],
+    )
+
+    with call_context(
+        CallContext(agent_id="agent-a", session_key="conn-1", session=None)
+    ):
+        with pytest.raises(
+            ValueError, match="No agent is called private_agent_tenant_b"
+        ):
+            await suggest_agent_rule(
+                agent_name="my_agent",
+                agent_names=["private_agent_tenant_b"],
+            )
+
+        with pytest.raises(
+            ValueError, match="No agent is called private_agent_tenant_b"
+        ):
+            await suggest_agent_rule(
+                agent_name="private_agent_tenant_b",
+                user_names=["sam"],
+            )
+
+        with pytest.raises(ValueError, match="No room has the id room-b"):
+            await suggest_agent_rule(
+                agent_name="my_agent",
+                anyone=True,
+                room_ids=["room-b"],
+            )
+
+        with pytest.raises(ValueError, match="No room group named 'Confidential'"):
+            await suggest_agent_rule(
+                agent_name="my_agent",
+                anyone=True,
+                room_groups=["Confidential"],
+            )
+
+        with pytest.raises(ValueError, match="No room group named 'group-secret-b'"):
+            await suggest_agent_rule(
+                agent_name="my_agent",
+                anyone=True,
+                room_groups=["group-secret-b"],
+            )
+
+        suggested = await suggest_agent_rule(
+            agent_name="my_agent",
+            agent_names=["shared_peer"],
+            room_groups=["Incidents"],
+        )
+        assert suggested == {
+            "agent_id": "agent-a",
+            "link": (
+                "switchdash://open/agent-rule/agent-a"
+                "?allow_agent=peer-a&in_group=group-a"
+            ),
+        }
+
+        resolved = await _resolve(
+            "my_agent",
+            ["shared_peer"],
+            False,
+            ["room-a"],
+            None,
+        )
+        assert resolved.agent == _Named("agent-a", "my_agent")
+        assert resolved.agents == [_Named("peer-a", "shared_peer")]
+        assert resolved.rooms == [_Named("room-a", "Room A")]
+
+
+@pytest.mark.asyncio
+async def test_request_agent_rule_rejects_cross_tenant_agents_rooms_and_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = User(id="owner-a", name="ada", email="ada@example.invalid", role="user")
+    membership = TenantMember(tenant_id="tenant-a", user_id="owner-a", role="member")
+    caller = _make_test_agent("agent-a", "tenant-a", "my_agent")
+    peer_a = _make_test_agent("peer-a", "tenant-a", "peer_a")
+    foreign_agent = _make_test_agent("agent-b", "tenant-b", "foreign_agent")
+    room_a = Room(
+        id="room-a",
+        tenant_id="tenant-a",
+        transport_room_id="!a:test",
+        name="Room A",
+        description="",
+    )
+    room_b = Room(
+        id="room-b",
+        tenant_id="tenant-b",
+        transport_room_id="!b:test",
+        name="Room B",
+        description="",
+    )
+    group_a = RoomGroup(id="group-a", tenant_id="tenant-a", name="Ops")
+    group_b = RoomGroup(id="group-b", tenant_id="tenant-b", name="SecretOps")
+
+    _install_protocol(
+        monkeypatch,
+        users=[owner],
+        memberships=[membership],
+        external_users=[],
+        agents=[caller, peer_a, foreign_agent],
+        rooms={"room-a": room_a, "room-b": room_b},
+        room_groups=[group_a, group_b],
+    )
+
+    async def connected_room() -> str:
+        return "room-a"
+
+    held_calls: list[dict[str, Any]] = []
+
+    async def fake_hold(_protocol: Any, **kwargs: Any) -> dict[str, Any]:
+        held_calls.append(kwargs)
+        return {"status": "awaiting_confirmation", "agent_name": kwargs["agent"].name}
+
+    monkeypatch.setattr(rule_links, "require_connected_room", connected_room)
+    monkeypatch.setattr(rule_links, "hold_addressing_rule", fake_hold)
+
+    with call_context(
+        CallContext(agent_id="agent-a", session_key="conn-1", session=None)
+    ):
+        with pytest.raises(ValueError, match="No agent is called foreign_agent"):
+            await request_agent_rule(
+                agent_name="my_agent",
+                agent_names=["foreign_agent"],
+            )
+        with pytest.raises(ValueError, match="No room has the id room-b"):
+            await request_agent_rule(
+                agent_name="my_agent",
+                anyone=True,
+                room_ids=["room-b"],
+            )
+        with pytest.raises(ValueError, match="No room group named 'SecretOps'"):
+            await request_agent_rule(
+                agent_name="my_agent",
+                anyone=True,
+                room_groups=["SecretOps"],
+            )
+        assert held_calls == []
+
+        out = await request_agent_rule(
+            agent_name="my_agent",
+            agent_names=["peer_a"],
+            room_groups=["Ops"],
+        )
+        assert out["status"] == "awaiting_confirmation"
+        assert len(held_calls) == 1
+        assert held_calls[0]["rule"].agents == ["peer-a"]
+        assert held_calls[0]["rule"].room_groups == ["group-a"]
+        assert held_calls[0]["where"] == "in the rooms of Ops"
