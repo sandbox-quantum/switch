@@ -523,8 +523,8 @@ def test_metadata_endpoint_returns_404_when_gated_or_ineligible() -> None:
     # Feature-flag off -> 404
     client_flag_off = _metadata_client(
         public_url="https://switch.example.com",
-        feature_flags={"experimental_connectors": False},
-        overrides={"feature_flag": "experimental_connectors"},
+        feature_flags={"beta_connectors": False},
+        overrides={"feature_flag": "beta_connectors"},
     )
     assert (
         client_flag_off.get(
@@ -536,8 +536,8 @@ def test_metadata_endpoint_returns_404_when_gated_or_ineligible() -> None:
     # Feature-flag on -> 200
     client_flag_on = _metadata_client(
         public_url="https://switch.example.com",
-        feature_flags={"experimental_connectors": True},
-        overrides={"feature_flag": "experimental_connectors"},
+        feature_flags={"beta_connectors": True},
+        overrides={"feature_flag": "beta_connectors"},
     )
     assert (
         client_flag_on.get(
