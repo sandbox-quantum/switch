@@ -23,6 +23,8 @@ from tests.switch_core.management.harness import (
     add_member,
     build_harness,
     cookies_for,
+    create_managed_agent,
+    definition,
     enroll_console,
     status_report,
 )
@@ -323,6 +325,58 @@ class TestRefusingABoxModelLogin:
         assert _error(fetched)["code"] == "provider_login_missing"
         assert [login["provider"] for login in listed.json()] == ["model:anthropic"]
         assert removed.status_code == 200, removed.text
+
+    async def test_with_the_flag_off_no_agent_is_newly_given_one_to_use(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        owner = await add_member(session_factory, "ada")
+        on_bedrock = definition(advanced_config={"modelLogin": "amazon-bedrock"})
+        flagged = build_harness(session_factory)
+        async with flagged.client() as client:
+            kept = await create_managed_agent(
+                client,
+                owner,
+                name="kept",
+                controller_id=None,
+                definition_body=on_bedrock,
+            )
+        assert kept.status_code == 201, kept.text
+
+        unflagged = build_harness(session_factory, additional_agent_providers=False)
+        async with unflagged.client() as client:
+            # Claude Code is offered without the flag; its box model login isn't.
+            created = await create_managed_agent(
+                client,
+                owner,
+                name="new",
+                controller_id=None,
+                definition_body=on_bedrock,
+            )
+            plain = await create_managed_agent(
+                client, owner, name="plain", controller_id=None
+            )
+            assert plain.status_code == 201, plain.text
+            picked = await client.patch(
+                f"/gateway/management/agents/{plain.json()['agent_id']}",
+                json={"definition": on_bedrock},
+                cookies=cookies_for(owner),
+            )
+            # One an agent already names stays, so its other settings still change.
+            changed = await client.patch(
+                f"/gateway/management/agents/{kept.json()['agent_id']}",
+                json={
+                    "definition": {
+                        **on_bedrock,
+                        "instructions": "Answer in French.",
+                    }
+                },
+                cookies=cookies_for(owner),
+            )
+        for refused in (created, picked):
+            assert refused.status_code == 422, refused.text
+            assert _error(refused)["code"] == "validation_error"
+            assert "additional_agent_providers" in _error(refused)["message"]
+        assert changed.status_code == 200, changed.text
 
     async def test_only_the_owner_gives_sees_or_removes_one(
         self, harness: Harness

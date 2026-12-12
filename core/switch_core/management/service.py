@@ -142,11 +142,13 @@ from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLeases, read_leases
 from switch_core.providers.box_model_logins import (
     BOX_MODEL_PROVIDERS,
+    MODEL_LOGIN_CONFIG_KEY,
     is_model_login,
     model_provider_of,
 )
 from switch_core.providers.registry import (
     ProviderNotOffered,
+    agent_provider,
     agent_providers,
     browser_sign_in_offered,
     kept_on_box,
@@ -364,6 +366,31 @@ class ManagementService:
                 "Box model logins are not offered on this server: they need the "
                 f"{ADDITIONAL_AGENT_PROVIDERS!r} feature flag.",
             )
+
+    def _require_model_login_config_offered(
+        self, definition: DefinitionV1, existing: dict[str, Any] | None
+    ) -> None:
+        """Refuses a definition that newly names the box model login its agent
+        uses (`MODEL_LOGIN_CONFIG_KEY`) where this deployment's flags don't
+        offer box model logins. One an agent already names is left as it is,
+        so the flag turned off doesn't stop its other settings being changed."""
+        config = definition.advanced_config or {}
+        if MODEL_LOGIN_CONFIG_KEY not in config or self._model_logins_offered():
+            return
+        # A provider's own setting of that name is not a box model login.
+        if any(
+            field.key == MODEL_LOGIN_CONFIG_KEY
+            for field in agent_provider(definition.provider).advanced_fields
+        ):
+            return
+        if (
+            existing is not None
+            and existing.get("provider") == definition.provider
+            and (existing.get("advanced_config") or {}).get(MODEL_LOGIN_CONFIG_KEY)
+            == config[MODEL_LOGIN_CONFIG_KEY]
+        ):
+            return
+        self._require_model_logins_offered()
 
     async def _require_model_login_box(
         self, session: AsyncSession, tenant_id: str, controller: AgentController
@@ -2880,6 +2907,7 @@ class ManagementService:
         anything, raising as it would, with nothing created."""
         await self._refuse_archived(session, tenant_id)
         self._require_offered(request.definition.provider)
+        self._require_model_login_config_offered(request.definition, None)
         await self._check_target(
             session,
             tenant_id,
@@ -2908,6 +2936,7 @@ class ManagementService:
         refusal leaves nothing behind."""
         await self._refuse_archived(session, tenant_id)
         self._require_offered(request.definition.provider)
+        self._require_model_login_config_offered(request.definition, None)
         controller = await self._check_target(
             session,
             tenant_id,
@@ -3029,6 +3058,8 @@ class ManagementService:
         )
         if existing.definition.get("provider") != provider:
             self._require_offered(provider)
+        if definition is not None:
+            self._require_model_login_config_offered(definition, existing.definition)
         await self._check_target(
             session,
             tenant_id,
@@ -3115,6 +3146,9 @@ class ManagementService:
             or existing.definition.get("provider") != definition.provider
         ):
             self._require_offered(definition.provider)
+        self._require_model_login_config_offered(
+            definition, existing.definition if existing is not None else None
+        )
         moved = existing is None or existing.controller_id != target.controller_id
         to_running = target.desired_state == "running" and (
             existing is None or existing.desired_state != "running"
