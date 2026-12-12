@@ -923,6 +923,9 @@ class _ScopedFakeSession:
     async def commit(self) -> None:
         return None
 
+    async def scalar(self, *_: Any) -> int:
+        return 0
+
 
 class _InMemoryTenantRoomStore:
     def __init__(self, rooms: dict[str, Any]) -> None:
@@ -986,6 +989,9 @@ class _InMemoryTenantRoomStore:
         self.mutations.append(("set_archived", room_id, current_tenant_id()))
 
     async def get_client_ids(self, session: Any, room_id: str) -> list[str]:
+        return []
+
+    async def get_agent_ids(self, session: Any, room_id: str) -> list[str]:
         return []
 
     async def add_client(self, session: Any, client_id: str, room_id: str) -> None:
@@ -1167,3 +1173,165 @@ class TestLoadRoomCrossTenantIsolation:
             ("update_fields", "room-b", TENANT_B),
             ("set_archived", "room-b", TENANT_B),
         ]
+
+
+class _InMemoryTenantBridgeStore:
+    def __init__(self, bridges: dict[str, Any], default: Any = None) -> None:
+        self._bridges = bridges
+        self._default = default
+
+    async def get(self, session: Any, bridge_id: str) -> Any:
+        return self._bridges.get(bridge_id)
+
+    async def get_default(self, session: Any) -> Any:
+        return self._default
+
+
+class TestRequireTenantBridgeCrossTenantIsolation:
+    """`_require_tenant_bridge` (and its siblings) must require a bound tenant,
+    open a scoped session with `tenant_session`, and verify `bridge.tenant_id`
+    matches the bound tenant before any collaboration bridge operation runs."""
+
+    def _make_service(
+        self,
+    ) -> tuple[
+        RoomService,
+        _InMemoryTenantRoomStore,
+        list[str | None],
+        list[str],
+    ]:
+        seen_tenants: list[str | None] = []
+        collab_calls: list[str] = []
+        rooms = {
+            "room-zero": SimpleNamespace(
+                id="room-zero",
+                tenant_id=TENANT_ZERO_ID,
+                name="Room 0",
+                description="d",
+                transport_room_id="!0:switch.local",
+                archived_at=None,
+                bridge_id=None,
+                external_channel_id=None,
+                channel_type=None,
+                read_visibility="public",
+                owner_id=None,
+            )
+        }
+        bridge_b = SimpleNamespace(
+            id="bridge-b",
+            tenant_id=TENANT_B,
+            type="mattermost",
+            display_name="MM B",
+            channel_creation_enabled=True,
+            connection_config={},
+        )
+        bridge_tenantless = SimpleNamespace(
+            id="bridge-tenantless",
+            type="mattermost",
+            display_name="MM X",
+            channel_creation_enabled=True,
+            connection_config={},
+        )
+        store = _InMemoryTenantRoomStore(rooms)
+        bridge_store = _InMemoryTenantBridgeStore(
+            {"bridge-b": bridge_b, "bridge-tenantless": bridge_tenantless},
+            default=bridge_b,
+        )
+
+        async def _resolve_users(names: list[str]) -> dict[str, str]:
+            collab_calls.append("resolve_external_user_id_map")
+            return {n: f"ext-{n}" for n in names}
+
+        core_b = SimpleNamespace(
+            resolve_external_user_id_map=_resolve_users,
+        )
+        lifecycle = SimpleNamespace(
+            get=lambda bid: (
+                core_b if bid in ("bridge-b", "bridge-tenantless") else None
+            ),
+            channel_creation_blocker=lambda *_: None,
+        )
+        svc = _service(
+            lambda: _ScopedFakeSession(seen_tenants),  # type: ignore[arg-type]
+            store=store,  # type: ignore[arg-type]
+            clients=SimpleNamespace(),
+            matrix=_FakeProvisioning(),
+        )
+        svc._collab_bridge_store = bridge_store  # type: ignore[assignment]
+        svc._collab_lifecycle = lifecycle  # type: ignore[assignment]
+        return svc, store, seen_tenants, collab_calls
+
+    async def test_unbound_caller_is_refused(self) -> None:
+        svc, store, seen_tenants, collab_calls = self._make_service()
+        calls = [
+            lambda: svc._require_tenant_bridge("bridge-b"),
+            lambda: svc._require_channel_creation("bridge-b"),
+            lambda: svc._resolve_bridge_id(RoomCreateConfig(name="r", description="d")),
+            lambda: svc.create_room(
+                RoomCreateConfig(name="r", description="d", bridge_id="bridge-b")
+            ),
+            lambda: svc.resolve_bridge_users("bridge-b", ["alice"]),
+        ]
+        for call in calls:
+            with pytest.raises(TenantNotBoundError):
+                await call()
+        assert seen_tenants == []
+        assert collab_calls == []
+        assert store.mutations == []
+
+    async def test_cross_tenant_bridge_is_refused_across_all_entry_points(
+        self,
+    ) -> None:
+        svc, store, seen_tenants, collab_calls = self._make_service()
+        calls = [
+            lambda: svc._require_tenant_bridge("bridge-b"),
+            lambda: svc._require_tenant_bridge("bridge-tenantless"),
+            lambda: svc._require_channel_creation("bridge-b"),
+            lambda: svc.create_room(
+                RoomCreateConfig(name="r", description="d", bridge_id="bridge-b")
+            ),
+            lambda: svc.link_bridge_to_room(
+                "room-zero",
+                "bridge-b",
+                "channel_public",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc.change_bridge(
+                "room-zero",
+                bridge_id="bridge-b",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc.resolve_bridge_users("bridge-b", ["alice"]),
+        ]
+        with tenant_scope(TENANT_ZERO_ID):
+            assert (
+                await svc._resolve_bridge_id(
+                    RoomCreateConfig(name="r", description="d")
+                )
+                is None
+            )
+            for call in calls:
+                with pytest.raises(ValueError, match="Bridge not found:"):
+                    await call()
+        assert seen_tenants
+        assert all(t == TENANT_ZERO_ID for t in seen_tenants)
+        assert collab_calls == []
+        assert store.mutations == []
+
+    async def test_same_tenant_bridge_succeeds(self) -> None:
+        svc, _store, seen_tenants, collab_calls = self._make_service()
+        with tenant_scope(TENANT_B):
+            await svc._require_tenant_bridge("bridge-b")
+            await svc._require_channel_creation("bridge-b")
+            assert (
+                await svc._resolve_bridge_id(
+                    RoomCreateConfig(name="r", description="d")
+                )
+                == "bridge-b"
+            )
+            resolved = await svc.resolve_bridge_users("bridge-b", ["alice"])
+        assert resolved == {"alice": "ext-alice"}
+        assert seen_tenants == [TENANT_B, TENANT_B, TENANT_B, TENANT_B]
+        assert collab_calls == ["resolve_external_user_id_map"]

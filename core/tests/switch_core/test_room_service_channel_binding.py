@@ -11,6 +11,7 @@ tests.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,6 +22,7 @@ from switch_core import room_service
 from switch_core.bridges.collaboration.adapter import ChannelNotBindable
 from switch_core.bridges.collaboration.models import PrivateChannelBindRefused
 from switch_core.room_service import RoomCreateConfig
+from switch_core.tenant_context import tenant_scope
 from tests.switch_core.test_room_service_change_bridge import (
     _build_service,
     _FakeCollaborationCore,
@@ -28,9 +30,11 @@ from tests.switch_core.test_room_service_change_bridge import (
 
 
 @pytest.fixture(autouse=True)
-def _rooms_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+def _rooms_not_counted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """These fakes bind no tenant; the room quota is tested in test_quotas."""
     monkeypatch.setattr(room_service, "require_room_room", AsyncMock())
+    with tenant_scope("room-tenant"):
+        yield
 
 
 class _Reached(Exception):

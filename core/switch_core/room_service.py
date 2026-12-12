@@ -862,9 +862,10 @@ class RoomService:
         if config.internal_only:
             return None
 
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             default = await self._collab_bridge_store.get_default(session)
-        if default is None:
+        if default is None or getattr(default, "tenant_id", None) != tenant_id:
             return None
 
         if self._collab_lifecycle.get(default.id) is None:
@@ -885,9 +886,10 @@ class RoomService:
         under the tenant's row-level security, does. Checked before anything
         is provisioned on the platform behind it.
         """
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             bridge = await self._collab_bridge_store.get(session, bridge_id)
-        if bridge is None:
+        if bridge is None or getattr(bridge, "tenant_id", None) != tenant_id:
             raise ValueError(f"Bridge not found: {bridge_id}")
 
     async def _require_channel_creation(self, bridge_id: str) -> None:
@@ -900,9 +902,10 @@ class RoomService:
         the link, the step to take — and that is a better error than anything
         this layer could compose.
         """
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             bridge = await self._collab_bridge_store.get(session, bridge_id)
-        if bridge is None:
+        if bridge is None or getattr(bridge, "tenant_id", None) != tenant_id:
             raise ValueError(f"Bridge not found: {bridge_id}")
         if bridge.channel_creation_enabled:
             blocker = self._collab_lifecycle.channel_creation_blocker(
@@ -1441,6 +1444,7 @@ class RoomService:
             validate_role_name(spec.name)
         for alias in (config.aliases or {}).values():
             validate_alias_format(alias)
+        require_tenant_id()
         async with self._session_factory() as session:
             await require_room_room(session, self._quotas, config.created_by, utc_now())
         # Validate the group up front so a bad id fails before we provision a

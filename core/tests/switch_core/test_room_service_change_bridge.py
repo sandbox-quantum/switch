@@ -281,6 +281,7 @@ class _FakeBridgeStore:
     async def get(self, session: Any, bridge_id: str) -> Any:
         return SimpleNamespace(
             id=bridge_id,
+            tenant_id="room-tenant",
             type="fake",
             display_name=bridge_id,
             channel_creation_enabled=self._enabled,
