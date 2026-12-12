@@ -327,7 +327,7 @@ export function OnOffGrant({
               <Badge variant="outline">Included</Badge>
             </div>
             <p className="mt-1.5 text-xs text-foreground-muted">
-              Search, browse, and read data in {service.name} without making changes.
+              View and search without making changes.
             </p>
             {toolsQuery.isPending && readToolLevels !== null ? (
               <p className="mt-2 text-xs text-foreground-muted">Reading {service.name}'s tools…</p>
@@ -390,8 +390,8 @@ export function OnOffGrant({
               {writeBlockedReason !== null
                 ? writeBlockedReason
                 : writeActive
-                  ? `Create and update items in ${service.name}.`
-                  : `Turn on to let ${agentName} create and update items.`}
+                  ? 'Create and update items.'
+                  : 'Off — turn on to create and update items.'}
             </p>
             <TierToolDropdown
               tierLabel="write"
@@ -452,10 +452,10 @@ export function OnOffGrant({
               </div>
               <p className="mt-1.5 text-xs text-foreground-muted">
                 {!writeActive
-                  ? 'Turn on Write above to allow destructive actions.'
+                  ? 'Requires Write above.'
                   : destructiveMode === 'off'
-                    ? `Blocked — ${agentName} can't delete items or make irreversible changes.`
-                    : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. Any new destructive tool stays blocked until you allow it.`}
+                    ? 'Blocked — no deletes or irreversible changes.'
+                    : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. New ones stay blocked.`}
               </p>
               <TierToolDropdown
                 tierLabel="destructive"
