@@ -1,0 +1,258 @@
+{
+  "service": "miro",
+  "measured_at": "2026-12-11",
+  "tools": [
+    {
+      "name": "board_get_space",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "canvas_get_canvas_composer_skill",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "canvas_load_format_skill",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "canvas_read_as_svg",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "canvas_search",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "comment_get_attachment",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "comment_list_comments",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "content_item_list_roles",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "content_search",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_brand_context",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "image_get_data",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "image_get_url",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "space_list",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "space_list_boards",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "space_list_children",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "table_get_latest_update_history",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "user_search_organization_users",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "user_who_am_i",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "board_create",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "board_create_format",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "board_move",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "board_restore",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "board_update_metadata",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "canvas_create_from_svg",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "canvas_get_html_upload_url",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "comment_create",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "comment_reply",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "comment_resolve",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_boardcast",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "image_create",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "image_get_upload_url",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "section_create",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "section_update_metadata",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "space_create",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "space_update_metadata",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "board_move_to_team",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "board_role_update",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "board_share",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "canvas_update_from_svg",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "section_delete",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "space_role_update",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "space_share",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    }
+  ]
+}
