@@ -31,7 +31,7 @@ from switch_core.connections.oauth_clients import (
 )
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS
+from switch_core.feature_flags import BETA_CONNECTORS
 from switch_core.keys import Keyring, MasterKey
 from switch_core.outbound import OutboundPolicy, OutboundURLRefused
 
@@ -54,7 +54,7 @@ def _broker(flag_on: bool) -> ServiceBroker:
         workspace_gate=False,
         public_url="https://switch.example.test",
         allow_non_expiring_keys=False,
-        feature_flags={EXPERIMENTAL_CONNECTORS: flag_on},
+        feature_flags={BETA_CONNECTORS: flag_on},
     )
 
 
@@ -62,7 +62,7 @@ def test_launchdarkly_catalog_gating_read_url_pick_level_and_classification() ->
     entry = CATALOG["launchdarkly"]
     defn = entry.definition
     assert defn.enabled is True
-    assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.feature_flag == BETA_CONNECTORS
     assert defn.adapter == "oauth"
     assert defn.category == "Deployment"
     assert defn.publisher == "LaunchDarkly"
@@ -175,7 +175,7 @@ def test_launchdarkly_catalog_gating_read_url_pick_level_and_classification() ->
     for forbidden in SKILL_FORBIDDEN:
         assert forbidden.lower() not in lower_skill
 
-    # Experimental feature flag gating
+    # Beta feature flag gating
     broker_off = _broker(False)
     assert broker_off.is_enabled("launchdarkly") is False
     with pytest.raises(ServiceError) as exc:
@@ -184,7 +184,7 @@ def test_launchdarkly_catalog_gating_read_url_pick_level_and_classification() ->
 
     broker_on = _broker(True)
     assert broker_on.is_enabled("launchdarkly") is True
-    assert broker_on.is_experimental("launchdarkly") is True
+    assert broker_on.is_beta("launchdarkly") is True
 
 
 async def test_launchdarkly_discovery_dcr_pkce_identity_refresh_and_disconnect() -> (

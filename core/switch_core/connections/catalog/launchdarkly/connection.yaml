@@ -3,7 +3,7 @@ name: LaunchDarkly
 category: Deployment
 description: Inspect and manage LaunchDarkly feature flags, targeting rules, segments, experiments and AI configs across environments, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: LaunchDarkly
 links:
   documentation: https://launchdarkly.com/docs/home/launchdarkly-mcp/hosted
