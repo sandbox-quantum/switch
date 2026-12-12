@@ -1,0 +1,32 @@
+{
+  "service": "vercel",
+  "measured_at": "2026-12-11",
+  "tools": [
+    { "name": "list_teams", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "list_projects", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "get_project", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "list_deployments", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "get_deployment", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "list_deployment_events", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "get_runtime_logs", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "get_project_env", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "search_vercel_documentation", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "create_git_project", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "create_board_task", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "web_fetch_vercel_url", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
+    { "name": "cancel_deployment", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "request_rollback", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "request_promote", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "pause_project", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "delete_sandbox", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "edit_project_env", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "replace_domain_dns_records", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "buy_domain", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "buy_single_domain", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "create_or_transfer_domain", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "delete_domain", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "remove_project_domain", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "delete_project", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "revoke_kms_signing_key", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" }
+  ]
+}

@@ -1,7 +1,71 @@
 slug: vercel
 name: Vercel
 category: Deployment
-description: Inspect Vercel projects and deployments.
-enabled: false
+description: Inspect Vercel projects, deployments and logs, and manage previews and environment settings, as you.
+enabled: true
+feature_flag: beta_connectors
+publisher: Vercel
+links:
+  documentation: https://vercel.com/docs/mcp/vercel-mcp
+  support: https://vercel.com/help
+  privacy: https://vercel.com/legal/privacy-policy
+adapter: oauth
 auth:
   type: oauth
+  # Vercel issues 1-hour access tokens and 30-day rotating refresh tokens when
+  # `offline_access` is granted.
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-11: https://mcp.vercel.com/.well-known/oauth-protected-resource
+    # points to https://vercel.com, whose AS metadata advertises
+    # `client_id_metadata_document_supported: true` (MCP CIMD), PKCE S256 only,
+    # and RFC 7009 revocation. Vercel's DCR endpoint rejects non-loopback HTTPS
+    # callbacks (`400 invalid_redirect_uri`), whereas CIMD accepts Switch's
+    # HTTPS `client-metadata.json` URL directly with zero static secrets.
+    registration: cimd
+    redirect: [core, loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Advertised at https://api.vercel.com/login/oauth/token/revoke.
+    revocation_discovered: true
+  identity:
+    # Advertised userinfo_endpoint in https://vercel.com/.well-known/oauth-authorization-server.
+    url: https://api.vercel.com/login/oauth/userinfo
+    account_id: sub
+    label: email
+# Vercel OAuth access tokens expire after 3600 seconds.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    - { name: vercel, url: "https://mcp.vercel.com" }
+access:
+  # Vercel OAuth scopes do not split read vs. write (the AS advertises openid,
+  # email, profile, offline_access and ema_issuer:manage). Excluded:
+  # `ema_issuer:manage` (enterprise issuer administration). Switch enforces
+  # Read / Write / Destructive tool boundaries via `tools.mode: classified`.
+  read:
+    scopes: [openid, email, offline_access]
+  write:
+    scopes: [openid, email, offline_access]
+tools:
+  # Follow live-verified Vercel MCP tool annotations (`readOnlyHint` /
+  # `destructiveHint`, 317 tools measured live 2026-12-11) with explicit
+  # catalog overrides; unlabeled tools safely default to `write`.
+  mode: classified
+  destructive:
+    - cancel_deployment
+    - request_rollback
+    - request_promote
+    - pause_project
+    - delete_sandbox
+    - edit_project_env
+    - replace_domain_dns_records
+  never:
+    # Irreversible billing, domain purchase/transfer/removal, KMS signing key
+    # revocation, and project destruction are withheld from every grant.
+    - buy_domain
+    - buy_single_domain
+    - create_or_transfer_domain
+    - delete_domain
+    - remove_project_domain
+    - delete_project
+    - revoke_kms_signing_key
