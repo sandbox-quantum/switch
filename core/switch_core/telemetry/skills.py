@@ -183,10 +183,6 @@ async def record_skill_load(
                     delivery_route=resolved_route,
                     used_at=used_at,
                 )
-        if skill_origin == "library":
-            await ensure_skill_usage_counted_since_unscoped(
-                session_factory, now=used_at
-            )
     except Exception as exc:
         raw_msg = str(getattr(exc, "orig", exc) or exc).strip()
         first_line = raw_msg.splitlines()[0] if raw_msg else ""
@@ -197,6 +193,20 @@ async def record_skill_load(
             first_line,
         )
         return
+
+    if skill_origin == "library":
+        try:
+            await ensure_skill_usage_counted_since_unscoped(
+                session_factory, now=used_at
+            )
+        except Exception as exc:
+            raw_msg = str(getattr(exc, "orig", exc) or exc).strip()
+            first_line = raw_msg.splitlines()[0] if raw_msg else ""
+            logger.warning(
+                "Failed to stamp skill_usage_counted_since: %s: %s",
+                type(exc).__name__,
+                first_line,
+            )
 
     emit_safely_as(
         telemetry,

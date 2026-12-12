@@ -321,10 +321,8 @@ def _iso(value: datetime | str | None) -> str | None:
 
 
 async def _get_usage_counted_since_iso(
-    session_factory: async_sessionmaker[AsyncSession] | None,
-) -> str | None:
-    if session_factory is None:
-        return None
+    session_factory: async_sessionmaker[AsyncSession],
+) -> str:
     started_at = await ensure_skill_usage_counted_since_unscoped(session_factory)
     return started_at.isoformat()
 
@@ -585,8 +583,8 @@ async def list_skills(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> list[SkillSummary]:
     skills = await store.list_for_user(session, user.id)
     ids = [s.id for s in skills]
@@ -933,8 +931,8 @@ async def create_skill(
     store: Annotated[SkillStore, Depends(get_skill_store)],
     trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillDetail:
     assert body.slug is not None
     existing = await store.get_by_owner_slug(session, user.id, body.slug)
@@ -1023,8 +1021,8 @@ async def import_skill(
     config: Annotated[SwitchConfig, Depends(get_config)],
     trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillImportResponse:
     payload = await _parse_import_payload(request, allow_empty_for_reimport=False)
     draft = await _fetch_draft_from_payload(
@@ -1177,8 +1175,8 @@ async def reimport_skill(
     config: Annotated[SwitchConfig, Depends(get_config)],
     trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillReimportResponse:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     skill = bundle.skill
@@ -1363,8 +1361,8 @@ async def get_skill(
     store: Annotated[SkillStore, Depends(get_skill_store)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillDetail:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     owner = await user_store.get(session, bundle.skill.owner_id)
@@ -1403,8 +1401,8 @@ async def update_skill(
     store: Annotated[SkillStore, Depends(get_skill_store)],
     trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillDetail:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     skill = bundle.skill
@@ -1583,8 +1581,8 @@ async def list_agent_skills(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> list[SkillSummary]:
     agent = await _require_owned_agent(session, agent_store, agent_id, user)
     skills = await store.list_agent_skills(session, agent_id)
@@ -1634,8 +1632,8 @@ async def attach_skill_to_agent(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillSummary:
     agent = await _require_owned_agent(session, agent_store, agent_id, user)
     skill = await _require_owned_skill(session, store, skill_id, user)

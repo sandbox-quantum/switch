@@ -13,15 +13,23 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.skills import (
     SkillCreateRequest,
     SkillUpdateRequest,
-    attach_skill_to_agent,
     delete_skill,
     detach_skill_from_agent,
-    get_skill,
-    list_agent_skills,
-    list_skills,
+)
+from switch_core.gateway.skills import (
+    attach_skill_to_agent as _route_attach_skill_to_agent,
 )
 from switch_core.gateway.skills import (
     create_skill as _route_create_skill,
+)
+from switch_core.gateway.skills import (
+    get_skill as _route_get_skill,
+)
+from switch_core.gateway.skills import (
+    list_agent_skills as _route_list_agent_skills,
+)
+from switch_core.gateway.skills import (
+    list_skills as _route_list_skills,
 )
 from switch_core.gateway.skills import (
     update_skill as _route_update_skill,
@@ -39,6 +47,32 @@ _USER_STORE = UserStore()
 _NULL_TRUST = NullTrustClient()
 
 
+def _factory_for(session: AsyncSession) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(bind=session.bind, expire_on_commit=False)
+
+
+async def list_skills(user, session, store):
+    return await _route_list_skills(user, session, store, _factory_for(session))
+
+
+async def get_skill(skill_id, user, session, store, user_store):
+    return await _route_get_skill(
+        skill_id, user, session, store, user_store, _factory_for(session)
+    )
+
+
+async def list_agent_skills(agent_id, user, session, agent_store, store):
+    return await _route_list_agent_skills(
+        agent_id, user, session, agent_store, store, _factory_for(session)
+    )
+
+
+async def attach_skill_to_agent(agent_id, skill_id, user, session, agent_store, store):
+    return await _route_attach_skill_to_agent(
+        agent_id, skill_id, user, session, agent_store, store, _factory_for(session)
+    )
+
+
 async def create_skill(body, user, session, store):
     return await _route_create_skill(
         body,
@@ -46,7 +80,7 @@ async def create_skill(body, user, session, store):
         session,
         store,
         _NULL_TRUST,
-        None,  # type: ignore[arg-type]
+        _factory_for(session),
     )
 
 
@@ -58,7 +92,7 @@ async def update_skill(skill_id, body, user, session, store):
         session,
         store,
         _NULL_TRUST,
-        None,  # type: ignore[arg-type]
+        _factory_for(session),
     )
 
 
