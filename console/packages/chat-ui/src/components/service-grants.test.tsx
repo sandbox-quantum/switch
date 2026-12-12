@@ -217,6 +217,38 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
     expect(onReconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the Reconnect card and disables turning on when a grant mutation reports reconnectRequired', async () => {
+    const onReconnect = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={STRIPE}
+          grant={null}
+          agentName="helper"
+          busy={false}
+          hideTitle
+          onTurnOn={() => {}}
+          onTurnOff={() => {}}
+          onSetDestructive={() => {}}
+          onReconnect={onReconnect}
+          reconnectRequired
+          readToolLevels={async () => LEVELS}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByText('Reconnect needed')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Reconnect before turning it on for helper.'
+    );
+    expect(
+      screen.getByRole('switch', { name: 'Stripe for helper' }).getAttribute('aria-disabled')
+    ).toBe('true');
+    await userEvent.click(screen.getByRole('button', { name: /Reconnect Stripe/i }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('renders simple Read / Read and write segmented control where levels are not vendor-labeled', () => {
     card(async () => LEVELS, { ...STRIPE, levels_from_vendor: false });
     expect(screen.getByRole('button', { name: 'Read and write' })).toBeTruthy();

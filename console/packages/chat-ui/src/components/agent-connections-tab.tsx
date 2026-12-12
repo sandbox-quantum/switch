@@ -35,7 +35,7 @@ import { Button } from '../primitives/button';
 import { Spinner } from '../primitives/spinner';
 import { canReconnectForWrite } from './connect-level-choice';
 import { ServerPage } from './server-page';
-import { GrantCard, OnOffGrant } from './service-grants';
+import { GrantCard, OnOffGrant, isReconnectError } from './service-grants';
 
 type Access = 'read' | 'write';
 
@@ -312,7 +312,7 @@ export function AgentConnectionsTab({
       )}
       {opened && (
         <ConnectionDrawer key={opened.slug} Icon={Icon} card={opened} onClose={() => open(null)}>
-          {change.isError && (
+          {change.isError && !(opened.kind === 'on-off' && isReconnectError(change.error)) && (
             <p role="alert" className="text-xs text-destructive">
               {failureText(change.error, `Could not change its ${opened.name} access.`)}
             </p>
@@ -335,12 +335,14 @@ export function AgentConnectionsTab({
                 set(opened.slug, 'write', {}, { mode, allowedTools })
               }
               onReconnect={() => follow(opened.slug)}
+              reconnectRequired={change.isError && isReconnectError(change.error)}
               readToolLevels={() => readToolLevels(opened.slug)}
             />
           )}
           {opened.kind === 'on-off' &&
             opened.service &&
             opened.service.status !== 'needs_reauthorization' &&
+            !(change.isError && isReconnectError(change.error)) &&
             canReconnectForWrite(opened.service) && (
               <ReadOnlyConnection name={opened.name} onOpen={() => follow(opened.slug)} />
             )}

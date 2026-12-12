@@ -39,7 +39,7 @@ const FILTER_THRESHOLD = 15;
 const RECONNECT_ERROR_PATTERN =
   /\breconnect\b|needs a fresh sign-in|sign in again|connector_revoked/i;
 
-function isReconnectError(error: unknown): boolean {
+export function isReconnectError(error: unknown): boolean {
   if (!error) return false;
   if (
     typeof error === 'object' &&
@@ -207,6 +207,7 @@ export function OnOffGrant({
   onTurnOff,
   onSetDestructive,
   onReconnect,
+  reconnectRequired = false,
   readToolLevels,
 }: {
   service: GrantableService;
@@ -224,6 +225,8 @@ export function OnOffGrant({
   onSetDestructive?: (mode: DestructiveMode, allowedTools: string[]) => void;
   /** Opens this connector's page so the owner can reconnect it. */
   onReconnect?: () => void;
+  /** True when a grant mutation (e.g. turning the connector on) just failed because the sign-in expired. */
+  reconnectRequired?: boolean;
 }) {
   const queryClient = useQueryClient();
   const stands = grantStands(grant);
@@ -248,12 +251,14 @@ export function OnOffGrant({
       stands &&
       isTieredLadder &&
       readToolLevels !== null &&
+      !reconnectRequired &&
       service.status !== 'needs_reauthorization',
     staleTime: 5 * 60_000,
     retry: false,
   });
 
-  const liveReconnectError = toolsQuery.isError && isReconnectError(toolsQuery.error);
+  const liveReconnectError =
+    reconnectRequired || (toolsQuery.isError && isReconnectError(toolsQuery.error));
   const needsReconnect = service.status === 'needs_reauthorization' || liveReconnectError;
   const showBlock =
     block !== null &&
@@ -324,7 +329,7 @@ export function OnOffGrant({
           <Switch
             aria-label={`${service.name} for ${agentName}`}
             checked={stands}
-            disabled={busy || block?.blocksOn === true}
+            disabled={busy || block?.blocksOn === true || (!stands && needsReconnect)}
             onCheckedChange={(on) => (on ? onTurnOn(null) : onTurnOff())}
           />
         </div>
@@ -406,7 +411,7 @@ export function OnOffGrant({
         <Switch
           aria-label={`${service.name} for ${agentName}`}
           checked={stands}
-          disabled={busy || block?.blocksOn === true}
+          disabled={busy || block?.blocksOn === true || (!stands && needsReconnect)}
           onCheckedChange={(on) => {
             setConfirmingAllow(false);
             if (on) onTurnOn(null);
