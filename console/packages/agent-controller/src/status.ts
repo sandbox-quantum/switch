@@ -481,7 +481,7 @@ export class ProviderStatuses {
        * Box mode: the box's model logins, which a provider with no login of
        * its own signs in with (`box-model-logins.ts`). Absent: none.
        */
-      boxModelLogins?: Pick<BoxModelLogins, 'resolve'>;
+      boxModelLogins?: Pick<BoxModelLogins, 'resolve' | 'refusal'>;
       probeCwd: string;
       now: () => number;
       log: Logger;
@@ -1028,8 +1028,9 @@ export class ProviderStatuses {
 
   /**
    * Checks a box model login sent only to be checked (`model:<model
-   * provider>`), before anyone gives it to the box: opened here, then put to
-   * the given-login check as a model provider key. Nothing of it is kept.
+   * provider>`), before anyone gives it to the box: opened here, refused if
+   * the box couldn't use it (`BoxModelLogins.refusal`), then put to the
+   * given-login check as a model provider key. Nothing of it is kept.
    */
   async checkModelCandidate(
     id: string,
@@ -1051,6 +1052,8 @@ export class ProviderStatuses {
           message: `The ${id} login sent to be checked could not be opened.`,
         },
       };
+    const refusal = this.deps.boxModelLogins?.refusal(opened.login.key) ?? null;
+    if (refusal) return { problem: { code: 'validation_error', message: refusal } };
     let verdict: LoginVerdict;
     try {
       verdict = await check({

@@ -7,6 +7,7 @@ import {
   parseVertexLogin,
 } from '@switch-console/agent-providers';
 import type { GivenLogin } from '../sealed-logins';
+import { isVertexRegion } from './cloud-regions';
 import { type UpstreamSend, upstreamFor } from './provider-gateway';
 import { proxiedUpstreamSend } from './proxy-transport';
 import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
@@ -109,10 +110,19 @@ export function givenLoginCheck(
         return 'rejected';
       }
       if (key.provider === 'vertex') {
+        // A region the gateway has no host for: no agent call could be made with it.
+        if (!isVertexRegion(key.region ?? '')) return 'rejected';
         const { serviceAccount } = key;
         return vertexToken(() => serviceAccount as GoogleCredentials);
       }
-      return modelKeyVerdict(key.provider, modelKeyAsk(login.provider, key), ask);
+      let request: KeyAsk | null;
+      try {
+        request = modelKeyAsk(login.provider, key);
+      } catch {
+        // Nothing to ask it with (a Bedrock region the gateway has no host for): no good.
+        return 'rejected';
+      }
+      return modelKeyVerdict(key.provider, request, ask);
     }
     if (login.provider !== 'claude' || login.kind !== 'vertex') return 'ok';
     return vertexToken(() => parseVertexLogin(login.credential).credentials);

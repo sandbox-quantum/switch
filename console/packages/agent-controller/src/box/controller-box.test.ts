@@ -442,6 +442,51 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('checks no box model login sent to be checked while the server does not offer them', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'the box reporting');
+    core.addOperation({
+      id: 'op-check',
+      kind: 'provider.check_login',
+      agent_id: null,
+      params: {
+        provider: 'model:anthropic',
+        sealed: sealProviderLogin({
+          publicKey: keys.publicKey,
+          controllerId: core.controllerId,
+          provider: 'model:anthropic',
+          login: {
+            kind: 'model-key',
+            credential: modelKeyLoginCredential({
+              provider: 'anthropic',
+              key: 'anthropic-key-placeholder',
+              model: 'claude-sonnet-5',
+            }),
+          },
+        }),
+      },
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-check',
+      kind: 'provider.check_login',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-check'), 'the check answered');
+    expect(core.results.get('op-check')).toMatchObject({
+      outcome: 'failed',
+      error: {
+        code: 'operation_unsupported',
+        message: expect.stringContaining('additional_agent_providers'),
+      },
+    });
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('refuses a browser sign-in for a provider the box does not carry', async () => {
     core.setAssignment({ revision: 1, agents: [] });
     // Pi offered (its server's flag on), but signed in on a box only with a key.

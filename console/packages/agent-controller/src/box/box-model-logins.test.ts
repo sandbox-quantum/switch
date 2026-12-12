@@ -391,6 +391,68 @@ describe('a provider signing in with the box’s model login', () => {
     expect(await providers.givenLogin('goose')).toBeNull();
   });
 
+  it('refuses a box model login sent to be checked that the box could not use, asking nothing', async () => {
+    const checked: string[] = [];
+    const { providers } = statuses({
+      check: async (login) => {
+        checked.push(login.provider);
+        return 'ok';
+      },
+    });
+    const candidate = (id: string, credential: string) =>
+      sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: 'controller-1',
+        provider: id,
+        login: { kind: 'model-key', credential },
+      });
+    const refused = async (id: string, credential: string) =>
+      providers.checkModelCandidate(id, candidate(id, credential));
+    expect(
+      await refused(
+        'model:amazon-bedrock',
+        key('amazon-bedrock', { region: 'us-gov-west-1', model: 'us.anthropic.claude-sonnet-5' })
+      )
+    ).toEqual({
+      problem: {
+        code: 'validation_error',
+        message: "The box can't call Amazon Bedrock in us-gov-west-1.",
+      },
+    });
+    expect(
+      await refused(
+        'model:anthropic',
+        key('anthropic', { model: 'claude-sonnet-5', baseUrl: 'https://proxy.example/v1' })
+      )
+    ).toEqual({
+      problem: {
+        code: 'validation_error',
+        message:
+          "A box model login can't name an endpoint of its own: the box calls Anthropic itself.",
+      },
+    });
+    expect(
+      await refused(
+        'model:vertex',
+        modelKeyLoginCredential({
+          provider: 'vertex',
+          key: SERVICE_ACCOUNT,
+          project: 'example-project',
+          region: 'mars-central1',
+        })
+      )
+    ).toMatchObject({ problem: { code: 'validation_error' } });
+    expect(checked).toEqual([]);
+    // One the box can use is put to the check.
+    expect(
+      await refused(
+        'model:amazon-bedrock',
+        key('amazon-bedrock', { region: 'eu-central-1', model: 'eu.anthropic.claude-sonnet-5' })
+      )
+    ).toEqual({ verdict: 'ok' });
+    expect(checked).toEqual(['model:amazon-bedrock']);
+  });
+
   it('moves every provider onto a new revision, and off a removed login at once', async () => {
     give('model:anthropic', 'model-key', key('anthropic', { model: 'claude-sonnet-5' }));
     const { providers, box } = statuses();

@@ -806,21 +806,22 @@ export async function runController(
     if (!boxed || !logins) return undefined;
     const target = (
       id: string
-    ): { problem: OperationResult } | { modelProvider: ModelProvider } => {
+    ): { problem: { code: string; message: string } } | { modelProvider: ModelProvider } => {
       const modelProvider = modelProviderOf(id);
       if (!modelProvider)
         return {
-          problem: failedResult(
-            'validation_error',
-            `${id} names no model provider a box takes a login for.`
-          ),
+          problem: {
+            code: 'validation_error',
+            message: `${id} names no model provider a box takes a login for.`,
+          },
         };
       if (!logins.enabled())
         return {
-          problem: failedResult(
-            'operation_unsupported',
-            "This server doesn't offer box model logins: they need the additional_agent_providers feature flag."
-          ),
+          problem: {
+            code: 'operation_unsupported',
+            message:
+              "This server doesn't offer box model logins: they need the additional_agent_providers feature flag.",
+          },
         };
       return { modelProvider };
     };
@@ -829,7 +830,7 @@ export async function runController(
     return {
       takeUp: async (id) => {
         const named = target(id);
-        if ('problem' in named) return named.problem;
+        if ('problem' in named) return failedResult(named.problem.code, named.problem.message);
         logins.forget(named.modelProvider);
         const got = await logins.get(named.modelProvider);
         if ('problem' in got) return failedResult(got.problem.code, got.problem.message);
@@ -853,7 +854,7 @@ export async function runController(
       },
       recheck: async (id) => {
         const named = target(id);
-        if ('problem' in named) return named.problem;
+        if ('problem' in named) return failedResult(named.problem.code, named.problem.message);
         logins.forget(named.modelProvider);
         // No test prompt: the providers move off a removed login at once.
         const statuses = await Promise.all(
@@ -868,7 +869,12 @@ export async function runController(
           .map((status) => status.provider);
         return { outcome: 'succeeded', output: { model_login: { provider: id, used_by: usedBy } } };
       },
-      check: (id, sealedLogin) => providers.checkModelCandidate(id, sealedLogin),
+      check: async (id, sealedLogin) => {
+        // As takeUp and recheck: a box model login only where the server offers them.
+        const named = target(id);
+        if ('problem' in named) return { problem: named.problem };
+        return providers.checkModelCandidate(id, sealedLogin);
+      },
     };
   };
 

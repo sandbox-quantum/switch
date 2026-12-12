@@ -1,10 +1,13 @@
 import {
   defaultModel,
+  type ModelKeyLogin,
   type ModelProvider,
+  modelProviderLabel,
   PROVIDER_RUNTIMES,
 } from '@switch-console/agent-providers';
 import { boxModelProvidersFor, MODEL_LOGIN_PREFIX } from '../model-logins';
 import type { BoxModelLogin, GivenLogin, LoginProblem } from '../sealed-logins';
+import { isBedrockRegion, isVertexRegion } from './cloud-regions';
 
 /**
  * Box model logins: one model provider's login (an Anthropic key, a Bedrock
@@ -26,6 +29,24 @@ import type { BoxModelLogin, GivenLogin, LoginProblem } from '../sealed-logins';
 
 /** What the box's status says it takes: box model logins. */
 export const MODEL_LOGINS_FEATURE = 'provider.model_logins';
+
+/**
+ * Why the box can't use `key` as a box model login, or null where it can: an
+ * endpoint of the person's own, which the gateway never calls (`modelKeyPlan`),
+ * or a region it has no host for (`upstreamFor`: Bedrock's `BEDROCK_REGIONS`,
+ * Vertex AI's `VERTEX_REGIONS`).
+ */
+export function boxModelLoginRefusal(key: ModelKeyLogin): string | null {
+  const label = modelProviderLabel(key.provider);
+  if (key.baseUrl !== undefined)
+    return `A box model login can't name an endpoint of its own: the box calls ${label} itself.`;
+  if (
+    (key.provider === 'amazon-bedrock' && !isBedrockRegion(key.region ?? '')) ||
+    (key.provider === 'vertex' && !isVertexRegion(key.region ?? ''))
+  )
+    return `The box can't call ${label} in ${key.region ?? 'no region'}.`;
+  return null;
+}
 
 /**
  * `model` as `provider` signs in with it: a model provider key for a CLI
@@ -111,6 +132,11 @@ export class BoxModelLogins {
   /** Whether box model logins are offered now. */
   enabled(): boolean {
     return this.deps.enabled();
+  }
+
+  /** Why the box can't use `key` as a box model login, or null where it can (`boxModelLoginRefusal`). */
+  refusal(key: ModelKeyLogin): string | null {
+    return boxModelLoginRefusal(key);
   }
 
   /** The login for `modelProvider` changed or went: it is fetched again when next needed. */

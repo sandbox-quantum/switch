@@ -409,6 +409,33 @@ describe('the given-login check of a model provider key', () => {
     expect(asked).toEqual([]);
   });
 
+  it('refuses a Bedrock or Vertex AI key in a region the gateway has no host for, asking nothing', async () => {
+    const { asked, check } = asking({ status: 200, reason: null });
+    expect(
+      await check(
+        modelKey('amazon-bedrock', 'pi', {
+          region: 'us-gov-west-1',
+          model: 'us.anthropic.claude-sonnet-5',
+        })
+      )
+    ).toBe('rejected');
+    expect(
+      await check({
+        status: 'connected',
+        provider: 'junie',
+        revision: '1',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({
+          provider: 'vertex',
+          key: JSON.stringify(SIGNING_KEY),
+          project: 'example-project',
+          region: 'mars-central1',
+        }),
+      } as GivenLogin)
+    ).toBe('rejected');
+    expect(asked).toEqual([]);
+  });
+
   it('tries a Vertex AI model key by getting a token from Google', async () => {
     const { asked, check } = asking('network');
     const login = {
