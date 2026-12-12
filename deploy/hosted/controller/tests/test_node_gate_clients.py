@@ -556,5 +556,3 @@ def test_proxy_check_script_routes_both_http_and_https_via_proxy(monkeypatch, ca
     assert scheme == "http"
     assert proxies == {"http": login_url, "https": login_url}
     assert host == f"{config.proxy_host}:{config.proxy_port}"
-
-

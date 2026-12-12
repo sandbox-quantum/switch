@@ -615,9 +615,7 @@ async def test_suggest_agent_rule_requires_ownership_and_management_permission(
 
     with tenant_scope("tenant-a"):
         with call_context(
-            CallContext(
-                agent_id="agent-restricted", session_key="conn-1", session=None
-            )
+            CallContext(agent_id="agent-restricted", session_key="conn-1", session=None)
         ):
             with pytest.raises(
                 PermissionError,
