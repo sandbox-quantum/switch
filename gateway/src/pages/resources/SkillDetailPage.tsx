@@ -306,15 +306,6 @@ export default function SkillDetailPage() {
         </Typography>
       </Box>
 
-      {skill.template_update_available && (
-        <Alert severity="warning">
-          <strong>Template update available.</strong>{" "}
-          {skill.edited_since_import
-            ? "The template this skill came from has newer content, and your edited copy was kept."
-            : "The template this skill came from has newer content."}
-        </Alert>
-      )}
-
       {skill.trust_status === "alerted" && (
         <Alert severity="warning">
           <strong>Switch Trust flagged this skill when it was saved.</strong>{" "}

@@ -297,14 +297,6 @@ export function SkillsPanel({
                   <Sparkles className="size-4.5 shrink-0 text-foreground-muted" />
                   <h3 className="min-w-0 truncate font-medium text-foreground">{skill.title}</h3>
                   <Badge variant="secondary">Yours</Badge>
-                  {skill.templateUpdateAvailable && (
-                    <Badge
-                      variant="secondary"
-                      className="bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                    >
-                      Template update available
-                    </Badge>
-                  )}
                 </div>
                 <p className="line-clamp-2 text-sm text-foreground-muted">
                   {skill.description || <span className="italic">No description.</span>}
@@ -443,18 +435,8 @@ function SkillDetailView({
       </>
     ) : null;
   const trustBanner =
-    skill.templateUpdateAvailable ||
-    skill.trustStatus === 'alerted' ||
-    skill.trustStatus === 'errored' ? (
+    skill.trustStatus === 'alerted' || skill.trustStatus === 'errored' ? (
       <div className="flex flex-col gap-2">
-        {skill.templateUpdateAvailable && (
-          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
-            <strong>Template update available.</strong>{' '}
-            {skill.editedSinceImport
-              ? 'The template this skill came from has newer content, and your edited copy was kept.'
-              : 'The template this skill came from has newer content.'}
-          </div>
-        )}
         {skill.trustStatus === 'alerted' ? (
           <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
             <strong>Switch Trust flagged this skill when it was saved.</strong>{' '}

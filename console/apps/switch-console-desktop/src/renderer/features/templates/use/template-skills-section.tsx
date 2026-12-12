@@ -36,7 +36,7 @@ export function TemplateSkillsPreviewSection({
   previewError,
 }: {
   panels: readonly TemplateSkillPreviewPanel[];
-  filledSlots?: ReadonlySet<string>;
+  filledSlots?: ReadonlyMap<string, string>;
   templateName: string;
   values: Record<string, string | number | boolean | undefined>;
   skillResolutions: Record<string, 'rename' | 'use_existing'>;
@@ -54,8 +54,8 @@ export function TemplateSkillsPreviewSection({
         </div>
       )}
       {panels.map((panel) => {
-        const isFilledExisting = filledSlots?.has(panel.slot) ?? false;
-        const slotLabel = resolveSkillPanelLabel(panel.agentName, values);
+        const existingAgentName = filledSlots?.get(panel.slot);
+        const isFilledExisting = existingAgentName !== undefined;
         return (
           <div
             key={panel.slot}
@@ -63,8 +63,8 @@ export function TemplateSkillsPreviewSection({
           >
             {isFilledExisting ? (
               <p className="text-xs text-foreground-muted">
-                {slotLabel
-                  ? `Skills aren't added to an existing agent (${slotLabel}).`
+                {existingAgentName
+                  ? `Skills aren't added to an existing agent (${existingAgentName}).`
                   : "Skills aren't added to an existing agent."}
               </p>
             ) : (

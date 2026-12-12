@@ -163,11 +163,11 @@ describe('TemplateSkillsPreviewSection', () => {
     );
   });
 
-  it('hides skill rows and shows muted note when a slot is filled by an existing agent', async () => {
+  it('hides skill rows and shows muted note naming the selected existing agent', async () => {
     await render(
       <TemplateSkillsPreviewSection
         panels={SAMPLE_PANELS}
-        filledSlots={new Set(['reviewer'])}
+        filledSlots={new Map([['reviewer', 'notes-writer']])}
         templateName="review-kit"
         values={{ agent_name: 'Code Reviewer' }}
         skillResolutions={{}}
@@ -175,7 +175,7 @@ describe('TemplateSkillsPreviewSection', () => {
       />
     );
     const text = container!.textContent ?? '';
-    expect(text).toContain("Skills aren't added to an existing agent (Code Reviewer).");
+    expect(text).toContain("Skills aren't added to an existing agent (notes-writer).");
     expect(text).not.toContain('Skills · attached to Code Reviewer');
     expect(text).not.toContain('pr-review');
     expect(text).not.toContain('Name in use');

@@ -810,14 +810,15 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     machines,
   ]);
   const filledSkillSlots = useMemo(() => {
-    const filled = new Set<string>();
+    const filled = new Map<string, string>();
     if (!loaded) return filled;
     slots.forEach((slot, i) => {
-      if (setups[i]?.existing !== null && setups[i]?.existing !== undefined) {
+      const existingName = setups[i]?.existing;
+      if (existingName !== null && existingName !== undefined) {
         const key = loaded.singular
           ? 'agent'
           : (slot.entry.key ?? slot.entry.name ?? `agent-${i + 1}`);
-        filled.add(key);
+        filled.set(key, existingName);
       }
     });
     return filled;
