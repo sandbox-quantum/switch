@@ -360,37 +360,21 @@ type SlotSetup = {
   on: boolean;
 };
 
+type TemplateSkillPanel = Awaited<
+  ReturnType<typeof rpc.workspaces.previewTemplateSkills>
+>['skillPlan'][number];
+
+const EMPTY_SKILL_PANELS: readonly TemplateSkillPanel[] = [];
+
 const TemplateUsePanel = observer(function TemplateUsePanel() {
   const params = useViewParams();
   const { serverId, intoRoomId = null } = params;
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
   const skillPreviewSupported = serverSupportsSkillSavedBy(serverDeclaration);
-  const [skillResolutions, setSkillResolutions] = useState<
+  const [skillResolutionOverrides, setSkillResolutionOverrides] = useState<
     Record<string, 'rename' | 'use_existing'>
   >({});
-  const skillPreviewQuery = useQuery({
-    queryKey: ['template-skill-preview', workspaceId, params.templateId],
-    queryFn: () =>
-      rpc.workspaces.previewTemplateSkills({
-        workspaceId: workspaceId as string,
-        templateId: params.templateId as string,
-      }),
-    enabled: workspaceId !== null && Boolean(params.templateId) && skillPreviewSupported,
-  });
-  const skillPanels = skillPreviewQuery.data?.skillPlan ?? [];
-  const missingSkill = skillPanels
-    .flatMap((panel) => panel.skills)
-    .find((row) => row.status === 'not_found');
-  useEffect(() => {
-    const defaults: Record<string, 'rename' | 'use_existing'> = {};
-    for (const panel of skillPanels) {
-      for (const row of panel.skills) {
-        if (row.status === 'clash') defaults[row.name] = 'rename';
-      }
-    }
-    setSkillResolutions((prev) => ({ ...defaults, ...prev }));
-  }, [skillPanels]);
   const serverFlags = useFeatureFlags(serverId || null);
   // Without the server's group_chats flag there are no Switch Console rooms.
   const consoleOffered = serverFlags.group_chats;
@@ -473,6 +457,37 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   // In the singular `agent:` form the room refers to the agent as `{agent}`.
   // The page fills that in with the agent's name, so it is not an input.
   const isV2 = loaded?.version === 2;
+  const skillPreviewQuery = useQuery({
+    queryKey: ['template-skill-preview', workspaceId, params.templateId],
+    queryFn: () =>
+      rpc.workspaces.previewTemplateSkills({
+        workspaceId: workspaceId as string,
+        templateId: params.templateId as string,
+      }),
+    enabled:
+      isV2 && workspaceId !== null && Boolean(params.templateId) && skillPreviewSupported,
+  });
+  const skillPanels = isV2
+    ? (skillPreviewQuery.data?.skillPlan ?? EMPTY_SKILL_PANELS)
+    : EMPTY_SKILL_PANELS;
+  const missingSkill = useMemo(
+    () =>
+      skillPanels
+        .flatMap((panel) => panel.skills)
+        .find((row) => row.status === 'not_found'),
+    [skillPanels]
+  );
+  const skillResolutions = useMemo(() => {
+    const resolved: Record<string, 'rename' | 'use_existing'> = {};
+    for (const panel of skillPanels) {
+      for (const row of panel.skills) {
+        if (row.status === 'clash') {
+          resolved[row.name] = skillResolutionOverrides[row.name] ?? 'rename';
+        }
+      }
+    }
+    return resolved;
+  }, [skillPanels, skillResolutionOverrides]);
   // A version 2 room is made only while its `if:` holds.
   const roomsOn = useMemo(
     () => (isV2 ? (parsed?.rooms ?? []).filter((r) => holds(r.condition, values)) : []),
@@ -2344,7 +2359,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                                     name={`skill-clash-${panel.slot}-${row.name}`}
                                     checked={(skillResolutions[row.name] ?? 'rename') === 'rename'}
                                     onChange={() =>
-                                      setSkillResolutions((prev) => ({
+                                      setSkillResolutionOverrides((prev) => ({
                                         ...prev,
                                         [row.name]: 'rename',
                                       }))
@@ -2361,7 +2376,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                                     name={`skill-clash-${panel.slot}-${row.name}`}
                                     checked={skillResolutions[row.name] === 'use_existing'}
                                     onChange={() =>
-                                      setSkillResolutions((prev) => ({
+                                      setSkillResolutionOverrides((prev) => ({
                                         ...prev,
                                         [row.name]: 'use_existing',
                                       }))

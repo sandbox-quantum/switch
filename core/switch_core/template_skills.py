@@ -7,9 +7,11 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import yaml
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Skill
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SkillBundle, SkillStore
 from switch_core.skill_validation import (
     RESERVED_SKILL_NAMES,
@@ -25,7 +27,7 @@ from switch_core.skill_validation import (
     validate_skill_total_bytes,
 )
 from switch_core.template_yaml import load_template_yaml
-from switch_core.trust.client import NullTrustClient, TrustClient
+from switch_core.trust.client import TrustClient
 from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
 
 BUDDY_TEMPLATE_ID = "official:switch-buddy"
@@ -85,6 +87,105 @@ def _suggest_clash_slug(
         f"Could not find a free name for skill '{base_slug}'.",
         slug=base_slug,
     )
+
+
+@dataclass(frozen=True)
+class MaterializedTemplateSkills:
+    """Result of materializing Library skills for a template run."""
+
+    attached_by_slot: dict[str, list[str]]
+    created_skill_ids: tuple[str, ...] = ()
+
+
+async def undo_materialized_template_skills(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant_id: str,
+    created_skill_ids: tuple[str, ...] | list[str],
+    *,
+    store: SkillStore | None = None,
+) -> None:
+    """Delete Library skills newly imported by a template run that was undone."""
+    if not created_skill_ids:
+        return
+    skill_store = store or SkillStore()
+    async with tenant_session(session_factory, tenant_id) as session:
+        for skill_id in created_skill_ids:
+            await skill_store.delete(session, skill_id)
+        await session.commit()
+
+
+_FM_BLOCK_RE = re.compile(
+    r"\A(\ufeff?---\r?\n)(.*?)(\r?\n---(?:\r?\n|\Z))(.*)\Z", re.DOTALL
+)
+
+
+def _normalize_legacy_frontmatter(raw_content: str) -> str:
+    """Quote unquoted `description:` values containing `: ` when YAML parsing fails.
+
+    Preserves strict YAML validation for genuinely malformed frontmatter while
+    allowing legacy Switch skills (such as a modified Buddy document) whose
+    single-line `description:` contains an unquoted colon.
+    """
+    match = _FM_BLOCK_RE.match(raw_content)
+    if not match:
+        return raw_content
+    raw_header = match.group(2)
+    try:
+        yaml.safe_load(raw_header)
+        return raw_content
+    except yaml.YAMLError:
+        pass
+    fixed_lines: list[str] = []
+    changed = False
+    for line in raw_header.splitlines():
+        if line.startswith("description:"):
+            val = line[len("description:") :].strip()
+            if (
+                val
+                and not (
+                    (val.startswith('"') and val.endswith('"'))
+                    or (val.startswith("'") and val.endswith("'"))
+                )
+                and ": " in val
+            ):
+                escaped = val.replace("\\", "\\\\").replace('"', '\\"')
+                fixed_lines.append(f'description: "{escaped}"')
+                changed = True
+                continue
+        fixed_lines.append(line)
+    if not changed:
+        return raw_content
+    candidate_header = "\n".join(fixed_lines)
+    try:
+        parsed = yaml.safe_load(candidate_header)
+    except yaml.YAMLError:
+        return raw_content
+    if not isinstance(parsed, dict):
+        return raw_content
+    return f"{match.group(1)}{candidate_header}{match.group(3)}{match.group(4)}"
+
+
+def _strict_validate_inline_spec(spec: TemplateSkillSpec) -> TemplateSkillSpec:
+    """Validate an inline TemplateSkillSpec strictly for Library import."""
+    try:
+        return parse_agent_skills(
+            [
+                {
+                    "name": spec.name,
+                    "content": spec.content or "",
+                    **({"title": spec.title} if spec.title is not None else {}),
+                    **(
+                        {"description": spec.description}
+                        if spec.description is not None and spec.description.strip()
+                        else {}
+                    ),
+                    **({"files": spec.files_dict} if spec.files else {}),
+                }
+            ],
+            strict_inline=True,
+        )[0]
+    except (TemplateSkillError, ValueError) as exc:
+        raise TemplateSkillError("invalid_skills", str(exc), slug=spec.name) from exc
 
 
 def _validate_named_skill(raw: str) -> str:
@@ -166,17 +267,25 @@ def parse_agent_skills(
                 f"skill {slug!r} files must be a mapping of relative path to text content.",
             )
         if strict_inline:
-            desc = validate_skill_description(
-                raw_desc
-                if raw_desc is not None
-                else extract_frontmatter_description(raw_content)
+            normalized_content = _normalize_legacy_frontmatter(raw_content)
+            candidate_desc = (
+                raw_desc.strip()
+                if raw_desc is not None and raw_desc.strip()
+                else extract_frontmatter_description(normalized_content)
             )
-            validate_skill_content(raw_content)
+            desc = validate_skill_description(candidate_desc)
+            if not desc:
+                raise TemplateSkillError(
+                    "invalid_skills",
+                    f"Inline skill {slug!r} must include a description (in the template spec or SKILL.md frontmatter).",
+                    slug=slug,
+                )
+            validate_skill_content(normalized_content)
             canonical = render_skill_markdown(
                 slug,
                 desc,
-                raw_content,
-                fallback_to_frontmatter=(raw_desc is None),
+                normalized_content,
+                fallback_to_frontmatter=True,
             )
             validate_skill_content(canonical)
             validated_files = (
@@ -186,7 +295,7 @@ def parse_agent_skills(
             )
             validate_skill_total_bytes(canonical, validated_files)
         else:
-            desc = (raw_desc or "").strip()
+            desc = (raw_desc.strip() or None) if raw_desc is not None else None
             canonical = raw_content
             validated_files = dict(raw_files) if raw_files is not None else {}
         title = (raw_title.strip() or slug) if raw_title is not None else slug
@@ -316,27 +425,7 @@ async def preview_template_skills(
                 continue
 
             # Validate inline skills strictly before importing into Library.
-            try:
-                spec = parse_agent_skills(
-                    [
-                        {
-                            "name": spec.name,
-                            "content": spec.content or "",
-                            **({"title": spec.title} if spec.title is not None else {}),
-                            **(
-                                {"description": spec.description}
-                                if spec.description is not None
-                                else {}
-                            ),
-                            **({"files": spec.files_dict} if spec.files else {}),
-                        }
-                    ],
-                    strict_inline=True,
-                )[0]
-            except (TemplateSkillError, ValueError) as exc:
-                raise TemplateSkillError(
-                    "invalid_skills", str(exc), slug=spec.name
-                ) from exc
+            spec = _strict_validate_inline_spec(spec)
             # Inline skill
             if spec.name in planned_inline_slugs:
                 status, suggested, existing_id = planned_inline_slugs[spec.name]
@@ -382,14 +471,14 @@ async def materialize_template_skills(
     agent_skills_by_slot: dict[str, list[TemplateSkillSpec]],
     skill_resolutions: dict[str, SkillResolutionChoice] | None = None,
     store: SkillStore | None = None,
-) -> dict[str, list[str]]:
+) -> MaterializedTemplateSkills:
     """Validate, Trust-check, import/reuse Library skills for a template run.
 
-    Runs BEFORE any agents or rooms are created. Returns `{slot: [skill_id, ...]}`
-    of Library skills to attach to each created agent.
+    Runs BEFORE any agents or rooms are created. Returns
+    `MaterializedTemplateSkills(attached_by_slot, created_skill_ids)`.
     """
     if template_id == BUDDY_TEMPLATE_ID or not agent_skills_by_slot:
-        return {}
+        return MaterializedTemplateSkills(attached_by_slot={}, created_skill_ids=())
 
     resolutions = skill_resolutions or {}
     skill_store = store or SkillStore()
@@ -421,27 +510,7 @@ async def materialize_template_skills(
                     )
                 continue
             # Validate inline skills strictly before importing into Library.
-            try:
-                spec = parse_agent_skills(
-                    [
-                        {
-                            "name": spec.name,
-                            "content": spec.content or "",
-                            **({"title": spec.title} if spec.title is not None else {}),
-                            **(
-                                {"description": spec.description}
-                                if spec.description is not None
-                                else {}
-                            ),
-                            **({"files": spec.files_dict} if spec.files else {}),
-                        }
-                    ],
-                    strict_inline=True,
-                )[0]
-            except (TemplateSkillError, ValueError) as exc:
-                raise TemplateSkillError(
-                    "invalid_skills", str(exc), slug=spec.name
-                ) from exc
+            spec = _strict_validate_inline_spec(spec)
             # Inline skill
             if spec.name in by_template_key or spec.name in inline_to_import:
                 continue
@@ -468,7 +537,7 @@ async def materialize_template_skills(
                 canonical_content,
                 fallback_to_frontmatter=False,
             )
-        if is_official or isinstance(trust_client, NullTrustClient):
+        if is_official:
             verdict = SkillTrustVerdict(status=None, note=None, blocked=False)
         else:
             verdict = await check_skill_trust(
@@ -492,6 +561,7 @@ async def materialize_template_skills(
 
     # 3. Create the new Library skills and map each agent slot to its skill IDs.
     imported_by_key: dict[str, Skill] = {}
+    created_skill_ids: list[str] = []
     for raw_key, (spec, final_slug) in inline_to_import.items():
         new_id, verdict = verdicts[raw_key]
         canonical_content = spec.content or ""
@@ -534,6 +604,7 @@ async def materialize_template_skills(
             session, skill_row, content=canonical_content, files=files_map
         )
         imported_by_key[raw_key] = created.skill
+        created_skill_ids.append(created.skill.id)
 
     attached_by_slot: dict[str, list[str]] = {}
     for slot, specs in agent_skills_by_slot.items():
@@ -552,7 +623,10 @@ async def materialize_template_skills(
                     skill_ids.append(by_slug[spec.name].id)
         if skill_ids:
             attached_by_slot[slot] = skill_ids
-    return attached_by_slot
+    return MaterializedTemplateSkills(
+        attached_by_slot=attached_by_slot,
+        created_skill_ids=tuple(created_skill_ids),
+    )
 
 
 async def update_official_template_library_skills(

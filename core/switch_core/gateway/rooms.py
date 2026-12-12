@@ -178,6 +178,7 @@ from switch_core.template_skills import (
     SkillResolutionChoice,
     TemplateSkillError,
     materialize_template_skills,
+    undo_materialized_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
 from switch_core.trust.client import NullTrustClient, TrustClient
@@ -999,10 +1000,11 @@ async def run_template_document(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     template_id = None if source is None else source.template_id
-    is_buddy = template_id == BUDDY_TEMPLATE_ID or body.template_id == BUDDY_TEMPLATE_ID
+    is_v2 = is_v2_text(body.template)
+    is_buddy = template_id == BUDDY_TEMPLATE_ID
     effective_plans = list(plan.new_agents)
     recorded_plans = [
-        dc_replace(p, skills=()) if not is_buddy and p.library_skills else p
+        dc_replace(p, skills=()) if (is_v2 and not is_buddy and p.library_skills) else p
         for p in effective_plans
     ]
     try:
@@ -1026,8 +1028,9 @@ async def run_template_document(
                     room_addressing=plan.room_addressing,
                     session=session,
                     trust_client=trust_client,
-                    template_id=BUDDY_TEMPLATE_ID if is_buddy else template_id,
+                    template_id=template_id,
                     skill_resolutions=body.skill_resolutions,
+                    is_v2=is_v2,
                 )
             if source is not None and isinstance(result, dict):
                 await record_install(
@@ -1087,6 +1090,7 @@ async def _run_as_person(
     trust_client: TrustClient | None = None,
     template_id: str | None = None,
     skill_resolutions: dict[str, SkillResolutionChoice] | None = None,
+    is_v2: bool = False,
 ) -> dict[str, Any] | JSONResponse:
     """Check everything, create the agents, then the rooms, as `user`; undo
     the agents when the rooms fail."""
@@ -1118,13 +1122,15 @@ async def _run_as_person(
         checked = await creator.check(tenant_id, user.id, plans)
         if parsed is not None:
             await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
+        created_skill_ids: tuple[str, ...] = ()
         agent_skills_by_slot = {
             c.plan.slot: list(c.plan.library_skills)
             for c in checked
             if c.plan.library_skills
         }
         if (
-            session is not None
+            is_v2
+            and session is not None
             and template_id != BUDDY_TEMPLATE_ID
             and agent_skills_by_slot
         ):
@@ -1132,7 +1138,7 @@ async def _run_as_person(
                 template_id is not None and template_id.startswith("official:")
             )
             try:
-                attached_by_slot = await materialize_template_skills(
+                materialized = await materialize_template_skills(
                     session,
                     protocol.session_factory,
                     trust_client or NullTrustClient(),
@@ -1145,6 +1151,7 @@ async def _run_as_person(
                     skill_resolutions=skill_resolutions,
                 )
                 await session.commit()
+                created_skill_ids = materialized.created_skill_ids
             except TemplateSkillError as exc:
                 await session.rollback()
                 raise HTTPException(
@@ -1161,52 +1168,63 @@ async def _run_as_person(
                     plan=dc_replace(
                         c.plan,
                         skills=(),
-                        attach_skill_ids=tuple(attached_by_slot.get(c.plan.slot, ())),
+                        attach_skill_ids=tuple(
+                            materialized.attached_by_slot.get(c.plan.slot, ())
+                        ),
                     ),
                 )
                 if c.plan.library_skills
                 else c
                 for c in checked
             ]
-        created = await creator.create(tenant_id, user.id, checked)
-        room: ProvisionResult | GroupProvisionResult | None = None
-        room_made = opening_rooms_as_made(creator, tenant_id, created, room_addressing)
-        if parsed is not None:
-            try:
-                if isinstance(parsed.spec, GroupSpec):
-                    room = await rooms_yaml.provision_group(
-                        parsed.spec,
-                        user_id=user.id,
-                        is_admin=is_admin,
-                        is_operator=user.role == "admin",
-                        creator_name=builtins["$creator"],
-                        template_name=template_name,
-                        on_room_made=room_made,
-                    )
-                else:
-                    room = await rooms_yaml.provision(
-                        parsed.spec,
-                        kickoff=parsed.kickoff,
-                        user_id=user.id,
-                        is_admin=is_admin,
-                        is_operator=user.role == "admin",
-                        creator_name=builtins["$creator"],
-                        template_name=template_name,
-                        on_room_made=room_made,
-                    )
-                if room_addressing:
-                    await creator.open_to_rooms(
-                        tenant_id,
-                        created,
-                        room_addressing,
-                        room_ids_of(room.model_dump()),
-                    )
-            except Exception as error:
-                if not created:
-                    raise
-                raise await creator.undone(
-                    created, f"the rooms could not be created: {error}"
-                ) from error
+        try:
+            created = await creator.create(tenant_id, user.id, checked)
+            room: ProvisionResult | GroupProvisionResult | None = None
+            room_made = opening_rooms_as_made(
+                creator, tenant_id, created, room_addressing
+            )
+            if parsed is not None:
+                try:
+                    if isinstance(parsed.spec, GroupSpec):
+                        room = await rooms_yaml.provision_group(
+                            parsed.spec,
+                            user_id=user.id,
+                            is_admin=is_admin,
+                            is_operator=user.role == "admin",
+                            creator_name=builtins["$creator"],
+                            template_name=template_name,
+                            on_room_made=room_made,
+                        )
+                    else:
+                        room = await rooms_yaml.provision(
+                            parsed.spec,
+                            kickoff=parsed.kickoff,
+                            user_id=user.id,
+                            is_admin=is_admin,
+                            is_operator=user.role == "admin",
+                            creator_name=builtins["$creator"],
+                            template_name=template_name,
+                            on_room_made=room_made,
+                        )
+                    if room_addressing:
+                        await creator.open_to_rooms(
+                            tenant_id,
+                            created,
+                            room_addressing,
+                            room_ids_of(room.model_dump()),
+                        )
+                except Exception as error:
+                    if not created:
+                        raise
+                    raise await creator.undone(
+                        created, f"the rooms could not be created: {error}"
+                    ) from error
+        except Exception:
+            if created_skill_ids:
+                await undo_materialized_template_skills(
+                    protocol.session_factory, tenant_id, created_skill_ids
+                )
+            raise
     except (AgentsNotCreated, RunUndone) as error:
         return _refused_run(error)
     except ChannelInUse as e:

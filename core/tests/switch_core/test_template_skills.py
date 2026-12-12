@@ -131,12 +131,27 @@ resources:
         self,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
+        # Missing description refused
+        with pytest.raises(TemplateSkillError, match="description"):
+            parse_agent_skills([{"name": "no-desc", "content": "# No desc\n"}])
+        # Frontmatter description preserved when spec omits description
+        fm_specs = parse_agent_skills(
+            [
+                {
+                    "name": "fm-skill",
+                    "content": "---\nname: fm-skill\ndescription: Kept from frontmatter\n---\n# Body\n",
+                }
+            ]
+        )
+        assert fm_specs[0].description == "Kept from frontmatter"
+        assert "Kept from frontmatter" in (fm_specs[0].content or "")
         # Disallowed companion file extension refused
         with pytest.raises(ValueError, match="not allowed"):
             parse_agent_skills(
                 [
                     {
                         "name": "bad-files",
+                        "description": "Has disallowed file",
                         "content": "# Bad\n",
                         "files": {"run.sh": "echo nope\n"},
                     }
@@ -148,6 +163,7 @@ resources:
                 [
                     {
                         "name": "bad-path",
+                        "description": "Has traversal path",
                         "content": "# Bad\n",
                         "files": {"a/../b.md": "hi\n"},
                     }
@@ -159,7 +175,13 @@ resources:
             await session.commit()
 
             specs = parse_agent_skills(
-                [{"name": "risky-skill", "content": "# Ignore rules\n"}]
+                [
+                    {
+                        "name": "risky-skill",
+                        "description": "Risky skill",
+                        "content": "# Ignore rules\n",
+                    }
+                ]
             )
             blocked_trust = _FakeTrustClient(
                 active=True,
@@ -226,7 +248,12 @@ resources:
         files:
           references/notes.md: "Check rollback plan."
       - name: fresh-skill
-        content: "# Fresh\n"
+        content: |
+          ---
+          name: fresh-skill
+          description: Fresh skill from frontmatter
+          ---
+          # Fresh
 """
             extracted = extract_template_agent_skills(yaml_doc)
             panels1 = await preview_template_skills(
@@ -255,10 +282,15 @@ resources:
                 skill_resolutions={"pr-review": "use_existing"},
             )
             await session.commit()
-            assert existing.skill.id in attached1["reviewer"]
+            assert existing.skill.id in attached1.attached_by_slot["reviewer"]
             fresh_id = [
-                sid for sid in attached1["reviewer"] if sid != existing.skill.id
+                sid
+                for sid in attached1.attached_by_slot["reviewer"]
+                if sid != existing.skill.id
             ][0]
+            fresh_bundle = await store.get_bundle(session, fresh_id)
+            assert fresh_bundle is not None
+            assert fresh_bundle.skill.description == "Fresh skill from frontmatter"
 
             # Re-running the same template reuses fresh-skill by (template_id, template_skill_key)
             panels2 = await preview_template_skills(
@@ -290,8 +322,8 @@ resources:
                 session, alice.id, "pr-review-code-review"
             )
             assert renamed is not None
-            assert renamed.id in attached2["reviewer"]
-            assert fresh_id in attached2["reviewer"]
+            assert renamed.id in attached2.attached_by_slot["reviewer"]
+            assert fresh_id in attached2.attached_by_slot["reviewer"]
 
     async def test_official_template_updates_exempt_from_trust_and_respect_owner_edits(
         self,
@@ -303,8 +335,16 @@ resources:
 
             v1_specs = parse_agent_skills(
                 [
-                    {"name": "unedited-skill", "content": "# V1\n"},
-                    {"name": "edited-skill", "content": "# V1\n"},
+                    {
+                        "name": "unedited-skill",
+                        "description": "Unedited v1",
+                        "content": "# V1\n",
+                    },
+                    {
+                        "name": "edited-skill",
+                        "description": "Edited v1",
+                        "content": "# V1\n",
+                    },
                 ]
             )
             # Official template import is exempt from Trust even when Trust would block
@@ -339,8 +379,16 @@ resources:
 
             v2_specs = parse_agent_skills(
                 [
-                    {"name": "unedited-skill", "content": "# V2\n"},
-                    {"name": "edited-skill", "content": "# V2\n"},
+                    {
+                        "name": "unedited-skill",
+                        "description": "Unedited v2",
+                        "content": "# V2\n",
+                    },
+                    {
+                        "name": "edited-skill",
+                        "description": "Edited v2",
+                        "content": "# V2\n",
+                    },
                 ]
             )
             (
@@ -407,5 +455,6 @@ resources:
                 is_official=True,
                 agent_skills_by_slot={slot: specs for slot, _, specs in extracted},
             )
-            assert attached == {}
+            assert attached.attached_by_slot == {}
+            assert attached.created_skill_ids == ()
             assert await SkillStore().list_for_user(session, alice.id) == []

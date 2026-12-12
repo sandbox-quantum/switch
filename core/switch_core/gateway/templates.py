@@ -85,6 +85,7 @@ from switch_core.template_skills import (
     extract_template_agent_skills,
     preview_template_skills,
 )
+from switch_core.template_v2 import is_v2_text
 
 router = APIRouter()
 
@@ -599,6 +600,12 @@ async def preview_template(
     template = await readable_template(
         template_id, session, template_store, user, is_admin
     )
+    if not is_v2_text(template.content):
+        return {
+            "template_id": template_id,
+            "template_name": template.name,
+            "skill_plan": [],
+        }
     try:
         agent_skills = extract_template_agent_skills(
             template.content,

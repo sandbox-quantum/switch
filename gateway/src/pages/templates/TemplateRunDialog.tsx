@@ -126,24 +126,29 @@ export default function TemplateRunDialog({
 
   useEffect(() => {
     let active = true;
-    const previewPromise = canPreviewSkills
-      ? previewTemplateSkills(templateId).catch(() => null)
-      : Promise.resolve(null);
-    Promise.all([fetchTemplateContent(templateId), previewPromise])
-      .then(([content, preview]) => {
+    fetchTemplateContent(templateId)
+      .then(async (content) => {
         if (!active) return;
         setTemplateContent(content);
         const parsedParams = parseTemplateParams(content);
         setParams(parsedParams);
-        const panels = preview?.skill_plan ?? [];
-        setSkillPanels(panels);
-        const defaults: Record<string, "rename" | "use_existing"> = {};
-        for (const panel of panels) {
-          for (const row of panel.skills) {
-            if (row.status === "clash") defaults[row.name] = "rename";
+        const isV2 = /^version:\s*2(?:\s|#|$)/m.test(content);
+        if (isV2 && canPreviewSkills) {
+          const preview = await previewTemplateSkills(templateId).catch(() => null);
+          if (!active) return;
+          const panels = preview?.skill_plan ?? [];
+          setSkillPanels(panels);
+          const defaults: Record<string, "rename" | "use_existing"> = {};
+          for (const panel of panels) {
+            for (const row of panel.skills) {
+              if (row.status === "clash") defaults[row.name] = "rename";
+            }
           }
+          setSkillResolutions(defaults);
+        } else {
+          setSkillPanels([]);
+          setSkillResolutions({});
         }
-        setSkillResolutions(defaults);
         setLoading(false);
       })
       .catch((err) => {
