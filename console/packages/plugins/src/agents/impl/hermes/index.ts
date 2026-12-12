@@ -46,6 +46,9 @@ export const plugin = definePlugin(
       // probe's timeout; `hermes acp --version` prints the same version
       // without it.
       versionArgs: ['acp', '--version'],
+      // Hermes refuses to start without its environment, found under
+      // HERMES_HOME or else ~/.hermes, which the probe's own home would hide.
+      versionHomeEnv: { HERMES_HOME: '.hermes' },
       installCommands: {
         macos: [{ method: 'curl', command: HERMES_INSTALL_COMMAND, recommended: true }],
         linux: [{ method: 'curl', command: HERMES_INSTALL_COMMAND, recommended: true }],

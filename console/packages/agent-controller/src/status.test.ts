@@ -1812,6 +1812,37 @@ describe('the version of a CLI whose launcher keeps its builds under the home it
     }
   });
 
+  it('is read for Hermes with HERMES_HOME under the real home, where it finds its environment', async () => {
+    // Hermes refuses to start unless its environment is under HERMES_HOME, else ~/.hermes.
+    await writeNodeCli(
+      dir,
+      'hermes',
+      `const { existsSync } = require('node:fs');
+       const { join } = require('node:path');
+       const home = process.env.HERMES_HOME || join(process.env.HOME, '.hermes');
+       if (!existsSync(join(home, 'hermes-agent'))) {
+         console.error('Hermes is not installed in ' + home);
+         process.exit(1);
+       }
+       console.log('Hermes Agent v1.0.0 (' + home + ')');`
+    );
+    const home = join(dir, 'home');
+    mkdirSync(join(home, '.hermes', 'hermes-agent'), { recursive: true });
+    const previous = { HOME: process.env.HOME, HERMES_HOME: process.env.HERMES_HOME };
+    process.env.HOME = home;
+    delete process.env.HERMES_HOME;
+    try {
+      const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
+        'hermes'
+      );
+      expect(located).toMatchObject({ version: '1.0.0', versionProblem: null });
+    } finally {
+      process.env.HOME = previous.HOME;
+      if (previous.HERMES_HOME === undefined) delete process.env.HERMES_HOME;
+      else process.env.HERMES_HOME = previous.HERMES_HOME;
+    }
+  });
+
   it('keeps a JUNIE_DATA the controller was started with', async () => {
     await junieShim();
     const data = join(dir, 'elsewhere');
