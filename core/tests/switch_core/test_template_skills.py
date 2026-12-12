@@ -1819,12 +1819,12 @@ resources:
             assert resp_list.status_code == 201, resp_list.text
             assert captured_plans == [("acme-reviewer", (named_skill.skill.id,))]
 
-            # 1c. Unclaimed template skills refused 422 (never silently skipped!)
+            # 1c. Unclaimed template skills refused 422 when no plan claims the slot
             resp_unclaimed = await client.post(
                 "/gateway/rooms/from-template",
                 cookies=cookies_for(owner),
                 json={
-                    "agents": [_console_agent("totally-other-agent")],
+                    "agents": [],
                     "yaml": None,
                     "inputs": {"team": "acme"},
                     "template_name": "review-list-kit",
@@ -1841,7 +1841,7 @@ resources:
                 "/gateway/rooms/from-template",
                 cookies=cookies_for(owner),
                 json={
-                    "agents": [_console_agent("totally-other-agent")],
+                    "agents": [],
                     "yaml": v1_list_doc,
                     "inputs": {"team": "acme"},
                     "template_name": "unsaved-list",
@@ -2164,6 +2164,11 @@ resources:
     instructions: "Fast."
     skills:
       - skill-a
+  - name: second-agent
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/fast2"
+    instructions: "Fast 2."
 """
             t0 = time.monotonic()
             resp_timing = await client.post(
@@ -2180,8 +2185,43 @@ resources:
             assert resp_timing.status_code == 422, resp_timing.text
             assert elapsed < 0.5, f"12-placeholder match took {elapsed:.3f}s"
 
-            # 3. Console-shaped payload: A (allow_existing) filled by existing agent,
-            # only B sent with slot="{b_name}" -> 201, B gets NO skills (never A's!).
+            # 3. Console-shaped payload: A (allow_existing, with new + clashing inline skills)
+            # filled by existing agent, only B sent with slot="{b_name}" -> 201, B gets NO skills,
+            # AND skipped slot A imports NOTHING into the Library (no inline or renamed copies)!
+            standin_inline_doc = """agents:
+  - name: "{team}-bot"
+    allow_existing: true
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/a"
+    instructions: "A."
+    skills:
+      - name: skipped-inline
+        description: Should never be imported
+        content: "# Should never be imported\\n"
+      - name: skill-a
+        description: Clashing copy that should never be renamed
+        content: "# Different clashing content\\n"
+  - name: "{b_name}"
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/b"
+    instructions: "B."
+"""
+            async with session_factory() as session:
+                tpl_standin_inline = Template(
+                    tenant_id=tenant_id,
+                    owner_id=owner.id,
+                    name="standin-inline-kit",
+                    description="standin inline",
+                    kind="agent",
+                    content=standin_inline_doc,
+                    read_visibility="private",
+                    write_visibility="private",
+                )
+                session.add(tpl_standin_inline)
+                await session.commit()
+
             captured.clear()
             with patch(
                 "switch_core.template_runs.TemplateAgents.create", new=_fake_create
@@ -2190,35 +2230,63 @@ resources:
                     "/gateway/rooms/from-template",
                     cookies=cookies_for(owner),
                     json={
-                        "agents": [_agent("{b_name}", "bob-bot")],
+                        "agents": [_agent("{b_name}", "ops-bot")],
                         "yaml": None,
                         "inputs": {},
-                        "template_name": "standin-kit",
-                        "template_id": tpl_standin.id,
+                        "template_name": "standin-inline-kit",
+                        "template_id": tpl_standin_inline.id,
                     },
                 )
             assert resp_standin.status_code == 201, resp_standin.text
-            assert captured == [("{b_name}", "bob-bot", ())]
-
-            # 3b. Older-Console payload (slot="bob-bot", no inputs) for same stand-in
-            # template -> B STILL never gets A's skills!
-            captured.clear()
-            with patch(
-                "switch_core.template_runs.TemplateAgents.create", new=_fake_create
-            ):
-                resp_standin_old = await client.post(
-                    "/gateway/rooms/from-template",
-                    cookies=cookies_for(owner),
-                    json={
-                        "agents": [_agent("bob-bot", "bob-bot")],
-                        "yaml": None,
-                        "inputs": {},
-                        "template_name": "standin-kit",
-                        "template_id": tpl_standin.id,
-                    },
+            assert captured == [("{b_name}", "ops-bot", ())]
+            async with session_factory() as session:
+                lib_slugs = sorted(
+                    s.slug for s in await SkillStore().list_for_user(session, owner.id)
                 )
-            assert resp_standin_old.status_code == 201, resp_standin_old.text
-            assert captured == [("bob-bot", "bob-bot", ())]
+                assert lib_slugs == ["skill-a", "skill-b"]
+
+            # 3b. Fable's case 1 (older Console): A `{team}-bot` (allow_existing, skills) filled,
+            # only B sent as slot="ops-bot" (not a slot key) -> 422 asking to update Console!
+            resp_fable_1 = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [_agent("ops-bot", "ops-bot")],
+                    "yaml": None,
+                    "inputs": {},
+                    "template_name": "standin-inline-kit",
+                    "template_id": tpl_standin_inline.id,
+                },
+            )
+            assert resp_fable_1.status_code == 422, resp_fable_1.text
+            assert resp_fable_1.json()["detail"]["code"] == "update_console_required"
+            assert (
+                resp_fable_1.json()["detail"]["message"]
+                == "This template gives its agents skills. Update Switch Console to run it."
+            )
+
+            # 3c. Fable's case 2 (older Console): A `{a_name}` (allow_existing, skills) created new
+            # + B `{b_name}`, sent with agent names instead of slot keys -> 422 asking to update Console!
+            resp_fable_2 = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [
+                        _agent("alice-bot", "alice-bot"),
+                        _agent("bob-bot", "bob-bot"),
+                    ],
+                    "yaml": None,
+                    "inputs": {},
+                    "template_name": "standin-kit",
+                    "template_id": tpl_standin.id,
+                },
+            )
+            assert resp_fable_2.status_code == 422, resp_fable_2.text
+            assert resp_fable_2.json()["detail"]["code"] == "update_console_required"
+            assert (
+                resp_fable_2.json()["detail"]["message"]
+                == "This template gives its agents skills. Update Switch Console to run it."
+            )
 
             # 4. Plans sent OUT OF ORDER ([B, A]) with exact slot keys -> no swap!
             captured.clear()
@@ -2245,7 +2313,7 @@ resources:
                 ("{a_name}", "alice-bot", (skill_a.skill.id,)),
             ]
 
-            # 5. Ambiguous older-Console literal match -> 422 ambiguous_template_skills
+            # 5. Older Console on multi-agent template with skills -> 422 update_console_required
             resp_ambig = await client.post(
                 "/gateway/rooms/from-template",
                 cookies=cookies_for(owner),
@@ -2261,9 +2329,11 @@ resources:
                 },
             )
             assert resp_ambig.status_code == 422, resp_ambig.text
-            assert resp_ambig.json()["detail"]["code"] == "ambiguous_template_skills"
+            assert resp_ambig.json()["detail"]["code"] == "update_console_required"
 
-            # 6. Fixed-name allow_existing agent skipped when unclaimed -> 201
+            # 6. Slot key beats name match (fable's nit): fixed A `writer` (allow_existing, skills)
+            # filled by existing agent, and B (`reviewer`) named `"writer"` sent with slot="reviewer"
+            # -> 201, slot key "reviewer" wins, B gets NO skills, A is skipped!
             captured.clear()
             with patch(
                 "switch_core.template_runs.TemplateAgents.create", new=_fake_create
@@ -2272,7 +2342,7 @@ resources:
                     "/gateway/rooms/from-template",
                     cookies=cookies_for(owner),
                     json={
-                        "agents": [_agent("reviewer", "reviewer")],
+                        "agents": [_agent("reviewer", "writer")],
                         "yaml": None,
                         "inputs": {},
                         "template_name": "fixed-allow-kit",
@@ -2280,4 +2350,4 @@ resources:
                     },
                 )
             assert resp_fixed.status_code == 201, resp_fixed.text
-            assert captured == [("reviewer", "reviewer", ())]
+            assert captured == [("reviewer", "writer", ())]

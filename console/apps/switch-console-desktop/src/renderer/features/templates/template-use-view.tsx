@@ -469,21 +469,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     retry: false,
   });
   const skillPanels = skillPreviewQuery.data?.skillPlan ?? EMPTY_SKILL_PANELS;
-  const missingSkill = useMemo(
-    () => skillPanels.flatMap((panel) => panel.skills).find((row) => row.status === 'not_found'),
-    [skillPanels]
-  );
-  const skillResolutions = useMemo(() => {
-    const resolved: Record<string, 'rename' | 'use_existing'> = {};
-    for (const panel of skillPanels) {
-      for (const row of panel.skills) {
-        if (row.status === 'clash') {
-          resolved[row.name] = skillResolutionOverrides[row.name] ?? 'rename';
-        }
-      }
-    }
-    return resolved;
-  }, [skillPanels, skillResolutionOverrides]);
   // A version 2 room is made only while its `if:` holds.
   const roomsOn = useMemo(
     () => (isV2 ? (parsed?.rooms ?? []).filter((r) => holds(r.condition, values)) : []),
@@ -775,6 +760,39 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     hasRoomPart,
     machines,
   ]);
+  const filledSkillSlots = useMemo(() => {
+    const filled = new Set<string>();
+    if (!loaded) return filled;
+    slots.forEach((slot, i) => {
+      if (setups[i]?.existing !== null && setups[i]?.existing !== undefined) {
+        const key = loaded.singular
+          ? 'agent'
+          : (slot.entry.key ?? slot.entry.name ?? `agent-${i + 1}`);
+        filled.add(key);
+      }
+    });
+    return filled;
+  }, [loaded, slots, setups]);
+  const activeSkillPanels = useMemo(
+    () => skillPanels.filter((panel) => !filledSkillSlots.has(panel.slot)),
+    [skillPanels, filledSkillSlots]
+  );
+  const missingSkill = useMemo(
+    () =>
+      activeSkillPanels.flatMap((panel) => panel.skills).find((row) => row.status === 'not_found'),
+    [activeSkillPanels]
+  );
+  const skillResolutions = useMemo(() => {
+    const resolved: Record<string, 'rename' | 'use_existing'> = {};
+    for (const panel of activeSkillPanels) {
+      for (const row of panel.skills) {
+        if (row.status === 'clash') {
+          resolved[row.name] = skillResolutionOverrides[row.name] ?? 'rename';
+        }
+      }
+    }
+    return resolved;
+  }, [activeSkillPanels, skillResolutionOverrides]);
   // A room template with no agents still makes its room.
   const makesRoom = hasRoomPart && (setups.length === 0 || setups.some((s) => s.makesRoom));
   // The machines new agents run on.
@@ -2306,6 +2324,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                   {(skillPanels.length > 0 || skillPreviewQuery.isError) && (
                     <TemplateSkillsPreviewSection
                       panels={skillPanels}
+                      filledSlots={filledSkillSlots}
                       templateName={loaded.name}
                       values={values}
                       skillResolutions={skillResolutions}
