@@ -66,7 +66,12 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.tenant_store import TenantStore
-from switch_core.room_service import RoomService
+from switch_core.room_service import (
+    LinkedRoomSpec,
+    RoomCreateConfig,
+    RoomService,
+    _in_bound_tenant,
+)
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 from tests.ownership import NeverOwned
 
@@ -695,8 +700,18 @@ class TestBindingsOnTheRoomsOwnTenant:
             matrix=_FakeProvisioning(),
         )
 
-        assert current_tenant_id() is None
-        await svc.add_agents_to_room("room-b", agent_ids=["agent-b"])
+        with pytest.raises(TenantNotBoundError):
+            await svc.add_agents_to_room("room-b", agent_ids=["agent-b"])
+
+        with (
+            tenant_scope(TENANT_ZERO_ID),
+            pytest.raises(ValueError, match="Room not found: room-b"),
+        ):
+            await svc.add_agents_to_room("room-b", agent_ids=["agent-b"])
+        assert store.tenants_for("add_agents") == []
+
+        with tenant_scope(TENANT_B):
+            await svc.add_agents_to_room("room-b", agent_ids=["agent-b"])
 
         assert store.tenants_for("add_agents") == [TENANT_B]
         assert store.tenants_for("add_client") == [TENANT_B]
@@ -826,7 +841,7 @@ class TestAnotherTenantsAgent:
         )
 
     async def _refusal(self, svc: RoomService, agent_id: str) -> str:
-        with pytest.raises(ValueError) as raised:
+        with tenant_scope(TENANT_ZERO_ID), pytest.raises(ValueError) as raised:
             await svc.add_agents_to_room("room-zero", agent_ids=[agent_id])
         return str(raised.value).replace(agent_id, "<id>")
 
@@ -868,7 +883,7 @@ class TestAnotherTenantsAgent:
 
         messages = []
         for agent_id in ("agent-b", "agent-nobody"):
-            with pytest.raises(ValueError) as raised:
+            with tenant_scope(TENANT_ZERO_ID), pytest.raises(ValueError) as raised:
                 await svc.remove_agents_from_room("room-zero", [agent_id])
             messages.append(str(raised.value).replace(agent_id, "<id>"))
         assert messages[0] == messages[1]
@@ -916,6 +931,25 @@ class _InMemoryTenantRoomStore:
 
     async def get(self, session: Any, room_id: str) -> Any:
         return self._rooms.get(room_id)
+
+    async def get_by_external_channel(
+        self, session: Any, bridge_id: str, external_channel_id: str
+    ) -> Any:
+        for room in self._rooms.values():
+            if (
+                getattr(room, "bridge_id", None) == bridge_id
+                and getattr(room, "external_channel_id", None) == external_channel_id
+            ):
+                return room
+        return None
+
+    async def clear_bridge(self, session: Any, room_id: str) -> None:
+        self.mutations.append(("clear_bridge", room_id, current_tenant_id()))
+
+    async def visible_room_ids(
+        self, session: Any, room_ids: Collection[str], *_: Any
+    ) -> set[str]:
+        return set(room_ids)
 
     async def update_fields(self, session: Any, room_id: str, **kwargs: Any) -> None:
         self.mutations.append(("update_fields", room_id, current_tenant_id()))
@@ -974,7 +1008,8 @@ class TestLoadRoomCrossTenantIsolation:
                 name="Room B",
                 transport_room_id="!b:switch.local",
                 archived_at=None,
-                bridge_id=None,
+                bridge_id="bridge-b",
+                external_channel_id="chan-b",
             )
         }
         store = _InMemoryTenantRoomStore(rooms)
@@ -996,10 +1031,72 @@ class TestLoadRoomCrossTenantIsolation:
         svc._record_room_change = _no_audit  # type: ignore[method-assign]
         return svc, store, seen_tenants
 
+    def test_in_bound_tenant_fails_closed(self) -> None:
+        room_b: Any = SimpleNamespace(id="room-b", tenant_id=TENANT_B)
+        tenantless: Any = SimpleNamespace(id="room-x")
+        with pytest.raises(TenantNotBoundError):
+            _in_bound_tenant(room_b)
+        with pytest.raises(TenantNotBoundError):
+            _in_bound_tenant(None)
+        with tenant_scope(TENANT_ZERO_ID):
+            assert _in_bound_tenant(room_b) is None
+            assert _in_bound_tenant(tenantless) is None
+            assert _in_bound_tenant(None) is None
+        with tenant_scope(TENANT_B):
+            assert _in_bound_tenant(room_b) is room_b
+            assert _in_bound_tenant(tenantless) is None
+
     async def test_unbound_caller_is_refused(self) -> None:
         svc, store, seen_tenants = self._make_service()
-        with pytest.raises(TenantNotBoundError):
-            await svc.update_room("room-b", name="Hijacked")
+        calls = [
+            lambda: svc.update_room("room-b", name="Hijacked"),
+            lambda: svc.take_platform_name("room-b", "Slack: gen", "gen"),
+            lambda: svc.follow_channel_name(
+                "room-b",
+                old_name="old",
+                new_name="new",
+                bridge_display_name="Slack",
+                channel_name_for=lambda s: s,
+            ),
+            lambda: svc.record_channel_name("room-b", "new"),
+            lambda: svc.set_join_event_listeners("room-b", {"agent-1": True}),
+            lambda: svc.update_observe_config("room-b", {"enabled": True}),
+            lambda: svc.set_room_archived("room-b", True, acting_user_id=None),
+            lambda: svc.ensure_client_in_room("room-b", "client-1"),
+            lambda: svc.delete_room("room-b", retire_channel=False),
+            lambda: svc.add_agents_to_room("room-b", agent_ids=["agent-1"]),
+            lambda: svc.remove_agents_from_room("room-b", ["agent-1"]),
+            lambda: svc.add_users_to_room("room-b", ["alice"]),
+            lambda: svc.remove_users_from_room("room-b", ["alice"], removed_by="bob"),
+            lambda: svc.remove_people_from_room("room-b", ["U1"]),
+            lambda: svc.link_bridge_to_room(
+                "room-b",
+                "bridge-1",
+                "channel_public",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc.unlink_bridge_from_room("room-b"),
+            lambda: svc.unlink_bridge_channel("bridge-b", "chan-b"),
+            lambda: svc.change_bridge(
+                "room-b",
+                bridge_id="bridge-1",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc._validate_attachments(
+                RoomCreateConfig(
+                    name="r",
+                    description="d",
+                    linked_rooms=[
+                        LinkedRoomSpec(target_room_id="room-b", label="link")
+                    ],
+                )
+            ),
+        ]
+        for call in calls:
+            with pytest.raises(TenantNotBoundError):
+                await call()
         assert seen_tenants == []
         assert store.mutations == []
 
@@ -1042,11 +1139,21 @@ class TestLoadRoomCrossTenantIsolation:
                 acting_user_id=None,
                 acting_is_operator=True,
             ),
+            lambda: svc._validate_attachments(
+                RoomCreateConfig(
+                    name="r",
+                    description="d",
+                    linked_rooms=[
+                        LinkedRoomSpec(target_room_id="room-b", label="link")
+                    ],
+                )
+            ),
         ]
         with tenant_scope(TENANT_ZERO_ID):
             for call in calls:
-                with pytest.raises(ValueError, match="Room not found: room-b"):
+                with pytest.raises(ValueError, match="room-b"):
                     await call()
+            await svc.unlink_bridge_channel("bridge-b", "chan-b")
         assert all(t == TENANT_ZERO_ID for t in seen_tenants)
         assert store.mutations == []
 

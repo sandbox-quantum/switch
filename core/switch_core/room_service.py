@@ -100,7 +100,7 @@ from switch_core.telemetry.snapshot import (
     room_had_human_activity,
 )
 from switch_core.telemetry.templates import template_of_room
-from switch_core.tenant_context import current_tenant_id, tenant_scope
+from switch_core.tenant_context import tenant_scope
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -114,10 +114,8 @@ logger = logging.getLogger(__name__)
 
 
 def _in_bound_tenant(room: Room | None) -> Room | None:
-    if room is None:
-        return None
-    bound = current_tenant_id()
-    if bound is not None and getattr(room, "tenant_id", bound) != bound:
+    bound = require_tenant_id()
+    if room is None or getattr(room, "tenant_id", None) != bound:
         return None
     return room
 
@@ -757,6 +755,7 @@ class RoomService:
                 raise ValueError(
                     "acting_user_id is required to attach references or packages"
                 )
+        require_tenant_id()
         async with self._session_factory() as session:
             principal = Principal(
                 config.acting_user_id,
@@ -1965,6 +1964,7 @@ class RoomService:
         none or was not asked to retire it. A channel that could not be retired
         does not stop the room being deleted: it comes back as `failed`.
         """
+        require_tenant_id()
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
@@ -2111,6 +2111,7 @@ class RoomService:
         the agents' greetings, which their membership rows set off. Returns
         how many this call put in: of two concurrent adds of one agent, one
         adds it."""
+        require_tenant_id()
         by_name = agent_ids is None and agent_names is not None
         if by_name:
             assert agent_names is not None
@@ -2230,6 +2231,7 @@ class RoomService:
         history with each departure ("X was removed by Y"); None when nobody
         in particular did.
         """
+        require_tenant_id()
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
@@ -2640,6 +2642,7 @@ class RoomService:
         by their Switch name or the email of their account
         (`ChatService.join_people`); a name that matches nobody there, or more
         than one person, did not make it."""
+        require_tenant_id()
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
@@ -2724,6 +2727,7 @@ class RoomService:
         Names are matched among the room's own members, so a removal never
         has to ask the platform who someone is.
         """
+        require_tenant_id()
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
@@ -2794,6 +2798,7 @@ class RoomService:
         still in the room. Someone Switch never saw in the room is nothing to
         remove, and is not an error.
         """
+        require_tenant_id()
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
@@ -2891,6 +2896,7 @@ class RoomService:
         acting_user_id: str | None,
         acting_is_operator: bool,
     ) -> None:
+        require_tenant_id()
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
@@ -3025,6 +3031,7 @@ class RoomService:
         )
 
     async def unlink_bridge_from_room(self, room_id: str) -> None:
+        require_tenant_id()
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
@@ -3208,9 +3215,12 @@ class RoomService:
         Reads under the tenant bound by the caller, like the rest of this
         service's unscoped sessions.
         """
+        require_tenant_id()
         async with self._session_factory() as session:
-            room = await self._room_store.get_by_external_channel(
-                session, bridge_id, external_channel_id
+            room = _in_bound_tenant(
+                await self._room_store.get_by_external_channel(
+                    session, bridge_id, external_channel_id
+                )
             )
         if room is None:
             logger.info(
@@ -3270,6 +3280,7 @@ class RoomService:
         Also serves to bridge a previously internal-only room (``bridge_id``
         was None): the teardown step is simply skipped.
         """
+        require_tenant_id()
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
