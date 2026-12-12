@@ -187,6 +187,8 @@ async def _world(
             chosen_resources={},
             account_id="1001",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return World(owner, agent, grant)
@@ -559,6 +561,8 @@ class TestChecks:
                 chosen_resources={},
                 account_id="2002",
                 created_by=other.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
         refused = await _refused(broker, session_factory, world.agent.id)
@@ -1172,6 +1176,8 @@ async def _pass_through(
             chosen_resources={},
             account_id="acct-1",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return PassThrough(broker, vendor, World(owner, agent, grant))
@@ -1264,6 +1270,8 @@ async def _two_pass_through(
                 chosen_resources={},
                 account_id="acct-1",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
         await session.commit()
     for slug in ("example", "other"):
@@ -2355,6 +2363,8 @@ async def _gated(
             chosen_resources={},
             account_id="acct-1",
             created_by=world.owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return Gated(broker, github, example, world)

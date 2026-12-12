@@ -467,6 +467,8 @@ class TestTheDriveFileProfile:
                 chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
             [grant] = await world.broker.grants_for(
@@ -528,6 +530,8 @@ class TestTheProfileChanging:
                 chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
 
@@ -637,6 +641,8 @@ class TestAgents:
                 chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
             [grant] = await world.broker.grants_for(

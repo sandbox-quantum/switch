@@ -2191,6 +2191,8 @@ async def _grant_agent(
             chosen_resources={},
             account_id=connection.account_id,
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return agent.id
@@ -2837,6 +2839,8 @@ class TestChoices:
                 chosen_resources={},
                 account_id="acct-eu",
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
             [grant] = await world.broker.grants_for(

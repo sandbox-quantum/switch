@@ -76,6 +76,13 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,
+  Snowflake and the new connectors (Vercel, PagerDuty, Canva, HubSpot, Miro,
+  Grafana, LaunchDarkly, Calendly, Intercom, Box, Zoom) are offered only when
+  `beta_connectors` is in `FEATURE_FLAGS_ENABLED`; without it they show as
+  Coming soon, and existing connections are kept and return when the flag is
+  on. Destructive tools on Write grants are Off by default and must be allowed
+  per tool.
 - **The note before Google's unverified-app warning names the link to
   choose, not where it sits.** Google's page now shows "Go to … (unsafe)"
   straight away rather than under Advanced, so the connector card and page say

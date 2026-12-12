@@ -1187,6 +1187,8 @@ class TestThroughTheBroker:
                     chosen_resources={},
                     account_id="acct-1",
                     created_by=owner.id,
+                    destructive_mode="off",
+                    allowed_destructive_tools=[],
                 )
             await session.commit()
 

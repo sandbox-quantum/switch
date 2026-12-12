@@ -1577,6 +1577,8 @@ class TestCheckAndImpact:
                                 chosen_resources={},
                                 account_id="account-ada-default",
                                 created_by=user.id,
+                                destructive_mode="off",
+                                allowed_destructive_tools=[],
                             )
                             await session.commit()
         async with world.harness.client() as client:

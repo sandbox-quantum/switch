@@ -258,6 +258,8 @@ async def _signed_in(session_factory, *, expires_in: float):
             chosen_resources={},
             account_id="123",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return broker, vendor, agent

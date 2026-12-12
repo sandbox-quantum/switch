@@ -137,6 +137,8 @@ async def _granted(
             chosen_resources={},
             account_id=f"{service}-account",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return grant
