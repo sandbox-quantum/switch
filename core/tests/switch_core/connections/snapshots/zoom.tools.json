@@ -1,0 +1,114 @@
+{
+  "service": "zoom",
+  "measured_at": "2026-12-12",
+  "tools": [
+    {
+      "name": "canvas_list_file_collaborators",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "capabilities_describe",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "capabilities_discover",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "capabilities_invoke_read",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_file_content",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_meeting_assets",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_recording_resource",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "hub_get_file_content",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "my_notes_get_note_content",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "recordings_list",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_meetings",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "hub_create_file_from_content",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "write"
+    },
+    {
+      "name": "meeting_create",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "write"
+    },
+    {
+      "name": "canvas_add_file_collaborators",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "canvas_modify_file_collaborator_role",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "meeting_update",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "capabilities_invoke_write",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "never"
+    },
+    {
+      "name": "create_new_file_with_markdown",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "never"
+    }
+  ]
+}

@@ -36,6 +36,24 @@ export type MenuAction = "update_secret" | "switch_app" | "remove";
 
 export type Audience = "internal" | "external";
 
+export interface InstructionDownload {
+  filename: string;
+  label: string;
+  content: string;
+  /** Short reassurance shown beneath the download button. */
+  note?: string;
+}
+
+export interface ManualSetupFallback {
+  title: string;
+  redirectHeading: string;
+  redirectText: string;
+  redirectUris: string[];
+  scopesHeading: string;
+  scopesText: string;
+  scopes: string[];
+}
+
 export interface Instruction {
   text: string;
   /** Values to paste at the vendor, each offered with a copy button. */
@@ -48,6 +66,8 @@ export interface Instruction {
   fields: SetupField[];
   /** The step as an action, shown above its text; absent where the text says it all. */
   title?: string;
+  /** Optional locally generated file download (e.g. a vendor app manifest JSON). */
+  download?: InstructionDownload;
   /** Said after the step's link and values: what to do once they are in, or a limit to know. */
   after?: string;
 }
@@ -75,6 +95,7 @@ const ASANA = "asana";
 const SNOWFLAKE = "snowflake";
 const HUBSPOT = "hubspot";
 const PAGERDUTY = "pagerduty";
+const ZOOM = "zoom";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
@@ -745,6 +766,52 @@ export function setupInstructions(
         after: "Click Register App and copy the Client ID and Client Secret (the secret is shown only once).",
       },
     ];
+  if (app.slug === ZOOM) {
+    const redirect = app.redirect_uris[0] ?? app.redirect_uri;
+    const manifestJson = JSON.stringify(
+      {
+        display_information: {
+          display_name: "Switch",
+          description: "Connect Zoom meetings, recordings, notes, and docs to Switch.",
+        },
+        oauth_information: {
+          usage: "USER_OPERATION",
+          development_redirect_uri: redirect,
+          production_redirect_uri: redirect,
+          oauth_allow_list: app.redirect_uris,
+          strict_mode: true,
+          scopes: app.scopes.map((scope) => ({ scope, optional: false })),
+        },
+      },
+      null,
+      2,
+    );
+    return [
+      {
+        title: "Download the manifest",
+        text: "Pre-fills User-managed mode, redirect URL, and minimal scopes.",
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+        download: {
+          filename: "switch-zoom-manifest.json",
+          label: "Download manifest",
+          content: manifestJson,
+          note: "Generated locally — no secrets included.",
+        },
+      },
+      {
+        title: "Upload in Zoom & copy credentials",
+        text: "Open Develop → Build from an app manifest, upload the file, and click Create.",
+        copy: [],
+        link: { label: "Open Zoom App Marketplace", href: "https://marketplace.zoom.us/develop/create" },
+        items: [],
+        fields: [],
+        after: "Stay on Development (no review needed), then copy Client ID and Client Secret.",
+      },
+    ];
+  }
   const steps = [
     redirectStep(
       `Register an OAuth client for Switch at ${app.name}, with ${app.redirect_uris.length > 1 ? "these redirect URIs" : "this redirect URI"}:`,
@@ -755,6 +822,20 @@ export function setupInstructions(
   if (app.scopes.length > 0)
     steps.push({ text: "Give it exactly these scopes:", copy: [], link: null, items: app.scopes, fields: [] });
   return steps;
+}
+
+/** Optional collapsible manual fallback shown beneath manifest-based setup steps. */
+export function manualSetupFallback(app: ConnectorApp): ManualSetupFallback | null {
+  if (app.slug !== ZOOM) return null;
+  return {
+    title: "Set up manually instead",
+    redirectHeading: "Redirect URL (OAuth & Allow List)",
+    redirectText: "Open Develop → Build App → General App → User-managed (Development tab).",
+    redirectUris: app.redirect_uris,
+    scopesHeading: `Scopes (${app.scopes.length})`,
+    scopesText: "Minimal scopes required — adding extra scopes is optional and up to you.",
+    scopes: app.scopes,
+  };
 }
 
 export const UPDATE_SECRET_NOTE = "Nobody is disconnected.";
@@ -899,6 +980,7 @@ const HELM_VALUES: Record<string, string> = {
   [ASANA]: "switchCore.asanaClientSecret",
   [HUBSPOT]: "switchCore.hubspotClientSecret",
   [PAGERDUTY]: "switchCore.pagerdutyClientSecret",
+  [ZOOM]: "switchCore.zoomClientSecret",
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */

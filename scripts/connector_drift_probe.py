@@ -34,6 +34,7 @@ async def probe_oauth_discovery(
 ) -> dict[str, Any]:
     parsed = urlparse(mcp_url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
+    path = parsed.path.rstrip("/")
     result: dict[str, Any] = {
         "service": slug,
         "mcp_url": mcp_url,
@@ -41,10 +42,26 @@ async def probe_oauth_discovery(
         "warnings": [],
         "errors": [],
     }
-    prm_url = f"{origin}/.well-known/oauth-protected-resource"
+    prm_candidates = (
+        [
+            f"{origin}/.well-known/oauth-protected-resource{path}",
+            f"{origin}/.well-known/oauth-protected-resource",
+        ]
+        if path
+        else [f"{origin}/.well-known/oauth-protected-resource"]
+    )
     try:
-        await policy.check_url(prm_url, schemes=("https",))
-        prm = await client.get(prm_url, follow_redirects=False)
+        prm: httpx.Response | None = None
+        prm_url = prm_candidates[0]
+        for candidate in prm_candidates:
+            await policy.check_url(candidate, schemes=("https",))
+            response = await client.get(candidate, follow_redirects=False)
+            prm = response
+            prm_url = candidate
+            if response.status_code == 200 or response.status_code not in (404, 405):
+                break
+        assert prm is not None
+        result["prm_url"] = prm_url
         result["prm_status"] = prm.status_code
         as_origin = origin
         if prm.status_code == 200:
@@ -61,9 +78,32 @@ async def probe_oauth_discovery(
         else:
             result["warnings"].append(f"PRM returned HTTP {prm.status_code}")
 
-        asm_url = f"{as_origin}/.well-known/oauth-authorization-server"
-        await policy.check_url(asm_url, schemes=("https",))
-        asm = await client.get(asm_url, follow_redirects=False)
+        as_parsed = urlparse(as_origin)
+        as_base = f"{as_parsed.scheme}://{as_parsed.netloc}"
+        as_path = as_parsed.path.rstrip("/")
+        asm_candidates = (
+            [
+                f"{as_base}/.well-known/oauth-authorization-server{as_path}",
+                f"{as_base}/.well-known/openid-configuration{as_path}",
+                f"{as_base}{as_path}/.well-known/openid-configuration",
+            ]
+            if as_path
+            else [
+                f"{as_base}/.well-known/oauth-authorization-server",
+                f"{as_base}/.well-known/openid-configuration",
+            ]
+        )
+        asm: httpx.Response | None = None
+        asm_url = asm_candidates[0]
+        for candidate in asm_candidates:
+            await policy.check_url(candidate, schemes=("https",))
+            response = await client.get(candidate, follow_redirects=False)
+            asm = response
+            asm_url = candidate
+            if response.status_code == 200 or response.status_code not in (404, 405):
+                break
+        assert asm is not None
+        result["asm_url"] = asm_url
         result["asm_status"] = asm.status_code
         if asm.status_code == 200:
             meta = asm.json()

@@ -595,4 +595,35 @@ describe("ConnectorAppsPage", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/waiting for restart/)).toBeNull();
   });
+
+  it("offers Zoom's local manifest download and a borderless manual setup toggle", async () => {
+    const zoomCallback = "https://switch.example.test/gateway/service-connections/zoom/flows/callback";
+    const zoom = {
+      ...NONE_GOOGLE,
+      slug: "zoom",
+      name: "Zoom",
+      redirect_uri: zoomCallback,
+      redirect_uris: [zoomCallback],
+      scopes: ["user:read:user", "meeting:read:search", "meeting:write:meeting"],
+    };
+    const createObjectURL = vi.fn(() => "blob:zoom-manifest");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL }));
+
+    serve(listOf(zoom));
+    render(<ConnectorAppsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Set up Zoom" }));
+
+    const downloadBtn = screen.getByRole("button", { name: "Download manifest" });
+    expect(screen.getByText("Generated locally — no secrets included.")).toBeTruthy();
+    fireEvent.click(downloadBtn);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:zoom-manifest");
+
+    expect(screen.queryByText("user:read:user")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Set up manually instead" }));
+    expect(screen.getByText(zoomCallback)).toBeTruthy();
+    expect(screen.getByText("user:read:user")).toBeTruthy();
+    expect(screen.getByText("meeting:write:meeting")).toBeTruthy();
+  });
 });

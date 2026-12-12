@@ -15,6 +15,7 @@ import {
   ownerMismatch,
   ownAppsSentence,
   confirmBeforeCheck,
+  manualSetupFallback,
   menuActions,
   menuLabel,
   missingPublicUrl,
@@ -794,5 +795,60 @@ describe("one-click GitHub setup", () => {
     expect(pagerduty[0]?.text).toContain("Scoped OAuth");
     expect(pagerduty[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`]);
     expect(pagerduty[2]?.items).toEqual(["openid", "incidents.read", "incidents.write"]);
+  });
+
+  it("walks Zoom's manifest download setup and provides a collapsible manual fallback", () => {
+    const zoomCallback = `${PUBLIC_URL}/gateway/service-connections/zoom/flows/callback`;
+    const zoomScopes = [
+      "user:read:user",
+      "meeting:read:search",
+      "meeting:read:assets",
+      "meeting:write:meeting",
+      "docs:write:collaborator",
+    ];
+    const zoom = app({
+      slug: "zoom",
+      name: "Zoom",
+      configuration_variables: ["ZOOM_CLIENT_CONFIG_PATH"],
+      redirect_uri: zoomCallback,
+      redirect_uris: [zoomCallback],
+      scopes: zoomScopes,
+    });
+    const steps = setupInstructions(zoom, "external", PUBLIC_URL);
+    expect(steps).toHaveLength(2);
+    expect(steps[0]?.download?.filename).toBe("switch-zoom-manifest.json");
+    expect(steps[0]?.download?.label).toBe("Download manifest");
+    expect(steps[0]?.download?.note).toBe("Generated locally — no secrets included.");
+    const parsedManifest = JSON.parse(steps[0]!.download!.content);
+    expect(parsedManifest.display_information.display_name).toBe("Switch");
+    expect(parsedManifest.oauth_information.usage).toBe("USER_OPERATION");
+    expect(parsedManifest.oauth_information.development_redirect_uri).toBe(zoomCallback);
+    expect(parsedManifest.oauth_information.production_redirect_uri).toBe(zoomCallback);
+    expect(parsedManifest.oauth_information.oauth_allow_list).toEqual([zoomCallback]);
+    expect(parsedManifest.oauth_information.strict_mode).toBe(true);
+    expect(parsedManifest.oauth_information.scopes).toEqual(
+      zoomScopes.map((scope) => ({ scope, optional: false })),
+    );
+    expect(steps[1]?.link).toEqual({
+      label: "Open Zoom App Marketplace",
+      href: "https://marketplace.zoom.us/develop/create",
+    });
+    expect(steps[1]?.text).toContain("Build from an app manifest");
+    expect(steps[1]?.after).toContain("Development");
+    expect(steps[1]?.after).toContain("Client ID and Client Secret");
+
+    const fallback = manualSetupFallback(zoom);
+    expect(fallback).not.toBeNull();
+    expect(fallback?.title).toBe("Set up manually instead");
+    expect(fallback?.redirectUris).toEqual([zoomCallback]);
+    expect(fallback?.scopesText).toBe(
+      "Minimal scopes required — adding extra scopes is optional and up to you.",
+    );
+    expect(fallback?.scopes).toEqual(zoomScopes);
+    expect(manualSetupFallback(NONE)).toBeNull();
+
+    expect(moveChecklist(app({ ...zoom, source: "configuration" }))[1]!.text).toBe(
+      "Remove ZOOM_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.zoomClientSecret.",
+    );
   });
 });

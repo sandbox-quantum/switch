@@ -1,7 +1,122 @@
 slug: zoom
 name: Zoom
 category: Meetings
-description: Look up Zoom meetings, recordings and transcripts.
-enabled: false
+description: Search and manage Zoom meetings, cloud recordings, notes and docs, as you.
+enabled: true
+feature_flag: beta_connectors
+publisher: Zoom
+links:
+  documentation: https://developers.zoom.us/docs/mcp
+  support: https://support.zoom.com
+  privacy: https://www.zoom.com/en/trust/privacy/privacy-statement/
+adapter: oauth
 auth:
   type: oauth
+  # Zoom issues strict single-use 90-day rotating refresh tokens alongside
+  # 1-hour access tokens (expires_in: 3599).
+  refresh: rotating
+  oauth:
+    # Live-probed & live-connected 2026-12-12:
+    # https://mcp.zoom.us/.well-known/oauth-protected-resource/mcp/zoom/streamable
+    # points to authorization server https://zoom.us. Its metadata advertises
+    # token_endpoint_auth_methods_supported: ["client_secret_basic"],
+    # code_challenge_methods_supported: ["S256"], and revocation_endpoint: null.
+    # Zoom requires a registered static OAuth client (User-managed General App);
+    # standard app_checks works cleanly, all 15 minimal scopes (including
+    # user:read:user and cloud_recording:read:*) are accepted on a Free Basic
+    # account without `omit_resource`, and REST /v2/users/me returns HTTP 200.
+    registration: static
+    client_settings: ZOOM
+    # Zoom rejects bare http://localhost callbacks with Error 4700; confidential
+    # General Apps require HTTPS registered in both Redirect URL for OAuth and
+    # OAuth Allow List.
+    redirect: [core]
+    # Live-measured 2026-12-12: Zoom AS metadata advertises
+    # `revocation_endpoint: null`, and POST https://zoom.us/oauth/revoke fails
+    # with ServiceAdapterError when revoking refresh tokens; direct users to
+    # remove Switch under Zoom Marketplace Added Apps.
+    remove_access: >-
+      Remove Switch in Zoom App Marketplace under Manage → Added Apps
+      (https://marketplace.zoom.us/user/installed). Until then, issued tokens
+      can still reach your connected Zoom account until they expire.
+  identity:
+    # Live-verified 2026-12-12: GET https://api.zoom.us/v2/users/me works with
+    # the MCP OAuth token (without `omit_resource`) and returns `id` + `email`.
+    url: https://api.zoom.us/v2/users/me
+    account_id: id
+    label: email
+# Live-verified 2026-12-12: Zoom access tokens expire in 1 hour (`expires_in: 3599`).
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    - { name: zoom, url: "https://mcp.zoom.us/mcp/zoom/streamable" }
+# Live-verified 2026-12-12: Zoom General Apps ignore narrower `scope=` query
+# parameters on `/oauth/authorize` and always grant every scope configured on
+# the app, so `pick_level_at_connect` stays off (`read.scopes == write.scopes`)
+# and per-agent Read / Write / Destructive grants enforce tool tiers at Switch's
+# session host.
+access:
+  # Minimal granular scopes for Meetings, Cloud Recordings, Notes, Docs, and Hub.
+  # Explicitly excluded dangerous, high-blast-radius, paid add-on, and admin scopes:
+  # - meeting:delete:meeting (permanent meeting deletion)
+  # - meeting:update:in_meeting_controls (mutates live active meetings)
+  # - docs:delete:collaborator (revokes document sharing)
+  # - agentic_search:read:search, agentic_search:read:ask (paid AI Companion
+  #   add-on; crosses into connected third-party apps outside Switch's
+  #   per-connector boundary)
+  # - workflow:read:definition, workflow:read:list_definitions,
+  #   workflow:write:definition (paid Workflow Automation; high blast radius)
+  # - All *:admin, user:write:*, account:*, and billing:* scopes.
+  read:
+    scopes:
+      - user:read:user
+      - meeting:read:search
+      - meeting:read:assets
+      - cloud_recording:read:list_user_recordings
+      - cloud_recording:read:content
+      - my_notes:read:content
+      - docs:read:export
+      - docs:read:list_file_collaborators
+      - hub:read:content
+      - meeting:write:meeting
+      - meeting:update:meeting
+      - docs:write:import
+      - docs:write:collaborator
+      - docs:update:collaborator
+      - hub:write:content
+  write:
+    scopes:
+      - user:read:user
+      - meeting:read:search
+      - meeting:read:assets
+      - cloud_recording:read:list_user_recordings
+      - cloud_recording:read:content
+      - my_notes:read:content
+      - docs:read:export
+      - docs:read:list_file_collaborators
+      - hub:read:content
+      - meeting:write:meeting
+      - meeting:update:meeting
+      - docs:write:import
+      - docs:write:collaborator
+      - docs:update:collaborator
+      - hub:write:content
+tools:
+  # Live-captured 2026-12-12 (18 tools: 11 read / 2 write / 3 destructive / 2 never;
+  # snapshot in `core/tests/switch_core/connections/snapshots/zoom.tools.json`).
+  # Zoom marks all non-read tools `destructiveHint: true`; non-destructive
+  # creation tools are explicitly placed in `write`, existing-resource/sharing
+  # mutations stay in `destructive`, and the generic `capabilities_invoke_write`
+  # meta-dispatcher (plus deprecated `create_new_file_with_markdown`) are locked
+  # in `never`.
+  mode: classified
+  write:
+    - meeting_create
+    - hub_create_file_from_content
+  destructive:
+    - meeting_update
+    - canvas_add_file_collaborators
+    - canvas_modify_file_collaborator_role
+  never:
+    - capabilities_invoke_write
+    - create_new_file_with_markdown
