@@ -15,12 +15,14 @@ import type {
   MachineLoginInput,
 } from '@switch-console/chat-ui/contracts/machine-logins';
 import {
+  boxModelLoginSupport,
+  boxModelProviders,
   type ListedLogin,
   modelLoginId,
   modelProviderOfLogin,
 } from '@switch-console/chat-ui/model/box-model-logins';
 import { browserSignInState } from '@switch-console/chat-ui/model/browser-sign-in';
-import type { ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
+import { isModelProvider, type ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
 import { modelKeyOn } from '@switch-console/chat-ui/model/provider-catalogue';
 import { agentMigrationService } from '@main/core/agent-migration/agent-migration';
 import { embeddedControllerService } from '@main/core/embedded-controller/embedded-controllers';
@@ -80,6 +82,7 @@ import {
 } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
+  agentProviders,
   providerDisplayName,
   providerSupport,
 } from '@shared/core/providers/agent-provider-registry';
@@ -383,12 +386,26 @@ export const managedAgentsController = createRPCController({
     fingerprint: string;
   }): Promise<{ operationId: string }> =>
     withReachableServerWorkspaceSession(params.serverId, async (server) => {
+      if (!isModelProvider(params.login.provider))
+        throw new Error(`'${String(params.login.provider)}' is not a model provider.`);
       const { controller, key } = await sealingKeyFor(server, params.machineId);
+      if (!isCloudMachine(controller))
+        throw new Error(
+          `${controller.name} is not a Switch Cloud box: only one takes a model login.`
+        );
       const publicKey = keyToSealTo(controller.name, key, params.fingerprint);
       const login: ProviderLogin = {
         kind: 'model-key',
         credential: modelKeyLoginCredential(params.login),
       };
+      // As the form takes it: a model provider some provider on a box uses, its
+      // model named, and never an endpoint of the person's own.
+      const refusal = modelKeyRefusal(
+        controller.name,
+        boxModelLoginSupport(boxModelProviders(agentProviders().map((each) => each.support))),
+        parseModelKeyLogin(login.credential)
+      );
+      if (refusal) throw new Error(refusal);
       const provider = modelLoginId(params.login.provider);
       if (key.state === 'first-use') await sealingKeyPins.set(server.id, controller.id, publicKey);
       const { operationId } = await giveMachineLogin(
