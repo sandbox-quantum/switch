@@ -282,7 +282,12 @@ class World:
             return self.snowflake.handle(request)
         return self.google.handle(request)
 
-    async def install(self, environ: dict[str, str] | None = None) -> ConnectorApps:
+    async def install(
+        self,
+        environ: dict[str, str] | None = None,
+        *,
+        feature_flags: dict[str, bool] | None = None,
+    ) -> ConnectorApps:
         http = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
         config = _config(gateway_public_url=self.public_url, **self.config)
         registration = ClientRegistration(
@@ -311,6 +316,7 @@ class World:
                 oauth_clients=apps.oauth_clients(),
                 http=http,
                 registration=registration,
+                feature_flags=feature_flags,
             ),
             organization_apps=None,
             disabled={},
@@ -320,6 +326,7 @@ class World:
             workspace_gate=False,
             public_url=self.public_url,
             allow_non_expiring_keys=False,
+            feature_flags=feature_flags,
         )
         app = self.harness.gateway_app
         app.state.service_broker = broker
@@ -530,10 +537,14 @@ class TestOnlyTheOperator:
             GOOGLE,
             AIRTABLE,
             BIGQUERY,
+            "box",
             "gitlab",
+            "hubspot",
+            "pagerduty",
             "salesforce",
             "asana",
             SNOWFLAKE,
+            "zoom",
         }
         assert apps["salesforce"]["needs_public_url"] is True
         assert apps[GOOGLE]["source"] == "none"
@@ -1330,7 +1341,7 @@ class TestPinnedAccount:
     async def test_another_account_is_saved_only_on_purpose_and_ends_connections(
         self, world: World, operator, session_factory
     ) -> None:
-        await world.install()
+        await world.install(feature_flags={"beta_connectors": True})
         store = ServiceConnectionStore()
         moved = {**SNOWFLAKE_PINS, "server": "OTHER_MCP"}
         async with world.harness.client() as client:
