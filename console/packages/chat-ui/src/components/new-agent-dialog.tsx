@@ -376,7 +376,13 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   // What the device reported of a provider: the box model login it runs on, past one refused.
   const boxReport = (id: string): BoxLoginReport | null => {
     const reported = device?.providers.find((entry) => entry.provider === id);
-    return reported ? { signedIn: reported.ready, boxModelLogin: reported.boxModelLogin } : null;
+    return reported
+      ? {
+          signedIn: reported.ready,
+          installed: reported.problem !== 'not installed',
+          boxModelLogin: reported.boxModelLogin,
+        }
+      : null;
   };
   // Picked for another provider or device, it isn't this one's: that uses its own default.
   const pickedFor = `${deviceId ?? ''}/${providerId ?? ''}`;

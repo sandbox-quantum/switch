@@ -357,7 +357,11 @@ export function providerRow(
 
 /** What a machine reported of a provider, as far as box model logins go. */
 export function boxLoginReport(provider: MachineProvider): BoxLoginReport {
-  return { signedIn: provider.ready, boxModelLogin: provider.boxModelLogin };
+  return {
+    signedIn: provider.ready,
+    installed: provider.problem !== 'not installed',
+    boxModelLogin: provider.boxModelLogin,
+  };
 }
 
 /** The sign-in pill's tone: signed in, a check still to come, or signed out. */

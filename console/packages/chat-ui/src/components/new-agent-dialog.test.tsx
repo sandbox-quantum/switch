@@ -530,6 +530,22 @@ describe('NewAgentDialog', () => {
       );
     });
 
+    it('says nothing of the box login on the card of a provider not installed there', () => {
+      show(
+        hostWith({
+          devices: [
+            boxWith(
+              { goose: ['anthropic'] },
+              { provider: 'goose', ready: false, problem: 'not installed' }
+            ),
+          ],
+          providers: withGoose,
+        })
+      );
+      const card = screen.getByRole('button', { name: /^Goose/ });
+      expect(within(card).queryByText(/box's/)).toBeNull();
+    });
+
     it('says a box login the box reported failing didn’t work', () => {
       show(
         hostWith({

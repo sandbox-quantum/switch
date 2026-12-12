@@ -145,6 +145,26 @@ describe('box model logins', () => {
     expect(boxLoginCardNote(null, refused)).toBeNull();
   });
 
+  it('count no provider not installed on the box as using its login', () => {
+    const logins = boxModelLogins([{ provider: 'model:anthropic', revision: 1, updatedAt: null }]);
+    const notInstalled = { signedIn: false, installed: false };
+    const candidates = [
+      { id: 'claude', name: 'Claude Code', support: claude, ownLogin: false },
+      { id: 'goose', name: 'Goose', support: goose, ownLogin: false, report: notInstalled },
+    ];
+    expect(boxLoginRemoval('anthropic', candidates, logins)).toEqual({
+      signedOut: ['Claude Code'],
+      moved: [],
+    });
+    // A card says a provider uses the box's login only once it is installed and signed in there.
+    expect(boxLoginCardNote('anthropic', notInstalled)).toBeNull();
+    expect(boxLoginCardNote('anthropic', undefined)).toBeNull();
+    expect(boxLoginCardNote('anthropic', { signedIn: false, installed: true })).toBeNull();
+    expect(boxLoginCardNote('anthropic', { signedIn: true, installed: true })).toBe(
+      "Uses the box's Anthropic login"
+    );
+  });
+
   it('name on removal the providers the box reported using it', () => {
     const logins = boxModelLogins(listed);
     const onBedrock = { signedIn: true, boxModelLogin: 'amazon-bedrock' };

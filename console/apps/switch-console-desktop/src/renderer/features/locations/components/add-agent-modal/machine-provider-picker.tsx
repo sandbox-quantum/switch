@@ -99,7 +99,13 @@ export function MachineProviderPicker({
   // What the machine reported of a provider: the box model login it runs on, past one refused.
   const reportFor = (provider: AgentProviderId): BoxLoginReport | null => {
     const reported = machine.providers.find((entry) => entry.provider === provider);
-    return reported ? { signedIn: reported.ready, boxModelLogin: reported.boxModelLogin } : null;
+    return reported
+      ? {
+          signedIn: reported.ready,
+          installed: reported.problem !== 'not installed',
+          boxModelLogin: reported.boxModelLogin,
+        }
+      : null;
   };
   // The box model login picked, for the machine and provider it was picked with: another
   // provider, or the same on another machine, uses its own default.

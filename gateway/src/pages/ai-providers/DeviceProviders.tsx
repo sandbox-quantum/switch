@@ -185,7 +185,11 @@ export function providerRows(
 
 /** What a device reported of a provider, as far as box model logins go. */
 export function boxLoginReport(report: ProviderStatus): BoxLoginReport {
-  return { signedIn: report.installed && report.auth === "ok", boxModelLogin: report.box_model_login };
+  return {
+    signedIn: report.installed && report.auth === "ok",
+    installed: report.installed,
+    boxModelLogin: report.box_model_login,
+  };
 }
 
 /** Whether this page can give `provider` a login: a browser sign-in, or what can be pasted or picked here, that the device takes. */

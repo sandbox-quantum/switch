@@ -121,6 +121,8 @@ export function fittingBoxLogins(
 export type BoxLoginReport = {
   /** Installed and signed in. */
   signedIn: boolean;
+  /** Whether its CLI is installed on the box; absent where that isn't said. */
+  installed?: boolean;
   /** The model provider whose box model login it runs on; absent or null where it runs on none. */
   boxModelLogin?: string | null;
 };
@@ -176,12 +178,19 @@ export function boxLoginNote(provider: ModelProvider, failed = false): string {
   return failed ? `The box's ${label} login didn't work` : `Uses the box's ${label} login`;
 }
 
-/** What a New agent card says of the box model login a provider uses (`used`); null where it uses none. */
+/**
+ * What a New agent card says of the box model login a provider uses (`used`):
+ * that it uses it, once the box reported the provider installed and signed
+ * in, or that it didn't work, where the box reported that. Null otherwise,
+ * as for a provider not installed there, which uses nothing.
+ */
 export function boxLoginCardNote(
   used: ModelProvider | null,
   report: BoxLoginReport | null | undefined
 ): string | null {
-  return used ? boxLoginNote(used, boxLoginFailed(used, report)) : null;
+  if (!used) return null;
+  if (boxLoginFailed(used, report)) return boxLoginNote(used, true);
+  return report?.signedIn && report.installed !== false ? boxLoginNote(used) : null;
 }
 
 /**
@@ -199,8 +208,8 @@ export type BoxLoginCandidate = {
 
 /**
  * What removing the box model login for `removed` does: the providers it
- * signs out (they use it, as the box reported, and no other box login fits
- * them), and those that move to another box login (`to`). A provider moves
+ * signs out (installed there, they use it, as the box reported, and no other
+ * box login fits them), and those that move to another box login (`to`). A provider moves
  * only to one after `removed` in its order: one before was passed over.
  */
 export function boxLoginRemoval(
@@ -211,6 +220,8 @@ export function boxLoginRemoval(
   const signedOut: string[] = [];
   const moved: { name: string; to: ModelProvider }[] = [];
   for (const candidate of candidates) {
+    // Not installed on the box, it uses no login there to be signed out of.
+    if (candidate.report?.installed === false) continue;
     const fitting = fittingBoxLogins(candidate.support, logins, candidate.ownLogin);
     if (boxLoginInUse(fitting, null, candidate.report) !== removed) continue;
     const next = fitting[fitting.indexOf(removed) + 1];
