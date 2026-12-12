@@ -5,6 +5,7 @@
     "archive_room",
     "assume_role",
     "attach_reference_to_room",
+    "attach_skill",
     "connect_to_room",
     "create_agent",
     "create_reference",
@@ -18,6 +19,7 @@
     "delete_room_document",
     "delete_room_schedule",
     "delete_template",
+    "detach_skill",
     "edit_role",
     "get_advanced_config",
     "get_agent_detail",
@@ -46,6 +48,7 @@
     "list_room_schedules",
     "list_rooms",
     "list_service_resources",
+    "list_skills",
     "list_templates",
     "load_internal_documents",
     "pause_room_schedule",
@@ -59,6 +62,7 @@
     "request_agent_deletion",
     "request_agent_rule",
     "run_template",
+    "save_skill",
     "save_template",
     "send_targeted_message",
     "set_agent_service",
@@ -2046,6 +2050,11 @@
     },
     {
       "route": "POST /gateway/templates/validate",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/templates/{template_id}/preview",
       "auth": "session",
       "flags": []
     },

@@ -1650,6 +1650,12 @@ class Skill(TenantScoped, Base):
             unique=True,
             postgresql_where=text("template_id IS NOT NULL"),
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "saved_by_agent_id"],
+            ["agents.tenant_id", "agents.id"],
+            name="fk_user_skills_saved_by_agent",
+            ondelete="SET NULL (saved_by_agent_id)",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
@@ -1666,9 +1672,7 @@ class Skill(TenantScoped, Base):
     trust_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     trust_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     trust_checked_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
-    saved_by_agent_id: Mapped[str | None] = mapped_column(
-        Text, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True
-    )
+    saved_by_agent_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     template_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     template_skill_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     template_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)

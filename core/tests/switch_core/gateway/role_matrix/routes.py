@@ -1241,6 +1241,11 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/templates/{template_id}/content": get(
         f"{G}/templates/{{template}}/content", owner_or_operator(refused=404)
     ),
+    "POST /gateway/templates/{template_id}/preview": post(
+        f"{G}/templates/{{template}}/preview",
+        owner_or_operator(refused=404),
+        why="Only a template the caller may read can be previewed for skills.",
+    ),
     "POST /gateway/templates/{template_id}/runs": post(
         f"{G}/templates/{{template}}/runs",
         owner_or_operator(refused=404),

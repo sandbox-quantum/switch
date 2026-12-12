@@ -999,11 +999,10 @@ async def run_template_document(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     template_id = None if source is None else source.template_id
+    is_buddy = template_id == BUDDY_TEMPLATE_ID or body.template_id == BUDDY_TEMPLATE_ID
     effective_plans = list(plan.new_agents)
     recorded_plans = [
-        dc_replace(p, skills=())
-        if template_id != BUDDY_TEMPLATE_ID and p.library_skills
-        else p
+        dc_replace(p, skills=()) if not is_buddy and p.library_skills else p
         for p in effective_plans
     ]
     try:
@@ -1027,7 +1026,7 @@ async def run_template_document(
                     room_addressing=plan.room_addressing,
                     session=session,
                     trust_client=trust_client,
-                    template_id=template_id,
+                    template_id=BUDDY_TEMPLATE_ID if is_buddy else template_id,
                     skill_resolutions=body.skill_resolutions,
                 )
             if source is not None and isinstance(result, dict):

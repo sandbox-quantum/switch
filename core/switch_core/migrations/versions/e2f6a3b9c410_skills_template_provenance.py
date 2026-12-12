@@ -36,9 +36,35 @@ def upgrade() -> None:
         unique=True,
         postgresql_where=sa.text("template_id IS NOT NULL"),
     )
+    op.drop_constraint(
+        "user_skills_saved_by_agent_id_fkey",
+        "user_skills",
+        type_="foreignkey",
+    )
+    op.create_foreign_key(
+        "fk_user_skills_saved_by_agent",
+        "user_skills",
+        "agents",
+        ["tenant_id", "saved_by_agent_id"],
+        ["tenant_id", "id"],
+        ondelete="SET NULL (saved_by_agent_id)",
+    )
 
 
 def downgrade() -> None:
+    op.drop_constraint(
+        "fk_user_skills_saved_by_agent",
+        "user_skills",
+        type_="foreignkey",
+    )
+    op.create_foreign_key(
+        "user_skills_saved_by_agent_id_fkey",
+        "user_skills",
+        "agents",
+        ["saved_by_agent_id"],
+        ["id"],
+        ondelete="SET NULL",
+    )
     op.drop_index(
         "uq_user_skills_tenant_owner_template_key",
         table_name="user_skills",
