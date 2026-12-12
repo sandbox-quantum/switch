@@ -1,4 +1,4 @@
-import { Check, Compass, MessageSquarePlus, Plus, Users } from 'lucide-react';
+import { Check, ChevronDown, Compass, MessageSquarePlus, Plus, Users, X } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import {
   type ConnectorCardView,
@@ -10,6 +10,12 @@ import {
 import { cn } from '../model/cn';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../primitives/dropdown-menu';
 import { SegmentedControl } from '../primitives/segmented-control';
 import { Spinner } from '../primitives/spinner';
 import { ConnectorTile } from './connector-tile';
@@ -22,41 +28,40 @@ const TABS = [
 
 type ReleaseFilter = 'all' | 'stable' | 'beta';
 
-const RELEASE_OPTIONS = [
-  { value: 'all', label: 'All' },
-  { value: 'stable', label: 'Stable' },
-  { value: 'beta', label: 'Beta' },
-] as const satisfies readonly { value: ReleaseFilter; label: string }[];
-
 type CatalogGroupId =
-  | 'all'
-  | 'productivity'
-  | 'devops'
+  | 'docs'
+  | 'engineering'
+  | 'observability'
   | 'projects'
   | 'data'
   | 'business'
   | 'meetings'
   | 'other';
 
-const CATALOG_GROUPS: readonly { id: Exclude<CatalogGroupId, 'all'>; label: string }[] = [
-  { id: 'productivity', label: 'Productivity & Files' },
-  { id: 'devops', label: 'Code & DevOps' },
-  { id: 'projects', label: 'Projects & Design' },
-  { id: 'data', label: 'Data & Analytics' },
-  { id: 'business', label: 'CRM, Support & Commerce' },
-  { id: 'meetings', label: 'Meetings' },
+/** Single source of truth used on both filter toggles and card/coming-soon chips. */
+const CATALOG_GROUPS: readonly { id: CatalogGroupId; label: string }[] = [
+  { id: 'docs', label: 'Docs & Files' },
+  { id: 'engineering', label: 'Engineering' },
+  { id: 'observability', label: 'Observability' },
+  { id: 'projects', label: 'Projects' },
+  { id: 'data', label: 'Data' },
+  { id: 'business', label: 'Business' },
+  { id: 'meetings', label: 'Meetings & Design' },
   { id: 'other', label: 'Other' },
 ];
 
-const CATEGORY_TO_GROUP: Record<string, Exclude<CatalogGroupId, 'all'>> = {
-  productivity: 'productivity',
-  'knowledge base': 'productivity',
-  'file storage': 'productivity',
-  'source control': 'devops',
-  deployment: 'devops',
-  observability: 'devops',
+const GROUP_LABEL: Record<CatalogGroupId, string> = Object.fromEntries(
+  CATALOG_GROUPS.map((g) => [g.id, g.label])
+) as Record<CatalogGroupId, string>;
+
+const CATEGORY_TO_GROUP: Record<string, CatalogGroupId> = {
+  productivity: 'docs',
+  'knowledge base': 'docs',
+  'file storage': 'docs',
+  'source control': 'engineering',
+  deployment: 'engineering',
+  observability: 'observability',
   'project management': 'projects',
-  design: 'projects',
   data: 'data',
   analytics: 'data',
   crm: 'business',
@@ -65,9 +70,10 @@ const CATEGORY_TO_GROUP: Record<string, Exclude<CatalogGroupId, 'all'>> = {
   payments: 'business',
   'e-commerce': 'business',
   meetings: 'meetings',
+  design: 'meetings',
 };
 
-function groupOf(card: ConnectorCardView): Exclude<CatalogGroupId, 'all'> {
+function groupOf(card: ConnectorCardView): CatalogGroupId {
   const raw = (card.category ?? card.meta.split(' · ')[0] ?? '').trim().toLowerCase();
   return CATEGORY_TO_GROUP[raw] ?? 'other';
 }
@@ -85,11 +91,10 @@ export function toDiscoverText(query: string): string {
 
 /**
  * The connector catalog under its page's header: Yours or Discover and the
- * search, then the cards, or the reason there are none. `cards` are the
- * tab's, already narrowed by the search; undefined while the catalog is read,
- * when the tabs and search wait too, having nothing to narrow. `notices`
- * sit between the search and the cards; `failure` stands in for the cards
- * when the catalog could not be read.
+ * search, then unified multi-select toggle filters (categories + Stable/Beta),
+ * then the cards, or the reason there are none. `cards` are the tab's, already
+ * narrowed by the search; undefined while the catalog is read, when the tabs
+ * and search wait too, having nothing to narrow.
  */
 export function ConnectorsCatalog({
   cards,
@@ -117,14 +122,17 @@ export function ConnectorsCatalog({
   host: ConnectorsHost;
 }) {
   const { Search } = host;
-  const [group, setGroup] = useState<CatalogGroupId>('all');
+  // Empty set === All; toggling off the last selected category reverts to All.
+  const [selectedGroups, setSelectedGroups] = useState<ReadonlySet<CatalogGroupId>>(
+    () => new Set()
+  );
   const [release, setRelease] = useState<ReleaseFilter>('all');
 
   const builtPool = (cards ?? []).filter((view) => !view.comingSoon);
   const hasBeta = builtPool.some((view) => view.beta);
 
   useEffect(() => {
-    setGroup('all');
+    setSelectedGroups(new Set());
     setRelease('all');
   }, [tab]);
 
@@ -132,37 +140,52 @@ export function ConnectorsCatalog({
     if (!hasBeta && release !== 'all') setRelease('all');
   }, [hasBeta, release]);
 
+  const toggleGroup = (id: CatalogGroupId) => {
+    setSelectedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const resetFilters = () => {
+    setSelectedGroups(new Set());
+    setRelease('all');
+  };
+
+  const matchesGroups = (view: ConnectorCardView) =>
+    selectedGroups.size === 0 || selectedGroups.has(groupOf(view));
+
   const releaseFilteredBuilt = builtPool.filter((view) => matchesRelease(view, release));
   const populatedGroups = CATALOG_GROUPS.map((g) => ({
     ...g,
     count: releaseFilteredBuilt.filter((view) => groupOf(view) === g.id).length,
-  })).filter((g) => g.count > 0);
+    active: selectedGroups.has(g.id),
+  })).filter((g) => g.count > 0 || g.active);
+
   const distinctGroups = new Set(builtPool.map((view) => groupOf(view)));
   const showCategoryPills = Boolean(cards && cards.length > 0 && distinctGroups.size >= 2);
 
-  useEffect(() => {
-    if (group !== 'all' && !populatedGroups.some((g) => g.id === group)) {
-      setGroup('all');
-    }
-  }, [group, populatedGroups]);
+  const stableCount = builtPool.filter((view) => !view.beta && matchesGroups(view)).length;
+  const betaCount = builtPool.filter((view) => view.beta && matchesGroups(view)).length;
 
-  const activeGroup: CatalogGroupId =
-    group !== 'all' && !populatedGroups.some((g) => g.id === group) ? 'all' : group;
-
-  const filteredCards = (cards ?? []).filter((view) => {
-    if (view.comingSoon) {
-      if (release === 'beta') return false;
-      return activeGroup === 'all' || groupOf(view) === activeGroup;
-    }
-    if (!matchesRelease(view, release)) return false;
-    return activeGroup === 'all' || groupOf(view) === activeGroup;
+  const filteredBuilt = builtPool.filter(
+    (view) => matchesRelease(view, release) && matchesGroups(view)
+  );
+  const hiddenByRelease =
+    release === 'all'
+      ? []
+      : builtPool.filter((view) => !matchesRelease(view, release) && matchesGroups(view));
+  const filteredSoon = (cards ?? []).filter((view) => {
+    if (!view.comingSoon) return false;
+    if (release === 'beta') return false;
+    return matchesGroups(view);
   });
 
-  const filtersActive = activeGroup !== 'all' || release !== 'all';
-  const resetFilters = () => {
-    setGroup('all');
-    setRelease('all');
-  };
+  const filtersActive = selectedGroups.size > 0 || release !== 'all';
+  const releaseLabel =
+    release === 'stable' ? 'Stable only' : release === 'beta' ? 'Beta only' : 'Stable & Beta';
 
   return (
     <>
@@ -187,12 +210,73 @@ export function ConnectorsCatalog({
           }
           filters={
             hasBeta ? (
-              <SegmentedControl
-                ariaLabel="Release tier"
-                value={release}
-                onChange={setRelease}
-                options={RELEASE_OPTIONS}
-              />
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label="Stability filter"
+                      className={cn(
+                        'focus-visible:ring-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
+                        release === 'stable'
+                          ? 'border-border-info bg-background-info text-foreground-info'
+                          : release === 'beta'
+                            ? 'border-border-warning bg-background-warning text-foreground-warning'
+                            : 'border-border bg-background text-foreground hover:border-border-1'
+                      )}
+                    >
+                      <span>{releaseLabel}</span>
+                      <ChevronDown className="size-3.5 opacity-70" aria-hidden />
+                    </button>
+                  }
+                />
+                <DropdownMenuContent align="end" className="min-w-44">
+                  <DropdownMenuItem onClick={() => setRelease('all')}>
+                    <span className="flex w-full items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-2">
+                        <Check
+                          className={cn('size-3.5', release === 'all' ? 'opacity-100' : 'opacity-0')}
+                          aria-hidden
+                        />
+                        Stable &amp; Beta
+                      </span>
+                      <span className="text-xs text-foreground-muted">
+                        {stableCount + betaCount}
+                      </span>
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setRelease('stable')}>
+                    <span className="flex w-full items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-2">
+                        <Check
+                          className={cn(
+                            'size-3.5',
+                            release === 'stable' ? 'opacity-100' : 'opacity-0'
+                          )}
+                          aria-hidden
+                        />
+                        Stable only
+                      </span>
+                      <span className="text-xs text-foreground-muted">{stableCount}</span>
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setRelease('beta')}>
+                    <span className="flex w-full items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-2">
+                        <Check
+                          className={cn(
+                            'size-3.5',
+                            release === 'beta' ? 'opacity-100' : 'opacity-0'
+                          )}
+                          aria-hidden
+                        />
+                        Beta only
+                      </span>
+                      <span className="text-xs text-foreground-muted">{betaCount}</span>
+                    </span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             ) : undefined
           }
         />
@@ -203,21 +287,38 @@ export function ConnectorsCatalog({
           aria-label="Connector categories"
           className="flex flex-wrap items-center gap-1.5"
         >
-          <CategoryPill
+          <FilterTogglePill
             label="All"
             count={releaseFilteredBuilt.length}
-            active={activeGroup === 'all'}
-            onClick={() => setGroup('all')}
+            active={selectedGroups.size === 0}
+            removable={false}
+            onClick={() => setSelectedGroups(new Set())}
           />
           {populatedGroups.map((g) => (
-            <CategoryPill
+            <FilterTogglePill
               key={g.id}
               label={g.label}
               count={g.count}
-              active={activeGroup === g.id}
-              onClick={() => setGroup(g.id)}
+              active={g.active}
+              removable={g.active}
+              onClick={() => toggleGroup(g.id)}
             />
           ))}
+        </div>
+      )}
+      {cards && filtersActive && filteredBuilt.length > 0 && (
+        <div className="flex items-center justify-between gap-2 text-xs text-foreground-muted">
+          <span>
+            <strong className="font-medium text-foreground">{filteredBuilt.length}</strong> of{' '}
+            {builtPool.length}
+          </span>
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="cursor-pointer text-xs text-foreground-muted transition-colors hover:text-foreground hover:underline"
+          >
+            Clear
+          </button>
         </div>
       )}
       {notices}
@@ -229,9 +330,14 @@ export function ConnectorsCatalog({
         </p>
       ) : (
         <ConnectorGrid
-          cards={filteredCards}
+          built={filteredBuilt}
+          comingSoon={filteredSoon}
+          hiddenByRelease={hiddenByRelease}
+          release={release}
+          onShowAllRelease={() => setRelease('all')}
           unfilteredCount={cards.length}
           filtersActive={filtersActive}
+          selectedGroups={selectedGroups}
           onResetFilters={resetFilters}
           more={more}
           tab={tab}
@@ -245,15 +351,17 @@ export function ConnectorsCatalog({
   );
 }
 
-function CategoryPill({
+function FilterTogglePill({
   label,
   count,
   active,
+  removable,
   onClick,
 }: {
   label: string;
   count: number;
   active: boolean;
+  removable: boolean;
   onClick: () => void;
 }) {
   return (
@@ -270,6 +378,7 @@ function CategoryPill({
     >
       <span>{label}</span>
       <span className="text-[11px] opacity-75">{count}</span>
+      {removable && <X className="size-3 shrink-0 opacity-75" aria-hidden />}
     </button>
   );
 }
@@ -293,9 +402,14 @@ function RequestConnector({ onRequest }: { onRequest: () => void }) {
 }
 
 function ConnectorGrid({
-  cards,
+  built,
+  comingSoon,
+  hiddenByRelease,
+  release,
+  onShowAllRelease,
   unfilteredCount,
   filtersActive,
+  selectedGroups,
   onResetFilters,
   more,
   tab,
@@ -304,9 +418,14 @@ function ConnectorGrid({
   onBrowse,
   host,
 }: {
-  cards: ConnectorCardView[];
+  built: ConnectorCardView[];
+  comingSoon: ConnectorCardView[];
+  hiddenByRelease: ConnectorCardView[];
+  release: ReleaseFilter;
+  onShowAllRelease: () => void;
   unfilteredCount: number;
   filtersActive: boolean;
+  selectedGroups: ReadonlySet<CatalogGroupId>;
   onResetFilters: () => void;
   more: boolean;
   tab: ConnectorsTab;
@@ -316,16 +435,48 @@ function ConnectorGrid({
   onBrowse: () => void;
   host: ConnectorsHost;
 }) {
-  if (cards.length === 0 && filtersActive && unfilteredCount > 0)
+  const totalShown = built.length + comingSoon.length;
+
+  if (totalShown === 0 && hiddenByRelease.length > 0 && release !== 'all') {
+    const currentLabel = release === 'stable' ? 'stable' : 'beta';
+    const otherLabel = release === 'stable' ? 'beta' : 'stable';
+    const sample = hiddenByRelease
+      .slice(0, 4)
+      .map((view) => view.name)
+      .join(', ');
+    const suffix = hiddenByRelease.length > 4 ? '…' : '';
+    return (
+      <div className="flex flex-col items-start gap-2.5 rounded-xl border border-dashed border-border-1 bg-background-1 p-5 text-sm">
+        <p className="font-medium text-foreground">
+          No {currentLabel} matches
+          {query.trim() ? ` for “${query.trim()}”` : ''}.
+        </p>
+        <p className="text-foreground-muted">
+          {hiddenByRelease.length} {otherLabel} {hiddenByRelease.length === 1 ? 'matches' : 'match'}{' '}
+          ({sample}
+          {suffix}), hidden by your {release === 'stable' ? 'Stable' : 'Beta'} filter.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" onClick={onShowAllRelease}>
+            Show {otherLabel} {hiddenByRelease.length === 1 ? 'result' : 'results'}
+          </Button>
+          <Button size="sm" variant="outline" onClick={onResetFilters}>
+            Clear all
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (totalShown === 0 && filtersActive && unfilteredCount > 0)
     return (
       <p className="flex flex-wrap items-center gap-2 text-sm text-foreground-muted">
-        No connectors match these filters.
+        No matches for these filters.
         <Button size="sm" variant="outline" onClick={onResetFilters}>
-          Reset filters
+          Clear all
         </Button>
       </p>
     );
-  if (cards.length === 0 && more)
+  if (totalShown === 0 && more)
     return (
       <p className="flex flex-wrap items-center gap-2 text-sm text-foreground-muted">
         {query.trim()
@@ -336,7 +487,7 @@ function ConnectorGrid({
         </Button>
       </p>
     );
-  if (cards.length === 0)
+  if (totalShown === 0)
     return (
       <p className="text-sm text-foreground-muted">
         {query.trim()
@@ -346,24 +497,24 @@ function ConnectorGrid({
             : emptyCatalog}
       </p>
     );
-  const card = (view: ConnectorCardView) => (
-    <ConnectorCard key={view.slug} card={view} host={host} />
-  );
-  // Entries nobody can connect yet sit as compact chips below the rest, so
-  // they stay discoverable without adding a wall of empty cards. Within the
-  // supported section, connected cards lead, followed by ready cards, with
-  // blocked / needs-setup last.
-  const built = cards
-    .filter((view) => !view.comingSoon)
-    .sort((a, b) => Number(a.blocked) - Number(b.blocked));
-  const comingSoon = cards.filter((view) => view.comingSoon);
 
-  if (comingSoon.length === 0)
-    return (
-      <div className="flex flex-col gap-6">
+  // Usable connectors lead, with blocked / needs-setup entries below.
+  const orderedBuilt = [...built].sort((a, b) => Number(a.blocked) - Number(b.blocked));
+  const renderCard = (view: ConnectorCardView) => (
+    <ConnectorCard
+      key={view.slug}
+      card={view}
+      highlightGroup={selectedGroups.has(groupOf(view))}
+      host={host}
+    />
+  );
+
+  return (
+    <div className="flex flex-col gap-6">
+      {orderedBuilt.length > 0 && (
         <div role="group" aria-label="Connectors" className={GRID}>
-          {built.map(card)}
-          {more && (
+          {orderedBuilt.map(renderCard)}
+          {comingSoon.length === 0 && more && (
             // Inside the grid, where the eye already is: the tabs alone did not
             // tell people that Yours is not the whole catalog.
             <button
@@ -376,50 +527,38 @@ function ConnectorGrid({
             </button>
           )}
         </div>
-        {tab === 'discover' && (
+      )}
+      {comingSoon.length > 0 ? (
+        <section
+          aria-labelledby="connectors-coming-soon"
+          className="flex flex-col gap-3 border-t border-border pt-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SectionTitle id="connectors-coming-soon" title="Coming soon" count={comingSoon.length} />
+            {tab === 'discover' && <RequestConnector onRequest={host.requestConnector} />}
+          </div>
+          <div role="group" aria-label="Coming soon connectors" className="flex flex-wrap gap-2">
+            {comingSoon.map((view) => (
+              <span
+                key={view.slug}
+                title={view.description}
+                className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground-muted"
+              >
+                <host.Icon slug={view.slug} name={view.name} size="sm" />
+                <span className="font-medium text-foreground">{view.name}</span>
+                <span aria-hidden>·</span>
+                <span>{GROUP_LABEL[groupOf(view)]}</span>
+              </span>
+            ))}
+          </div>
+        </section>
+      ) : (
+        tab === 'discover' && (
           <div className="border-t border-border pt-4">
             <RequestConnector onRequest={host.requestConnector} />
           </div>
-        )}
-      </div>
-    );
-  return (
-    <div className="flex flex-col gap-6">
-      {built.length > 0 && (
-        <section aria-labelledby="connectors-built" className="flex flex-col gap-3">
-          <SectionTitle id="connectors-built" title="Supported" count={built.length} />
-          <div role="group" aria-label="Connectors" className={GRID}>
-            {built.map(card)}
-          </div>
-        </section>
+        )
       )}
-      <section
-        aria-labelledby="connectors-coming-soon"
-        className="flex flex-col gap-3 border-t border-border pt-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <SectionTitle id="connectors-coming-soon" title="Coming soon" count={comingSoon.length} />
-          {tab === 'discover' && <RequestConnector onRequest={host.requestConnector} />}
-        </div>
-        <div role="group" aria-label="Coming soon connectors" className="flex flex-wrap gap-2">
-          {comingSoon.map((view) => (
-            <span
-              key={view.slug}
-              title={view.description}
-              className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground-muted"
-            >
-              <host.Icon slug={view.slug} name={view.name} size="sm" />
-              <span className="font-medium text-foreground">{view.name}</span>
-              {(view.category || view.meta) && (
-                <>
-                  <span aria-hidden>·</span>
-                  <span>{view.category ?? view.meta}</span>
-                </>
-              )}
-            </span>
-          ))}
-        </div>
-      </section>
     </div>
   );
 }
@@ -435,6 +574,23 @@ function SectionTitle({ id, title, count }: { id: string; title: string; count: 
   );
 }
 
+function parsePeopleMeta(meta: string): {
+  peopleCount: number | null;
+  peopleLabel: string | null;
+} {
+  const parts = meta
+    .split(' · ')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const peoplePart = parts.find((part) => /\b(person|people)\s+connected\b/i.test(part)) ?? null;
+  const match = peoplePart?.match(/(\d+)/);
+  const peopleCount = match ? Number(match[1]) : null;
+  return {
+    peopleCount: peopleCount !== null && peopleCount > 0 ? peopleCount : null,
+    peopleLabel: peoplePart,
+  };
+}
+
 /**
  * One catalog card, showing one state with its reason. The whole card opens
  * the connector's page; the control at its top right is the fix the person
@@ -442,29 +598,18 @@ function SectionTitle({ id, title, count }: { id: string; title: string; count: 
  * in one click, or marks a connection that is there and usable.
  * Disconnecting is only on the connector's page.
  */
-function parseCardMeta(card: ConnectorCardView): {
-  category: string;
-  peopleCount: number | null;
-  peopleLabel: string | null;
-} {
-  const parts = card.meta
-    .split(' · ')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  const category = card.category ?? parts[0] ?? '';
-  const peoplePart = parts.find((part) => /\b(person|people)\s+connected\b/i.test(part)) ?? null;
-  const match = peoplePart?.match(/(\d+)/);
-  const peopleCount = match ? Number(match[1]) : null;
-  return {
-    category,
-    peopleCount: peopleCount !== null && peopleCount > 0 ? peopleCount : null,
-    peopleLabel: peoplePart,
-  };
-}
-
-function ConnectorCard({ card, host }: { card: ConnectorCardView; host: ConnectorsHost }) {
+function ConnectorCard({
+  card,
+  highlightGroup,
+  host,
+}: {
+  card: ConnectorCardView;
+  highlightGroup: boolean;
+  host: ConnectorsHost;
+}) {
   const { quick } = card;
-  const { category, peopleCount, peopleLabel } = parseCardMeta(card);
+  const groupLabel = GROUP_LABEL[groupOf(card)];
+  const { peopleCount, peopleLabel } = parsePeopleMeta(card.meta);
   // Skip the repetitive "Set up its app once..." sentence on cards that already
   // show the Set up button; the full note remains on hover and the detail page.
   const showDetail = Boolean(
@@ -486,6 +631,7 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
         ) : undefined
       }
       inert={card.comingSoon}
+      muted={card.blocked}
       onOpen={() => host.open(card.slug)}
       control={
         quick === 'set_up' || quick === 'turn_on' ? (
@@ -528,11 +674,16 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
         {card.description}
       </span>
       <span className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {category && (
-          <span className="inline-flex items-center rounded-md border border-border bg-background-1 px-2 py-0.5 text-xs text-foreground-muted">
-            {category}
-          </span>
-        )}
+        <span
+          className={cn(
+            'inline-flex items-center rounded-md border px-2 py-0.5 text-xs',
+            highlightGroup
+              ? 'border-border-info bg-background-info text-foreground-info'
+              : 'border-border bg-background-1 text-foreground-muted'
+          )}
+        >
+          {groupLabel}
+        </span>
         {peopleCount !== null && peopleLabel && (
           <span
             aria-label={peopleLabel}

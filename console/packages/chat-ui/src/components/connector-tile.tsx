@@ -18,6 +18,7 @@ export function ConnectorTile({
   name,
   badge,
   inert,
+  muted,
   onOpen,
   control,
   children,
@@ -29,6 +30,8 @@ export function ConnectorTile({
   badge?: ReactNode;
   /** Opening nothing: a service not built yet. Its section and badge say so. */
   inert: boolean;
+  /** Subtle muted surface for connectors that are blocked or waiting on setup. */
+  muted?: boolean;
   /** What the whole tile opens; null for a tile whose control is all it offers. */
   onOpen: (() => void) | null;
   control: ReactNode;
@@ -47,6 +50,7 @@ export function ConnectorTile({
     <div
       className={cn(
         'relative isolate flex items-start gap-3.5 rounded-xl border border-border p-4 transition-colors',
+        muted ? 'bg-background-1' : 'bg-background',
         !inert && onOpen && 'hover:border-border-1 hover:bg-background-tertiary-2'
       )}
     >

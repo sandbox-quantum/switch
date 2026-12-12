@@ -117,7 +117,6 @@ describe("the Connectors catalogue", () => {
 
     expect(await screen.findByRole("img", { name: "Atlassian connected" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("heading", { name: /^Supported/ })).toBeTruthy();
     const soon = screen.getByRole("region", { name: /^Coming soon/ });
     expect(within(soon).getByText("Asana")).toBeTruthy();
     expect(within(soon).queryByText("Datadog")).toBeNull();
@@ -626,14 +625,14 @@ describe("the Connectors catalogue", () => {
     renderPage();
     expect(await screen.findByLabelText("3 people connected")).toBeTruthy();
     expect(screen.getByLabelText("1 person connected")).toBeTruthy();
-    expect(screen.getByText("Productivity")).toBeTruthy();
-    expect(screen.getByText("Project management")).toBeTruthy();
+    expect(screen.getAllByText("Docs & Files").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Projects").length).toBeGreaterThan(0);
 
     cleanup();
     signedIn();
     const calls = answer({ "GET /service-connections": { connections: [google] } });
     renderPage();
-    expect(await screen.findByText("Productivity")).toBeTruthy();
+    expect(await screen.findByText("Docs & Files")).toBeTruthy();
     expect(calls.map((call) => call.path)).not.toContain("/workspace/services");
   });
 
@@ -646,7 +645,7 @@ describe("the Connectors catalogue", () => {
     renderPage();
 
     expect(await screen.findByText(/couldn't be read: Database unavailable/)).toBeTruthy();
-    expect(screen.getByText("Productivity")).toBeTruthy();
+    expect(screen.getByText("Docs & Files")).toBeTruthy();
   });
 
   it("searches by name or category", async () => {
@@ -685,7 +684,7 @@ describe("the Connectors catalogue", () => {
     expect(screen.getByTestId("where").textContent).toBe("/connectors/atlassian");
   });
 
-  it("filters connectors by consolidated category pills and All / Stable / Beta release tier", async () => {
+  it("supports multi-select toggle filters, auto-reverts to All, and rescues hidden Stable/Beta matches", async () => {
     signedIn();
     const stripe = serviceConnection({
       slug: "stripe",
@@ -704,28 +703,41 @@ describe("the Connectors catalogue", () => {
 
     expect(await screen.findByText("Stripe")).toBeTruthy();
     const categories = screen.getByRole("group", { name: "Connector categories" });
-    expect(within(categories).getByRole("button", { name: /^Code & DevOps/ })).toBeTruthy();
-    expect(within(categories).getByRole("button", { name: /^CRM, Support & Commerce/ })).toBeTruthy();
+    const docsBtn = within(categories).getByRole("button", { name: /^Docs & Files/ });
+    const obsBtn = within(categories).getByRole("button", { name: /^Observability/ });
 
-    // Filter to Stable (non-beta only)
-    const tier = screen.getByRole("group", { name: "Release tier" });
-    fireEvent.click(within(tier).getByRole("button", { name: "Stable" }));
+    // Multi-select two categories, then deselect both to auto-revert to All
+    fireEvent.click(docsBtn);
+    expect(screen.getByText("Google Workspace")).toBeTruthy();
+    expect(screen.queryByText("Datadog")).toBeNull();
+    fireEvent.click(obsBtn);
     expect(screen.getByText("Google Workspace")).toBeTruthy();
     expect(screen.getByText("Datadog")).toBeTruthy();
     expect(screen.queryByText("Stripe")).toBeNull();
+    fireEvent.click(docsBtn);
+    fireEvent.click(obsBtn);
+    expect(within(categories).getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Stripe")).toBeTruthy();
+
+    // Pick Stable only from the top-toolbar dropdown; rescues searching for a beta connector
+    fireEvent.click(screen.getByRole("button", { name: "Stability filter" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Stable only/ }));
+    expect(screen.getByText("Google Workspace")).toBeTruthy();
     expect(screen.queryByText("Zoom")).toBeNull();
 
-    // Filter to Beta only
-    fireEvent.click(within(tier).getByRole("button", { name: "Beta" }));
-    expect(screen.getByText("Stripe")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "zoom" } });
+    expect(screen.getByText(/No stable matches/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show beta result" }));
     expect(screen.getByText("Zoom")).toBeTruthy();
-    expect(screen.queryByText("Google Workspace")).toBeNull();
-    expect(screen.queryByRole("region", { name: /^Coming soon/ })).toBeNull();
 
-    // Combine Beta with category pill
-    fireEvent.click(within(categories).getByRole("button", { name: /^Meetings/ }));
-    expect(screen.getByText("Zoom")).toBeTruthy();
-    expect(screen.queryByText("Stripe")).toBeNull();
+    // Clear search and pick Beta only from the dropdown
+    fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Stability filter" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Beta only/ }));
+    expect(screen.getByText("Stripe")).toBeTruthy();
+    expect(screen.queryByText("Google Workspace")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByText("Google Workspace")).toBeTruthy();
   });
 });
 
