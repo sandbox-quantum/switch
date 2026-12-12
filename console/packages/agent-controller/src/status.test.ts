@@ -14,6 +14,7 @@ import { ControllerApiError } from './api';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { RestState } from './box/rest';
 import { type LogFields, type Logger, silentLogger } from './log';
+import { withInstallBinDirs } from './login-path';
 import { BOX_PROVIDERS, offeredOnBox, providersFor } from './providers';
 import { type AgentObservation, emptyObservation } from './runtime';
 import {
@@ -497,6 +498,41 @@ describe('ProviderStatuses', () => {
     clock += MISSING_PROVIDER_TTL_MS;
     await statuses.refreshStale();
     expect(runtime.probes).toBe(probes);
+  });
+
+  it('finds a CLI installed into ~/.local/bin created since start, on the next sweep', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'controller-late-bin-'));
+    try {
+      const home = join(root, 'home');
+      const bin = join(home, '.local', 'bin');
+      let clock = NOW;
+      // The PATH this process was started with lacks ~/.local/bin, which does not exist yet.
+      const startPath = join(root, 'usr-bin');
+      const statuses = new ProviderStatuses({
+        providers: ['goose'],
+        box: false,
+        locator: new PathProviderLocator(
+          () => withInstallBinDirs(startPath, home),
+          join(root, 'probe-home')
+        ),
+        runtime: new FakeRuntime(),
+        sealed: null,
+        probeCwd: root,
+        now: () => clock,
+        log: silentLogger,
+        onChange: () => {},
+      });
+      await statuses.refreshStale();
+      const goose = () => statuses.snapshot().find((s) => s.provider === 'goose');
+      expect(goose()?.installed).toBe(false);
+      mkdirSync(bin, { recursive: true });
+      await writeNodeCli(bin, 'goose', 'console.log("1.62.0")');
+      clock = NOW + MISSING_PROVIDER_TTL_MS - STALE_SLACK_MS;
+      await statuses.refreshStale();
+      expect(goose()).toMatchObject({ installed: true, version: '1.62.0' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('checks again on a sweep that runs a moment before the ten minutes are up', async () => {

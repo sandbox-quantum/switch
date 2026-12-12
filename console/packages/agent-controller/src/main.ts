@@ -73,7 +73,7 @@ import {
   resolveSharedHostBundle,
 } from './handover';
 import { createLogger, errorMessage, type Logger } from './log';
-import { loginShellPath, withUserBinDirs } from './login-path';
+import { loginShellPath, withInstallBinDirs, withUserBinDirs } from './login-path';
 import {
   controllerSessionsDir,
   DATA_DIR_ENV,
@@ -553,6 +553,16 @@ async function setInfoCommand(args: string[]): Promise<number> {
 }
 
 /**
+ * The PATH a provider's CLI is looked up on: this process's, then the folders
+ * Switch's install commands use, so a CLI installed into one created since
+ * start (`~/.local/bin` often is) is found by the next sweep, with no login
+ * shell started to re-read the PATH.
+ */
+function providerLookupPath(): string {
+  return withInstallBinDirs(process.env.PATH ?? '', homedir());
+}
+
+/**
  * Puts the login shell's PATH, and the user's own bin folders, on this
  * process's: a controller started by a service or an app has neither, and
  * would not find the provider CLIs a person installed.
@@ -627,7 +637,7 @@ async function precheckCommand(args: string[], box: boolean): Promise<number> {
   const providers = new ProviderStatuses({
     providers: PROVIDERS,
     box,
-    locator: new PathProviderLocator(() => process.env.PATH, join(probeDir, 'version-probe')),
+    locator: new PathProviderLocator(providerLookupPath, join(probeDir, 'version-probe')),
     runtime: {
       probe: (provider, binaryPath, cwd) =>
         probeProvider(sharedHostBundle, provider, binaryPath, cwd, process.env),
@@ -920,7 +930,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
                   ...boxParts?.detached,
                 })
               )),
-        locator: new PathProviderLocator(() => process.env.PATH, join(dataDir, 'version-probe')),
+        locator: new PathProviderLocator(providerLookupPath, join(dataDir, 'version-probe')),
         // Agents running as users of their own sign in as those users, which
         // a test prompt from the controller's user would not show.
         // Nor on a split box, where a provider's CLI never runs as the controller's user.
@@ -1405,7 +1415,7 @@ async function doctorCommand(args: string[]): Promise<number> {
   if (values['env-file'])
     Object.assign(process.env, await readEnvFile(resolve(values['env-file'])));
   const { dataDir, store, secrets } = await openState(values['data-dir']);
-  const locator = new PathProviderLocator(() => process.env.PATH, join(dataDir, 'version-probe'));
+  const locator = new PathProviderLocator(providerLookupPath, join(dataDir, 'version-probe'));
   try {
     const separateUsers = await separateUsersConfigHere(dataDir);
     const separateRuntime = separateUsers
