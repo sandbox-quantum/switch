@@ -29,7 +29,7 @@ export function serverSupportsSkillImport(session: Session | null | undefined): 
 }
 
 /** Whether the connected Switch server speaks gateway-api >= 17 (agent-saved skill provenance). */
-export function serverSupportsSkillSavedBy(session: Session | null | undefined): boolean {
+export function serverSupportsSkillsRev17(session: Session | null | undefined): boolean {
   return serverSpeaksGatewayRevision(session, SKILLS_SAVED_BY_MIN_GATEWAY_REVISION);
 }
 

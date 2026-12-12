@@ -39,7 +39,7 @@ import {
   MAX_SKILL_BYTES,
   MAX_SKILL_TOTAL_BYTES,
   serverSupportsSkillImport,
-  serverSupportsSkillSavedBy,
+  serverSupportsSkillsRev17,
   skillBundleTotalBytes,
   utf8ByteLength,
 } from "./skillFiles";
@@ -66,7 +66,7 @@ export default function SkillDetailPage() {
   const [reimportDiscardOpen, setReimportDiscardOpen] = useState(false);
   const { session } = useAuth();
   const canImportSkills = serverSupportsSkillImport(session);
-  const canShowSavedBy = serverSupportsSkillSavedBy(session);
+  const canShowSavedBy = serverSupportsSkillsRev17(session);
 
   const applyDetail = useCallback((data: SkillDetail) => {
     setSkill(data);

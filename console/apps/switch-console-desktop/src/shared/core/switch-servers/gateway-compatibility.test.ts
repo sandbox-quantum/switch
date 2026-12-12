@@ -5,7 +5,7 @@ import {
   THIS_CONSOLE,
   gatewayCompatibility,
   serverSupportsSkillImport,
-  serverSupportsSkillSavedBy,
+  serverSupportsSkillsRev17,
 } from './gateway-compatibility';
 
 const app: ConsoleGatewaySide = { version: '0.41.0', range: { speaks: 3, accepts: 2 } };
@@ -88,13 +88,13 @@ describe('serverSupportsSkillImport', () => {
   });
 });
 
-describe('serverSupportsSkillSavedBy', () => {
+describe('serverSupportsSkillsRev17', () => {
   it('hides saved-by below revision 17, shows it for 17+, and hides it when undeclared', () => {
-    expect(serverSupportsSkillSavedBy(declared(15, 2))).toBe(false);
-    expect(serverSupportsSkillSavedBy(declared(16, 2))).toBe(false);
-    expect(serverSupportsSkillSavedBy(declared(17, 2))).toBe(true);
-    expect(serverSupportsSkillSavedBy(declared(18, 2))).toBe(true);
-    expect(serverSupportsSkillSavedBy(null)).toBe(false);
-    expect(serverSupportsSkillSavedBy({ version: '0.33.0', contracts: {} })).toBe(false);
+    expect(serverSupportsSkillsRev17(declared(15, 2))).toBe(false);
+    expect(serverSupportsSkillsRev17(declared(16, 2))).toBe(false);
+    expect(serverSupportsSkillsRev17(declared(17, 2))).toBe(true);
+    expect(serverSupportsSkillsRev17(declared(18, 2))).toBe(true);
+    expect(serverSupportsSkillsRev17(null)).toBe(false);
+    expect(serverSupportsSkillsRev17({ version: '0.33.0', contracts: {} })).toBe(false);
   });
 });

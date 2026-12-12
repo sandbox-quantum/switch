@@ -10,6 +10,7 @@ from dataclasses import replace as dc_replace
 from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Skill, Template
@@ -828,6 +829,29 @@ async def preview_template_skills(
     return panels
 
 
+async def _find_concurrent_winner(
+    session: AsyncSession,
+    skill_store: SkillStore,
+    *,
+    owner_id: str,
+    final_slug: str,
+    template_id: str | None,
+    template_skill_key: str,
+) -> Skill | None:
+    """Look up the Skill row created by a racing concurrent run of the same template."""
+    by_slug = await skill_store.get_by_owner_slug(session, owner_id, final_slug)
+    if by_slug is not None:
+        return by_slug
+    if template_id is not None:
+        for existing in await skill_store.list_for_user(session, owner_id):
+            if (
+                existing.template_id == template_id
+                and existing.template_skill_key == template_skill_key
+            ):
+                return existing
+    return None
+
+
 async def materialize_template_skills(
     session: AsyncSession,
     session_factory: async_sessionmaker[AsyncSession],
@@ -1119,11 +1143,25 @@ async def materialize_template_skills(
             template_skill_key=spec.name if template_id else None,
             template_content_sha256=bundle_sha if template_id else None,
         )
-        created = await skill_store.create_with_files(
-            session, skill_row, content=canonical_content, files=files_map
-        )
-        imported_by_key[raw_key] = created.skill
-        created_skill_ids.append(created.skill.id)
+        try:
+            async with session.begin_nested():
+                created = await skill_store.create_with_files(
+                    session, skill_row, content=canonical_content, files=files_map
+                )
+            imported_by_key[raw_key] = created.skill
+            created_skill_ids.append(created.skill.id)
+        except IntegrityError:
+            winner = await _find_concurrent_winner(
+                session,
+                skill_store,
+                owner_id=owner_id,
+                final_slug=final_slug,
+                template_id=template_id,
+                template_skill_key=spec.name,
+            )
+            if winner is None:
+                raise
+            imported_by_key[raw_key] = winner
 
     attached_by_slot: dict[str, list[str]] = {}
     for slot, specs in agent_skills_by_slot.items():

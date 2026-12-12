@@ -20,6 +20,7 @@ import type { AgentTemplateOrigin } from '@main/core/agents/agent-config-file';
 import type { ParamSpec, ParsedTemplate } from '@main/core/room-templates/controller';
 import type {
   ProvisionFromTemplateResult,
+  TemplateRunAgent,
   TemplateRunResult,
 } from '@main/core/switch-servers/gateway-client';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
@@ -66,7 +67,7 @@ import {
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
 import { describeRemoteDirRefusal } from '@shared/core/remote-hosts/remote-dir';
-import { serverSupportsSkillSavedBy } from '@shared/core/switch-servers/gateway-compatibility';
+import { serverSupportsSkillsRev17 } from '@shared/core/switch-servers/gateway-compatibility';
 import { CONSOLE_ROOM, NEW } from '@shared/core/switch-servers/room-template-params';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 import { consoleRunPermissions, permissionsOnCreate } from './use/agent-permissions';
@@ -301,6 +302,54 @@ async function loadUsePageTemplate(workspaceId: string, params: Params): Promise
   };
 }
 
+/** Build the `runTemplateWithAgents` payload, omitting rev-17-only fields on older servers. */
+export function buildManagedTemplateRunPayload(args: {
+  agents: TemplateRunAgent[];
+  yamlText: string | null;
+  inputs: Record<string, string | number | boolean>;
+  templateName: string;
+  templateId: string | null | undefined;
+  skillResolutions: Record<string, 'rename' | 'use_existing'>;
+  skillsRev17Supported: boolean;
+}) {
+  return {
+    agents: args.agents,
+    yamlText: args.yamlText,
+    inputs: args.inputs,
+    templateName: args.templateName,
+    ...(args.skillsRev17Supported && args.templateId ? { templateId: args.templateId } : {}),
+    ...(args.skillsRev17Supported && Object.keys(args.skillResolutions).length > 0
+      ? { skillResolutions: args.skillResolutions }
+      : {}),
+    entryPoint: 'template' as const,
+  };
+}
+
+/** Extract a readable message from a GatewayError RpcError, including FastAPI 422 list details. */
+export function extractGatewayErrorDetail(error: unknown): string | undefined {
+  if (!(error instanceof RpcError) || error.code !== 'GatewayError') return undefined;
+  const str = error.stringField('detail');
+  if (str) return str;
+  const raw = error.data.detail;
+  if (Array.isArray(raw)) {
+    const msgs = raw
+      .map((item) =>
+        item && typeof item === 'object' && 'msg' in item
+          ? String((item as { msg: unknown }).msg).replace(/^Value error,\s*/i, '')
+          : typeof item === 'string'
+            ? item
+            : null
+      )
+      .filter((m): m is string => Boolean(m));
+    if (msgs.length > 0) return msgs.join('; ');
+  }
+  if (raw && typeof raw === 'object' && 'message' in raw) {
+    const msg = (raw as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.length > 0) return msg;
+  }
+  return undefined;
+}
+
 const TemplateUseTitlebar = observer(function TemplateUseTitlebar() {
   const { serverId } = useViewParams();
   const { navigate } = useNavigate();
@@ -372,7 +421,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   const { serverId, intoRoomId = null } = params;
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
-  const skillPreviewSupported = serverSupportsSkillSavedBy(serverDeclaration);
+  const skillsRev17Supported = serverSupportsSkillsRev17(serverDeclaration);
   const [skillResolutionOverrides, setSkillResolutionOverrides] = useState<
     Record<string, 'rename' | 'use_existing'>
   >({});
@@ -465,7 +514,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         workspaceId: workspaceId as string,
         templateId: params.templateId as string,
       }),
-    enabled: workspaceId !== null && Boolean(params.templateId) && skillPreviewSupported,
+    enabled: workspaceId !== null && Boolean(params.templateId) && skillsRev17Supported,
     retry: false,
   });
   const skillPanels = skillPreviewQuery.data?.skillPlan ?? EMPTY_SKILL_PANELS;
@@ -1227,20 +1276,22 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     if (room) setRoomStatus('creating');
     let result: TemplateRunResult;
     try {
-      result = await rpc.workspaces.runTemplateWithAgents(workspaceId, {
-        agents: agentsToCreate,
-        yamlText: room?.coreYaml ?? null,
-        inputs: room?.inputs ?? {},
-        templateName: loaded.name,
-        ...(templateId ? { templateId } : {}),
-        ...(Object.keys(skillResolutions).length > 0 ? { skillResolutions } : {}),
-        entryPoint: 'template',
-      });
+      result = await rpc.workspaces.runTemplateWithAgents(
+        workspaceId,
+        buildManagedTemplateRunPayload({
+          agents: agentsToCreate,
+          yamlText: room?.coreYaml ?? null,
+          inputs: room?.inputs ?? {},
+          templateName: loaded.name,
+          templateId,
+          skillResolutions,
+          skillsRev17Supported,
+        })
+      );
     } catch (e) {
       for (const { i } of pending) setSlot(i, { status: 'failed', step: null });
       if (room) setRoomStatus('failed');
-      const serverDetail =
-        e instanceof RpcError && e.code === 'GatewayError' ? e.stringField('detail') : undefined;
+      const serverDetail = extractGatewayErrorDetail(e);
       setCreateError(serverDetail ?? failureText(e, 'Could not create from this template.'));
       setPhase('failed');
       return false;
@@ -1388,14 +1439,15 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         filled,
         templateName: loaded.name,
         templateId: templateId ?? null,
-        ...(Object.keys(skillResolutions).length > 0 ? { skillResolutions } : {}),
+        ...(skillsRev17Supported && Object.keys(skillResolutions).length > 0
+          ? { skillResolutions }
+          : {}),
         entryPoint: 'template',
       });
     } catch (e) {
       for (const { i } of pending) setSlot(i, { status: 'failed', step: null });
       if (makesRoom) setRoomStatus('failed');
-      const serverDetail =
-        e instanceof RpcError && e.code === 'GatewayError' ? e.stringField('detail') : undefined;
+      const serverDetail = extractGatewayErrorDetail(e);
       setCreateError(serverDetail ?? failureText(e, 'Could not create from this template.'));
       setPhase('failed');
       return;

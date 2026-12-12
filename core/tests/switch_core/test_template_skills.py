@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import time
 import uuid
@@ -28,6 +29,7 @@ from switch_core.db.models import (
     Template,
     require_tenant_id,
 )
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.template_install_store import (
     NewInstallResource,
@@ -2370,3 +2372,78 @@ resources:
                 resp_older_collision.json()["detail"]["code"]
                 == "unmatched_template_skills"
             )
+
+    async def test_concurrent_template_runs_reuse_winners_skill_without_500(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Should-fix #2: when two runs of the same template race on importing a
+        new skill, the loser of the unique violation reuses the winner's row
+        instead of failing with a 500."""
+        tenant_id = require_tenant_id()
+        async with session_factory() as session:
+            owner = await add_user(session, name="race-owner")
+            doc = """version: 2
+resources:
+  helper:
+    type: agent
+    name: helper
+    skills:
+      - name: race-skill
+        description: Racing inline skill
+        content: "# Race Skill\\n"
+"""
+            tpl = Template(
+                tenant_id=tenant_id,
+                owner_id=owner.id,
+                name="race-kit",
+                description="race",
+                kind="agent",
+                content=doc,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            session.add(tpl)
+            await session.commit()
+
+        specs = extract_template_agent_skills(doc)[0][2]
+        gate = asyncio.Event()
+        arrived = 0
+
+        class _SynchronizedSkillStore(SkillStore):
+            async def list_for_user(self, session: AsyncSession, owner_id: str):
+                nonlocal arrived
+                rows = await super().list_for_user(session, owner_id)
+                arrived += 1
+                if arrived == 2:
+                    gate.set()
+                await asyncio.wait_for(gate.wait(), timeout=5.0)
+                return rows
+
+        async def _run_one():
+            async with tenant_session(session_factory, tenant_id) as s:
+                res = await materialize_template_skills(
+                    s,
+                    session_factory,
+                    NullTrustClient(),
+                    tenant_id=tenant_id,
+                    owner_id=owner.id,
+                    template_id=tpl.id,
+                    template_slug=tpl.name,
+                    is_official=False,
+                    agent_skills_by_slot={"helper": specs},
+                    store=_SynchronizedSkillStore(),
+                )
+                await s.commit()
+                return res
+
+        r1, r2 = await asyncio.gather(_run_one(), _run_one())
+        assert r1.attached_by_slot["helper"] == r2.attached_by_slot["helper"]
+        assert len(r1.attached_by_slot["helper"]) == 1
+        winner_id = r1.attached_by_slot["helper"][0]
+        # Exactly one run created the row; the loser reused it without owning creation.
+        created_counts = sorted([len(r1.created_skill_ids), len(r2.created_skill_ids)])
+        assert created_counts == [0, 1]
+        async with session_factory() as session:
+            rows = await SkillStore().list_for_user(session, owner.id)
+            assert [r.id for r in rows] == [winner_id]

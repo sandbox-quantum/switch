@@ -38,7 +38,7 @@ import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import {
   serverSupportsSkillImport,
-  serverSupportsSkillSavedBy,
+  serverSupportsSkillsRev17,
   serverSupportsSkills,
 } from '@shared/core/switch-servers/gateway-compatibility';
 import type { LibraryItem, LibraryKind } from '@shared/core/switch-servers/library';
@@ -96,7 +96,7 @@ const LibraryPanel = observer(function LibraryPanel() {
   const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
   const skillsSupported = serverSupportsSkills(serverDeclaration);
   const skillImportSupported = serverSupportsSkillImport(serverDeclaration);
-  const skillSavedBySupported = serverSupportsSkillSavedBy(serverDeclaration);
+  const skillSavedBySupported = serverSupportsSkillsRev17(serverDeclaration);
   const offeredKinds = skillsSupported ? KINDS : KINDS.filter((k) => k.value !== 'skills');
   const [tab, setTab] = useState<LibraryTab>(
     initialKind === 'skills' && !skillsSupported ? 'references' : (initialKind ?? 'references')

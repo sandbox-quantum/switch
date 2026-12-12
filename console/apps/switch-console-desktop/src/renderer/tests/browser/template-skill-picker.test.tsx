@@ -9,7 +9,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import type { TemplateSkillPreviewPanel } from '@main/core/switch-servers/gateway-client';
+import {
+  buildManagedTemplateRunPayload,
+  extractGatewayErrorDetail,
+} from '@renderer/features/templates/template-use-view';
 import { TemplateSkillsPreviewSection } from '@renderer/features/templates/use/template-skills-section';
+import { serverSupportsSkillsRev17 } from '@shared/core/switch-servers/gateway-compatibility';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 import '@renderer/index.css';
 
 let container: HTMLDivElement | null = null;
@@ -173,5 +179,57 @@ describe('TemplateSkillsPreviewSection', () => {
     expect(text).not.toContain('Skills · attached to Code Reviewer');
     expect(text).not.toContain('pr-review');
     expect(text).not.toContain('Name in use');
+  });
+
+  it('omits templateId and skillResolutions on a revision 16 server and formats 422 list details', () => {
+    const rev16 = {
+      version: '0.41.0',
+      contracts: { 'gateway-api': { speaks: 16, accepts: 2 } },
+    };
+    const rev17 = {
+      version: '0.42.0',
+      contracts: { 'gateway-api': { speaks: 17, accepts: 2 } },
+    };
+
+    const payload16 = buildManagedTemplateRunPayload({
+      agents: [],
+      yamlText: null,
+      inputs: {},
+      templateName: 'notes-kit',
+      templateId: 'tpl-123',
+      skillResolutions: { 'shared-notes': 'rename' },
+      skillsRev17Supported: serverSupportsSkillsRev17(rev16),
+    });
+    expect(payload16).not.toHaveProperty('templateId');
+    expect(payload16).not.toHaveProperty('skillResolutions');
+
+    const payload17 = buildManagedTemplateRunPayload({
+      agents: [],
+      yamlText: null,
+      inputs: {},
+      templateName: 'notes-kit',
+      templateId: 'tpl-123',
+      skillResolutions: { 'shared-notes': 'rename' },
+      skillsRev17Supported: serverSupportsSkillsRev17(rev17),
+    });
+    expect(payload17.templateId).toBe('tpl-123');
+    expect(payload17.skillResolutions).toEqual({ 'shared-notes': 'rename' });
+
+    const list422 = new RpcError({
+      __switchConsoleRpcError: true,
+      code: 'GatewayError',
+      message: 'Switch gateway returned 422',
+      data: {
+        status: 422,
+        detail: [
+          {
+            loc: ['body', 'template_id'],
+            msg: 'Extra inputs are not permitted',
+            type: 'extra_forbidden',
+          },
+        ],
+      },
+    });
+    expect(extractGatewayErrorDetail(list422)).toBe('Extra inputs are not permitted');
   });
 });

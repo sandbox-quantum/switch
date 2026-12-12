@@ -31,7 +31,7 @@ import {
   type TemplateSkillPreviewPanel,
 } from "../../data/api";
 import { useBridges } from "../../data/hooks";
-import { serverSupportsSkillSavedBy } from "../resources/skillFiles";
+import { serverSupportsSkillsRev17 } from "../resources/skillFiles";
 
 const templatesClient = createTemplatesClient({
   call: async (path, request) => {
@@ -124,7 +124,7 @@ export default function TemplateRunDialog({
 }: TemplateRunDialogProps) {
   const navigate = useNavigate();
   const { session } = useAuth();
-  const canPreviewSkills = serverSupportsSkillSavedBy(session);
+  const canPreviewSkills = serverSupportsSkillsRev17(session);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
