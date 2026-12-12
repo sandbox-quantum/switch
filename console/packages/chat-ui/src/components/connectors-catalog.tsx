@@ -467,7 +467,7 @@ function ConnectorGrid({
   );
 }
 
-const GRID = 'grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3';
+const GRID = 'grid grid-cols-1 gap-2.5 md:grid-cols-2';
 
 function SectionTitle({ id, title, count }: { id: string; title: string; count: number }) {
   return (
@@ -493,14 +493,24 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
       slug={card.slug}
       name={card.name}
       badge={
-        card.beta && !card.comingSoon ? (
-          <Badge
-            variant="outline"
-            className="shrink-0 border-border-warning text-foreground-warning"
-          >
-            Beta
-          </Badge>
-        ) : undefined
+        <>
+          {card.beta && !card.comingSoon && (
+            <Badge
+              variant="outline"
+              className="shrink-0 border-border-warning text-foreground-warning"
+            >
+              Beta
+            </Badge>
+          )}
+          {card.badge && (
+            <Badge variant={TONE_BADGE[card.badge.tone]} className="shrink-0">
+              {card.badge.label}
+            </Badge>
+          )}
+          {card.meta && (
+            <span className="truncate text-xs font-normal text-foreground-muted">{card.meta}</span>
+          )}
+        </>
       }
       inert={card.comingSoon}
       onOpen={() => host.open(card.slug)}
@@ -538,15 +548,17 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
         ) : null
       }
     >
-      <span className="line-clamp-2 text-sm text-foreground-muted" title={card.description}>
+      <span
+        className="mt-0.5 block truncate text-xs text-foreground-muted"
+        title={card.description}
+      >
         {card.description}
       </span>
-      <span className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
-        {card.meta}
-        {card.badge && <Badge variant={TONE_BADGE[card.badge.tone]}>{card.badge.label}</Badge>}
-      </span>
       {card.detail && (
-        <span className="line-clamp-1 text-xs text-foreground-muted" title={card.detail}>
+        <span
+          className="mt-0.5 block truncate text-xs text-foreground-muted"
+          title={card.detail}
+        >
           {card.detail}
         </span>
       )}
