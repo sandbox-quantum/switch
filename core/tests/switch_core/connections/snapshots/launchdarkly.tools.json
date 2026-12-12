@@ -1,0 +1,1038 @@
+{
+  "service": "launchdarkly",
+  "measured_at": "2026-12-11",
+  "tools": [
+    {
+      "name": "find-o11y-project",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-agent-config-approvals",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-agent-configs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-agent-graphs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-agent-skills",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-ai-model-configs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-ai-tools",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-alert-firing-history",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-alerts",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-approval-requests",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-assignment-data-sources",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-automated-rollout-config",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-changes",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-context-attributes",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-context-instances",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-context-kinds",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-dashboards",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-datasets",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-doc",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-environment",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-environment-release-plans",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-environment-releases",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-error-group",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-evaluation-run-summary",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-evaluations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-experiment-metric-results",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-experiment-results",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-experiments",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-flag-code-references",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-flag-extinctions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-flag-health",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-flag-release-plans",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-flag-scheduled-changes",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-flag-status-across-envs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-flag-unique-context-exposures",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-flags",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-holdouts",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-incidents",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-keys",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-layers",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-member-self",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-metric-data-sources",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-metric-events",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-metrics",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-playgrounds",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-projects",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-prompt-snippets",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-rage-click-targets",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-removal-readiness",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-resource-views",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-rollout-completeness",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-sdk-active",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-segments",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-service-connections-usage",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-session-details",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-session-event-chunks",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-skills",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-teams",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-trace",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-trace-annotations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-trace-promotions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-vega-conversations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get-views",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list-view-resources",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "load-skill",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "preview-graph",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query-funnel",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-aggregations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-change-history",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-contexts",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-docs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-error-groups",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-flag-evaluations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-log-patterns",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-logs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-members",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-service-map",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-sessions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-stale-flags",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-timeline-events",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search-traces",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "create-agent-config",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-agent-config-approval",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-agent-graph",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-agent-skill",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-ai-model-config",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-ai-tool",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-alert",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-approval-request",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-assignment-data-source",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-automated-rollout-config",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-dashboard",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-dataset",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-environment",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-environment-release-plan",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-evaluation",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-experiment",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-flag",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-flag-release-plan",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-graph",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-metric",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-metric-data-source",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-playground",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-project",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-prompt-snippet",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-segment",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-trace-promotion",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create-view",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "link-view-resources",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "run-evaluation",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "apply-agent-config-approval",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "apply-approval-request",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "archive-automated-rollout-config",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "archive-flag",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "copy-flag-config",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "create-flag-release",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "create-trace-annotation",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-agent-config",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-agent-graph",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-agent-skill",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-ai-model-config",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-ai-tool",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-alert",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-dashboard",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-dataset",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-environment-release-plan",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-flag",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-flag-release-plan",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-graph",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-metric",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-prompt-snippet",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-segment",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete-view",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "review-approval-request",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "save-and-start-experiment-iteration",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "start-experiment-iteration",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "start-guarded-rollout",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "stop-experiment-iteration",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "stop-guarded-rollout",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "toggle-alert",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "toggle-flag",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "unlink-view-resources",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-agent-config",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-agent-graph",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-agent-skill",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-ai-model-config",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-ai-tool",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-alert",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-assignment-data-source",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-automated-rollout-config",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-dashboard",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-default-environment-release-plan",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-environment-release-plan",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-error-group-state",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-experiment",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-expiring-targets",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-flag",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-flag-release-plan",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-flag-targeting",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-metric",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-off-variation",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-playground",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-project",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-prompt-snippet",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-rollout",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-segment-rules",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-segment-targets",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-targeting-rules",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-trace-annotation",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update-view",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "get-sdk-key",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "never"
+    },
+    {
+      "name": "invite-members",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "never"
+    }
+  ]
+}
