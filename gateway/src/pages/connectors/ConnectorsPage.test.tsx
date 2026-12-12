@@ -117,7 +117,6 @@ describe("the Connectors catalogue", () => {
 
     expect(await screen.findByRole("img", { name: "Atlassian connected" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("heading", { name: /^Connected/ })).toBeTruthy();
     expect(screen.getByRole("heading", { name: /^Supported/ })).toBeTruthy();
     const soon = screen.getByRole("region", { name: /^Coming soon/ });
     expect(within(soon).getByText("Asana")).toBeTruthy();
@@ -525,7 +524,10 @@ describe("the Connectors catalogue", () => {
     answer({ "GET /service-connections": { connections: [docs] } });
     renderPage();
 
-    expect(await screen.findByText("Set up the Google app once, and everyone here can connect Docs.")).toBeTruthy();
+    expect(await screen.findByText("Needs setup")).toBeTruthy();
+    expect(screen.getByText("Needs setup").getAttribute("title")).toBe(
+      "Set up the Google app once, and everyone here can connect Docs.",
+    );
     fireEvent.click(screen.getByRole("button", { name: /^Set up / }));
     expect(screen.getByTestId("where").textContent).toBe("/settings/org/connector-apps?set_up=google-workspace");
 
@@ -548,11 +550,9 @@ describe("the Connectors catalogue", () => {
     renderPage();
 
     expect(await screen.findByText("Needs setup")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Set up Google Workspace's app for your organization once, and everyone in it can connect Google Workspace.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("Needs setup").getAttribute("title")).toBe(
+      "Set up Google Workspace's app for your organization once, and everyone in it can connect Google Workspace.",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Set up Google Workspace" }));
     expect(screen.getByTestId("where").textContent).toBe(
       "/settings/org/connectors?tab=apps&app=google-workspace&setup=google-workspace",
@@ -624,8 +624,10 @@ describe("the Connectors catalogue", () => {
       },
     });
     renderPage();
-    expect(await screen.findByText("Productivity · 3 people connected")).toBeTruthy();
-    expect(screen.getByText("Project management · 1 person connected")).toBeTruthy();
+    expect(await screen.findByLabelText("3 people connected")).toBeTruthy();
+    expect(screen.getByLabelText("1 person connected")).toBeTruthy();
+    expect(screen.getByText("Productivity")).toBeTruthy();
+    expect(screen.getByText("Project management")).toBeTruthy();
 
     cleanup();
     signedIn();

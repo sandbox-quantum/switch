@@ -46,7 +46,7 @@ export function ConnectorTile({
   return (
     <div
       className={cn(
-        'relative isolate flex items-center gap-3 rounded-lg border border-border px-3.5 py-3 transition-colors',
+        'relative isolate flex items-start gap-3.5 rounded-xl border border-border p-4 transition-colors',
         !inert && onOpen && 'hover:border-border-1 hover:bg-background-tertiary-2'
       )}
     >

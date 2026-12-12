@@ -1,4 +1,4 @@
-import { Check, Compass, MessageSquarePlus, Plus } from 'lucide-react';
+import { Check, Compass, MessageSquarePlus, Plus, Users } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import {
   type ConnectorCardView,
@@ -357,51 +357,25 @@ function ConnectorGrid({
     .filter((view) => !view.comingSoon)
     .sort((a, b) => Number(a.blocked) - Number(b.blocked));
   const comingSoon = cards.filter((view) => view.comingSoon);
-  const connected =
-    tab === 'discover' && !query.trim()
-      ? built.filter((view) => view.quick === 'connected')
-      : [];
-  const otherBuilt =
-    connected.length > 0 && connected.length < built.length
-      ? built.filter((view) => view.quick !== 'connected')
-      : [];
-  const splitConnected = connected.length > 0 && otherBuilt.length > 0;
 
   if (comingSoon.length === 0)
     return (
       <div className="flex flex-col gap-6">
-        {splitConnected ? (
-          <>
-            <section aria-labelledby="connectors-connected" className="flex flex-col gap-3">
-              <SectionTitle id="connectors-connected" title="Connected" count={connected.length} />
-              <div role="group" aria-label="Connected connectors" className={GRID}>
-                {connected.map(card)}
-              </div>
-            </section>
-            <section aria-labelledby="connectors-built" className="flex flex-col gap-3">
-              <SectionTitle id="connectors-built" title="Supported" count={otherBuilt.length} />
-              <div role="group" aria-label="Connectors" className={GRID}>
-                {otherBuilt.map(card)}
-              </div>
-            </section>
-          </>
-        ) : (
-          <div role="group" aria-label="Connectors" className={GRID}>
-            {built.map(card)}
-            {more && (
-              // Inside the grid, where the eye already is: the tabs alone did not
-              // tell people that Yours is not the whole catalog.
-              <button
-                type="button"
-                onClick={onBrowse}
-                className="focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-lg border border-dashed border-border p-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-background-tertiary-2 focus-visible:ring-2 focus-visible:outline-none"
-              >
-                <Compass className="size-5 shrink-0 text-foreground-muted" />
-                {toDiscoverText(query)}
-              </button>
-            )}
-          </div>
-        )}
+        <div role="group" aria-label="Connectors" className={GRID}>
+          {built.map(card)}
+          {more && (
+            // Inside the grid, where the eye already is: the tabs alone did not
+            // tell people that Yours is not the whole catalog.
+            <button
+              type="button"
+              onClick={onBrowse}
+              className="focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-border p-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-background-tertiary-2 focus-visible:ring-2 focus-visible:outline-none"
+            >
+              <Compass className="size-5 shrink-0 text-foreground-muted" />
+              {toDiscoverText(query)}
+            </button>
+          )}
+        </div>
         {tab === 'discover' && (
           <div className="border-t border-border pt-4">
             <RequestConnector onRequest={host.requestConnector} />
@@ -411,30 +385,13 @@ function ConnectorGrid({
     );
   return (
     <div className="flex flex-col gap-6">
-      {splitConnected ? (
-        <>
-          <section aria-labelledby="connectors-connected" className="flex flex-col gap-3">
-            <SectionTitle id="connectors-connected" title="Connected" count={connected.length} />
-            <div role="group" aria-label="Connected connectors" className={GRID}>
-              {connected.map(card)}
-            </div>
-          </section>
-          <section aria-labelledby="connectors-built" className="flex flex-col gap-3">
-            <SectionTitle id="connectors-built" title="Supported" count={otherBuilt.length} />
-            <div role="group" aria-label="Connectors" className={GRID}>
-              {otherBuilt.map(card)}
-            </div>
-          </section>
-        </>
-      ) : (
-        built.length > 0 && (
-          <section aria-labelledby="connectors-built" className="flex flex-col gap-3">
-            <SectionTitle id="connectors-built" title="Supported" count={built.length} />
-            <div role="group" aria-label="Connectors" className={GRID}>
-              {built.map(card)}
-            </div>
-          </section>
-        )
+      {built.length > 0 && (
+        <section aria-labelledby="connectors-built" className="flex flex-col gap-3">
+          <SectionTitle id="connectors-built" title="Supported" count={built.length} />
+          <div role="group" aria-label="Connectors" className={GRID}>
+            {built.map(card)}
+          </div>
+        </section>
       )}
       <section
         aria-labelledby="connectors-coming-soon"
@@ -467,7 +424,7 @@ function ConnectorGrid({
   );
 }
 
-const GRID = 'grid grid-cols-1 gap-2.5 md:grid-cols-2';
+const GRID = 'grid grid-cols-1 gap-3 md:grid-cols-2';
 
 function SectionTitle({ id, title, count }: { id: string; title: string; count: number }) {
   return (
@@ -485,32 +442,48 @@ function SectionTitle({ id, title, count }: { id: string; title: string; count: 
  * in one click, or marks a connection that is there and usable.
  * Disconnecting is only on the connector's page.
  */
+function parseCardMeta(card: ConnectorCardView): {
+  category: string;
+  peopleCount: number | null;
+  peopleLabel: string | null;
+} {
+  const parts = card.meta
+    .split(' · ')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const category = card.category ?? parts[0] ?? '';
+  const peoplePart = parts.find((part) => /\b(person|people)\s+connected\b/i.test(part)) ?? null;
+  const match = peoplePart?.match(/(\d+)/);
+  const peopleCount = match ? Number(match[1]) : null;
+  return {
+    category,
+    peopleCount: peopleCount !== null && peopleCount > 0 ? peopleCount : null,
+    peopleLabel: peoplePart,
+  };
+}
+
 function ConnectorCard({ card, host }: { card: ConnectorCardView; host: ConnectorsHost }) {
   const { quick } = card;
+  const { category, peopleCount, peopleLabel } = parseCardMeta(card);
+  // Skip the repetitive "Set up its app once..." sentence on cards that already
+  // show the Set up button; the full note remains on hover and the detail page.
+  const showDetail = Boolean(
+    card.detail && !(quick === 'set_up' && card.badge?.label === 'Needs setup')
+  );
   return (
     <ConnectorTile
       Icon={host.Icon}
       slug={card.slug}
       name={card.name}
       badge={
-        <>
-          {card.beta && !card.comingSoon && (
-            <Badge
-              variant="outline"
-              className="shrink-0 border-border-warning text-foreground-warning"
-            >
-              Beta
-            </Badge>
-          )}
-          {card.badge && (
-            <Badge variant={TONE_BADGE[card.badge.tone]} className="shrink-0">
-              {card.badge.label}
-            </Badge>
-          )}
-          {card.meta && (
-            <span className="truncate text-xs font-normal text-foreground-muted">{card.meta}</span>
-          )}
-        </>
+        card.beta && !card.comingSoon ? (
+          <Badge
+            variant="outline"
+            className="shrink-0 border-border-warning text-foreground-warning"
+          >
+            Beta
+          </Badge>
+        ) : undefined
       }
       inert={card.comingSoon}
       onOpen={() => host.open(card.slug)}
@@ -549,15 +522,37 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
       }
     >
       <span
-        className="mt-0.5 block truncate text-xs text-foreground-muted"
+        className="mt-1 block truncate text-sm text-foreground-muted"
         title={card.description}
       >
         {card.description}
       </span>
-      {card.detail && (
+      <span className="mt-2.5 flex flex-wrap items-center gap-1.5">
+        {category && (
+          <span className="inline-flex items-center rounded-md border border-border bg-background-1 px-2 py-0.5 text-xs text-foreground-muted">
+            {category}
+          </span>
+        )}
+        {peopleCount !== null && peopleLabel && (
+          <span
+            aria-label={peopleLabel}
+            title={peopleLabel}
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-background-1 px-2 py-0.5 text-xs text-foreground-muted"
+          >
+            <Users className="size-3 shrink-0" aria-hidden />
+            {peopleCount}
+          </span>
+        )}
+        {card.badge && (
+          <Badge variant={TONE_BADGE[card.badge.tone]} title={card.detail ?? undefined}>
+            {card.badge.label}
+          </Badge>
+        )}
+      </span>
+      {showDetail && (
         <span
-          className="mt-0.5 block truncate text-xs text-foreground-muted"
-          title={card.detail}
+          className="mt-1.5 block truncate text-xs text-foreground-muted"
+          title={card.detail ?? undefined}
         >
           {card.detail}
         </span>
