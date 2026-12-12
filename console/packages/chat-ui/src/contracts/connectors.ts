@@ -41,8 +41,8 @@ export type ConnectorCardView = {
   meta: string;
   /** Not built yet: listed in a section of its own, and opening nothing. */
   comingSoon: boolean;
-  /** Active behind `experimental_connectors`: shows a subtle Experimental badge. */
-  experimental?: boolean;
+  /** Active behind `beta_connectors`: shows a subtle Beta badge. */
+  beta?: boolean;
   /** Can't be used here as things stand: listed after the usable ones in its section. */
   blocked: boolean;
   /** Its state, where the control does not already say it. */
