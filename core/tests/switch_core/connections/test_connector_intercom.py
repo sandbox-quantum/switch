@@ -45,7 +45,7 @@ from switch_core.connections.sign_in_flows import (
 )
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS
+from switch_core.feature_flags import BETA_CONNECTORS
 from switch_core.keys import Keyring, MasterKey
 from switch_core.outbound import OutboundPolicy, OutboundURLRefused
 
@@ -71,7 +71,7 @@ def _broker(flag_on: bool) -> ServiceBroker:
         workspace_gate=False,
         public_url="https://switch.example.test",
         allow_non_expiring_keys=False,
-        feature_flags={EXPERIMENTAL_CONNECTORS: flag_on},
+        feature_flags={BETA_CONNECTORS: flag_on},
     )
 
 
@@ -151,7 +151,7 @@ def test_intercom_catalog_gating_minimal_scopes_and_tiers() -> None:
     defn = entry.definition
 
     assert defn.enabled is True
-    assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.feature_flag == BETA_CONNECTORS
     assert defn.category == "Customer support"
     assert defn.publisher == "Intercom"
     assert defn.adapter == "oauth"
@@ -246,7 +246,7 @@ def test_intercom_catalog_gating_minimal_scopes_and_tiers() -> None:
 
     broker_on = _broker(True)
     assert broker_on.is_enabled("intercom") is True
-    assert broker_on.is_experimental("intercom") is True
+    assert broker_on.is_beta("intercom") is True
 
 
 def test_intercom_adapter_registers_only_loopback_ports_and_mcp_scope() -> None:
@@ -264,7 +264,7 @@ def test_intercom_adapter_registers_only_loopback_ports_and_mcp_scope() -> None:
         oauth_clients={},
         http=http,
         registration=reg,
-        feature_flags={EXPERIMENTAL_CONNECTORS: False},
+        feature_flags={BETA_CONNECTORS: False},
     )
     assert "intercom" not in adapters_off
 
@@ -274,7 +274,7 @@ def test_intercom_adapter_registers_only_loopback_ports_and_mcp_scope() -> None:
         oauth_clients={},
         http=http,
         registration=reg,
-        feature_flags={EXPERIMENTAL_CONNECTORS: True},
+        feature_flags={BETA_CONNECTORS: True},
     )
     adapter = adapters_on["intercom"]
     assert isinstance(adapter, OAuthAdapter)

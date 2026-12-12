@@ -3,7 +3,7 @@ name: Intercom
 category: Customer support
 description: Search and manage Intercom conversations, contacts, companies and help articles, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: Intercom
 links:
   documentation: https://developers.intercom.com/docs/guides/mcp
