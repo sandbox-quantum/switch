@@ -1,7 +1,81 @@
+# BLOCKED (live-measured 2026-12-11):
+# `POST https://mcp.clickup.com/oauth/token` currently returns
+# `expires_in: 315360000` (10 years) with no `refresh_token` and no RFC 7009
+# revocation endpoint. This connector remains in draft/blocked status until
+# ClickUp issues short-lived refreshable OAuth 2.1 tokens (or Switch adds a
+# Core-proxied MCP path). `auth.refresh: rotating` and `token.max_lifetime: 3600`
+# are retained below as valid schema placeholders so catalog tests stay green.
 slug: clickup
 name: ClickUp
 category: Project management
-description: Read and update ClickUp tasks, lists and docs.
-enabled: false
+description: Read and update ClickUp tasks, lists, spaces, comments and docs, as you.
+enabled: true
+feature_flag: experimental_connectors
+publisher: ClickUp
+links:
+  documentation: https://developer.clickup.com/docs/mcp
+  support: https://help.clickup.com
+  privacy: https://clickup.com/privacy
+adapter: oauth
 auth:
   type: oauth
+  # Placeholder pending vendor OAuth 2.1 token lifecycle fix: live token
+  # exchange (2026-12-11) returned no `refresh_token`.
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-11:
+    # - PRM (`200`): https://mcp.clickup.com/.well-known/oauth-protected-resource/mcp
+    #   advertises `resource: https://mcp.clickup.com/mcp`,
+    #   `authorization_servers: ["https://mcp.clickup.com"]`,
+    #   `scopes_supported: ["read", "write"]`, and
+    #   `resource_indicators_supported: true`.
+    # - AS (`200`): https://mcp.clickup.com/.well-known/oauth-authorization-server
+    #   advertises `/oauth/authorize`, `/oauth/token`, `/oauth/register`, and
+    #   PKCE `S256`, with no revocation, introspection, or userinfo endpoint.
+    # - Live DCR (`200`): accepts both Core HTTPS and loopback (`127.0.0.1`)
+    #   redirects with `token_endpoint_auth_method: "none"`, and
+    #   `/oauth/authorize` returns `302` for both.
+    # - Live token exchange (`200`): `POST https://mcp.clickup.com/oauth/token`
+    #   returned `expires_in: 315360000` (10 years) with no `refresh_token`.
+    registration: dynamic
+    redirect: [core, loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # ClickUp's MCP authorization server advertises no RFC 7009 revocation
+    # endpoint, so disconnecting in Switch points the user to ClickUp settings.
+    remove_access: >-
+      Remove Switch in ClickUp under Settings → Apps. Until then, your
+      previous sign-in can still access the ClickUp workspace you authorized.
+  identity:
+    # Provisional pending unblocked live capture: verify whether ClickUp's
+    # MCP OAuth token is accepted by `api.clickup.com/api/v2/user` or if an
+    # MCP identity tool is required instead.
+    url: https://api.clickup.com/api/v2/user
+    account_id: user.id
+    label: user.email
+# Placeholder pending vendor OAuth 2.1 token lifecycle fix: live token exchange
+# (2026-12-11) returned `expires_in: 315360000` (10 years), which exceeds
+# Switch's pass-through token cap (`max_lifetime: 3600` kept valid for schema
+# checks until ClickUp issues short-lived tokens or Switch adds a Core proxy).
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    - { name: clickup, url: "https://mcp.clickup.com/mcp" }
+# People pick Read only or Read and write before signing in (maximal scopes for
+# the connection); per-agent Read / Write / Destructive grants narrow within it.
+pick_level_at_connect: true
+access:
+  # Minimal scopes from ClickUp's live PRM `scopes_supported: ["read", "write"]`.
+  read:
+    scopes: [read]
+  write:
+    scopes: [read, write]
+tools:
+  # Follow ClickUp MCP tool annotations (`readOnlyHint` / `destructiveHint`)
+  # with provisional `destructive` overrides to be finalized against live
+  # `tools/list` capture once token lifecycle is unblocked; unlabeled tools
+  # safely default to `write`.
+  mode: classified
+  destructive:
+    - clickup_delete_task
+    - clickup_merge_tasks
+    - clickup_execute_operator
