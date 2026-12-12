@@ -366,7 +366,7 @@ export default function SetupDialog({
               </Typography>
               {(app.serves ?? []).length > 0 && (
                 <Box data-testid="setup-serves">
-                  <Typography variant="body2" color="text.secondary">
+                  <Typography variant="body2" sx={{ color: "text.secondary" }}>
                     This app also signs people in to these connectors, so setting it up here sets up all of them:
                   </Typography>
                   <Stack direction="row" useFlexGap spacing={0.75} sx={{ flexWrap: "wrap", mt: 0.75 }}>
