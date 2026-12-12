@@ -151,13 +151,16 @@ export function authKitViewPage(
         cancel();
       };
 
-      contents.on('will-navigate', (event) => {
-        apply(policy.decide(event.url, 'navigate'), event.url, () => event.preventDefault());
+      contents.on('will-navigate', (event, url = event.url) => {
+        apply(policy.decide(url, 'navigate'), url, () => event.preventDefault());
       });
-      contents.on('will-redirect', (event) => {
-        if (!event.isMainFrame) return;
-        apply(policy.decide(event.url, 'redirect'), event.url, () => event.preventDefault());
-      });
+      contents.on(
+        'will-redirect',
+        (event, url = event.url, _isInPlace, isMainFrame = event.isMainFrame ?? true) => {
+          if (!isMainFrame) return;
+          apply(policy.decide(url, 'redirect'), url, () => event.preventDefault());
+        }
+      );
       contents.setWindowOpenHandler(({ url }) => {
         const decision = policy.windowOpen(url);
         if (decision.kind === 'link') requestExternalLinkOpen(url);

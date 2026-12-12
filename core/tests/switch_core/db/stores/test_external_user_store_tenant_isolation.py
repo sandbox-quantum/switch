@@ -322,3 +322,13 @@ async def test_confirm_link_request_inserts_claim_with_request_tenant_id() -> No
     assert "'usr-123'" in compiled
     mock_session.delete.assert_awaited_once_with(request)
     mock_session.flush.assert_awaited_once()
+    mock_session.reset_mock()
+    with tenant_scope("tenant-other"):
+        await store.confirm_link_request(mock_session, request)
+
+    assert mock_session.execute.call_count == 1
+    insert_stmt = mock_session.execute.call_args[0][0]
+    compiled = str(insert_stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "INSERT INTO external_user_claims" in compiled
+    assert "'tenant-abc'" in compiled
+    assert "'tenant-other'" not in compiled

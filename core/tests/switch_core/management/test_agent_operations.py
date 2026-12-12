@@ -2798,7 +2798,36 @@ class TestARuleWaitsForTheOwner:
         await _restricted(harness, solo_id)
         async with harness.session_factory() as session:
             session.add(Tenant(id="tenant-other", slug="other", name="Other"))
+            await session.flush()
+            local_bridge_client = Client(
+                transport_user_id="@bridge-local:test",
+                display_name="bridge",
+                type="collaboration_bridge",
+            )
+            local_user_client = Client(
+                transport_user_id="@sam-local:test",
+                display_name="sam",
+                type="external_user",
+            )
+            session.add_all([local_bridge_client, local_user_client])
+            await session.flush()
+            local_bridge = CollaborationBridge(
+                type="slack",
+                display_name="Slack",
+                client_id=local_bridge_client.id,
+                status="active",
+            )
+            session.add(local_bridge)
+            await session.flush()
+            local_sam = ExternalUser(
+                bridge_id=local_bridge.id,
+                external_user_id="U-sam-local",
+                external_username="sam",
+                client_id=local_user_client.id,
+            )
+            session.add(local_sam)
             await session.commit()
+            local_sam_id = local_sam.id
         async with tenant_session(harness.session_factory, "tenant-other") as session:
             bridge_client = Client(
                 type="bridge",
@@ -2810,7 +2839,12 @@ class TestARuleWaitsForTheOwner:
                 transport_user_id="@other-slack-user:test",
                 display_name="outsider",
             )
-            session.add_all([bridge_client, account_client])
+            shared_client = Client(
+                type="external_user",
+                transport_user_id="@other-slack-sam:test",
+                display_name="sam",
+            )
+            session.add_all([bridge_client, account_client, shared_client])
             await session.flush()
             bridge = CollaborationBridge(
                 type="slack",
@@ -2821,13 +2855,21 @@ class TestARuleWaitsForTheOwner:
             )
             session.add(bridge)
             await session.flush()
-            session.add(
-                ExternalUser(
-                    bridge_id=bridge.id,
-                    external_user_id="U-OUTSIDER",
-                    external_username="outsider",
-                    client_id=account_client.id,
-                )
+            session.add_all(
+                [
+                    ExternalUser(
+                        bridge_id=bridge.id,
+                        external_user_id="U-OUTSIDER",
+                        external_username="outsider",
+                        client_id=account_client.id,
+                    ),
+                    ExternalUser(
+                        bridge_id=bridge.id,
+                        external_user_id="U-SAM-OTHER",
+                        external_username="sam",
+                        client_id=shared_client.id,
+                    ),
+                ]
             )
             await session.commit()
 
@@ -2842,6 +2884,22 @@ class TestARuleWaitsForTheOwner:
         assert refused.status_code != 200, refused.text
         assert "nobody in this workspace is named 'outsider'" in refused.text
         assert desk.posted == []
+
+        held = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {
+                "agent_name": "solo",
+                "user_names": ["sam"],
+                "room_ids": [desk.room_id],
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        await desk.send(await desk.in_person(owner), "solo confirm")
+        assert (await _rules(harness, solo_id))[-1]["users"] == [local_sam_id]
 
 
 class TestGetAdvancedConfig:
