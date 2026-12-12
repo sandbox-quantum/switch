@@ -428,7 +428,11 @@ export class ProviderStatuses {
     Provider,
     { revision: string; verdict: Exclude<LoginVerdict, 'unreachable'> }
   >();
-  /** The verdict on each box model login an agent picked over its provider's (`chosenBoxLogin`), by provider and revision. */
+  /**
+   * The verdict on each box model login an agent picked over its provider's
+   * (`chosenBoxLogin`), by provider and revision, until a forced check of the
+   * provider (`check` with `verify`).
+   */
   private readonly chosenVerdicts = new Map<string, LoginVerdict>();
   /** The box model logins whose check refused them for a provider, by provider and revision (`boxLoginKey`). */
   private readonly refusedBoxLogins = new Set<string>();
@@ -588,6 +592,10 @@ export class ProviderStatuses {
    */
   async check(provider: Provider, options: { verify?: boolean } = {}): Promise<ProviderStatus> {
     const sequence = ++this.checks;
+    // A forced check (a login given or rechecked, a refusal an agent reported)
+    // asks again of the box model logins agents picked, too: one refused may
+    // have been fixed since, one accepted revoked.
+    if (options.verify === true) this.forgetChosenVerdicts(provider);
     const at = this.deps.now();
     const checkedAt = new Date(at).toISOString();
     const unasked = this.testDue(provider) && options.verify !== false;
@@ -888,6 +896,13 @@ export class ProviderStatuses {
     const chosen = await this.chosenBoxLogin(provider, modelLogin);
     if (chosen && 'refused' in chosen) throw new ChosenBoxLoginRefused(chosen.refused);
     return chosen?.login ?? login;
+  }
+
+  /** What the checks said of the box model logins `provider`'s agents picked, forgotten. */
+  private forgetChosenVerdicts(provider: Provider): void {
+    const prefix = `${provider}\n`;
+    for (const key of [...this.chosenVerdicts.keys()])
+      if (key.startsWith(prefix)) this.chosenVerdicts.delete(key);
   }
 
   /** A recheck tries again the box model logins once refused for `provider`. */

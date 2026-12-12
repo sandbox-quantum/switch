@@ -336,6 +336,32 @@ describe('a provider signing in with the box’s model login', () => {
     expect((await providers.givenLogin('cline'))?.boxModelLogin).toBe('anthropic');
   });
 
+  it('asks again of a picked box login once the provider is checked for real, or an agent was refused', async () => {
+    give('model:anthropic', 'model-key', key('anthropic', { model: 'claude-sonnet-5' }));
+    give('model:groq', 'model-key', key('groq', { model: 'llama-3.3-70b-versatile' }));
+    let groq: 'ok' | 'rejected' = 'rejected';
+    const { providers } = statuses({
+      check: async (login) => (login.revision.startsWith('model:groq') ? groq : 'ok'),
+    });
+    await expect(providers.givenLogin('cline', 'groq')).rejects.toBeInstanceOf(
+      ChosenBoxLoginRefused
+    );
+    // Its billing fixed at Groq: the refusal stands until a check asks again.
+    groq = 'ok';
+    await expect(providers.givenLogin('cline', 'groq')).rejects.toBeInstanceOf(
+      ChosenBoxLoginRefused
+    );
+    await providers.check('cline', { verify: true });
+    expect((await providers.givenLogin('cline', 'groq'))?.boxModelLogin).toBe('groq');
+    // Revoked at Groq since: an agent's refusal has it asked again.
+    groq = 'rejected';
+    expect((await providers.givenLogin('cline', 'groq'))?.boxModelLogin).toBe('groq');
+    providers.signInRefused('agent-1', 'cline', '2026-12-11T12:00:00Z');
+    await expect(providers.givenLogin('cline', 'groq')).rejects.toBeInstanceOf(
+      ChosenBoxLoginRefused
+    );
+  });
+
   it('passes over a box login its check refused, for the next one that fits', async () => {
     give('model:anthropic', 'model-key', key('anthropic', { model: 'claude-sonnet-5' }));
     give('model:amazon-bedrock', 'model-key', key('amazon-bedrock', { region: 'eu-central-1' }));

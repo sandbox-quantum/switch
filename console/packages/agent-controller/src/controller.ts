@@ -856,9 +856,16 @@ export async function runController(
         const named = target(id);
         if ('problem' in named) return failedResult(named.problem.code, named.problem.message);
         logins.forget(named.modelProvider);
-        // No test prompt: the providers move off a removed login at once.
+        // Removed, no test prompt: the providers move off it at once. Still
+        // there, it is tried for real, as a provider's recheck is.
+        const present = await logins.get(named.modelProvider).then(
+          (got) => !('problem' in got),
+          () => false
+        );
         const statuses = await Promise.all(
-          users(named.modelProvider).map((provider) => providers.check(provider, { verify: false }))
+          users(named.modelProvider).map((provider) =>
+            providers.check(provider, { verify: present })
+          )
         );
         void reconcileLocally();
         await reporter?.sendNow();

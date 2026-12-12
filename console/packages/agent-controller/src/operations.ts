@@ -76,8 +76,9 @@ export type OperationDeps = {
    * `provider.login`, `provider.recheck` and `provider.check_login` name in
    * place of a provider. `takeUp`: one was given or replaced, so every
    * provider that signs in with it takes up its new revision; `recheck`: one
-   * was removed (or is to be checked again), so the providers using it move
-   * off it at once; `check`: one sent only to be checked. Absent: refused as
+   * was removed, so the providers using it move off it at once, or is to be
+   * checked again, and is tried for real; `check`: one sent only to be
+   * checked. Absent: refused as
    * unsupported.
    */
   modelLogins?: {

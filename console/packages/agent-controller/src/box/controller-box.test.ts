@@ -487,6 +487,57 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('tries a box model login for real when asked to check it again while the box still has it', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'model:anthropic',
+        login: {
+          kind: 'model-key',
+          credential: modelKeyLoginCredential({
+            provider: 'anthropic',
+            key: 'anthropic-key-placeholder',
+            model: 'claude-sonnet-5',
+          }),
+        },
+      }),
+    });
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'the box reporting');
+    // Given: the box takes it up, and Claude Code signs in with it.
+    const operation = (id: string, kind: string, params: Record<string, unknown>) => {
+      core.addOperation({ id, kind, agent_id: null, params, created_at: '2026-01-01T00:00:00Z' });
+      core.push('operation.pending', { operation_id: id, kind, agent_id: null });
+    };
+    operation('op-take-up', 'provider.login', { provider: 'model:anthropic', method: 'sealed' });
+    await waitFor(() => core.results.has('op-take-up'), 'the login taken up');
+    expect(core.results.get('op-take-up')).toMatchObject({
+      outcome: 'succeeded',
+      output: { model_login: { used_by: expect.arrayContaining(['claude']) } },
+    });
+    const before = runtime.loginProbeVerifies.length;
+    operation('op-recheck-model', 'provider.recheck', { provider: 'model:anthropic' });
+    await waitFor(() => core.results.has('op-recheck-model'), 'the recheck answered');
+    expect(core.results.get('op-recheck-model')).toMatchObject({
+      outcome: 'succeeded',
+      output: {
+        model_login: { provider: 'model:anthropic', used_by: expect.arrayContaining(['claude']) },
+      },
+    });
+    const verifies = runtime.loginProbeVerifies.slice(before);
+    expect(verifies.length).toBeGreaterThan(0);
+    expect(verifies.every(Boolean)).toBe(true);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('refuses a browser sign-in for a provider the box does not carry', async () => {
     core.setAssignment({ revision: 1, agents: [] });
     // Pi offered (its server's flag on), but signed in on a box only with a key.
