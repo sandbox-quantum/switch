@@ -202,3 +202,9 @@ class TestChunking:
         assert all(len(c) <= MAX_MESSAGE for c in chunks)
         assert all(c.count("```") == 2 for c in chunks)
         assert chunks[1].startswith("```\n    line")
+
+    def test_a_long_run_of_backticks_after_an_open_fence_makes_progress(self) -> None:
+        body = "```\n" + "`" * 5000
+        chunks = chunk_message(body)
+        assert len(chunks) == 2
+        assert all(len(c) <= MAX_MESSAGE for c in chunks)
