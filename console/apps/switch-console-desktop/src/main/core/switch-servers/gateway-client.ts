@@ -3838,6 +3838,7 @@ export type TemplateSkillPreviewRow = {
   status: TemplateSkillPreviewStatus;
   suggestedSlug: string | null;
   existingSkillId: string | null;
+  reusedFromTemplate?: boolean;
 };
 
 export type TemplateSkillPreviewPanel = {
@@ -3873,6 +3874,7 @@ export async function previewTemplateSkills(
         status: TemplateSkillPreviewStatus;
         suggested_slug: string | null;
         existing_skill_id: string | null;
+        reused_from_template?: boolean;
       }[];
     }[];
   };
@@ -3888,6 +3890,7 @@ export async function previewTemplateSkills(
         status: row.status,
         suggestedSlug: row.suggested_slug ?? null,
         existingSkillId: row.existing_skill_id ?? null,
+        reusedFromTemplate: row.reused_from_template ?? false,
       })),
     })),
   };

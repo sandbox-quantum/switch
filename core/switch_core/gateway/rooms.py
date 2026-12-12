@@ -181,7 +181,7 @@ from switch_core.template_skills import (
     undo_materialized_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
-from switch_core.trust.client import NullTrustClient, TrustClient
+from switch_core.trust.client import TrustClient
 
 logger = logging.getLogger(__name__)
 
@@ -872,6 +872,8 @@ async def run_template_with_agents(
     body: TemplateRunBody,
     rooms_yaml: Annotated[RoomYamlService, Depends(get_room_yaml_service)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> dict[str, Any] | JSONResponse:
@@ -901,6 +903,8 @@ async def run_template_with_agents(
         inputs=body.inputs,
         template_name=body.template_name,
         room_addressing={},
+        session=session,
+        trust_client=trust_client,
     )
 
 
@@ -1086,8 +1090,8 @@ async def _run_as_person(
     inputs: dict[str, Any] | None,
     template_name: str,
     room_addressing: dict[str, list[str]],
-    session: AsyncSession | None = None,
-    trust_client: TrustClient | None = None,
+    session: AsyncSession,
+    trust_client: TrustClient,
     template_id: str | None = None,
     skill_resolutions: dict[str, SkillResolutionChoice] | None = None,
     is_v2: bool = False,
@@ -1128,12 +1132,7 @@ async def _run_as_person(
             for c in checked
             if c.plan.library_skills
         }
-        if (
-            is_v2
-            and session is not None
-            and template_id != BUDDY_TEMPLATE_ID
-            and agent_skills_by_slot
-        ):
+        if is_v2 and template_id != BUDDY_TEMPLATE_ID and agent_skills_by_slot:
             is_official = bool(
                 template_id is not None and template_id.startswith("official:")
             )
@@ -1141,7 +1140,7 @@ async def _run_as_person(
                 materialized = await materialize_template_skills(
                     session,
                     protocol.session_factory,
-                    trust_client or NullTrustClient(),
+                    trust_client,
                     tenant_id=tenant_id,
                     owner_id=user.id,
                     template_id=template_id,
@@ -1150,7 +1149,26 @@ async def _run_as_person(
                     agent_skills_by_slot=agent_skills_by_slot,
                     skill_resolutions=skill_resolutions,
                 )
+                updated_revisions: dict[str, int] = {}
+                if materialized.updated_skill_ids:
+                    from switch_core.db.stores.skill_store import SkillStore
+                    from switch_core.gateway.skills import (
+                        notify_agent_skills_changed,
+                        nudge_after_commit,
+                    )
+
+                    skill_store = SkillStore()
+                    notify_ids: set[str] = set()
+                    for sid in materialized.updated_skill_ids:
+                        for att in await skill_store.list_skill_agents(session, sid):
+                            notify_ids.add(att.id)
+                    if notify_ids:
+                        updated_revisions = await notify_agent_skills_changed(
+                            session, sorted(notify_ids)
+                        )
                 await session.commit()
+                if updated_revisions:
+                    nudge_after_commit(updated_revisions)
                 created_skill_ids = materialized.created_skill_ids
             except TemplateSkillError as exc:
                 await session.rollback()

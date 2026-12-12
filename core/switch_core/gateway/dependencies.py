@@ -291,7 +291,7 @@ def get_trust_connection_check() -> TrustConnectionCheck:
 
 
 def get_trust_client() -> TrustClient:
-    return _state.get("trust_client") or NullTrustClient()
+    return _state["trust_client"]  # type: ignore[no-any-return]
 
 
 def get_protocol() -> AgentCore:

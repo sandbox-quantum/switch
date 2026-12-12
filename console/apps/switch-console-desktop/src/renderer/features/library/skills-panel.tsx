@@ -293,10 +293,18 @@ export function SkillsPanel({
                 onClick={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
               />
               <div className="pointer-events-none flex flex-1 flex-col gap-2 p-4">
-                <div className="flex items-center gap-2 pr-8">
+                <div className="flex flex-wrap items-center gap-2 pr-8">
                   <Sparkles className="size-4.5 shrink-0 text-foreground-muted" />
                   <h3 className="min-w-0 truncate font-medium text-foreground">{skill.title}</h3>
                   <Badge variant="secondary">Yours</Badge>
+                  {skill.templateUpdateAvailable && (
+                    <Badge
+                      variant="secondary"
+                      className="bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                    >
+                      Template update available
+                    </Badge>
+                  )}
                 </div>
                 <p className="line-clamp-2 text-sm text-foreground-muted">
                   {skill.description || <span className="italic">No description.</span>}
@@ -435,17 +443,29 @@ function SkillDetailView({
       </>
     ) : null;
   const trustBanner =
-    skill.trustStatus === 'alerted' ? (
-      <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
-        <strong>Switch Trust flagged this skill when it was saved.</strong>{' '}
-        {skill.trustNote ? `${skill.trustNote}. ` : ''}
-        It&apos;s saved and agents can use it.
-      </div>
-    ) : skill.trustStatus === 'errored' ? (
-      <div className="bg-muted/40 text-muted-foreground rounded-md border border-border px-3 py-2 text-xs">
-        Switch Trust couldn&apos;t fully check this skill when it was saved.{' '}
-        {skill.trustNote ? `${skill.trustNote} ` : ''}
-        It&apos;s saved as is.
+    skill.templateUpdateAvailable ||
+    skill.trustStatus === 'alerted' ||
+    skill.trustStatus === 'errored' ? (
+      <div className="flex flex-col gap-2">
+        {skill.templateUpdateAvailable && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            <strong>Template update available.</strong> The template this skill came from has newer
+            content, and your edited copy was kept.
+          </div>
+        )}
+        {skill.trustStatus === 'alerted' ? (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            <strong>Switch Trust flagged this skill when it was saved.</strong>{' '}
+            {skill.trustNote ? `${skill.trustNote}. ` : ''}
+            It&apos;s saved and agents can use it.
+          </div>
+        ) : skill.trustStatus === 'errored' ? (
+          <div className="bg-muted/40 text-muted-foreground rounded-md border border-border px-3 py-2 text-xs">
+            Switch Trust couldn&apos;t fully check this skill when it was saved.{' '}
+            {skill.trustNote ? `${skill.trustNote} ` : ''}
+            It&apos;s saved as is.
+          </div>
+        ) : null}
       </div>
     ) : null;
 

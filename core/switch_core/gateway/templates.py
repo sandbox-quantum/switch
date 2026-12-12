@@ -84,6 +84,7 @@ from switch_core.template_skills import (
     TemplateSkillError,
     extract_template_agent_skills,
     preview_template_skills,
+    validate_template_skills_for_save,
 )
 from switch_core.template_v2 import is_v2_text
 
@@ -343,6 +344,11 @@ def _require_storable(content: str) -> None:
             status_code=422,
             detail="; ".join(f.message for f in result.errors if f.blocking),
         )
+    if is_v2_text(content):
+        try:
+            validate_template_skills_for_save(content)
+        except (TemplateSkillError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _require_within_size_limit(content: str, config: SwitchConfig) -> None:

@@ -3692,6 +3692,8 @@ export interface SkillSummary {
   trust_note?: string | null;
   saved_by_agent_id?: string | null;
   saved_by_agent_name?: string | null;
+  template_id?: string | null;
+  template_update_available?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -3718,6 +3720,7 @@ export interface TemplateSkillPreviewRow {
   status: TemplateSkillPreviewStatus;
   suggested_slug: string | null;
   existing_skill_id: string | null;
+  reused_from_template?: boolean;
 }
 
 export interface TemplateSkillPreviewPanel {

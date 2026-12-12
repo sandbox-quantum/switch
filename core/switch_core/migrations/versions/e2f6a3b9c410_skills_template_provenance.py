@@ -1,9 +1,11 @@
-"""Add nullable template provenance columns and partial unique index on `user_skills`.
+"""Add nullable template provenance columns, partial unique index, and tenant-scoped agent FK on `user_skills`.
 
 Marked `expand_only`: adds nullable `template_id` (plain Text, no FK so
 `official:` templates work), `template_skill_key`, and `template_content_sha256`
 columns plus a partial unique index `(tenant_id, owner_id, template_id,
-template_skill_key) WHERE template_id IS NOT NULL`.
+template_skill_key) WHERE template_id IS NOT NULL`, and replaces the single-column
+`user_skills_saved_by_agent_id_fkey` foreign key with the tenant-scoped composite
+`fk_user_skills_saved_by_agent` (`(tenant_id, saved_by_agent_id) -> agents(tenant_id, id)`).
 """
 
 import sqlalchemy as sa

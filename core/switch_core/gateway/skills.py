@@ -104,7 +104,7 @@ def set_skills_change_notifier(notifier: SkillsChangeNotifier | None) -> None:
     _skills_change_notifier = notifier
 
 
-async def _notify_agent_skills_changed(
+async def notify_agent_skills_changed(
     session: AsyncSession, agent_ids: list[str]
 ) -> dict[str, int]:
     """Bump managed agent definitions + controller revisions before commit."""
@@ -115,9 +115,13 @@ async def _notify_agent_skills_changed(
     )
 
 
-def _nudge_after_commit(revisions: dict[str, int]) -> None:
+def nudge_after_commit(revisions: dict[str, int]) -> None:
     if _skills_change_notifier is not None and revisions:
         _skills_change_notifier.nudge_controllers(require_tenant_id(), revisions)
+
+
+_notify_agent_skills_changed = notify_agent_skills_changed
+_nudge_after_commit = nudge_after_commit
 
 
 _ISOLATED_SKILLS_FEATURE = "skills.isolated"
@@ -146,6 +150,8 @@ class SkillSummary(BaseModel):
     trust_note: str | None = None
     saved_by_agent_id: str | None = None
     saved_by_agent_name: str | None = None
+    template_id: str | None = None
+    template_update_available: bool = False
     created_at: str
     updated_at: str
 
@@ -318,6 +324,7 @@ def _to_summary(
     file_count: int,
     bundle_sha256: str | None = None,
     saved_by_agent_name: str | None = None,
+    template_update_available: bool = False,
 ) -> SkillSummary:
     trust_status, trust_note = _effective_trust_fields(
         skill, current_bundle_sha256=bundle_sha256
@@ -338,6 +345,8 @@ def _to_summary(
         trust_note=trust_note,
         saved_by_agent_id=skill.saved_by_agent_id,
         saved_by_agent_name=saved_by_agent_name,
+        template_id=skill.template_id,
+        template_update_available=template_update_available,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
     )
@@ -470,6 +479,9 @@ async def list_skills(
     file_counts = await store.file_counts(session, ids)
     bundle_hashes = await store.bundle_hashes(session, ids)
     agent_names = await store.saved_by_agent_names(session, skills)
+    from switch_core.template_skills import skill_template_update_flags
+
+    update_flags = await skill_template_update_flags(session, skills, store=store)
     return [
         _to_summary(
             s,
@@ -482,6 +494,7 @@ async def list_skills(
                 if s.saved_by_agent_id is not None
                 else None
             ),
+            template_update_available=update_flags.get(s.id, False),
         )
         for s in skills
     ]
@@ -1213,6 +1226,11 @@ async def get_skill(
     agents = await store.list_skill_agents(session, bundle.skill.id)
     support = await _controller_skill_support(session, [a.id for a in agents])
     agent_names = await store.saved_by_agent_names(session, [bundle.skill])
+    from switch_core.template_skills import skill_template_update_flags
+
+    update_flags = await skill_template_update_flags(
+        session, [bundle.skill], store=store
+    )
     return _to_detail(
         bundle,
         owner_name=owner.name if owner else None,
@@ -1223,6 +1241,7 @@ async def get_skill(
             if bundle.skill.saved_by_agent_id is not None
             else None
         ),
+        template_update_available=update_flags.get(bundle.skill.id, False),
     )
 
 
@@ -1369,6 +1388,11 @@ async def update_skill(
     _nudge_after_commit(revisions)
     support = await _controller_skill_support(session, [a.id for a in agents])
     saved_by_names = await store.saved_by_agent_names(session, [updated.skill])
+    from switch_core.template_skills import skill_template_update_flags
+
+    update_flags = await skill_template_update_flags(
+        session, [updated.skill], store=store
+    )
     return _to_detail(
         updated,
         owner_name=user.name,
@@ -1379,6 +1403,7 @@ async def update_skill(
             if updated.skill.saved_by_agent_id
             else None
         ),
+        template_update_available=update_flags.get(updated.skill.id, False),
     )
 
 

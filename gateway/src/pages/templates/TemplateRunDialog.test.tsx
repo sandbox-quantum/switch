@@ -194,4 +194,83 @@ room:
       expect(screen.getByText(/Missing required param/)).toBeTruthy();
     });
   });
+
+  it("renders v2 skill clash plan, hides raw placeholders, sends skill_resolutions, and shows preview errors", async () => {
+    vi.mocked(api.fetchTemplateContent).mockResolvedValue(`version: 2
+params:
+  agent_name:
+    type: string
+resources:
+  reviewer:
+    type: agent
+    name: "{agent_name}"`);
+    vi.mocked(api.previewTemplateSkills).mockResolvedValue({
+      template_id: "t-v2",
+      template_name: "Review Kit",
+      skill_plan: [
+        {
+          slot: "reviewer",
+          agent_name: "{agent_name}",
+          skills: [
+            {
+              name: "pr-review",
+              kind: "inline",
+              status: "clash",
+              suggested_slug: "pr-review-review-kit",
+              existing_skill_id: "sk-1",
+              reused_from_template: false,
+            },
+            {
+              name: "my-lib-skill",
+              kind: "named",
+              status: "reused",
+              suggested_slug: null,
+              existing_skill_id: "sk-2",
+              reused_from_template: false,
+            },
+          ],
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t-v2" templateName="Review Kit" onClose={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Name in use")).toBeTruthy();
+    });
+    expect(screen.queryByText(/\{agent_name\}/)).toBeNull();
+    expect(screen.getByText("Skills")).toBeTruthy();
+    expect(screen.getByText("From your Library.")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/agent_name/), { target: { value: "Code Reviewer" } });
+    expect(screen.getByText("Skills · attached to Code Reviewer")).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText("Use my existing pr-review instead"));
+    fireEvent.click(screen.getByRole("button", { name: "Run template" }));
+
+    await waitFor(() => {
+      expect(vi.mocked(gatewayFetch.gatewayFetch)).toHaveBeenCalledWith(
+        "/gateway/rooms/from-template-document",
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining('"skill_resolutions":{"pr-review":"use_existing"}'),
+        })
+      );
+    });
+
+    cleanup();
+    vi.mocked(api.previewTemplateSkills).mockRejectedValueOnce(new Error("Invalid skill name"));
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t-v2" templateName="Broken Kit" onClose={vi.fn()} />
+      </MemoryRouter>
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/Could not preview skills for this template: Invalid skill name/)).toBeTruthy();
+    });
+  });
 });

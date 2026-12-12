@@ -28,6 +28,8 @@ export type LibrarySkillSummary = {
   trustNote: string | null;
   savedByAgentId?: string | null;
   savedByAgentName?: string | null;
+  templateId?: string | null;
+  templateUpdateAvailable?: boolean;
   createdAt: string;
   updatedAt: string;
 };

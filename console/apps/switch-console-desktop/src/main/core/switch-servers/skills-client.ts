@@ -32,6 +32,8 @@ type SkillSummaryJson = {
   trust_note?: string | null;
   saved_by_agent_id?: string | null;
   saved_by_agent_name?: string | null;
+  template_id?: string | null;
+  template_update_available?: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -102,6 +104,8 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     trustNote: r.trust_note ?? null,
     savedByAgentId: r.saved_by_agent_id ?? null,
     savedByAgentName: r.saved_by_agent_name ?? null,
+    templateId: r.template_id ?? null,
+    templateUpdateAvailable: r.template_update_available ?? false,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };

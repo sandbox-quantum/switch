@@ -103,6 +103,20 @@ function parseTemplateParams(yaml: string): ParamDef[] {
   return params;
 }
 
+function resolveSkillPanelHeading(
+  agentName: string,
+  inputs: Record<string, string | boolean>,
+): string {
+  const resolved = agentName.replace(/\{([^{}]+)\}/g, (_, key: string) => {
+    const val = inputs[key.trim()];
+    return typeof val === "string" && val.trim() ? val.trim() : `{${key}}`;
+  });
+  if (!resolved.trim() || /\{[^{}]+\}/.test(resolved)) {
+    return "Skills";
+  }
+  return `Skills · attached to ${resolved}`;
+}
+
 export default function TemplateRunDialog({
   templateId,
   templateName,
@@ -118,6 +132,7 @@ export default function TemplateRunDialog({
   const [params, setParams] = useState<ParamDef[]>([]);
   const [inputs, setInputs] = useState<Record<string, string | boolean>>({});
   const [skillPanels, setSkillPanels] = useState<TemplateSkillPreviewPanel[]>([]);
+  const [skillPreviewError, setSkillPreviewError] = useState<string | null>(null);
   const [skillResolutions, setSkillResolutions] = useState<
     Record<string, "rename" | "use_existing">
   >({});
@@ -134,18 +149,31 @@ export default function TemplateRunDialog({
         setParams(parsedParams);
         const isV2 = /^version:\s*2(?:\s|#|$)/m.test(content);
         if (isV2 && canPreviewSkills) {
-          const preview = await previewTemplateSkills(templateId).catch(() => null);
-          if (!active) return;
-          const panels = preview?.skill_plan ?? [];
-          setSkillPanels(panels);
-          const defaults: Record<string, "rename" | "use_existing"> = {};
-          for (const panel of panels) {
-            for (const row of panel.skills) {
-              if (row.status === "clash") defaults[row.name] = "rename";
+          try {
+            const preview = await previewTemplateSkills(templateId);
+            if (!active) return;
+            setSkillPreviewError(null);
+            const panels = preview?.skill_plan ?? [];
+            setSkillPanels(panels);
+            const defaults: Record<string, "rename" | "use_existing"> = {};
+            for (const panel of panels) {
+              for (const row of panel.skills) {
+                if (row.status === "clash") defaults[row.name] = "rename";
+              }
             }
+            setSkillResolutions(defaults);
+          } catch (previewErr) {
+            if (!active) return;
+            setSkillPanels([]);
+            setSkillResolutions({});
+            setSkillPreviewError(
+              previewErr instanceof Error
+                ? previewErr.message
+                : "Could not preview skills for this template.",
+            );
           }
-          setSkillResolutions(defaults);
         } else {
+          setSkillPreviewError(null);
           setSkillPanels([]);
           setSkillResolutions({});
         }
@@ -290,10 +318,15 @@ export default function TemplateRunDialog({
                   />
                 ),
               )}
+              {skillPreviewError && (
+                <Alert severity="warning">
+                  Could not preview skills for this template: {skillPreviewError}
+                </Alert>
+              )}
               {skillPanels.map((panel) => (
                 <Paper key={panel.slot} variant="outlined" sx={{ p: 2 }}>
                   <Typography variant="subtitle2">
-                    Skills · attached to {panel.agent_name}
+                    {resolveSkillPanelHeading(panel.agent_name, inputs)}
                   </Typography>
                   <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 1.5 }}>
                     Skills the template carries are copied into your Library.
@@ -337,7 +370,9 @@ export default function TemplateRunDialog({
                             : row.status === "clash"
                               ? "You already have a different skill with this name."
                               : row.status === "reused"
-                                ? "Your copy from the last time you used this template."
+                                ? row.reused_from_template
+                                  ? "Your copy from the last time you used this template."
+                                  : "From your Library."
                                 : row.status === "built_in"
                                   ? "Switch's own skill."
                                   : `This template needs a skill called ${row.name} that you don't have.`}
