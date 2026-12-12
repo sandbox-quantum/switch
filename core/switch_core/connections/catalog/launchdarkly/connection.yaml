@@ -1,7 +1,113 @@
 slug: launchdarkly
 name: LaunchDarkly
 category: Deployment
-description: Read and change LaunchDarkly feature flags across environments.
-enabled: false
+description: Inspect and manage LaunchDarkly feature flags, targeting rules, segments, experiments and AI configs across environments, as you.
+enabled: true
+feature_flag: experimental_connectors
+publisher: LaunchDarkly
+links:
+  documentation: https://launchdarkly.com/docs/home/launchdarkly-mcp/hosted
+  support: https://support.launchdarkly.com
+  privacy: https://launchdarkly.com/policies/privacy
+adapter: oauth
 auth:
   type: oauth
+  # Live-measured 2026-12-11: `/trust/oauth/token` returns a new refresh token
+  # on every refresh (`expires_in: 7200`) and immediately invalidates the prior
+  # refresh token (`401 invalid_grant`).
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-11:
+    # https://mcp.launchdarkly.com/.well-known/oauth-protected-resource/mcp
+    # points to authorization server https://app.launchdarkly.com, whose
+    # RFC 8414 metadata at
+    # https://app.launchdarkly.com/.well-known/oauth-authorization-server
+    # advertises dynamic client registration
+    # (https://app.launchdarkly.com/trust/oauth/register/dcr), PKCE S256 only,
+    # and RFC 7009 revocation (https://app.launchdarkly.com/trust/oauth/revoke).
+    # Live DCR (`201`) accepts both loopback (`127.0.0.1`) and HTTPS redirect
+    # URIs as a public PKCE client (`token_endpoint_auth_method: none`,
+    # `grant_types: [authorization_code, refresh_token]`), and
+    # `/trust/oauth/authorize` renders LaunchDarkly sign-in (`200`) for both.
+    registration: dynamic
+    redirect: [loopback, core]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Live-probed 2026-12-11: although AS metadata advertises
+    # `/trust/oauth/revoke`, calling it with standard RFC 7009 public-client
+    # parameters returns `401 {"code":"unauthorized","message":"Invalid account ID header"}`.
+    # Omit `revocation_discovered` so disconnect cleanly directs users to
+    # LaunchDarkly's authorization settings without failing.
+    remove_access: >-
+      Remove Switch in LaunchDarkly under Account settings → Authorization (or
+      Organization settings → OAuth applications → Revoke application). Until
+      then, existing access can continue until it expires or is revoked.
+  identity:
+    # Live-verified 2026-12-11: `/api/v2/members/me` returns HTTP 400 on MCP
+    # tokens; `/api/v2/caller-identity` returns `200` with
+    # `{"accountId", "audience", "authKind", "clientId", "clientName",
+    # "expiresAt", "memberId", "scopes", "serviceToken"}`.
+    url: https://app.launchdarkly.com/api/v2/caller-identity
+    account_id: [accountId, memberId]
+    label: memberId
+# Live-measured 2026-12-11: `/trust/oauth/token` returns `expires_in: 7200` with `refresh_token`.
+token: { kind: pass_through, max_lifetime: 7200 }
+mcp:
+  servers:
+    # LaunchDarkly's hosted MCP server supports server-side read-only mode via
+    # `?writes=none`, so Read grants are enforced both at the OAuth scope layer
+    # (excluding `writer`), the vendor server layer (`?writes=none`), and the
+    # Switch session-host classification proxy.
+    - name: launchdarkly
+      url: "https://mcp.launchdarkly.com/mcp"
+      read_url: "https://mcp.launchdarkly.com/mcp?writes=none"
+# People pick Read only or Read and write when connecting (sets the maximal
+# OAuth scope ceiling); per-agent grants narrow Read / Write / Destructive
+# within that connection.
+pick_level_at_connect: true
+access:
+  # Live-probed PRM `scopes_supported`: reader, writer, observability,
+  # offline_access. Read excludes `writer` so read-only connections cannot
+  # toggle flags, modify targeting/rollouts, or mutate segments/experiments.
+  read:
+    scopes:
+      - reader
+      - observability
+      - offline_access
+  write:
+    scopes:
+      - reader
+      - writer
+      - observability
+      - offline_access
+tools:
+  # Live-captured 2026-12-11 (172 tools on https://mcp.launchdarkly.com/mcp;
+  # 83 read-only tools verified on `?writes=none`; see
+  # snapshots/launchdarkly.tools.json). Vendor annotates all 172 tools with
+  # readOnlyHint / destructiveHint; Switch hard-blocks `get-sdk-key` (which
+  # vendor marks readOnlyHint: true despite returning server-side SDK secrets),
+  # elevates `start-guarded-rollout` to destructive, and pins key flag/delete
+  # tools in `destructive` as defense-in-depth.
+  mode: classified
+  destructive:
+    - start-guarded-rollout
+    - toggle-flag
+    - delete-flag
+    - archive-flag
+    - update-flag-targeting
+    - update-targeting-rules
+    - update-rollout
+    - copy-flag-config
+    - apply-approval-request
+    - review-approval-request
+    - delete-alert
+    - delete-dashboard
+    - delete-dataset
+    - delete-segment
+    - delete-metric
+    - delete-agent-config
+    - start-experiment-iteration
+    - stop-experiment-iteration
+    - stop-guarded-rollout
+  never:
+    - get-sdk-key
+    - invite-members
