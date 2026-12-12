@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.agent_exposure import others_can_address
 from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
 from switch_core.bridges.agent.operations.registry import operation
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, AgentDefinition, Skill, require_tenant_id
 from switch_core.db.session_scope import tenant_session
@@ -57,9 +58,10 @@ async def _load_caller_agent(session: AsyncSession, agent_id: str) -> Agent:
 
 
 async def _require_private_library_access(session: AsyncSession, agent: Agent) -> str:
-    """Return `agent.owner_id` iff the agent has an owner and nobody outside
-    the owner and their own agents can address it."""
-    if not agent.owner_id:
+    """Return the acting owner id iff the agent has an acting owner and nobody
+    outside the owner and their own agents can address it."""
+    owner_id = await acting_owner_id(session, agent)
+    if not owner_id:
         raise ValueError(
             "This agent has no owner, so it cannot access or modify a personal skill Library."
         )
@@ -70,7 +72,7 @@ async def _require_private_library_access(session: AsyncSession, agent: Agent) -
             "attach, or detach Library skills. Ask your owner to make the change or "
             "narrow your addressing policy to only your owner and your owner's agents."
         )
-    return agent.owner_id
+    return owner_id
 
 
 async def _resolve_target_agent(
@@ -91,7 +93,10 @@ async def _resolve_target_agent(
             select(Agent).where(Agent.tenant_id == tenant_id, Agent.name == wanted)
         )
     ).scalar_one_or_none()
-    if target is None or target.owner_id != owner_id:
+    target_owner_id = (
+        await acting_owner_id(session, target) if target is not None else None
+    )
+    if target is None or target_owner_id != owner_id:
         raise ValueError(f"Agent {wanted!r} not found among your owner's agents.")
     return target
 
@@ -247,12 +252,13 @@ async def list_skills() -> dict[str, Any]:
                 }
             )
 
-        library_accessible = (
-            agent.owner_id is not None and not await others_can_address(session, agent)
+        owner_id = await acting_owner_id(session, agent)
+        library_accessible = owner_id is not None and not await others_can_address(
+            session, agent
         )
         library_out: list[dict[str, Any]] = []
-        if library_accessible and agent.owner_id is not None:
-            owner_skills = await _SKILL_STORE.list_for_user(session, agent.owner_id)
+        if library_accessible and owner_id is not None:
+            owner_skills = await _SKILL_STORE.list_for_user(session, owner_id)
             file_counts = await _SKILL_STORE.file_counts(
                 session, [s.id for s in owner_skills]
             )

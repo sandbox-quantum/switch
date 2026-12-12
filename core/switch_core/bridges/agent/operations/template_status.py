@@ -23,6 +23,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.official_templates import official_template
+from switch_core.skill_validation import render_skill_markdown
 from switch_core.template_installs import (
     AGENT_FIELDS,
     Differs,
@@ -34,6 +35,7 @@ from switch_core.template_installs import (
 from switch_core.template_skills import (
     BUDDY_TEMPLATE_ID,
     skill_has_template_update,
+    strict_validate_inline_spec,
 )
 
 _STORE = TemplateInstallStore()
@@ -121,19 +123,29 @@ async def get_template_status() -> dict[str, Any]:
         if name in yours and yours[name] != recommended[name]
     ]
     if install.template_id != BUDDY_TEMPLATE_ID and plan.library_skills:
-        latest_specs = {s.name: s for s in plan.library_skills if s.kind == "inline"}
+        latest_specs = {
+            s.name: strict_validate_inline_spec(s)
+            for s in plan.library_skills
+            if s.kind == "inline"
+        }
         for bundle in attached_bundles:
             if (
                 bundle.skill.template_id == install.template_id
                 and skill_has_template_update(bundle, latest_specs)
             ):
                 spec = latest_specs[bundle.skill.template_skill_key or ""]
+                recommended_content = render_skill_markdown(
+                    bundle.skill.slug,
+                    spec.description or "",
+                    spec.content or "",
+                    fallback_to_frontmatter=False,
+                )
                 diff_rows.append(
                     asdict(
                         Differs(
                             f"skill:{bundle.skill.slug}",
                             bundle.content,
-                            spec.content or "",
+                            recommended_content,
                         )
                     )
                 )

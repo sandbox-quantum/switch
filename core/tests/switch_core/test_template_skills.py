@@ -13,17 +13,19 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.addressing import owner_only_policy
+from switch_core.addressing import AddressingPolicy, owner_only_policy
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.definitions import (
     create_room_from_yaml,
     run_template,
 )
+from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
     ApiKey,
+    AuditEvent,
     Client,
     Skill,
     Template,
@@ -47,16 +49,17 @@ from switch_core.gateway.skills import (
 from switch_core.gateway.templates import router as templates_router
 from switch_core.management.template_updates import TemplateUpdates
 from switch_core.official_templates import OfficialTemplate, official_template
-from switch_core.template_runs import RunUndone
+from switch_core.template_runs import NewAgentPlan, RunUndone
 from switch_core.template_skills import (
     BUDDY_TEMPLATE_ID,
     TemplateSkillError,
+    TemplateSkillSpec,
     extract_template_agent_skills,
+    match_template_skills_to_plans,
     materialize_template_skills,
     parse_agent_skills,
     preview_template_skills,
     skill_has_template_update,
-    skill_template_update_flags,
     undo_materialized_template_skills,
     update_official_template_library_skills,
     validate_template_skills_for_save,
@@ -686,11 +689,13 @@ resources:
             auto_bundle = await store.get_bundle(session, auto_row.id)
             assert auto_bundle is not None and "# Auto V2" in auto_bundle.content
 
-            flags = await skill_template_update_flags(
-                session, [auto_row, manual_row], store=store
-            )
-            assert flags.get(auto_row.id, False) is False
-            assert flags.get(manual_row.id, False) is True
+            manual_bundle = await store.get_bundle(session, manual_row.id)
+            assert manual_bundle is not None
+            latest_v2_specs = {
+                s.name: s for s in extracted_v2[0][2] if s.kind == "inline"
+            }
+            assert skill_has_template_update(auto_bundle, latest_v2_specs) is False
+            assert skill_has_template_update(manual_bundle, latest_v2_specs) is True
 
     async def test_route_probes_for_buddy_spoof_agent_run_and_run_undone(
         self,
@@ -1488,7 +1493,7 @@ resources:
                 )
                 assert resp.status_code == 200, resp.text
                 rows = {r["id"]: r for r in resp.json()}
-                assert rows[flag_skill_id]["template_update_available"] is True
+                assert rows[flag_skill_id]["template_update_available"] is False
 
             # Should-fix #4: agent-route run_template updating a Library copy in place
             # notifies attached agents via agent_skills_changed + nudge_controllers.
@@ -1748,10 +1753,9 @@ resources:
                 await report_status(client, ctrl, 1, providers=[provider("claude")])
             ).status_code == 200
 
-            def _console_agent(name: str) -> dict[str, object]:
+            def _console_agent(slot: str, name: str) -> dict[str, object]:
                 return {
-                    # Console sends slot = setup.name (NOT "agent"!)
-                    "slot": name,
+                    "slot": slot,
                     "name": name,
                     "description": "Helper",
                     "display_name": None,
@@ -1769,7 +1773,7 @@ resources:
                     "connections": [],
                 }
 
-            # 1a. Singular v1 template with Console's real payload (slot="notes-v1f")
+            # 1a. Singular v1 template with Console's exact slot key ("agent")
             # and clash choice "rename" -> attaches my-named, fresh-inline, and shared-notes-notes-kit!
             with patch(
                 "switch_core.template_runs.TemplateAgents.create",
@@ -1779,7 +1783,7 @@ resources:
                     "/gateway/rooms/from-template",
                     cookies=cookies_for(owner),
                     json={
-                        "agents": [_console_agent("notes-v1f")],
+                        "agents": [_console_agent("agent", "notes-v1f")],
                         "yaml": None,
                         "inputs": {},
                         "template_name": "notes-kit",
@@ -1790,7 +1794,7 @@ resources:
             assert resp_rename.status_code == 201, resp_rename.text
             assert len(captured_plans) == 1
             slot_name, attached_ids = captured_plans[0]
-            assert slot_name == "notes-v1f"
+            assert slot_name == "agent"
             async with session_factory() as session:
                 store = SkillStore()
                 fresh = await store.get_by_owner_slug(session, owner.id, "fresh-inline")
@@ -1801,7 +1805,7 @@ resources:
                 assert renamed is not None
                 assert set(attached_ids) == {named_skill.skill.id, fresh.id, renamed.id}
 
-            # 1b. agents: list with placeholder "{team}-reviewer" matched via inputs
+            # 1b. agents: list with exact slot key "{team}-reviewer"
             captured_plans.clear()
             with patch(
                 "switch_core.template_runs.TemplateAgents.create",
@@ -1811,7 +1815,7 @@ resources:
                     "/gateway/rooms/from-template",
                     cookies=cookies_for(owner),
                     json={
-                        "agents": [_console_agent("acme-reviewer")],
+                        "agents": [_console_agent("{team}-reviewer", "acme-reviewer")],
                         "yaml": None,
                         "inputs": {"team": "acme"},
                         "template_name": "review-list-kit",
@@ -1819,7 +1823,7 @@ resources:
                     },
                 )
             assert resp_list.status_code == 201, resp_list.text
-            assert captured_plans == [("acme-reviewer", (named_skill.skill.id,))]
+            assert captured_plans == [("{team}-reviewer", (named_skill.skill.id,))]
 
             # 1c. Unclaimed template skills refused 422 when no plan claims the slot
             resp_unclaimed = await client.post(
@@ -1920,7 +1924,7 @@ resources:
                         "/gateway/rooms/from-template",
                         cookies=cookies_for(owner),
                         json={
-                            "agents": [_console_agent("notes-v1f-2")],
+                            "agents": [_console_agent("agent", "notes-v1f-2")],
                             "yaml": None,
                             "inputs": {},
                             "template_name": "notes-kit",
@@ -2157,7 +2161,7 @@ resources:
             )
             assert resp_long.status_code == 422, resp_long.text
 
-            # 2. Timing probe: 12 placeholders + 200-char slot finishes fast (< 0.5s)
+            # 2. Timing probe: call match_template_skills_to_plans directly (no HTTP noise)
             twelve_ph_doc = """agents:
   - name: "{p1}-{p2}-{p3}-{p4}-{p5}-{p6}-{p7}-{p8}-{p9}-{p10}-{p11}-{p12}-end"
     provider: claude
@@ -2172,20 +2176,31 @@ resources:
     directory: "/tmp/fast2"
     instructions: "Fast 2."
 """
-            t0 = time.monotonic()
-            resp_timing = await client.post(
-                "/gateway/rooms/from-template",
-                cookies=cookies_for(owner),
-                json={
-                    "agents": [_agent("a" * 200, "fast-bot")],
-                    "yaml": twelve_ph_doc,
-                    "inputs": {},
-                    "template_name": "timing-probe",
-                },
+            timing_plan = NewAgentPlan(
+                slot="a" * 200,
+                name="fast-bot",
+                description="Fast",
+                display_name=None,
+                icon_url=None,
+                instructions="Fast.",
+                provider="claude",
+                machine="probe-slot-box",
+                model=None,
+                advanced_config={},
+                isolation="shared",
+                auto_mode=False,
+                auto_approve=False,
+                directory="/tmp/fast",
+                addressing="owner",
+                can_manage_agents=False,
+                connections=[],
             )
-            elapsed = time.monotonic() - t0
-            assert resp_timing.status_code == 422, resp_timing.text
-            assert elapsed < 0.5, f"12-placeholder match took {elapsed:.3f}s"
+            t0 = time.perf_counter()
+            with pytest.raises(TemplateSkillError) as timing_exc:
+                match_template_skills_to_plans(twelve_ph_doc, [timing_plan])
+            elapsed = time.perf_counter() - t0
+            assert timing_exc.value.code == "unmatched_template_skills"
+            assert elapsed < 0.1, f"12-placeholder match took {elapsed:.4f}s"
 
             # 3. Console-shaped payload: A (allow_existing, with new + clashing inline skills)
             # filled by existing agent, only B sent with slot="{b_name}" -> 201, B gets NO skills,
@@ -2247,49 +2262,6 @@ resources:
                 )
                 assert lib_slugs == ["skill-a", "skill-b"]
 
-            # 3b. Fable's case 1 (older Console): A `{team}-bot` (allow_existing, skills) filled,
-            # only B sent as slot="ops-bot" (not a slot key) -> 422 asking to update Console!
-            resp_fable_1 = await client.post(
-                "/gateway/rooms/from-template",
-                cookies=cookies_for(owner),
-                json={
-                    "agents": [_agent("ops-bot", "ops-bot")],
-                    "yaml": None,
-                    "inputs": {},
-                    "template_name": "standin-inline-kit",
-                    "template_id": tpl_standin_inline.id,
-                },
-            )
-            assert resp_fable_1.status_code == 422, resp_fable_1.text
-            assert resp_fable_1.json()["detail"]["code"] == "update_console_required"
-            assert (
-                resp_fable_1.json()["detail"]["message"]
-                == "This template gives its agents skills. Update Switch Console to run it."
-            )
-
-            # 3c. Fable's case 2 (older Console): A `{a_name}` (allow_existing, skills) created new
-            # + B `{b_name}`, sent with agent names instead of slot keys -> 422 asking to update Console!
-            resp_fable_2 = await client.post(
-                "/gateway/rooms/from-template",
-                cookies=cookies_for(owner),
-                json={
-                    "agents": [
-                        _agent("alice-bot", "alice-bot"),
-                        _agent("bob-bot", "bob-bot"),
-                    ],
-                    "yaml": None,
-                    "inputs": {},
-                    "template_name": "standin-kit",
-                    "template_id": tpl_standin.id,
-                },
-            )
-            assert resp_fable_2.status_code == 422, resp_fable_2.text
-            assert resp_fable_2.json()["detail"]["code"] == "update_console_required"
-            assert (
-                resp_fable_2.json()["detail"]["message"]
-                == "This template gives its agents skills. Update Switch Console to run it."
-            )
-
             # 4. Plans sent OUT OF ORDER ([B, A]) with exact slot keys -> no swap!
             captured.clear()
             with patch(
@@ -2315,25 +2287,7 @@ resources:
                 ("{a_name}", "alice-bot", (skill_a.skill.id,)),
             ]
 
-            # 5. Older Console on multi-agent template with skills -> 422 update_console_required
-            resp_ambig = await client.post(
-                "/gateway/rooms/from-template",
-                cookies=cookies_for(owner),
-                json={
-                    "agents": [
-                        _agent("x-bot", "x-bot"),
-                        _agent("y-bot", "y-bot"),
-                    ],
-                    "yaml": None,
-                    "inputs": {},
-                    "template_name": "ambig-kit",
-                    "template_id": tpl_ambig.id,
-                },
-            )
-            assert resp_ambig.status_code == 422, resp_ambig.text
-            assert resp_ambig.json()["detail"]["code"] == "update_console_required"
-
-            # 6. Slot key beats name match (fable's nit): fixed A `writer` (allow_existing, skills)
+            # 5. Slot key beats name match: fixed A `writer` (allow_existing, skills)
             # filled by existing agent, and B (`reviewer`) named `"writer"` sent with slot="reviewer"
             # -> 201, slot key "reviewer" wins, B gets NO skills, A is skipped!
             captured.clear()
@@ -2447,3 +2401,343 @@ resources:
         async with session_factory() as session:
             rows = await SkillStore().list_for_user(session, owner.id)
             assert [r.id for r in rows] == [winner_id]
+
+    async def test_agent_template_run_exposure_gate_provenance_and_audit(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Blocking #2: exposed agent is refused when running a template with Library
+        skills; private agent records saved_by_agent_id and writes audit rows on both
+        import and in-place update."""
+        tenant_id = require_tenant_id()
+        harness = build_harness(session_factory)
+
+        class _FakeRoomYaml:
+            async def resolve_defaults(self, _text, inputs, **_kw):
+                return dict(inputs or {})
+
+            async def builtins_for(self, *, user_id, name, email, **_kw):
+                return {"$creator": name or email or user_id}
+
+        harness.protocol.config.feature_flags = {
+            "additional_agent_providers": True,
+            "grok_build": False,
+        }
+        harness.protocol.config.template_max_bytes = 65536
+        harness.protocol.telemetry = None
+        harness.protocol.trust_client = NullTrustClient()
+        harness.protocol.room_yaml_service = lambda: _FakeRoomYaml()
+        owner = await add_member(session_factory, "agent-gate-owner")
+
+        async with session_factory() as session:
+            suffix = uuid.uuid4().hex[:6]
+
+            async def _create_caller(name: str, policy: dict[str, object]) -> Agent:
+                k = ApiKey(
+                    user_id=owner.id,
+                    key_hash=f"h-{name}-{suffix}",
+                    encrypted_key="e",
+                    label=name,
+                    type="agent",
+                )
+                c = Client(
+                    transport_user_id=f"@{name}-{suffix}:test.local",
+                    display_name=name,
+                    type="agent",
+                )
+                session.add_all([k, c])
+                await session.flush()
+                ag = Agent(
+                    name=name,
+                    description="",
+                    agent_type="always_on",
+                    connector_type="claude_code",
+                    integration_profile="mcp",
+                    client_id=c.id,
+                    api_key_id=k.id,
+                    owner_id=owner.id,
+                    addressing_policy=policy,
+                    can_manage_agents=True,
+                )
+                session.add(ag)
+                await session.flush()
+                return ag
+
+            exposed_agent = await _create_caller(
+                "exposed-runner", AddressingPolicy(default="allow").model_dump()
+            )
+            private_agent = await _create_caller(
+                "private-runner", owner_only_policy([]).model_dump()
+            )
+
+            tpl_doc_v1 = """version: 2
+resources:
+  helper:
+    type: agent
+    name: helper-from-agent
+    provider: claude
+    machine: gate-box
+    directory: /tmp/helper
+    instructions: Help out.
+    skills:
+      - name: agent-tpl-skill
+        description: Agent template skill v1
+        content: "# Agent Template Skill V1\\n"
+"""
+            tpl = Template(
+                tenant_id=tenant_id,
+                owner_id=owner.id,
+                name="agent-gate-kit",
+                description="Agent gate test",
+                kind="agent",
+                content=tpl_doc_v1,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            session.add(tpl)
+            await session.commit()
+
+        transport = httpx.ASGITransport(app=harness.app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            ctrl = await enroll_console(harness, client, owner, name="gate-box")
+            await connect(client, ctrl)
+            assert (
+                await report_status(client, ctrl, 1, providers=[provider("claude")])
+            ).status_code == 200
+
+        async def _fake_create(_self, _tid, _uid, checked):
+            return []
+
+        prev = op_context._protocol
+        op_context._protocol = harness.protocol
+        try:
+            # 1. Exposed agent (anyone_policy) is refused before anything is written.
+            with (
+                call_context(
+                    CallContext(
+                        agent_id=exposed_agent.id, session_key=None, session=None
+                    )
+                ),
+                patch(
+                    "switch_core.template_runs.TemplateAgents.create", new=_fake_create
+                ),
+                pytest.raises(ValueError, match="Refused: your addressing policy"),
+            ):
+                await run_template(tpl.id)
+
+            async with session_factory() as session:
+                assert await SkillStore().list_for_user(session, owner.id) == []
+
+            # 2. Private agent succeeds: creates skill with saved_by_agent_id + audit row (created=True)
+            with (
+                call_context(
+                    CallContext(
+                        agent_id=private_agent.id, session_key=None, session=None
+                    )
+                ),
+                patch(
+                    "switch_core.template_runs.TemplateAgents.create", new=_fake_create
+                ),
+            ):
+                await run_template(tpl.id)
+
+            async with session_factory() as session:
+                skill_row = await SkillStore().get_by_owner_slug(
+                    session, owner.id, "agent-tpl-skill"
+                )
+                assert skill_row is not None
+                assert skill_row.saved_by_agent_id == private_agent.id
+                audits = list(
+                    (
+                        await session.execute(
+                            select(AuditEvent)
+                            .where(
+                                AuditEvent.tenant_id == tenant_id,
+                                AuditEvent.action == AuditAction.SKILL_SAVED_BY_AGENT,
+                                AuditEvent.target_id == skill_row.id,
+                            )
+                            .order_by(AuditEvent.id.asc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert len(audits) == 1
+                assert audits[0].details["created"] is True
+                assert audits[0].details["agent_id"] == private_agent.id
+
+                # Clear saved_by_agent_id and bump template to v2 to verify in-place update sets it back + audits!
+                skill_row.saved_by_agent_id = None
+                tpl_row = await session.get(Template, tpl.id)
+                assert tpl_row is not None
+                tpl_row.content = tpl_doc_v1.replace("V1", "V2").replace(
+                    "skill v1", "skill v2"
+                )
+                await session.commit()
+
+            # 3. Private agent re-runs updated template -> in-place update sets saved_by_agent_id + audit (created=False)
+            with (
+                call_context(
+                    CallContext(
+                        agent_id=private_agent.id, session_key=None, session=None
+                    )
+                ),
+                patch(
+                    "switch_core.template_runs.TemplateAgents.create", new=_fake_create
+                ),
+            ):
+                await run_template(tpl.id)
+
+            async with session_factory() as session:
+                skill_row = await SkillStore().get_by_owner_slug(
+                    session, owner.id, "agent-tpl-skill"
+                )
+                assert skill_row is not None
+                assert skill_row.saved_by_agent_id == private_agent.id
+                audits = list(
+                    (
+                        await session.execute(
+                            select(AuditEvent)
+                            .where(
+                                AuditEvent.tenant_id == tenant_id,
+                                AuditEvent.action == AuditAction.SKILL_SAVED_BY_AGENT,
+                                AuditEvent.target_id == skill_row.id,
+                            )
+                            .order_by(AuditEvent.id.asc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert len(audits) == 2
+                assert sorted(bool(a.details["created"]) for a in audits) == [
+                    False,
+                    True,
+                ]
+                assert all(a.details["agent_id"] == private_agent.id for a in audits)
+        finally:
+            op_context._protocol = prev
+
+    async def test_from_template_malformed_yaml_returns_400(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Should-fix #4: malformed yaml with no template_id returns 400 Invalid YAML, not 500."""
+        harness = build_harness(session_factory)
+        harness.gateway_app.include_router(rooms_router, prefix="/rooms")
+        harness.gateway_app.dependency_overrides[gw_deps.get_agent_store] = lambda: (
+            harness.protocol.agent_store
+        )
+        harness.gateway_app.dependency_overrides[gw_deps.get_room_yaml_service] = (
+            lambda: object()
+        )
+        harness.gateway_app.dependency_overrides[gw_deps.get_trust_client] = lambda: (
+            NullTrustClient()
+        )
+        owner = await add_member(session_factory, "bad-yaml-owner")
+        transport = httpx.ASGITransport(app=harness.app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            resp = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [],
+                    "yaml": "room: [unclosed",
+                    "inputs": {},
+                    "template_name": "broken",
+                },
+            )
+            assert resp.status_code == 400, resp.text
+            assert "Invalid YAML" in resp.json()["detail"]
+
+    async def test_official_update_and_diff_validate_legacy_and_unquoted_colon(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Should-fix #6: official-template update and skill_has_template_update
+        strictly validate inline specs: legacy {name, content} derives a description
+        (never rendering empty description), and unquoted colons in frontmatter
+        description do not raise."""
+        tenant_id = require_tenant_id()
+        async with session_factory() as session:
+            owner = await add_user(session, name="official-strict-owner")
+            store = SkillStore()
+            tpl_id = "official:strict-update-test"
+            legacy_row = await store.create_with_files(
+                session,
+                Skill(
+                    tenant_id=tenant_id,
+                    slug="legacy-off",
+                    title="Legacy Off",
+                    description="Old desc",
+                    owner_id=owner.id,
+                    source_kind="template",
+                    template_id=tpl_id,
+                    template_skill_key="legacy-off",
+                    template_content_sha256=None,
+                ),
+                content="---\nname: legacy-off\ndescription: Old desc\n---\n\n# Old\n",
+            )
+            colon_row = await store.create_with_files(
+                session,
+                Skill(
+                    tenant_id=tenant_id,
+                    slug="colon-off",
+                    title="Colon Off",
+                    description="Old colon desc",
+                    owner_id=owner.id,
+                    source_kind="template",
+                    template_id=tpl_id,
+                    template_skill_key="colon-off",
+                    template_content_sha256=None,
+                ),
+                content="---\nname: colon-off\ndescription: Old colon desc\n---\n\n# Old\n",
+            )
+            await session.flush()
+
+            # Non-strict specs as produced by render_plans / extract_template_agent_skills
+            legacy_spec = TemplateSkillSpec(
+                kind="inline",
+                name="legacy-off",
+                content="# Derived Heading\nBody text.\n",
+                description=None,
+                legacy_no_description=True,
+            )
+            colon_spec = TemplateSkillSpec(
+                kind="inline",
+                name="colon-off",
+                content="---\nname: colon-off\ndescription: Step 1: do the thing\n---\n\n# Colon Body\n",
+                description=None,
+                legacy_no_description=True,
+            )
+
+            # Before update: skill_has_template_update succeeds without raising
+            legacy_bundle = await store.get_bundle(session, legacy_row.skill.id)
+            colon_bundle = await store.get_bundle(session, colon_row.skill.id)
+            assert legacy_bundle is not None and colon_bundle is not None
+            latest_map = {"legacy-off": legacy_spec, "colon-off": colon_spec}
+            assert skill_has_template_update(legacy_bundle, latest_map) is True
+            assert skill_has_template_update(colon_bundle, latest_map) is True
+
+            updated_slugs, edited_slugs = await update_official_template_library_skills(
+                session,
+                owner_id=owner.id,
+                template_id=tpl_id,
+                specs=[legacy_spec, colon_spec],
+                store=store,
+            )
+            assert sorted(updated_slugs) == ["colon-off", "legacy-off"]
+            assert edited_slugs == []
+
+            legacy_after = await store.get_bundle(session, legacy_row.skill.id)
+            colon_after = await store.get_bundle(session, colon_row.skill.id)
+            assert legacy_after is not None and colon_after is not None
+            assert legacy_after.skill.description == "Derived Heading"
+            assert 'description: ""' not in legacy_after.content
+            assert colon_after.skill.description == "Step 1: do the thing"
+            assert skill_has_template_update(legacy_after, latest_map) is False
+            assert skill_has_template_update(colon_after, latest_map) is False

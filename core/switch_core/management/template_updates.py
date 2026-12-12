@@ -54,7 +54,6 @@ from switch_core.db.stores.template_install_store import (
 from switch_core.gateway.skills import notify_agent_skills_changed, nudge_after_commit
 from switch_core.management.schemas import DefinitionV1, stored_definition
 from switch_core.official_templates import (
-    OFFICIAL_PREFIX,
     OfficialTemplate,
     official_template,
     official_templates,
@@ -62,6 +61,7 @@ from switch_core.official_templates import (
     slug_of,
 )
 from switch_core.telemetry.buddies import BUDDY_KEY
+from switch_core.telemetry.origins import BUDDY_TEMPLATE_ID
 from switch_core.template_installs import (
     AGENT_FIELDS,
     Held,
@@ -72,10 +72,7 @@ from switch_core.template_installs import (
     render_plans,
 )
 from switch_core.template_runs import NewAgentPlan
-from switch_core.template_skills import (
-    BUDDY_TEMPLATE_ID,
-    update_official_template_library_skills,
-)
+from switch_core.template_skills import update_official_template_library_skills
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -83,7 +80,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-BUDDY_ID = f"{OFFICIAL_PREFIX}switch-buddy"
+BUDDY_ID = BUDDY_TEMPLATE_ID
 _BUDDY_NAME = re.compile(r"^switch-buddy(-[a-z0-9._-]+)?$")
 
 

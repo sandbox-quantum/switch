@@ -28,6 +28,10 @@ from switch_core.bridges.agent.operations.skills import (
     read_skill,
     save_skill,
 )
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_OWNER_EMAIL,
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+)
 from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
     Agent,
@@ -746,3 +750,74 @@ class TestAgentSkillTools:
             assert confirm.status_code == 200, confirm.text
             assert confirm.json()["skill"]["saved_by_agent_id"] is None
             assert confirm.json()["skill"]["saved_by_agent_name"] is None
+
+    async def test_shared_registration_token_agents_cannot_access_shared_library(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Agents registered on the shared bootstrap token share agent.owner_id,
+        so acting_owner_id resolves to None and neither agent can list, read,
+        attach, detach, or overwrite the other's skills."""
+        tenant_id = require_tenant_id()
+        async with session_factory() as session:
+            bootstrap_owner = User(
+                name="Agent Bootstrap",
+                email=BOOTSTRAP_OWNER_EMAIL,
+                role="user",
+                metadata_={BOOTSTRAP_OWNER_MARKER_META_KEY: True},
+            )
+            session.add(bootstrap_owner)
+            await session.flush()
+
+            a1 = await _make_agent(
+                session,
+                name="boot-agent-1",
+                owner=bootstrap_owner,
+                addressing_policy=owner_only_policy([]).model_dump(),
+                can_manage_agents=True,
+            )
+            a2 = await _make_agent(
+                session,
+                name="boot-agent-2",
+                owner=bootstrap_owner,
+                addressing_policy=owner_only_policy([]).model_dump(),
+                can_manage_agents=True,
+            )
+            store = SkillStore()
+            seeded = await store.create_with_files(
+                session,
+                Skill(
+                    tenant_id=tenant_id,
+                    slug="boot-secret",
+                    title="Boot Secret",
+                    description="Seeded skill on bootstrap owner",
+                    owner_id=bootstrap_owner.id,
+                ),
+                content="---\nname: boot-secret\ndescription: Seeded skill on bootstrap owner\n---\n\n# Secret\n",
+            )
+            await store.attach_to_agent(session, a1.id, seeded.skill.id)
+            await session.commit()
+
+        prev = _init_protocol(session_factory)
+        try:
+            with call_context(
+                CallContext(agent_id=a2.id, session_key=None, session=None)
+            ):
+                listed = await list_skills()
+                assert listed["library_accessible"] is False
+                assert listed["library"] == []
+                assert listed["attached"] == []
+
+                with pytest.raises(ValueError, match="not attached"):
+                    await read_skill("boot-secret")
+                with pytest.raises(ValueError, match="has no owner"):
+                    await attach_skill("boot-secret")
+                with pytest.raises(ValueError, match="has no owner"):
+                    await save_skill(
+                        name="boot-secret",
+                        content="---\nname: boot-secret\ndescription: Overwritten\n---\n\n# Hacked\n",
+                    )
+                with pytest.raises(ValueError, match="has no owner"):
+                    await detach_skill("boot-secret", agent_name="boot-agent-1")
+        finally:
+            op_context._protocol = prev

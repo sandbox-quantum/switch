@@ -19,6 +19,9 @@ from dataclasses import replace as dc_replace
 from datetime import datetime
 from typing import Any
 
+import yaml
+
+from switch_core.agent_exposure import others_can_address
 from switch_core.agent_refusals import AgentRefused, record_refusal
 from switch_core.agent_template_ops import ActingFor, AgentTemplates
 from switch_core.agent_templates import plan_template
@@ -70,6 +73,7 @@ from switch_core.bridges.agent.protocol.instructions import build_room_instructi
 from switch_core.bridges.agent.protocol.types import IntegrationProfile, TrustFeedback
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
+from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
 from switch_core.db.session_scope import shared_tenant_session, tenant_session
 from switch_core.db.stores.skill_store import SkillStore
@@ -2008,8 +2012,9 @@ async def create_room_from_yaml(
     yaml: str,
     inputs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Provision a room, or a group of rooms, from a YAML template; a
-    ``version: 2`` document creates its agents too, as ``run_template`` does.
+    """Provision a room, or a group of rooms, from a YAML template; any
+    document declaring ``agent:``, ``agents:``, or ``version: 2`` creates its
+    agents too, as ``run_template`` does.
 
     The agent-side mirror of the gateway's ``POST /rooms/from-yaml``: the
     document is parsed, its ``params:`` resolved from ``inputs``, and the
@@ -2057,7 +2062,7 @@ def _document_declares_agents(document: str) -> bool:
     """Return True if a YAML template declares top-level `agent:` or `agents:`."""
     try:
         parsed = load_template_yaml(document)
-    except Exception:
+    except (ValueError, yaml.YAMLError):
         return False
     return isinstance(parsed, dict) and (
         isinstance(parsed.get("agent"), dict)
@@ -2168,6 +2173,13 @@ async def _provision_as_agent(
             template_id is not None and template_id.startswith("official:")
         )
         async with tenant_session(protocol.session_factory, tenant_id) as skill_session:
+            if await others_can_address(skill_session, agent):
+                raise ValueError(
+                    "Refused: your addressing policy allows others to address you (or uses a "
+                    "custom rule that names specific agents), so you cannot run templates "
+                    "that import or attach Library skills. Ask your owner to run the template "
+                    "or narrow your addressing policy to only your owner and your owner's agents."
+                )
             try:
                 materialized = await materialize_template_skills(
                     skill_session,
@@ -2180,10 +2192,35 @@ async def _provision_as_agent(
                     is_official=is_official,
                     agent_skills_by_slot=agent_skills_by_slot,
                     skill_resolutions={},
+                    saved_by_agent_id=agent.id,
                 )
+                skill_store = SkillStore()
+                for sid, is_created in [
+                    *((s, True) for s in materialized.created_skill_ids),
+                    *((s, False) for s in materialized.updated_skill_ids),
+                ]:
+                    bundle = await skill_store.get_bundle(skill_session, sid)
+                    if bundle is None:
+                        continue
+                    await record_audit_event(
+                        skill_session,
+                        tenant_id=tenant_id,
+                        actor_user_id=None,
+                        action=AuditAction.SKILL_SAVED_BY_AGENT,
+                        target_type="skill",
+                        target_id=bundle.skill.id,
+                        details={
+                            "slug": bundle.skill.slug,
+                            "agent_id": agent.id,
+                            "agent_name": agent.name,
+                            "created": is_created,
+                            "file_count": len(bundle.files) + 1,
+                            "trust_status": bundle.skill.trust_status,
+                            "template_id": template_id,
+                        },
+                    )
                 updated_revisions: dict[str, int] = {}
                 if materialized.updated_skill_ids:
-                    skill_store = SkillStore()
                     notify_ids: set[str] = set()
                     for sid in materialized.updated_skill_ids:
                         for att in await skill_store.list_skill_agents(

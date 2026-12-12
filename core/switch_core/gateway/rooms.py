@@ -6,6 +6,7 @@ import logging
 from dataclasses import replace as dc_replace
 from typing import Annotated, Any, Literal, cast
 
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -185,7 +186,6 @@ from switch_core.template_skills import (
     UpdatedSkillSnapshot,
     match_template_skills_to_plans,
     materialize_template_skills,
-    parse_agent_skills,
     undo_materialized_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
@@ -824,7 +824,6 @@ class TemplateAgentBody(BaseModel):
     # Older Consoles do not send it.
     can_manage_agents: bool = False
     connections: list[TemplateConnectionBody]
-    skills: list[Any] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -832,17 +831,6 @@ class TemplateAgentBody(BaseModel):
         return with_new_agent_auto_mode(data)
 
     def plan(self) -> NewAgentPlan:
-        parsed_skills = (
-            tuple(
-                parse_agent_skills(
-                    self.skills,
-                    allow_reserved_inline=False,
-                    strict_inline=False,
-                )
-            )
-            if self.skills
-            else ()
-        )
         return NewAgentPlan(
             slot=self.slot,
             name=self.name,
@@ -864,7 +852,6 @@ class TemplateAgentBody(BaseModel):
                 ConnectionPlan(c.service, c.access, list(c.repos))
                 for c in self.connections
             ],
-            library_skills=parsed_skills,
         )
 
 
@@ -924,17 +911,13 @@ async def run_template_with_agents(
         if body.template_id is not None
         else None
     )
-    any_client_skills = any(bool(agent.skills) for agent in body.agents)
     try:
         plans = [agent.plan() for agent in body.agents]
         if loaded is not None:
             plans = match_template_skills_to_plans(
                 loaded.content,
                 plans,
-                inputs=body.inputs,
-                allow_reserved_inline=(
-                    loaded.id == BUDDY_TEMPLATE_ID and not any_client_skills
-                ),
+                allow_reserved_inline=(loaded.id == BUDDY_TEMPLATE_ID),
             )
         elif body.yaml is not None:
             yaml_source = vouched_source(body.yaml, None)
@@ -942,9 +925,10 @@ async def run_template_with_agents(
                 plans = match_template_skills_to_plans(
                     body.yaml,
                     plans,
-                    inputs=body.inputs,
                     allow_reserved_inline=False,
                 )
+    except yaml.YAMLError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid YAML: {exc}") from exc
     except (TemplateSkillError, ValueError) as exc:
         code = exc.code if isinstance(exc, TemplateSkillError) else "invalid_skills"
         slug = exc.slug if isinstance(exc, TemplateSkillError) else None
@@ -952,9 +936,7 @@ async def run_template_with_agents(
             status_code=422,
             detail={"code": code, "message": str(exc), "slug": slug},
         ) from exc
-    resolved_template_id = (
-        loaded.id if loaded is not None and not any_client_skills else None
-    )
+    resolved_template_id = loaded.id if loaded is not None else None
     return await _run_as_person(
         rooms_yaml,
         protocol,

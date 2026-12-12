@@ -13,10 +13,9 @@ import yaml
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Skill, Template
+from switch_core.db.models import Skill
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SkillBundle, SkillStore
-from switch_core.official_templates import is_official, official_template
 from switch_core.skill_validation import (
     MAX_SKILLS,
     RESERVED_SKILL_NAMES,
@@ -32,6 +31,7 @@ from switch_core.skill_validation import (
     validate_skill_total_bytes,
 )
 from switch_core.skills_notify import notify_agent_skills_changed, nudge_after_commit
+from switch_core.telemetry.origins import BUDDY_TEMPLATE_ID
 from switch_core.template_yaml import load_template_yaml
 from switch_core.trust.client import TrustClient
 from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
@@ -39,7 +39,6 @@ from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
 if TYPE_CHECKING:
     from switch_core.template_runs import NewAgentPlan
 
-BUDDY_TEMPLATE_ID = "official:switch-buddy"
 SYSTEM_SKILL_NAMES: frozenset[str] = frozenset({"switch"})
 
 SkillResolutionChoice = Literal["rename", "use_existing"]
@@ -113,6 +112,7 @@ class UpdatedSkillSnapshot:
     trust_status: str | None
     trust_note: str | None
     trust_checked_sha256: str | None
+    saved_by_agent_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -155,6 +155,7 @@ async def undo_materialized_template_skills(
                 trust_status=snap.trust_status,
                 trust_note=snap.trust_note,
                 trust_checked_sha256=snap.trust_checked_sha256,
+                saved_by_agent_id=snap.saved_by_agent_id,
             )
             for att in await skill_store.list_skill_agents(session, snap.skill_id):
                 notify_ids.add(att.id)
@@ -241,8 +242,8 @@ def _derive_legacy_description(content: str, fallback_name: str) -> str:
     return fallback_name[:1024]
 
 
-def _strict_validate_inline_spec(spec: TemplateSkillSpec) -> TemplateSkillSpec:
-    """Validate an inline TemplateSkillSpec strictly for Library import."""
+def strict_validate_inline_spec(spec: TemplateSkillSpec) -> TemplateSkillSpec:
+    """Validate an inline TemplateSkillSpec strictly for Library import or update."""
     has_desc = spec.description is not None and bool(spec.description.strip())
     raw_item: dict[str, Any] = {
         "name": spec.name,
@@ -259,6 +260,9 @@ def _strict_validate_inline_spec(spec: TemplateSkillSpec) -> TemplateSkillSpec:
         return parse_agent_skills([raw_item], strict_inline=True)[0]
     except (TemplateSkillError, ValueError) as exc:
         raise TemplateSkillError("invalid_skills", str(exc), slug=spec.name) from exc
+
+
+_strict_validate_inline_spec = strict_validate_inline_spec
 
 
 def validate_template_skills_for_save(document: str) -> None:
@@ -446,29 +450,20 @@ class _TemplateAgentSlotEntry:
     specs: tuple[TemplateSkillSpec, ...]
 
 
-def match_template_skills_to_plans(
-    document: str,
-    plans: Sequence[NewAgentPlan],
-    *,
-    inputs: dict[str, Any] | None = None,
-    allow_reserved_inline: bool = False,
-) -> list[NewAgentPlan]:
-    """Attach template-declared skills to resolved `POST /rooms/from-template` plans.
-
-    - Matching is by exact template slot key (`skill_plan[].slot`) only; the
-      slot key always wins over any agent name.
-    - Single-agent template: if there is one plan, it gets the agent's skills
-      even when an older Console sends the agent's name instead of the slot key.
-    - Multi-agent template with skills: if any plan's `slot` is not a template
-      slot key (an older Console), refuse with 422 asking to update Console.
-    - Unclaimed `allow_existing` agents are skipped (importing nothing) only
-      when the request uses slot keys; other unclaimed agents with skills are
-      refused with 422.
-    """
-    del inputs
-    data = load_template_yaml(document)
-    if not isinstance(data, dict):
-        return list(plans)
+def _template_agent_slot_entries(
+    data: dict[str, Any], *, allow_reserved_inline: bool
+) -> list[_TemplateAgentSlotEntry]:
+    def _parse(spec: dict[str, Any]) -> tuple[TemplateSkillSpec, ...]:
+        raw_skills = spec.get("skills")
+        if not raw_skills:
+            return ()
+        return tuple(
+            parse_agent_skills(
+                raw_skills,
+                allow_reserved_inline=allow_reserved_inline,
+                strict_inline=not allow_reserved_inline,
+            )
+        )
 
     entries: list[_TemplateAgentSlotEntry] = []
     resources = data.get("resources")
@@ -476,89 +471,59 @@ def match_template_skills_to_plans(
         for key, spec in resources.items():
             if not (isinstance(spec, dict) and spec.get("type") == "agent"):
                 continue
-            raw_skills = spec.get("skills")
-            parsed = (
-                parse_agent_skills(
-                    raw_skills,
-                    allow_reserved_inline=allow_reserved_inline,
-                    strict_inline=not allow_reserved_inline,
-                )
-                if raw_skills
-                else []
-            )
             entries.append(
                 _TemplateAgentSlotEntry(
                     raw_slot=str(key),
                     allow_existing=bool(spec.get("allow_existing")),
-                    specs=tuple(parsed),
+                    specs=_parse(spec),
                 )
             )
     elif isinstance(data.get("agent"), dict):
         spec = data["agent"]
-        raw_skills = spec.get("skills")
-        parsed = (
-            parse_agent_skills(
-                raw_skills,
-                allow_reserved_inline=allow_reserved_inline,
-                strict_inline=not allow_reserved_inline,
-            )
-            if raw_skills
-            else []
-        )
         entries.append(
             _TemplateAgentSlotEntry(
                 raw_slot="agent",
                 allow_existing=bool(spec.get("allow_existing")),
-                specs=tuple(parsed),
+                specs=_parse(spec),
             )
         )
     elif isinstance(data.get("agents"), list):
         for idx, spec in enumerate(data["agents"]):
             if not isinstance(spec, dict):
                 continue
-            raw_skills = spec.get("skills")
-            parsed = (
-                parse_agent_skills(
-                    raw_skills,
-                    allow_reserved_inline=allow_reserved_inline,
-                    strict_inline=not allow_reserved_inline,
-                )
-                if raw_skills
-                else []
-            )
             raw_name = str(spec.get("name") or f"agent-{idx + 1}")
             entries.append(
                 _TemplateAgentSlotEntry(
                     raw_slot=raw_name,
                     allow_existing=bool(spec.get("allow_existing")),
-                    specs=tuple(parsed),
+                    specs=_parse(spec),
                 )
             )
+    return entries
 
+
+def match_template_skills_to_plans(
+    document: str,
+    plans: Sequence[NewAgentPlan],
+    *,
+    allow_reserved_inline: bool = False,
+) -> list[NewAgentPlan]:
+    """Attach template-declared skills to resolved `POST /rooms/from-template` plans.
+
+    Matching is strictly by exact template slot key (`skill_plan[].slot`).
+    Unclaimed `allow_existing` agents are skipped (importing nothing); any
+    other unclaimed template agent or unknown/duplicate slot is refused.
+    """
+    data = load_template_yaml(document)
+    if not isinstance(data, dict):
+        return list(plans)
+
+    entries = _template_agent_slot_entries(
+        data, allow_reserved_inline=allow_reserved_inline
+    )
     if not any(entry.specs for entry in entries):
         return list(plans)
 
-    # Single-agent template: one plan unambiguously gets its skills (even from an older Console).
-    if len(entries) == 1:
-        entry = entries[0]
-        if len(plans) == 1:
-            p = plans[0]
-            return [
-                dc_replace(p, library_skills=entry.specs) if not p.library_skills else p
-            ]
-        if len(plans) == 0:
-            if entry.allow_existing:
-                return []
-            raise TemplateSkillError(
-                "unmatched_template_skills",
-                f"Template skills for agent '{entry.raw_slot}' could not be matched to any agent in this run.",
-            )
-        raise TemplateSkillError(
-            "ambiguous_template_skills",
-            f"Template skills for agent '{entry.raw_slot}' matched more than one agent in this run.",
-        )
-
-    # Multi-agent template with skills: exact slot keys only.
     entries_by_slot: dict[str, _TemplateAgentSlotEntry] = {}
     for entry in entries:
         if entry.raw_slot in entries_by_slot:
@@ -568,15 +533,14 @@ def match_template_skills_to_plans(
             )
         entries_by_slot[entry.raw_slot] = entry
 
-    if any(plan.slot not in entries_by_slot for plan in plans):
-        raise TemplateSkillError(
-            "update_console_required",
-            "This template gives its agents skills. Update Switch Console to run it.",
-        )
-
     claimed_slots: set[str] = set()
     matched_by_plan: dict[int, tuple[TemplateSkillSpec, ...]] = {}
     for idx, plan in enumerate(plans):
+        if plan.slot not in entries_by_slot:
+            raise TemplateSkillError(
+                "unmatched_template_skills",
+                f"Template slot '{plan.slot}' was not found in this template.",
+            )
         if plan.slot in claimed_slots:
             raise TemplateSkillError(
                 "ambiguous_template_skills",
@@ -839,17 +803,11 @@ async def _find_concurrent_winner(
     template_skill_key: str,
 ) -> Skill | None:
     """Look up the Skill row created by a racing concurrent run of the same template."""
-    by_slug = await skill_store.get_by_owner_slug(session, owner_id, final_slug)
-    if by_slug is not None:
-        return by_slug
     if template_id is not None:
-        for existing in await skill_store.list_for_user(session, owner_id):
-            if (
-                existing.template_id == template_id
-                and existing.template_skill_key == template_skill_key
-            ):
-                return existing
-    return None
+        return await skill_store.get_by_owner_template_key(
+            session, owner_id, template_id, template_skill_key
+        )
+    return await skill_store.get_by_owner_slug(session, owner_id, final_slug)
 
 
 async def materialize_template_skills(
@@ -864,6 +822,7 @@ async def materialize_template_skills(
     is_official: bool,
     agent_skills_by_slot: dict[str, list[TemplateSkillSpec]],
     skill_resolutions: dict[str, SkillResolutionChoice] | None = None,
+    saved_by_agent_id: str | None = None,
     store: SkillStore | None = None,
 ) -> MaterializedTemplateSkills:
     """Validate, Trust-check, import/reuse Library skills for a template run.
@@ -1071,6 +1030,7 @@ async def materialize_template_skills(
                     trust_status=existing.trust_status,
                     trust_note=existing.trust_note,
                     trust_checked_sha256=existing.trust_checked_sha256,
+                    saved_by_agent_id=existing.saved_by_agent_id,
                 )
             )
         next_content = render_skill_markdown(
@@ -1103,6 +1063,7 @@ async def materialize_template_skills(
             trust_status=verdict.status,
             trust_note=verdict.note,
             trust_checked_sha256=trust_checked_sha,
+            saved_by_agent_id=saved_by_agent_id,
         )
         updated_skill_ids.append(existing.id)
     for raw_key, (spec, final_slug) in inline_to_import.items():
@@ -1139,6 +1100,7 @@ async def materialize_template_skills(
             trust_status=verdict.status,
             trust_note=verdict.note,
             trust_checked_sha256=trust_checked_sha,
+            saved_by_agent_id=saved_by_agent_id,
             template_id=template_id,
             template_skill_key=spec.name if template_id else None,
             template_content_sha256=bundle_sha if template_id else None,
@@ -1209,8 +1171,9 @@ async def update_official_template_library_skills(
     for spec in specs:
         if spec.kind != "inline":
             continue
+        validated = strict_validate_inline_spec(spec)
         existing = await skill_store.get_by_owner_template_key(
-            session, owner_id, template_id, spec.name
+            session, owner_id, template_id, validated.name
         )
         if existing is None:
             continue
@@ -1219,11 +1182,11 @@ async def update_official_template_library_skills(
             continue
         next_content = render_skill_markdown(
             existing.slug,
-            spec.description or "",
-            spec.content or "",
+            validated.description or "",
+            validated.content or "",
             fallback_to_frontmatter=False,
         )
-        next_files = spec.files_dict
+        next_files = validated.files_dict
         new_sha = skill_bundle_sha256(next_content, next_files)
         current_sha = skill_bundle_sha256(bundle.content, bundle.files)
         if current_sha == new_sha:
@@ -1241,8 +1204,8 @@ async def update_official_template_library_skills(
         await skill_store.update_fields(
             session,
             existing.id,
-            title=spec.title or existing.title,
-            description=spec.description or "",
+            title=validated.title or existing.title,
+            description=validated.description or "",
             content=next_content,
             files=next_files,
             imported_content_sha256=new_sha,
@@ -1263,65 +1226,13 @@ def skill_has_template_update(
     spec = latest_template_specs.get(skill.template_skill_key)
     if spec is None or spec.kind != "inline":
         return False
+    validated = strict_validate_inline_spec(spec)
     next_content = render_skill_markdown(
         skill.slug,
-        spec.description or "",
-        spec.content or "",
+        validated.description or "",
+        validated.content or "",
         fallback_to_frontmatter=False,
     )
-    latest_sha = skill_bundle_sha256(next_content, spec.files_dict)
+    latest_sha = skill_bundle_sha256(next_content, validated.files_dict)
     current_sha = skill_bundle_sha256(bundle.content, bundle.files)
     return current_sha != latest_sha and skill.template_content_sha256 != latest_sha
-
-
-async def skill_template_update_flags(
-    session: AsyncSession,
-    skills: list[Skill],
-    *,
-    store: SkillStore | None = None,
-) -> dict[str, bool]:
-    """Compute `{skill_id: template_update_available}` for template-sourced skills."""
-    candidates = [s for s in skills if s.template_id and s.template_skill_key]
-    if not candidates:
-        return {}
-
-    skill_store = store or SkillStore()
-    specs_by_template_id: dict[str, dict[str, TemplateSkillSpec]] = {}
-    for template_id in {s.template_id for s in candidates if s.template_id}:
-        if template_id == BUDDY_TEMPLATE_ID:
-            continue
-        content: str | None = None
-        if is_official(template_id):
-            official = official_template(template_id)
-            if official is not None:
-                content = official.content
-        else:
-            row = await session.get(Template, template_id)
-            if row is not None:
-                content = row.content
-        if not content:
-            continue
-        try:
-            extracted = extract_template_agent_skills(content)
-        except (TemplateSkillError, ValueError):
-            continue
-        spec_map: dict[str, TemplateSkillSpec] = {}
-        for _, _, specs in extracted:
-            for spec in specs:
-                if spec.kind == "inline" and spec.name not in spec_map:
-                    try:
-                        spec_map[spec.name] = _strict_validate_inline_spec(spec)
-                    except (TemplateSkillError, ValueError):
-                        continue
-        if spec_map:
-            specs_by_template_id[template_id] = spec_map
-
-    flags: dict[str, bool] = {}
-    for s in candidates:
-        tpl_specs = specs_by_template_id.get(s.template_id or "")
-        if not tpl_specs:
-            continue
-        bundle = await skill_store.get_bundle(session, s.id)
-        if bundle is not None and skill_has_template_update(bundle, tpl_specs):
-            flags[s.id] = True
-    return flags

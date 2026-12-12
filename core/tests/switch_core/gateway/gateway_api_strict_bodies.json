@@ -111,7 +111,6 @@
       "model",
       "name",
       "provider",
-      "skills",
       "slot"
     ],
     "switch_core.gateway.rooms.TemplateConnectionBody": [
