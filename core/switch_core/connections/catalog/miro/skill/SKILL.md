@@ -17,13 +17,12 @@ so there is nothing for you to configure.
 - **Your owner's permissions.** You see and edit only the boards, spaces, and
   canvas items your owner can reach in that team, and every change is recorded
   as theirs.
-- **Read, Read and write, and Destructive tiers.** Connect-time permissions set
-  the maximum scope for this connection (`Read only` or `Read and write`), and
-  your agent grant narrows what you can call within it. With a Read grant you
-  only receive read-only inspection and search tools. Destructive actions (such
-  as sharing a board, changing board or space roles, moving a board to another
-  team, or updating a canvas from SVG) follow your owner's destructive policy
-  (`Off` or explicitly confirmed `Allow`).
+- **Read, Read and write, and Destructive tiers.** Your agent grant controls
+  what you can call. With a Read grant you only receive read-only inspection
+  and search tools. Destructive actions (such as sharing a board, changing
+  board or space roles, moving a board to another team, or updating a canvas
+  from SVG) follow your owner's destructive policy (`Off` or explicitly
+  confirmed `Allow`).
 - **Quotas and Free plan board limits.** Miro enforces daily MCP tool call
   quotas, and Miro Free plans cap teams at 3 editable boards. Avoid polling or
   unnecessary micro-calls, and avoid creating extra boards when an existing

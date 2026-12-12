@@ -96,19 +96,20 @@ def test_miro_catalog_gating_pick_level_and_classification() -> None:
     assert identity.account_id == ["team_id", "user_id"]
     assert identity.label == "user_id"
 
-    # Connect-level ceiling picker separates Read vs Write scopes
-    assert defn.pick_level_at_connect is True
-    assert connect_levels(defn) == ["read", "write"]
+    # Miro's MCP proxy always grants boards:write even when only boards:read is
+    # requested; sign-in uses the full bundle and per-agent grants enforce tiers.
+    assert defn.pick_level_at_connect is False
+    assert connect_levels(defn) == ["write"]
     assert defn.access is not None
     assert defn.access.read is not None and defn.access.write is not None
-    assert defn.access.read.scopes == ["boards:read", "openid", "email"]
-    assert defn.access.write.scopes == [
+    expected_scopes = [
         "boards:read",
         "boards:write",
         "openid",
         "email",
     ]
-    assert "boards:write" not in defn.access.read.scopes
+    assert defn.access.read.scopes == expected_scopes
+    assert defn.access.write.scopes == expected_scopes
 
     # 3-tier classification with live-verified overrides
     assert defn.tools is not None and defn.tools.mode == "classified"
@@ -306,7 +307,7 @@ async def test_miro_trailing_slash_discovery_dcr_pkce_identity_refresh_and_disco
         assert dcr_requests[0]["redirect_uris"] == expected_redirects
         assert dcr_requests[0]["scope"] == "boards:read boards:write openid email"
 
-        # Loopback authorization URL with Read ceiling scopes
+        # Loopback authorization URL with Miro MCP scopes
         read_url = await adapter.authorization_url(
             redirect_uri=loopback_redirect(39231),
             state="miro-state-read",
@@ -318,7 +319,7 @@ async def test_miro_trailing_slash_discovery_dcr_pkce_identity_refresh_and_disco
         assert read_qs["code_challenge_method"] == ["S256"]
         assert read_qs["code_challenge"] == ["miro-challenge-read"]
         assert read_qs["state"] == ["miro-state-read"]
-        assert read_qs["scope"] == ["boards:read openid email"]
+        assert read_qs["scope"] == ["boards:read boards:write openid email"]
         assert read_qs["resource"] == ["https://mcp.miro.com/"]
         assert read_qs["redirect_uri"] == [loopback_redirect(39231)]
 

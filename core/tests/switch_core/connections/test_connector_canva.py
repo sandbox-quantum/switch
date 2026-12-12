@@ -54,7 +54,13 @@ def test_canva_catalog_gating_and_minimal_scopes() -> None:
     assert defn.auth.oauth.redirect == ["loopback"]
     assert defn.auth.oauth.manual_sign_in is True
     assert defn.tools is not None and defn.tools.mode == "classified"
-    assert defn.access is not None and defn.access.write is not None
+    assert defn.pick_level_at_connect is False
+    assert (
+        defn.access is not None
+        and defn.access.read is not None
+        and defn.access.write is not None
+    )
+    assert defn.access.read.scopes == defn.access.write.scopes
     assert "brandtemplate:content:write" not in defn.access.write.scopes
     assert "help:answers:write" not in defn.access.write.scopes
 

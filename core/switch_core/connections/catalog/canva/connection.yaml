@@ -43,9 +43,12 @@ token: { kind: pass_through, max_lifetime: 14400 }
 mcp:
   servers:
     - { name: canva, url: "https://mcp.canva.com/mcp" }
-# People pick Read only or Read and write before signing in (maximal scopes for
-# the connection); per-agent Read / Write / Destructive grants narrow within it.
-pick_level_at_connect: true
+# Live-measured 2026-12-12: `mcp.canva.com/authorize` ignores narrower `scope`
+# parameters and always redirects to Canva OAuth with its full MCP scope set
+# (including `:write` scopes), so connect-time Read-only narrowing is not
+# honored by Canva's proxy. Per-agent Read / Write / Destructive grants enforce
+# tool tiers strictly at the session host while `tools.never` withholds folder
+# and brand-template deletion/publishing from every grant.
 access:
   # Minimal granular scopes from live PRM scopes_supported.
   # Explicitly excluded: `brandtemplate:content:write` and `help:answers:write`
@@ -55,11 +58,15 @@ access:
       - profile:read
       - design:meta:read
       - design:content:read
+      - design:content:write
       - folder:read
+      - folder:write
       - brandtemplate:meta:read
       - brandtemplate:content:read
       - comment:read
+      - comment:write
       - asset:read
+      - asset:write
       - brandkit:read
   write:
     scopes:
