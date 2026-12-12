@@ -75,6 +75,7 @@ from switch_core.sessions.contract import (
 )
 from switch_core.sessions.errors import SessionError
 from switch_core.telemetry.attribution import current_attribution
+from switch_core.telemetry.skills import record_skill_load
 
 logger = logging.getLogger(__name__)
 # The trigger then leaves the steps this transaction writes to the caller,
@@ -311,6 +312,8 @@ class AgentSessionActivityService:
                 f"text at most {MAX_TEXT_CHARS}.",
             )
         tenant_id = require_tenant_id()
+        is_skill_activity = kind == "tool-activity" and title.startswith("Skill: ")
+        skill_slug = title[len("Skill: ") :].strip() if is_skill_activity else ""
         async with tenant_session(self._sessions, tenant_id) as db, db.begin():
             if announcer is not None:
                 await db.execute(_WRITER_ANNOUNCES)
@@ -320,7 +323,7 @@ class AgentSessionActivityService:
                 await self._activity.status_for_update(
                     db, agent_id, session_id, turn_id, item_id
                 )
-                if kind == "turn"
+                if kind == "turn" or (is_skill_activity and status == "completed")
                 else None
             )
             if (
@@ -369,6 +372,13 @@ class AgentSessionActivityService:
                 and status in TURN_ENDED
                 and prior_status not in TURN_ENDED
             )
+            skill_completed = (
+                moved
+                and is_skill_activity
+                and status == "completed"
+                and prior_status != "completed"
+                and bool(skill_slug)
+            )
             if moved and kind == "turn":
                 if prior_status is None:
                     await self._meter_turn(db, tenant_id, agent_id)
@@ -400,6 +410,15 @@ class AgentSessionActivityService:
                 error_kind=error_kind,
                 ended_at=occurred_at,
                 source=current_attribution().source,
+            )
+        if skill_completed:
+            await record_skill_load(
+                self._sessions,
+                self._telemetry,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                slug=skill_slug,
+                occurred_at=occurred_at,
             )
         return moved
 

@@ -38,6 +38,7 @@ from switch_core.skill_validation import (
     validate_skill_name,
     validate_skill_total_bytes,
 )
+from switch_core.telemetry.skills import record_skill_load
 from switch_core.trust.client import NullTrustClient
 from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
 
@@ -308,12 +309,16 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
     )
     agent_id = get_agent_id()
     protocol = get_protocol()
+    tenant_id = require_tenant_id()
+    result: dict[str, Any] | None = None
+    matched_library_skill_id: str | None = None
+    matched_is_system = False
 
-    async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
         def_row = (
             await session.execute(
                 select(AgentDefinition).where(
-                    AgentDefinition.tenant_id == require_tenant_id(),
+                    AgentDefinition.tenant_id == tenant_id,
                     AgentDefinition.agent_id == agent_id,
                 )
             )
@@ -323,9 +328,13 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             if def_row is not None and isinstance(def_row.definition, dict)
             else []
         )
+        base_names = {
+            str(s.get("name") or "") for s in base_skills if isinstance(s, dict)
+        }
         bundles = (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
             agent_id, []
         )
+        library_id_by_slug = {b.skill.slug: b.skill.id for b in bundles}
         wire_attached: list[dict[str, Any]] = []
         for b in bundles:
             try:
@@ -360,12 +369,17 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 else {}
             )
             if target_path == SKILL_MAIN_PATH:
-                return {
+                if slug in base_names or slug == "switch":
+                    matched_is_system = True
+                else:
+                    matched_library_skill_id = library_id_by_slug.get(slug)
+                result = {
                     "name": slug,
                     "path": SKILL_MAIN_PATH,
                     "content": str(entry.get("content") or ""),
                     "files": sorted(extra_files.keys()),
                 }
+                break
             if target_path not in extra_files:
                 raise ValueError(f"File {target_path!r} not found in skill {slug!r}")
             return {
@@ -374,7 +388,20 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 "content": extra_files[target_path],
             }
 
-    raise ValueError(f"Skill {slug!r} is not attached to this agent")
+    if result is None:
+        raise ValueError(f"Skill {slug!r} is not attached to this agent")
+
+    await record_skill_load(
+        protocol.session_factory,
+        getattr(protocol, "telemetry", None),
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        slug=slug,
+        delivery_route="mcp_read_skill",
+        known_library_skill_id=matched_library_skill_id,
+        known_is_system=matched_is_system,
+    )
+    return result
 
 
 @operation

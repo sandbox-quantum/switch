@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -1743,6 +1744,54 @@ class SkillFile(TenantScoped, Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+
+class SkillUsageDaily(Base):
+    """Daily load count per `(tenant, skill, agent, day, delivery_route)`."""
+
+    __tablename__ = "skill_usage_daily"
+    __table_args__ = (
+        Index("ix_skill_usage_daily_tenant_id", "tenant_id"),
+        Index(
+            "ix_skill_usage_daily_tenant_skill_date",
+            "tenant_id",
+            "skill_id",
+            "usage_date",
+        ),
+        Index(
+            "ix_skill_usage_daily_tenant_agent_date",
+            "tenant_id",
+            "agent_id",
+            "usage_date",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "skill_id"],
+            ["user_skills.tenant_id", "user_skills.id"],
+            name="fk_skill_usage_daily_skill",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "agent_id"],
+            ["agents.tenant_id", "agents.id"],
+            name="fk_skill_usage_daily_agent",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("tenants.id", name="fk_skill_usage_daily_tenant"),
+        primary_key=True,
+        default=require_tenant_id,
+    )
+    skill_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    usage_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    delivery_route: Mapped[str] = mapped_column(Text, primary_key=True)
+    load_count: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    last_used_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
     )
 
 

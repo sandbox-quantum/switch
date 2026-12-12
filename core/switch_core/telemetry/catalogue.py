@@ -373,6 +373,12 @@ PROVIDER = one_of(
     "other",
 )
 
+# Where a loaded skill came from (`telemetry/skills.py`): the owner's Switch
+# Library, a built-in/system skill on the agent definition, or a local skill
+# on the agent's host that Switch does not manage.
+SKILL_ORIGIN = one_of("library", "system", "local")
+SKILL_DELIVERY_ROUTE = one_of("mcp_read_skill", "native_claude", "native_opencode")
+
 # What a sign-up's address says about who signed up: a domain an organisation
 # controls (`work`), a public mail provider's (`free`), a throwaway one
 # (`disposable`), or no address to read (`unknown`). From the vendored lists
@@ -1237,6 +1243,15 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     },
     # A login for an AI provider given to one of the person's devices.
     "provider_login_given": {"provider": PROVIDER, "placement": PLACEMENT},
+    # ── Skills ───────────────────────────────────────────────────────────────
+    # One skill loaded by an agent (via MCP `read_skill` on SKILL.md or native
+    # Claude/OpenCode `Skill: <slug>` tool completion). Closed enums only:
+    # never skill names, slugs, content, or raw IDs.
+    "skill_loaded": {
+        "skill_origin": SKILL_ORIGIN,
+        "provider": PROVIDER,
+        "delivery_route": SKILL_DELIVERY_ROUTE,
+    },
     # ── Room schedules ───────────────────────────────────────────────────────
     # Messages Switch posts to a room's agents on a timer (`room_schedules.py`).
     # Set up by a person (`set_by` user) or by an agent for its owner; a

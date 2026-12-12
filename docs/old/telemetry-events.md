@@ -1694,6 +1694,12 @@ something quite different from one attached constantly.
   as it connecting. `is_preconfigured` separates the setup step's own
   connector from one a person added. Many of these and few `bridge_connected` is a deployment
   whose setup is failing, and only the pair shows it.
+- `skill_loaded` — one skill loaded by an agent, either through the MCP
+  `read_skill` tool (`SKILL.md` only, not companion files) or through native
+  Claude/OpenCode `Skill: <slug>` tool completion. Carries only closed-enum
+  properties (`skill_origin`: `library` | `system` | `local`, `provider`, and
+  `delivery_route`: `mcp_read_skill` | `native_claude` | `native_opencode`) —
+  never skill names, slugs, content, or raw IDs.
 
 **Deliberately not reported**, so the boundary is stated rather than
 discovered: edits that change a setting rather than create or remove
