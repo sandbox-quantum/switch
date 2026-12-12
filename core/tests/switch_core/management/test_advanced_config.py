@@ -19,7 +19,7 @@ def test_a_definition_refuses_a_provider_switch_does_not_run() -> None:
     assert (
         "unknown provider 'gemini'; one of claude, codex, opencode, antigravity, cursor, "
         "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie, "
-        "hermes" in str(raised.value)
+        "hermes, muse" in str(raised.value)
     )
 
 
@@ -43,6 +43,7 @@ def test_the_served_provider_list() -> None:
         ("cline", "Cline CLI"),
         ("junie", "Junie"),
         ("hermes", "Hermes Agent"),
+        ("muse", "Muse Code"),
     ]
     by_id = {provider["id"]: provider for provider in providers}
     served = advanced_config_schema()["providers"]
@@ -98,6 +99,7 @@ def test_the_served_schema() -> None:
         "cline",
         "junie",
         "hermes",
+        "muse",
     }
     assert [field["key"] for field in providers["claude"]["fields"]] == [
         "tools",

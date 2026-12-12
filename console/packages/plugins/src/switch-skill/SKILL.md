@@ -1329,7 +1329,7 @@ does not manage agents, so say so rather than looking for another way.
   `provider` (`claude`, `codex`, `opencode`, `antigravity`, `cursor`, and,
   on a server that turns on its experimental providers, `deepseek-harness`,
   `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`,
-  `junie` and `hermes`; a server that does not refuses them, naming the feature flag
+  `junie`, `hermes` and `muse`; a server that does not refuses them, naming the feature flag
   they need, `additional_agent_providers`), and
   optionally `model`, `advanced_config` (e.g. `{"effort": "high"}`; keys from
   `get_advanced_config`), `instructions`, `directory`, `auto_mode` (the

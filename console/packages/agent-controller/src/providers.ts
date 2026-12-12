@@ -74,6 +74,7 @@ export const PROVIDER_FLAGS: Readonly<Record<string, string>> = {
   cline: 'additional_agent_providers',
   junie: 'additional_agent_providers',
   hermes: 'additional_agent_providers',
+  muse: 'additional_agent_providers',
 };
 
 /**

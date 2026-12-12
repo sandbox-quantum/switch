@@ -17,6 +17,8 @@ import type { ManagedSkill } from '../host/managed-skills';
 import { junieAcp } from '../junie/junie-adapter';
 import { kiroAcp } from '../kiro/kiro-acp';
 import { mistralVibeAcp } from '../mistral-vibe/mistral-vibe-acp';
+import { createMuseAdapter } from '../muse/muse-adapter';
+import { checkMuseSignIn, MUSE_INHERIT_ENV, MUSE_LOGIN } from '../muse/sign-in';
 import { checkOpencodeSignInAnyLine, createOpencodeRuntimeAdapter } from '../opencode/runtime';
 import { OPENCODE_LOGIN } from '../opencode/sign-in';
 import { createPiAdapter } from '../pi/pi-adapter';
@@ -37,6 +39,7 @@ import {
   JUNIE_SUPPORT,
   KIRO_SUPPORT,
   MISTRAL_VIBE_SUPPORT,
+  MUSE_SUPPORT,
   NO_SUPPORT,
   OPENCODE_SUPPORT,
   PI_SUPPORT,
@@ -355,6 +358,20 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   // command unasked in every mode. No ACP mode changes that, so auto mode has
   // no review to turn on.
   acpProviderRuntime(hermesAcp, NO_SUPPORT, NO_AUTO_MODE),
+  {
+    ...MUSE_SUPPORT,
+    id: 'muse',
+    loginCommand: MUSE_LOGIN,
+    deviceLoginCommand: MUSE_LOGIN,
+    terminalLogin: false,
+    inheritEnv: MUSE_INHERIT_ENV,
+    selfUpdateOffEnv: { MUSE_NO_AUTO_UPDATE: '1' },
+    unsupportedPlatforms: {},
+    ...REVIEWED_AUTO_MODE,
+    createAdapter: ({ binaryPath, logger }) =>
+      createMuseAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
+    checkSignIn: checkMuseSignIn,
+  },
 ];
 
 const RUNTIMES = new Map(PROVIDER_RUNTIMES.map((runtime) => [runtime.id, runtime]));

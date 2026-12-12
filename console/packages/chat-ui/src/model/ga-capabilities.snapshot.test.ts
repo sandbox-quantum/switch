@@ -106,6 +106,7 @@ describe('the GA five, as before provider capabilities became data', () => {
       'droid',
       'goose',
       'junie',
+      'muse',
       'opencode',
       'pi',
       'qwen',

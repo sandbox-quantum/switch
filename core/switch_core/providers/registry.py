@@ -748,6 +748,32 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             ToolSpec(name="delegate_task", description="Delegates to a subagent"),
         ),
     ),
+    AgentProvider(
+        id="muse",
+        label="Muse Code",
+        sign_in_command="muse login",
+        flag=ADDITIONAL_AGENT_PROVIDERS,
+        connector_type="Muse CLI",
+        login_kinds=("api-key", "auth-json"),
+        browser_sign_in=BrowserSignIn(account="Meta"),
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=True,
+            login_kinds=("api-key",),
+            egress_hosts=("api.meta.ai", "auth.meta.com", "dev.meta.ai"),
+        ),
+        local_sign_in=True,
+        tools=(
+            ToolSpec(name="Bash", description="Executes shell commands"),
+            ToolSpec(name="Read", description="Reads file contents"),
+            ToolSpec(name="Write", description="Creates new files"),
+            ToolSpec(name="Edit", description="Edits existing files"),
+            ToolSpec(name="Grep", description="Searches file contents"),
+            ToolSpec(name="Glob", description="Finds files by pattern"),
+            ToolSpec(name="WebSearch", description="Searches the web"),
+            ToolSpec(name="Subagent", description="Delegates to a subagent"),
+        ),
+    ),
 )
 
 

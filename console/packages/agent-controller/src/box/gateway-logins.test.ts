@@ -104,7 +104,13 @@ describe('the CLI never gets the login', () => {
 describe('a browser sign-in on a box', () => {
   it('is offered for every provider the box carries but OpenCode; the gateway fronts the logins two of them end with', () => {
     // OpenCode is given an OpenCode Go key on a box instead.
-    expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual(['antigravity', 'claude', 'codex', 'cursor']);
+    expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual([
+      'antigravity',
+      'claude',
+      'codex',
+      'cursor',
+      'muse',
+    ]);
     // What `claude setup-token` and `codex login --device-auth` end with.
     expect(
       gatewayPlanFor(login({ kind: 'setup-token', credential: 'sk-ant-oat01-x' }), quietCache())

@@ -56,7 +56,7 @@ A condition reads one param: "{param}" (true when it has a value) or
                                  # experimental providers (the flag
                                  # additional_agent_providers): deepseek-harness
                                  # | pi | copilot | kiro | mistral-vibe | goose
-                                 # | qwen | droid | cline | junie | hermes.
+                                 # | qwen | droid | cline | junie | hermes | muse.
                                  # A server
                                  # without the flag refuses them, naming it
   machine: machine name or id | "{param}"           # REQUIRED: where it runs

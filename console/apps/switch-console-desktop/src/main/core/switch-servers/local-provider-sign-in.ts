@@ -2,7 +2,7 @@ import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { codexSourceHome } from '@switch-console/agent-providers';
+import { codexSourceHome, museAuthFilePath } from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { providerDisplayName } from '@shared/core/providers/agent-provider-registry';
 import { localOpenCodeDatabasePath, readOpenCodeConsole } from './local-opencode-sign-in';
@@ -38,6 +38,8 @@ export function localProviderAuthPath(provider: string): string {
         'antigravity-acp',
         'acp_token.json'
       );
+    case 'muse':
+      return museAuthFilePath(process.env);
     default:
       throw new Error('This provider does not support local sign-in files.');
   }
