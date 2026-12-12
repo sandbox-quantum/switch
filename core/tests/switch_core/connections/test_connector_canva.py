@@ -19,7 +19,7 @@ from switch_core.connections.broker import ServiceBroker, ServiceError
 from switch_core.connections.loader import CATALOG
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS
+from switch_core.feature_flags import BETA_CONNECTORS
 from switch_core.keys import Keyring, MasterKey
 
 
@@ -41,14 +41,14 @@ def _broker(flag_on: bool) -> ServiceBroker:
         workspace_gate=False,
         public_url="https://switch.example.test",
         allow_non_expiring_keys=False,
-        feature_flags={EXPERIMENTAL_CONNECTORS: flag_on},
+        feature_flags={BETA_CONNECTORS: flag_on},
     )
 
 
 def test_canva_catalog_gating_and_minimal_scopes() -> None:
     defn = CATALOG["canva"].definition
     assert defn.enabled is True
-    assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.feature_flag == BETA_CONNECTORS
     assert defn.auth.oauth is not None
     assert defn.auth.oauth.registration == "dynamic"
     assert defn.auth.oauth.redirect == ["loopback"]
@@ -66,7 +66,7 @@ def test_canva_catalog_gating_and_minimal_scopes() -> None:
 
     broker_on = _broker(True)
     assert broker_on.is_enabled("canva") is True
-    assert broker_on.is_experimental("canva") is True
+    assert broker_on.is_beta("canva") is True
 
 
 async def test_canva_oauth_discovery_pkce_mcp_identity_refresh_and_revocation() -> None:

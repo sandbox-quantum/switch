@@ -3,7 +3,7 @@ name: Canva
 category: Design
 description: Search, inspect, create and export Canva designs, folders and brand assets, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: Canva
 links:
   documentation: https://www.canva.dev/docs/connect/canva-mcp-server-setup/
