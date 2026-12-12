@@ -161,10 +161,11 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
     const toggle = screen.getByRole('switch', { name: 'Destructive access for Stripe' });
     await userEvent.click(toggle);
     expect(onSetDestructive).not.toHaveBeenCalled();
-    expect(screen.getByText('Confirm below to allow these destructive tools.')).toBeTruthy();
 
     const dialog = await screen.findByRole('alertdialog');
-    expect(dialog.textContent).toContain('delete_customer');
+    expect(dialog.textContent).toContain('Allow 1 destructive tool?');
+    // Tool list stays collapsed in the dropdown rather than duplicating inside the dialog
+    expect(screen.queryByText('delete_customer')).toBeNull();
 
     await userEvent.click(screen.getByRole('button', { name: /Allow 1 tool/ }));
     expect(onSetDestructive).toHaveBeenCalledWith('allow', ['delete_customer']);

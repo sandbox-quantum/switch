@@ -407,7 +407,7 @@ export function OnOffGrant({
                 'rounded-lg border p-3 transition-all',
                 !writeActive
                   ? 'border-dashed border-border bg-background-1 opacity-45'
-                  : destructiveMode === 'allow'
+                  : destructiveMode === 'allow' || confirmingAllow
                     ? 'border-destructive/40 bg-background'
                     : 'border-dashed border-border bg-background-1 opacity-75'
               )}
@@ -417,7 +417,7 @@ export function OnOffGrant({
                   <span
                     className={cn(
                       'inline-flex size-6 items-center justify-center rounded-md',
-                      writeActive && destructiveMode !== 'off'
+                      writeActive && (destructiveMode === 'allow' || confirmingAllow)
                         ? 'bg-destructive/12 text-destructive'
                         : 'bg-background-tertiary text-foreground-muted'
                     )}
@@ -450,42 +450,18 @@ export function OnOffGrant({
                   />
                 </div>
               </div>
-              <p className="mt-1.5 text-xs text-foreground-muted">
-                {!writeActive
-                  ? 'Requires Write above.'
-                  : confirmingAllow
-                    ? 'Confirm below to allow these destructive tools.'
-                    : destructiveMode === 'off'
-                      ? 'Off — turn on to allow deletes and irreversible changes.'
-                      : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. New ones stay blocked.`}
-              </p>
-              <TierToolDropdown
-                tierLabel="destructive"
-                tools={destructiveTools}
-                chipClassName={
-                  !writeActive || destructiveMode === 'off'
-                    ? 'text-foreground-passive'
-                    : destructiveMode === 'allow'
-                      ? 'bg-destructive/10 text-destructive'
-                      : undefined
-                }
-              />
-
-              {writeActive && confirmingAllow && (
+              {writeActive && confirmingAllow ? (
                 <div
                   role="alertdialog"
                   aria-label={`Confirm allowing destructive ${service.name} tools`}
-                  className="mt-2.5 flex flex-col gap-2 rounded-md border border-destructive/40 bg-background p-2.5"
+                  className="mt-2.5 flex flex-col gap-2.5 rounded-md border border-border-destructive bg-background-destructive/40 p-2.5"
                 >
-                  <p className="text-xs font-medium text-destructive">
-                    Allow destructive {service.name} tools?
-                  </p>
                   {toolsQuery.isPending ? (
                     <p className="text-xs text-foreground-muted">
                       Reading {service.name}'s destructive tools…
                     </p>
                   ) : toolsQuery.isError ? (
-                    <p className="text-xs text-destructive">
+                    <p className="text-xs text-foreground-destructive">
                       {failureText(
                         toolsQuery.error,
                         `Could not read ${service.name}'s tools to confirm.`
@@ -496,24 +472,18 @@ export function OnOffGrant({
                       {service.name} currently reports no destructive tools to allow.
                     </p>
                   ) : (
-                    <>
-                      <p className="text-xs text-foreground-muted">
-                        {agentName} will be allowed to run these exact tools. A destructive tool
-                        added later stays blocked until you allow it.
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-foreground-destructive">
+                        Allow {destructiveTools.length} destructive{' '}
+                        {destructiveTools.length === 1 ? 'tool' : 'tools'}?
                       </p>
-                      <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
-                        {destructiveTools.map((tool) => (
-                          <code
-                            key={tool}
-                            className="rounded bg-destructive/10 px-1.5 py-0.5 text-xs text-destructive"
-                          >
-                            {tool}
-                          </code>
-                        ))}
-                      </div>
-                    </>
+                      <p className="text-xs text-foreground-muted">
+                        {agentName} can run the current destructive tools below. Any added later
+                        stay blocked.
+                      </p>
+                    </div>
                   )}
-                  <div className="flex justify-end gap-2">
+                  <div className="flex items-center justify-end gap-2">
                     <Button
                       size="sm"
                       variant="outline"
@@ -525,6 +495,7 @@ export function OnOffGrant({
                     <Button
                       size="sm"
                       variant="destructive"
+                      className="font-medium"
                       disabled={busy || destructiveTools.length === 0}
                       onClick={() => {
                         setConfirmingAllow(false);
@@ -536,7 +507,24 @@ export function OnOffGrant({
                     </Button>
                   </div>
                 </div>
+              ) : (
+                <p className="mt-1.5 text-xs text-foreground-muted">
+                  {!writeActive
+                    ? 'Requires Write above.'
+                    : destructiveMode === 'off'
+                      ? 'Off — turn on to allow deletes and irreversible changes.'
+                      : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. New ones stay blocked.`}
+                </p>
               )}
+              <TierToolDropdown
+                tierLabel="destructive"
+                tools={destructiveTools}
+                chipClassName={
+                  !writeActive || (destructiveMode === 'off' && !confirmingAllow)
+                    ? 'text-foreground-passive'
+                    : 'bg-destructive/10 text-destructive'
+                }
+              />
             </section>
           )}
 
