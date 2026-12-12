@@ -70,6 +70,7 @@ from switch_core.connections.adapters import (
     ReauthorizationRequiredError,
     ServiceAdapterError,
     ServiceUnavailableError,
+    ToolAnnotation,
 )
 from switch_core.connections.adapters.api_key import (
     checked_fields,
@@ -184,6 +185,9 @@ class AuthorizationEndpoints:
     # says to omit it.
     resource: str | None
     client_authentication: ClientAuthentication
+    # Whether the authorization server advertises Client ID Metadata Document
+    # support (`client_id_metadata_document_supported: true`).
+    cimd_supported: bool = False
 
 
 def client_fields(
@@ -732,6 +736,8 @@ class OAuthAdapter:
             client_authentication=(
                 "client_secret_basic" if basic_only else "client_secret_post"
             ),
+            cimd_supported=metadata.get("client_id_metadata_document_supported")
+            is True,
         )
 
     def _initialize(self, mcp_url: str, headers: Mapping[str, str]) -> httpx.Request:
@@ -1238,11 +1244,12 @@ class OAuthAdapter:
             seen.add(cursor)
         raise McpIdentityError(self._name, "bad_result")
 
-    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
-        """Each tool the vendor's MCP server at `mcp_url` lists, and whether
-        the vendor annotates it read-only (`readOnlyHint: true`), read with
-        the owner's own token. For showing what each level offers; nothing
-        is called. Under the identity call's limits."""
+    async def tool_annotations(
+        self, access_token: str, mcp_url: str
+    ) -> dict[str, ToolAnnotation]:
+        """Each tool the vendor's MCP server at `mcp_url` lists, with its
+        read-only (`readOnlyHint`) and destructive (`destructiveHint`) hints,
+        read with the owner's own token. Under the identity call's limits."""
         http = self._http
         if not isinstance(http, GuardedAsyncClient):
             raise ServiceAdapterError(
@@ -1251,7 +1258,7 @@ class OAuthAdapter:
             )
         deadline = asyncio.timeout(MCP_IDENTITY_SECONDS)
         budget = _McpBudget(MCP_RESPONSE_BYTES, MCP_IDENTITY_BYTES, deadline)
-        labels: dict[str, bool] | None = None
+        annotations: dict[str, ToolAnnotation] | None = None
         failed: str | None = None
         try:
             async with deadline:
@@ -1271,9 +1278,13 @@ class OAuthAdapter:
                     init_timeout=MCP_IDENTITY_SECONDS,
                     log_handler=_drop_vendor_log,
                 ) as client:
-                    labels = {
-                        tool.name: tool.annotations is not None
-                        and tool.annotations.readOnlyHint is True
+                    annotations = {
+                        tool.name: ToolAnnotation(
+                            read_only=tool.annotations is not None
+                            and tool.annotations.readOnlyHint is True,
+                            destructive=tool.annotations is not None
+                            and tool.annotations.destructiveHint is True,
+                        )
                         for tool in await self._all_tools(client)
                     }
         except Exception as error:
@@ -1282,14 +1293,20 @@ class OAuthAdapter:
             if not (budget.tripped or deadline.expired()):
                 raise
             failed = type(group).__name__
-        # Raised here with fixed text: the SDK's exceptions hold vendor text
-        # and the request's bearer token, so only the error's type is logged.
-        if failed is not None or labels is None:
+        if failed is not None or annotations is None:
             logging.getLogger(__name__).warning(
                 "Reading %s's MCP tools failed: %s", self._name, failed
             )
             raise ServiceAdapterError(f"Switch could not read {self._name}'s tools.")
-        return labels
+        return annotations
+
+    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
+        """Each tool the vendor's MCP server at `mcp_url` lists, and whether
+        the vendor annotates it read-only (`readOnlyHint: true`), read with
+        the owner's own token. For showing what each level offers; nothing
+        is called. Under the identity call's limits."""
+        annotations = await self.tool_annotations(access_token, mcp_url)
+        return {name: hint.read_only for name, hint in annotations.items()}
 
     def _mcp_failure(
         self, error: BaseException, budget: _McpBudget

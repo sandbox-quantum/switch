@@ -751,7 +751,11 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
               ]
             : []
         }
-        note={null}
+        note={
+          connection.slug === "hubspot"
+            ? "Permissions approved at HubSpot set the maximum access for this connection (View-only to read, or All / specific permissions to write). You can narrow each agent to Read, Write, or Destructive afterward."
+            : null
+        }
         more={
           <>
             {githubThroughApp(connection) && connection.status === "active" && github?.status === "connected" && (

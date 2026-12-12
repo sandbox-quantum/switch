@@ -87,13 +87,13 @@ def _services(broker: ServiceBroker) -> list[str]:
     return [
         entry.definition.slug
         for entry in broker.catalog.values()
-        if entry.definition.enabled
+        if broker.is_enabled(entry.definition.slug)
     ]
 
 
 def _definition_name(broker: ServiceBroker, service: str) -> str:
     entry = broker.catalog.get(service)
-    if entry is None or not entry.definition.enabled:
+    if entry is None or not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     return entry.definition.name
 
@@ -343,7 +343,7 @@ async def list_organization_services(
     services = []
     for entry in broker.catalog.values():
         definition = entry.definition
-        if not definition.enabled:
+        if not broker.is_enabled(definition.slug):
             continue
         # One others replace is listed only while it still has something to
         # manage: a member connected to it, or the organization's setting.

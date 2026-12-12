@@ -94,8 +94,17 @@ export default function AgentConnectorsTab({
       grants={grants}
       services={{ ...services, data: services.data?.map(grantable) }}
       github={github.data}
-      setGrant={async (service, access, resources) => {
-        const { warning } = await setServiceGrant(agentId, service, { access, resources });
+      setGrant={async (service, access, resources, destructive) => {
+        const { warning } = await setServiceGrant(agentId, service, {
+          access,
+          resources,
+          ...(destructive
+            ? {
+                destructive_mode: destructive.mode,
+                allowed_destructive_tools: destructive.allowedTools,
+              }
+            : {}),
+        });
         await reread();
         return warning;
       }}

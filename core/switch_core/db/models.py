@@ -6396,6 +6396,10 @@ class ServiceGrant(TenantScoped, Base):
         CheckConstraint(
             "tool_mode IN ('allow', 'deny')", name="ck_service_grants_tool_mode"
         ),
+        CheckConstraint(
+            "destructive_mode IN ('off', 'ask', 'allow')",
+            name="ck_service_grants_destructive_mode",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
@@ -6405,6 +6409,12 @@ class ServiceGrant(TenantScoped, Base):
     access: Mapped[str] = mapped_column(Text, nullable=False)
     tool_mode: Mapped[str] = mapped_column(Text, nullable=False)
     tools: Mapped[list] = mapped_column(JSONB, nullable=False)
+    destructive_mode: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="ask", default="ask"
+    )
+    allowed_destructive_tools: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list
+    )
     resources: Mapped[dict] = mapped_column(JSONB, nullable=False)
     # What the owner chose, which `resources` (what a token reaches now) may
     # fall short of: for GitHub, every repository chosen, and why each one

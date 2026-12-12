@@ -1,12 +1,26 @@
 import { useQuery } from '@tanstack/react-query';
+import {
+  Ban,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Hand,
+  Lock,
+  Pencil,
+  Power,
+  PowerOff,
+  TriangleAlert,
+} from 'lucide-react';
 import { useState } from 'react';
 import type {
+  DestructiveMode,
   GrantGitHub,
   GrantableService,
   ServiceGrant,
   ToolLevels,
 } from '../contracts/service-grants';
 import { levelLabel, onOffGrantLabel } from '../model/agent-connections';
+import { cn } from '../model/cn';
 import { failureText } from '../model/failures';
 import {
   accountChangedNote,
@@ -18,181 +32,564 @@ import {
 } from '../model/service-grants';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
-import { DisclosureRow } from '../primitives/disclosure-row';
 import { SegmentedControl } from '../primitives/segmented-control';
 import { Switch } from '../primitives/switch';
 
+const FILTER_THRESHOLD = 15;
+
+function TierToolDropdown({
+  tierLabel,
+  tools,
+  chipClassName,
+}: {
+  tierLabel: string;
+  tools: string[];
+  chipClassName?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+
+  if (tools.length === 0) return null;
+
+  const trimmed = query.trim().toLowerCase();
+  const visible = trimmed ? tools.filter((tool) => tool.toLowerCase().includes(trimmed)) : tools;
+  const noun = tools.length === 1 ? 'tool' : 'tools';
+
+  return (
+    <div className="mt-2 flex flex-col gap-2" onClick={(event) => event.stopPropagation()}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((was) => !was)}
+        className="hover:border-border-1 flex w-full items-center justify-between rounded-md border border-border bg-background-1 px-2.5 py-1.5 text-left text-xs font-medium text-foreground-muted transition-colors hover:text-foreground"
+      >
+        <span>
+          {open ? 'Hide' : 'View'} {tools.length} {tierLabel} {noun}
+        </span>
+        {open ? (
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0" aria-hidden />
+        )}
+      </button>
+      {open && (
+        <div className="flex flex-col gap-1.5">
+          {tools.length > FILTER_THRESHOLD && (
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={`Filter ${tools.length} ${tierLabel} tools…`}
+              aria-label={`Filter ${tierLabel} tools`}
+              className="focus:border-border-1 w-full rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground placeholder:text-foreground-muted focus:outline-none"
+            />
+          )}
+          {visible.length === 0 ? (
+            <p className="text-xs text-foreground-muted">No matching tools.</p>
+          ) : (
+            <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1">
+              {visible.map((tool) => (
+                <code
+                  key={tool}
+                  className={cn(
+                    'rounded bg-background-tertiary px-1.5 py-0.5 text-xs',
+                    chipClassName
+                  )}
+                >
+                  {tool}
+                </code>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function accessSummary({
+  stands,
+  grantLevels,
+  level,
+  destructiveMode,
+  readCount,
+  allowedDestructiveCount,
+}: {
+  stands: boolean;
+  grantLevels: boolean;
+  level: 'read' | 'write';
+  destructiveMode: DestructiveMode;
+  readCount: number | null;
+  allowedDestructiveCount: number;
+}): string {
+  if (!stands) return 'Off for this agent';
+  if (!grantLevels) return 'On for this agent';
+  if (level === 'read') {
+    return readCount !== null
+      ? `Read only · ${readCount} ${readCount === 1 ? 'tool' : 'tools'}`
+      : 'Read only';
+  }
+  if (destructiveMode === 'off') return 'Read & Write · Destructive off';
+  if (destructiveMode === 'ask') return 'Read & Write · Destructive asks';
+  return `Read, Write & ${allowedDestructiveCount} destructive allowed`;
+}
+
 /**
  * A service whose agents use the owner's own token: the grant is on or off,
- * at the connection's level, and says what that means. A service that lists
- * its tools by level (`grant_levels`) turns on at Read, and, while on, its
- * level can be changed.
+ * at the connection's level, and says what that means. For connectors whose
+ * tools are classified into Read / Write / Destructive tiers, renders a single
+ * stacked permission ladder where each control lives directly with its tools
+ * and inactive tiers stay dimmed.
  */
 export function OnOffGrant({
   service,
   grant,
   agentName,
   busy,
+  hideTitle = false,
   onTurnOn,
   onTurnOff,
+  onSetDestructive,
   readToolLevels,
 }: {
   service: GrantableService;
   grant: ServiceGrant | null;
   agentName: string;
   busy: boolean;
+  /** True inside ConnectionDrawer, where the drawer header already shows the service name. */
+  hideTitle?: boolean;
   /** Reads what each level offers; null where the app cannot ask. */
   readToolLevels: (() => Promise<ToolLevels>) | null;
   /** `access` is null to turn it on at the server's default: Read where it has levels. */
   onTurnOn: (access: 'read' | 'write' | null) => void;
   onTurnOff: () => void;
+  /** Saves the destructive setting (`off` | `ask` | `allow` + confirmed tool names). */
+  onSetDestructive?: (mode: DestructiveMode, allowedTools: string[]) => void;
 }) {
   const stands = grantStands(grant);
   const block = onOffGrantBlock(service, stands);
   const level = grant?.access ?? 'read';
+  const writeActive = stands && level === 'write';
+  const destructiveMode: DestructiveMode = grant?.destructive_mode ?? 'ask';
+  const writeBlockedReason =
+    service.read_only_reason ??
+    (service.consent === 'read'
+      ? `Connected as Read only. Reconnect ${service.name} with Read and write to enable Write.`
+      : null);
+  const [confirmingAllow, setConfirmingAllow] = useState(false);
+  const [showRestricted, setShowRestricted] = useState(false);
+
+  const isTieredLadder = service.grant_levels && service.levels_from_vendor;
+
+  const toolsQuery = useQuery({
+    queryKey: ['tool-levels', service.slug],
+    queryFn: readToolLevels ?? (async () => ({ read: [], write: [], destructive: [], never: [] })),
+    enabled: stands && isTieredLadder && readToolLevels !== null,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+
+  const readTools = toolsQuery.data?.read ?? [];
+  const writeTools = toolsQuery.data?.write ?? [];
+  const destructiveTools = toolsQuery.data?.destructive ?? [];
+  const neverTools = toolsQuery.data?.never ?? [];
+  const toolsLoaded = toolsQuery.data !== undefined;
+
+  const summary = accessSummary({
+    stands,
+    grantLevels: service.grant_levels,
+    level,
+    destructiveMode,
+    readCount: toolsLoaded ? readTools.length : null,
+    allowedDestructiveCount: (grant?.allowed_destructive_tools ?? []).length,
+  });
+
+  if (!isTieredLadder) {
+    return (
+      <div className={cn(!hideTitle && 'rounded-lg border border-border p-3')}>
+        <div className="flex items-center gap-2">
+          {hideTitle ? (
+            <span className="flex flex-1 items-center gap-1.5 text-sm text-foreground-muted">
+              {stands ? (
+                <Power className="size-3.5 text-foreground-success" aria-hidden />
+              ) : (
+                <PowerOff className="size-3.5 text-foreground-muted" aria-hidden />
+              )}
+              {summary}
+            </span>
+          ) : (
+            <>
+              <span className="flex-1 text-sm font-medium">{service.name}</span>
+              <Badge variant="outline" className="gap-1">
+                {stands ? (
+                  <Power className="size-3 text-foreground-success" aria-hidden />
+                ) : (
+                  <PowerOff className="size-3 text-foreground-muted" aria-hidden />
+                )}
+                {!stands || grant === null ? 'Off' : onOffGrantLabel(service, grant)}
+              </Badge>
+            </>
+          )}
+          <Switch
+            aria-label={`${service.name} for ${agentName}`}
+            checked={stands}
+            disabled={busy || block?.blocksOn === true}
+            onCheckedChange={(on) => (on ? onTurnOn(null) : onTurnOff())}
+          />
+        </div>
+        {service.grant_levels && stands && (
+          <div className="mt-2.5 flex flex-col gap-1.5">
+            <SegmentedControl
+              ariaLabel={`${service.name} level for ${agentName}`}
+              value={level}
+              onChange={(next) => {
+                if (!busy && next !== level) onTurnOn(next);
+              }}
+              options={[
+                { value: 'read', label: levelLabel('read'), icon: Eye },
+                {
+                  value: 'write',
+                  label: levelLabel('write'),
+                  icon: Pencil,
+                  disabled: writeBlockedReason !== null,
+                },
+              ]}
+            />
+            {writeBlockedReason !== null && (
+              <p className="text-xs text-foreground-muted">{writeBlockedReason}</p>
+            )}
+          </div>
+        )}
+        {grant && (
+          <p className="mt-2 text-sm text-foreground-muted">
+            {stands ? grant.summary : accountChangedNote(service.name)}
+          </p>
+        )}
+        {block && <p className="mt-1.5 text-sm text-foreground-muted">{block.reason}</p>}
+        <p className="mt-1.5 text-xs text-foreground-muted">{onOffGrantNote(agentName, service)}</p>
+      </div>
+    );
+  }
+
   return (
-    <div className="rounded-lg border border-border p-3">
-      <div className="flex items-center gap-2">
-        <span className="flex-1 text-sm font-medium">{service.name}</span>
-        <Badge variant="outline">
-          {stands && grant !== null ? onOffGrantLabel(service, grant) : 'Off'}
-        </Badge>
+    <div
+      className={cn('flex flex-col gap-2.5', !hideTitle && 'rounded-lg border border-border p-3')}
+    >
+      {/* Single master bar: live status summary + master On/Off switch */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          {!hideTitle && <div className="text-sm font-medium">{service.name}</div>}
+          <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
+            {stands ? (
+              <Power className="size-3.5 shrink-0 text-foreground" aria-hidden />
+            ) : (
+              <PowerOff className="size-3.5 shrink-0 text-foreground-muted" aria-hidden />
+            )}
+            <span className="truncate">{summary}</span>
+          </div>
+        </div>
         <Switch
           aria-label={`${service.name} for ${agentName}`}
           checked={stands}
           disabled={busy || block?.blocksOn === true}
-          onCheckedChange={(on) => (on ? onTurnOn(null) : onTurnOff())}
+          onCheckedChange={(on) => {
+            setConfirmingAllow(false);
+            if (on) onTurnOn(null);
+            else onTurnOff();
+          }}
         />
       </div>
-      {service.grant_levels && stands && (
-        <div className="mt-2 flex flex-col gap-1">
-          <SegmentedControl
-            ariaLabel={`${service.name} level for ${agentName}`}
-            value={level}
-            onChange={(next) => {
-              if (!busy && next !== level) onTurnOn(next);
-            }}
-            options={[
-              { value: 'read', label: levelLabel('read') },
-              {
-                value: 'write',
-                label: levelLabel('write'),
-                disabled: service.read_only_reason !== null,
-              },
-            ]}
-          />
-          {service.read_only_reason !== null && (
-            <p className="text-xs text-foreground-muted">{service.read_only_reason}</p>
+
+      {!stands ? (
+        <div className="rounded-lg border border-dashed border-border bg-background-1 px-3 py-4 text-center text-xs text-foreground-muted">
+          Turn {service.name} on above to choose Read, Write, and Destructive permissions for{' '}
+          {agentName}.
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5">
+          {toolsQuery.isError && (
+            <p role="alert" className="text-xs text-destructive">
+              {failureText(toolsQuery.error, `Could not read ${service.name}'s tools.`)}
+            </p>
           )}
-          {service.levels_from_vendor && readToolLevels !== null && (
-            <ToolLevelsList service={service} level={level} read={readToolLevels} />
+
+          {/* Tier 1: Read (Variant 2 — clean neutral monochrome card, no box fill) */}
+          <section className="rounded-lg border border-border bg-background p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-6 items-center justify-center rounded-md bg-background-tertiary text-foreground">
+                  <Eye className="size-3.5" aria-hidden />
+                </span>
+                <span className="text-sm font-medium">Read</span>
+                {toolsLoaded && (
+                  <span className="text-xs text-foreground-muted">
+                    {readTools.length} {readTools.length === 1 ? 'tool' : 'tools'}
+                  </span>
+                )}
+              </div>
+              <Badge variant="outline">Included</Badge>
+            </div>
+            <p className="mt-1.5 text-xs text-foreground-muted">
+              Tools {service.name} marks as read-only.
+            </p>
+            {toolsQuery.isPending && readToolLevels !== null ? (
+              <p className="mt-2 text-xs text-foreground-muted">Reading {service.name}'s tools…</p>
+            ) : (
+              <TierToolDropdown tierLabel="read" tools={readTools} />
+            )}
+          </section>
+
+          {/* Tier 2: Write (Variant 2 — clean neutral card, amber accent on icon only) */}
+          <section
+            onClick={() => {
+              if (!writeActive && !busy && writeBlockedReason === null) {
+                setConfirmingAllow(false);
+                onTurnOn('write');
+              }
+            }}
+            className={cn(
+              'rounded-lg border p-3 transition-all',
+              writeActive
+                ? 'border-border bg-background'
+                : 'border-dashed border-border bg-background-1 opacity-60',
+              !writeActive &&
+                !busy &&
+                writeBlockedReason === null &&
+                'cursor-pointer hover:opacity-80'
+            )}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={cn(
+                    'inline-flex size-6 items-center justify-center rounded-md',
+                    writeActive
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : 'bg-background-tertiary text-foreground-muted'
+                  )}
+                >
+                  <Pencil className="size-3.5" aria-hidden />
+                </span>
+                <span className="text-sm font-medium">Write</span>
+                {toolsLoaded && writeTools.length > 0 && (
+                  <span className="text-xs text-foreground-muted">
+                    +{writeTools.length} {writeTools.length === 1 ? 'tool' : 'tools'}
+                  </span>
+                )}
+              </div>
+              <div onClick={(event) => event.stopPropagation()}>
+                <Switch
+                  aria-label={`Write access for ${service.name}`}
+                  checked={writeActive}
+                  disabled={busy || writeBlockedReason !== null}
+                  onCheckedChange={(enabled) => {
+                    setConfirmingAllow(false);
+                    onTurnOn(enabled ? 'write' : 'read');
+                  }}
+                />
+              </div>
+            </div>
+            <p className="mt-1.5 text-xs text-foreground-muted">
+              {writeBlockedReason !== null
+                ? writeBlockedReason
+                : writeActive
+                  ? 'Reversible creates and updates (unlabeled tools default here).'
+                  : 'Turn on Write to unlock creating and updating records.'}
+            </p>
+            <TierToolDropdown
+              tierLabel="write"
+              tools={writeTools}
+              chipClassName={!writeActive ? 'text-foreground-passive' : undefined}
+            />
+          </section>
+
+          {/* Tier 3: Destructive (Variant 2 — neutral card, red icon & Allow border/actions only) */}
+          {onSetDestructive && (
+            <section
+              className={cn(
+                'rounded-lg border p-3 transition-all',
+                !writeActive
+                  ? 'border-dashed border-border bg-background-1 opacity-45'
+                  : destructiveMode === 'allow'
+                    ? 'border-destructive/40 bg-background'
+                    : 'border-border bg-background'
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={cn(
+                      'inline-flex size-6 items-center justify-center rounded-md',
+                      writeActive && destructiveMode !== 'off'
+                        ? 'bg-destructive/12 text-destructive'
+                        : 'bg-background-tertiary text-foreground-muted'
+                    )}
+                  >
+                    <TriangleAlert className="size-3.5" aria-hidden />
+                  </span>
+                  <span className="text-sm font-medium">Destructive</span>
+                  {toolsLoaded && destructiveTools.length > 0 && (
+                    <span className="text-xs text-foreground-muted">
+                      +{destructiveTools.length}
+                    </span>
+                  )}
+                </div>
+                <SegmentedControl
+                  ariaLabel={`${service.name} destructive setting for ${agentName}`}
+                  value={destructiveMode}
+                  onChange={(next) => {
+                    if (!writeActive || busy || next === destructiveMode) return;
+                    if (next === 'allow') {
+                      setConfirmingAllow(true);
+                      return;
+                    }
+                    setConfirmingAllow(false);
+                    onSetDestructive(next, []);
+                  }}
+                  options={[
+                    { value: 'off', label: 'Off', icon: Ban, disabled: !writeActive },
+                    { value: 'ask', label: 'Ask me', icon: Hand, disabled: !writeActive },
+                    {
+                      value: 'allow',
+                      label: 'Allow',
+                      icon: TriangleAlert,
+                      disabled: !writeActive,
+                    },
+                  ]}
+                />
+              </div>
+              <p className="mt-1.5 text-xs text-foreground-muted">
+                {!writeActive
+                  ? 'Requires Write access above.'
+                  : destructiveMode === 'off'
+                    ? 'Hidden and refused by the session host.'
+                    : destructiveMode === 'ask'
+                      ? 'Default: asks you before running any destructive tool below.'
+                      : `Confirmed for ${(grant?.allowed_destructive_tools ?? []).length} destructive tool(s); any newly added destructive tool still asks.`}
+              </p>
+              <TierToolDropdown
+                tierLabel="destructive"
+                tools={destructiveTools}
+                chipClassName={
+                  !writeActive || destructiveMode === 'off'
+                    ? 'text-foreground-passive'
+                    : destructiveMode === 'allow'
+                      ? 'bg-destructive/10 text-destructive'
+                      : undefined
+                }
+              />
+
+              {writeActive && confirmingAllow && (
+                <div
+                  role="alertdialog"
+                  aria-label={`Confirm allowing destructive ${service.name} tools`}
+                  className="mt-2.5 flex flex-col gap-2 rounded-md border border-destructive/40 bg-background p-2.5"
+                >
+                  <p className="text-xs font-medium text-destructive">
+                    Allow destructive {service.name} tools without asking?
+                  </p>
+                  {toolsQuery.isPending ? (
+                    <p className="text-xs text-foreground-muted">
+                      Reading {service.name}'s destructive tools…
+                    </p>
+                  ) : toolsQuery.isError ? (
+                    <p className="text-xs text-destructive">
+                      {failureText(
+                        toolsQuery.error,
+                        `Could not read ${service.name}'s tools to confirm.`
+                      )}
+                    </p>
+                  ) : destructiveTools.length === 0 ? (
+                    <p className="text-xs text-foreground-muted">
+                      {service.name} currently reports no destructive tools to allow.
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-xs text-foreground-muted">
+                        {agentName} will be allowed to run these exact tools without asking. Any
+                        newly added destructive tools will still require confirmation.
+                      </p>
+                      <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                        {destructiveTools.map((tool) => (
+                          <code
+                            key={tool}
+                            className="rounded bg-destructive/10 px-1.5 py-0.5 text-xs text-destructive"
+                          >
+                            {tool}
+                          </code>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => setConfirmingAllow(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      disabled={busy || destructiveTools.length === 0}
+                      onClick={() => {
+                        setConfirmingAllow(false);
+                        onSetDestructive('allow', destructiveTools);
+                      }}
+                    >
+                      Allow {destructiveTools.length}{' '}
+                      {destructiveTools.length === 1 ? 'tool' : 'tools'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Compact collapsed footer for Switch-restricted (`never`) tools */}
+          {neverTools.length > 0 && (
+            <div className="border-t border-border pt-2">
+              <button
+                type="button"
+                aria-expanded={showRestricted}
+                onClick={() => setShowRestricted((open) => !open)}
+                className="inline-flex items-center gap-1.5 text-xs text-foreground-muted hover:text-foreground"
+              >
+                <Lock className="size-3.5" aria-hidden />
+                <span>
+                  {neverTools.length} restricted {neverTools.length === 1 ? 'tool' : 'tools'} always
+                  blocked by Switch
+                </span>
+                {showRestricted ? (
+                  <ChevronDown className="size-3.5" aria-hidden />
+                ) : (
+                  <ChevronRight className="size-3.5" aria-hidden />
+                )}
+              </button>
+              {showRestricted && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {neverTools.map((tool) => (
+                    <code
+                      key={tool}
+                      className="rounded bg-background-tertiary px-1.5 py-0.5 text-xs text-foreground-passive line-through"
+                    >
+                      {tool}
+                    </code>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
-      {grant && (
-        <p className="mt-1 text-sm text-foreground-muted">
-          {stands ? grant.summary : accountChangedNote(service.name)}
-        </p>
-      )}
-      {block && <p className="mt-1 text-sm text-foreground-muted">{block.reason}</p>}
-      <p className="mt-1 text-xs text-foreground-muted">{onOffGrantNote(agentName, service)}</p>
-    </div>
-  );
-}
 
-/**
- * What each level offers, by the vendor's own classifications, shut until opened: it
- * is read from the vendor when first opened, not with the page.
- */
-function ToolLevelsList({
-  service,
-  level,
-  read,
-}: {
-  service: Pick<GrantableService, 'slug' | 'name'>;
-  level: 'read' | 'write';
-  read: () => Promise<ToolLevels>;
-}) {
-  const [open, setOpen] = useState(false);
-  const levels = useQuery({
-    queryKey: ['tool-levels', service.slug],
-    queryFn: read,
-    enabled: open,
-    staleTime: 5 * 60_000,
-    retry: false,
-  });
-  const groups =
-    levels.data === undefined
-      ? []
-      : [
-          {
-            title: 'Read',
-            help: `Tools ${service.name} marks as read-only.`,
-            tools: levels.data.read,
-            offered: true,
-            restricted: false,
-          },
-          {
-            title: 'Read and write adds',
-            help: 'All other permitted tools.',
-            tools: levels.data.write,
-            offered: level === 'write',
-            restricted: false,
-          },
-          {
-            title: 'Restricted',
-            help: 'Tools blocked by Switch.',
-            tools: levels.data.never,
-            offered: false,
-            restricted: true,
-          },
-        ].filter((group) => group.tools.length > 0);
-  return (
-    <div className="mt-1 flex flex-col gap-2">
-      <DisclosureRow open={open} title="Available tools" onToggle={() => setOpen(!open)} />
-      {open && levels.isPending && (
-        <p className="text-xs text-foreground-muted">Reading {service.name}'s tools…</p>
+      {grant && !stands && (
+        <p className="text-xs text-foreground-muted">{accountChangedNote(service.name)}</p>
       )}
-      {open && levels.isError && (
-        <p role="alert" className="text-xs text-destructive">
-          {failureText(levels.error, `Could not read ${service.name}'s tools.`)}
-        </p>
-      )}
-      {open &&
-        groups.map((group) => (
-          <section key={group.title} className="rounded-md border border-border">
-            <div className="flex items-baseline gap-2 border-b border-border px-3 py-1.5">
-              <span className="flex-1 text-sm font-medium">{group.title}</span>
-              <span className="text-xs text-foreground-muted">
-                {group.tools.length} {group.tools.length === 1 ? 'tool' : 'tools'}
-              </span>
-            </div>
-            <p className="px-3 pt-1.5 text-xs text-foreground-muted">{group.help}</p>
-            <div className="flex flex-wrap gap-1.5 px-3 pt-1.5 pb-2">
-              {group.tools.map((tool) => (
-                <code
-                  key={tool}
-                  className={
-                    group.restricted
-                      ? 'rounded bg-background-tertiary px-1.5 py-0.5 text-xs text-foreground-passive line-through'
-                      : group.offered
-                        ? 'rounded bg-background-tertiary px-1.5 py-0.5 text-xs'
-                        : 'rounded bg-background-tertiary px-1.5 py-0.5 text-xs text-foreground-passive'
-                  }
-                >
-                  {tool}
-                </code>
-              ))}
-            </div>
-          </section>
-        ))}
-      {open && levels.data !== undefined && (
-        <p className="text-xs text-foreground-muted">
-          Tool classifications follow {service.name}-provided metadata and are refreshed at the
-          start of each session. Tools without a read-only designation require write access. Switch
-          may restrict certain tools independently.
-        </p>
-      )}
+      {block && <p className="text-xs text-foreground-muted">{block.reason}</p>}
+      <p className="text-xs text-foreground-muted">{onOffGrantNote(agentName, service)}</p>
     </div>
   );
 }

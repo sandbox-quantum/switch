@@ -65,6 +65,7 @@ from switch_core.connections.loader import (
 )
 from switch_core.connections.oauth_clients import (
     core_callback,
+    is_https_url,
     loopback_redirect,
     sign_in_mode,
 )
@@ -343,6 +344,7 @@ class ServiceFlows:
             oauth is not None
             and "core" in oauth.redirect
             and self._public_url is not None
+            and (oauth.registration != "cimd" or is_https_url(self._public_url))
         )
 
     def authorize_url(self, service: str, state: str) -> str:
@@ -982,7 +984,13 @@ class ServiceFlows:
 def pasted_params(address: str) -> dict[str, str] | None:
     """The query of an address pasted back from a loopback sign-in, or None
     where it is not one: copied with or without its scheme, and with any
-    spaces or line breaks a copy picked up."""
+    spaces or line breaks a copy picked up.
+
+    Some vendors (such as Canva) land on an HTTPS handoff page whose
+    `redirectTo` query parameter holds the URL-encoded loopback callback; when
+    the outer host is not loopback, unwrap a single `redirectTo` / `redirect_to`
+    parameter if it points to `127.0.0.1` or `localhost`.
+    """
     compact = "".join(address.split())
     if "://" not in compact:
         compact = "http://" + compact
@@ -990,6 +998,17 @@ def pasted_params(address: str) -> dict[str, str] | None:
         parts = urlsplit(compact)
     except ValueError:
         return None
-    if parts.hostname not in ("127.0.0.1", "localhost") or not parts.query:
+    if not parts.query:
         return None
+    if parts.hostname not in ("127.0.0.1", "localhost"):
+        outer = parse_qs(parts.query)
+        nested = outer.get("redirectTo") or outer.get("redirect_to")
+        if not nested:
+            return None
+        try:
+            parts = urlsplit(nested[-1])
+        except ValueError:
+            return None
+        if parts.hostname not in ("127.0.0.1", "localhost") or not parts.query:
+            return None
     return {key: values[-1] for key, values in parse_qs(parts.query).items()}

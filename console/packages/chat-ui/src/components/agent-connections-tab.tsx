@@ -3,6 +3,7 @@ import { ArrowRight, ChevronRight, TriangleAlert, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ConnectorIcon } from '../contracts/connectors';
 import type {
+  DestructiveMode,
   GrantGitHub,
   GrantableService,
   ServiceGrant,
@@ -133,7 +134,8 @@ export function AgentConnectionsTab({
   setGrant: (
     service: string,
     access: Access | null,
-    resources: Record<string, unknown>
+    resources: Record<string, unknown>,
+    destructive?: { mode: DestructiveMode; allowedTools: string[] }
   ) => Promise<string | null>;
   removeGrant: (service: string) => Promise<string | null>;
   makeOwnerOnly: () => Promise<void>;
@@ -156,8 +158,12 @@ export function AgentConnectionsTab({
       setEditing(false);
     },
   });
-  const set = (service: string, access: Access | null, resources: Record<string, unknown>) =>
-    change.mutate(() => setGrant(service, access, resources));
+  const set = (
+    service: string,
+    access: Access | null,
+    resources: Record<string, unknown>,
+    destructive?: { mode: DestructiveMode; allowedTools: string[] }
+  ) => change.mutate(() => setGrant(service, access, resources, destructive));
   const remove = (service: string) =>
     change.mutate(async () => {
       const warning = await removeGrant(service);
@@ -322,8 +328,12 @@ export function AgentConnectionsTab({
               grant={opened.grant}
               agentName={label}
               busy={change.isPending}
+              hideTitle
               onTurnOn={(access) => set(opened.slug, access, {})}
               onTurnOff={() => remove(opened.slug)}
+              onSetDestructive={(mode, allowedTools) =>
+                set(opened.slug, 'write', {}, { mode, allowedTools })
+              }
               readToolLevels={() => readToolLevels(opened.slug)}
             />
           )}
@@ -507,7 +517,17 @@ function ConnectionDrawer({
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border p-3 pl-4">
         <Icon slug={card.slug} name={card.name} size="md" />
-        <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{card.name}</h3>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <h3 className="truncate text-sm font-semibold">{card.name}</h3>
+          {card.service?.beta && (
+            <Badge
+              variant="outline"
+              className="shrink-0 border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+            >
+              Beta
+            </Badge>
+          )}
+        </div>
         <Button
           variant="ghost"
           size="sm"

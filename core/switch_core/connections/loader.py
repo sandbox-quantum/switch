@@ -67,6 +67,8 @@ class CatalogError(RuntimeError):
 
 
 AccessLevel = Literal["read", "write"]
+ToolClass = Literal["read", "write", "destructive"]
+DestructiveMode = Literal["off", "ask", "allow"]
 # How a person connected a service: signed in (`oauth`), or pasted a token
 # (`token`) or keys (`keys`).
 ConnectionMethod = Literal["oauth", "token", "keys"]
@@ -217,8 +219,11 @@ class OAuthClient(BaseModel):
     """How Core has its OAuth client at the vendor, and where a sign-in returns.
 
     `registration`: `static`, a client the operator registers and saves from
-    the dashboard or names in `<client_settings>_CLIENT_CONFIG_PATH`; or `dynamic`, one Core registers
-    itself on first connect and stores. `redirect`: where the browser may come
+    the dashboard or names in `<client_settings>_CLIENT_CONFIG_PATH`; `dynamic`,
+    one Core registers itself on first connect and stores; or `cimd`, a public
+    client identified by Core's HTTPS Client ID Metadata Document URL
+    (`/gateway/service-connections/<slug>/client-metadata.json`), needing no
+    operator app or stored registration. `redirect`: where the browser may come
     back with the code, `core` (Core's own callback) or `loopback` (Switch
     Console's listener on 127.0.0.1). Console's sign-ins come back the first
     way listed unless the server names another; sign-ins started on the web
@@ -308,7 +313,7 @@ class OAuthClient(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    registration: Literal["dynamic", "static"]
+    registration: Literal["dynamic", "static", "cimd"]
     client_settings: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]{0,62}$")
     redirect: list[RedirectMode] = Field(min_length=1)
     loopback_ports: list[Annotated[int, Field(ge=1024, le=65535)]] | None = Field(
@@ -385,11 +390,14 @@ class OAuthClient(BaseModel):
             raise ValueError(
                 "authorization_url and token_url are given together, or discovered"
             )
-        # The registration endpoint is found where the other two are.
-        if self.registration == "dynamic" and self.authorization_url is not None:
+        # The registration endpoint or CIMD support is discovered with the other endpoints.
+        if (
+            self.registration in ("dynamic", "cimd")
+            and self.authorization_url is not None
+        ):
             raise ValueError(
-                "a dynamically registered client discovers its endpoints from the "
-                "MCP server"
+                "a dynamically registered or CIMD client discovers its endpoints from "
+                "the MCP server"
             )
         if self.loopback_ports is not None:
             if "loopback" not in self.redirect:
@@ -1155,27 +1163,63 @@ class ConnectionTools(BaseModel):
     A vendor tool on neither list is offered to no grant.
     `vendor_labels`: the vendor's own MCP tool annotations decide the levels,
     read off its tool list in each session: a read grant is offered only the
-    tools annotated `readOnlyHint: true`, and a write grant every tool. A tool
-    without the annotation counts as write. Nothing is named here, so a tool
-    the vendor adds needs no change to the entry, except a tool no grant may
-    have whatever its label: `never` names those.
+    tools annotated `readOnlyHint: true`, and a write grant every non-blocked
+    tool. A tool without the annotation counts as write. `never` names tools
+    no grant may have whatever their label; `destructive` optionally overrides
+    specific tools as destructive.
+    `classified`: combines optional catalog overrides (`read`, `write`,
+    `destructive`, `never`) with vendor MCP tool annotations (`readOnlyHint`,
+    `destructiveHint`). Catalog overrides win first; an unlabeled tool
+    defaults to `write`.
     `pass_through`: the vendor's own tool list is offered as it is, until its
     tools are classified by level.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    mode: Literal["listed", "vendor_labels", "pass_through"]
+    mode: Literal["listed", "vendor_labels", "classified", "pass_through"]
     read: list[str] | None = None
     write: list[str] | None = None
+    destructive: list[str] | None = None
     never: list[str] | None = None
 
     @model_validator(mode="after")
     def _disjoint(self) -> "ConnectionTools":
-        if self.never is not None and self.mode != "vendor_labels":
-            raise ValueError("only vendor_labels tools name tools never offered")
+        if self.never is not None and self.mode not in ("vendor_labels", "classified"):
+            raise ValueError(
+                "only vendor_labels or classified tools name tools never offered"
+            )
+        if self.destructive is not None and self.mode not in (
+            "vendor_labels",
+            "classified",
+        ):
+            raise ValueError(
+                "only vendor_labels or classified tools name destructive overrides"
+            )
         if self.mode in ("pass_through", "vendor_labels"):
             if self.read is not None or self.write is not None:
                 raise ValueError(f"{self.mode} tools are not listed by level")
+            if self.destructive is not None and self.never is not None:
+                both = sorted(set(self.destructive) & set(self.never))
+                if both:
+                    raise ValueError(
+                        f"tools listed under both destructive and never: {both}"
+                    )
+            return self
+        if self.mode == "classified":
+            buckets = {
+                "read": set(self.read or ()),
+                "write": set(self.write or ()),
+                "destructive": set(self.destructive or ()),
+                "never": set(self.never or ()),
+            }
+            names = list(buckets)
+            for idx, first in enumerate(names):
+                for second in names[idx + 1 :]:
+                    both = sorted(buckets[first] & buckets[second])
+                    if both:
+                        raise ValueError(
+                            f"tools listed under both {first} and {second}: {both}"
+                        )
             return self
         if self.read is None or self.write is None:
             raise ValueError("listed tools name a read and a write list")
@@ -1201,6 +1245,7 @@ class ConnectionDefinition(BaseModel):
     category: Category
     description: str = Field(min_length=1, max_length=200, pattern=r"^[^\n]+$")
     enabled: bool
+    feature_flag: str | None = None
     # Who makes the service, and its own pages, as its profile shows them.
     # Every shipped entry that can be connected names both.
     publisher: str | None = Field(default=None, min_length=1, max_length=64)
@@ -1230,6 +1275,13 @@ class ConnectionDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _enabled_is_complete(self) -> "ConnectionDefinition":
+        if (
+            self.feature_flag is not None
+            and self.feature_flag not in KNOWN_FEATURE_FLAGS
+        ):
+            raise ValueError(
+                f"feature_flag names unknown feature flag {self.feature_flag!r}"
+            )
         if self.enabled:
             missing = [
                 name
@@ -1492,9 +1544,9 @@ class ConnectionDefinition(BaseModel):
         # Discovery starts from an MCP server, so without one the catalog names
         # the endpoints, and the client is the operator's.
         if self.mcp is None and oauth is not None:
-            if oauth.registration == "dynamic":
+            if oauth.registration in ("dynamic", "cimd"):
                 raise ValueError(
-                    "a dynamically registered client is found through an MCP "
+                    "a dynamically registered or CIMD client is found through an MCP "
                     "server, and this entry has none"
                 )
             if oauth.authorization_url is None or oauth.revocation_discovered:
@@ -1687,13 +1739,54 @@ class ConnectionDefinition(BaseModel):
     @property
     def tools_by_level(self) -> bool:
         """Whether the session host offers each grant only its level's MCP
-        tools: by the entry's lists, or by the vendor's own annotations."""
-        return self.tools is not None and self.tools.mode in ("listed", "vendor_labels")
+        tools: by the entry's lists, vendor annotations, or classified tiers."""
+        return self.tools is not None and self.tools.mode in (
+            "listed",
+            "vendor_labels",
+            "classified",
+        )
+
+    @property
+    def uses_vendor_tool_labels(self) -> bool:
+        """Whether tool levels consult vendor MCP annotations (optionally
+        with catalog overrides)."""
+        return self.tools is not None and self.tools.mode in (
+            "vendor_labels",
+            "classified",
+        )
+
+    def classify_tool(
+        self, name: str, *, read_only_hint: bool, destructive_hint: bool
+    ) -> ToolClass | None:
+        """Classify a single MCP tool into `read`, `write`, `destructive`, or
+        None (`never` blocked by Switch). Catalog overrides win before vendor
+        annotations; an unlabeled tool defaults to `write`."""
+        tools = self.tools
+        if tools is not None:
+            if tools.never and name in tools.never:
+                return None
+            if tools.mode == "classified":
+                if tools.read and name in tools.read:
+                    return "read"
+                if tools.write and name in tools.write:
+                    return "write"
+            if tools.destructive and name in tools.destructive:
+                return "destructive"
+        if read_only_hint:
+            return "read"
+        if destructive_hint:
+            return "destructive"
+        return "write"
 
     def level_tools(self, access: AccessLevel) -> list[str]:
         """Every tool a grant at `access` may be given. None are named while
-        the vendor's tools pass through."""
-        if self.tools is None or self.tools.read is None or self.tools.write is None:
+        the vendor's tools pass through or follow vendor annotations."""
+        if (
+            self.tools is None
+            or self.tools.mode != "listed"
+            or self.tools.read is None
+            or self.tools.write is None
+        ):
             return []
         if access == "read":
             return list(self.tools.read)

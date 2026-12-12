@@ -1,4 +1,9 @@
 import { randomBytes } from 'node:crypto';
+import type { LookupAddress } from 'node:dns';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
+import { isIP } from 'node:net';
+import { Readable } from 'node:stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import {
   StreamableHTTPClientTransport,
@@ -47,6 +52,225 @@ export function vendorAddressProblem(address: URL): string | null {
   return null;
 }
 
+const ALWAYS_BLOCKED_HOSTNAMES = new Set(['metadata.google.internal']);
+
+/** Parse an IPv6 literal (including `::` and embedded IPv4 tails) into 8 canonical 16-bit hextets. */
+function parseIpv6Hextets(ip: string): number[] | null {
+  if (ip.includes('%')) return null; // Reject scoped zone IDs
+  const lower = ip.toLowerCase();
+  const doubleColonParts = lower.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSegment = (segment: string): number[] | null => {
+    if (segment === '') return [];
+    const tokens = segment.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i] ?? '';
+      if (token.includes('.')) {
+        if (i !== tokens.length - 1 || isIP(token) !== 4) return null;
+        const octets = token.split('.').map(Number);
+        if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+          return null;
+        }
+        const [a, b, c, d] = octets as [number, number, number, number];
+        out.push((a << 8) | b, (c << 8) | d);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+        out.push(Number.parseInt(token, 16));
+      }
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const groups = parseSegment(doubleColonParts[0] ?? '');
+    return groups !== null && groups.length === 8 ? groups : null;
+  }
+
+  const head = parseSegment(doubleColonParts[0] ?? '');
+  const tail = parseSegment(doubleColonParts[1] ?? '');
+  if (head === null || tail === null) return null;
+  const missing = 8 - (head.length + tail.length);
+  if (missing < 1) return null;
+  return [...head, ...Array<number>(missing).fill(0), ...tail];
+}
+
+/** True when `ip` is not a globally routable public unicast IPv4/IPv6 address. */
+export function isBlockedIp(ip: string): boolean {
+  const version = isIP(ip);
+  if (version === 4) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
+      return true;
+    const [a, b, c] = parts as [number, number, number, number];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10 (incl. 100.100.100.200)
+    if (a === 169 && b === 254) return true; // Link-local & cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+    if (a === 192 && b === 0 && c === 0) return true; // IETF Protocol Assignments 192.0.0.0/24
+    if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1 192.0.2.0/24
+    if (a === 192 && b === 88 && c === 99) return true; // 6to4 Relay Anycast 192.88.99.0/24
+    if (a === 192 && b === 168) return true; // RFC1918
+    if (a === 198 && (b === 18 || b === 19)) return true; // Benchmark 198.18.0.0/15
+    if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2 198.51.100.0/24
+    if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3 203.0.113.0/24
+    if (a >= 224) return true; // Multicast & reserved
+    return false;
+  }
+  if (version === 6) {
+    const hextets = parseIpv6Hextets(ip);
+    if (hextets === null) return true;
+    const [h0, h1, h2] = hextets as [number, number, number];
+    // Strict global-unicast allowlist (2000::/3), blocking ::/128, ::1, ::/96,
+    // ::ffff:0:0/96, ::ffff:0:0:0/96, NAT64 64:ff9b::/96 & 64:ff9b:1::/48,
+    // discard 100::/64, ULA fc00::/7, link-local fe80::/10, site-local fec0::/10,
+    // multicast ff00::/8, and all other non-global prefixes.
+    if ((h0 & 0xe000) !== 0x2000) return true;
+    if (h0 === 0x2001 && h1 === 0x0000) return true; // Teredo 2001::/32
+    if (h0 === 0x2001 && h1 === 0x0002 && h2 === 0x0000) return true; // Benchmark 2001:2::/48
+    if (h0 === 0x2001 && (h1 & 0xfff0) === 0x0010) return true; // ORCHID 2001:10::/28
+    if (h0 === 0x2001 && (h1 & 0xfff0) === 0x0020) return true; // ORCHIDv2 2001:20::/28
+    if (h0 === 0x2001 && h1 === 0x0db8) return true; // Documentation 2001:db8::/32
+    if (h0 === 0x2002) return true; // 6to4 2002::/16
+    return false;
+  }
+  return true;
+}
+
+export type HostLookup = (hostname: string) => Promise<readonly { address: string }[]>;
+
+/** Resolve `hostname`, fail closed on any non-public address, and return validated addresses for pinning. */
+export async function assertPublicVendorHost(
+  hostname: string,
+  lookup: HostLookup = (host) => dnsLookup(host, { all: true })
+): Promise<LookupAddress[]> {
+  const normalized = hostname.toLowerCase().replace(/\.$/, '');
+  if (ALWAYS_BLOCKED_HOSTNAMES.has(normalized)) {
+    throw new Error(`Refused vendor host ${hostname}: blocked metadata hostname.`);
+  }
+  const records = await lookup(hostname);
+  if (records.length === 0) {
+    throw new Error(`Resolved no addresses for vendor host ${hostname}.`);
+  }
+  const validated: LookupAddress[] = [];
+  for (const record of records) {
+    if (isBlockedIp(record.address)) {
+      throw new Error(`Refused vendor host ${hostname}: resolved to a blocked non-public address.`);
+    }
+    const family = isIP(record.address);
+    if (family !== 4 && family !== 6) {
+      throw new Error(`Refused vendor host ${hostname}: resolved to an invalid IP address.`);
+    }
+    validated.push({ address: record.address, family });
+  }
+  return validated;
+}
+
+const NO_BODY_STATUSES = new Set([204, 205, 304]);
+
+/**
+ * HTTPS `fetch` implementation that resolves DNS once inside socket creation,
+ * checks every resolved IP against `isBlockedIp`, pins the TCP/TLS connection
+ * directly to the validated IP(s) (eliminating DNS rebinding TOCTOU), preserves
+ * TLS SNI for the original hostname, and refuses all 3xx redirects.
+ */
+export function createPinnedHttpsFetch(lookup?: HostLookup): typeof fetch {
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const req = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(req.url);
+    const problem = vendorAddressProblem(url);
+    if (problem !== null) {
+      throw new Error(`Vendor URL ${url.hostname} ${problem}.`);
+    }
+    const bodyBuffer =
+      req.method === 'GET' || req.method === 'HEAD' || req.body === null
+        ? null
+        : Buffer.from(await req.arrayBuffer());
+    const headers: Record<string, string> = {};
+    req.headers.forEach((value, key) => {
+      headers[key] = value;
+    });
+    if (bodyBuffer !== null && !('content-length' in headers)) {
+      headers['content-length'] = String(bodyBuffer.byteLength);
+    }
+
+    return new Promise<Response>((resolve, reject) => {
+      const request = httpsRequest(
+        {
+          protocol: 'https:',
+          hostname: url.hostname,
+          port: 443,
+          path: `${url.pathname}${url.search}`,
+          method: req.method,
+          headers,
+          servername: url.hostname,
+          signal: init?.signal ?? req.signal ?? undefined,
+          lookup: (hostname, options, cb) => {
+            assertPublicVendorHost(hostname, lookup).then(
+              (addresses) => {
+                if (typeof options === 'object' && options?.all) {
+                  (cb as (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void)(
+                    null,
+                    addresses
+                  );
+                } else {
+                  const first = addresses[0]!;
+                  (
+                    cb as (
+                      err: NodeJS.ErrnoException | null,
+                      address: string,
+                      family: number
+                    ) => void
+                  )(null, first.address, first.family);
+                }
+              },
+              (err: unknown) => {
+                const error = err instanceof Error ? err : new Error(String(err));
+                (cb as (err: NodeJS.ErrnoException | null) => void)(error);
+              }
+            );
+          },
+        },
+        (res) => {
+          const status = res.statusCode ?? 500;
+          if (status >= 300 && status < 400) {
+            res.destroy();
+            reject(new TypeError(`Refused redirect (${status}) from vendor ${url.hostname}.`));
+            return;
+          }
+          const responseHeaders = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (Array.isArray(value)) {
+              for (const entry of value) responseHeaders.append(key, entry);
+            } else if (value !== undefined) {
+              responseHeaders.set(key, value);
+            }
+          }
+          const body = NO_BODY_STATUSES.has(status)
+            ? null
+            : (Readable.toWeb(res) as ReadableStream);
+          resolve(
+            new Response(body, {
+              status,
+              statusText: res.statusMessage ?? '',
+              headers: responseHeaders,
+            })
+          );
+        }
+      );
+      request.on('error', reject);
+      if (bodyBuffer !== null) {
+        request.end(bodyBuffer);
+      } else {
+        request.end();
+      }
+    });
+  };
+}
+
+export type ToolTier = 'read' | 'write' | 'destructive';
+
 export type VendorServers = {
   /** By MCP server name, as the coding tool is given them. */
   specs: Record<string, HttpMcpServerSpec>;
@@ -85,6 +309,8 @@ export async function startVendorServers(input: {
   callTimeoutMs: number;
   /** How the vendor is reached: `fetch`, but for tests. */
   fetch: typeof fetch;
+  /** Optional DNS lookup override for SSRF checks in tests. */
+  lookup?: HostLookup;
   /** How the session's CLI is told about the vendor's tools. */
   describe: DescribeTools;
 }): Promise<VendorServers> {
@@ -108,6 +334,11 @@ export async function startVendorServers(input: {
           grant.listed_tools,
           grant.vendor_read_only,
           grant.withheld_tools,
+          grant.destructive_mode ?? 'ask',
+          grant.allowed_destructive_tools ?? [],
+          grant.destructive_tools ?? [],
+          grant.classified_read_tools ?? [],
+          grant.classified_write_tools ?? [],
           input
         );
         const bearer = randomBytes(32).toString('hex');
@@ -139,10 +370,20 @@ class VendorServer {
     private readonly server: VendorMcpServer,
     /** The only tools offered, where Switch lists them by level; null for all. */
     private readonly listed: readonly string[] | null,
-    /** Offer only the tools the vendor annotates `readOnlyHint: true`. */
+    /** Offer only the tools classified as `read`. */
     private readonly vendorReadOnly: boolean,
     /** Never offered, whatever the vendor's label says. */
     private readonly withheld: readonly string[],
+    /** Policy for destructive tools on write grants (`off` | `ask` | `allow`). */
+    private readonly destructiveMode: 'off' | 'ask' | 'allow',
+    /** Specific destructive tools confirmed by the owner under `allow`. */
+    private readonly allowedDestructive: readonly string[],
+    /** Catalog overrides marking specific tools as destructive. */
+    private readonly destructiveOverrides: readonly string[],
+    /** Catalog overrides marking specific tools as read. */
+    private readonly readOverrides: readonly string[],
+    /** Catalog overrides marking specific tools as write. */
+    private readonly writeOverrides: readonly string[],
     private readonly deps: {
       ask: (ask: HostAsk) => Promise<unknown>;
       redactions: Redactions;
@@ -150,24 +391,39 @@ class VendorServer {
       listTimeoutMs: number;
       callTimeoutMs: number;
       fetch: typeof fetch;
+      lookup?: HostLookup;
     }
   ) {}
 
-  /** The vendor's read-only tools as it last listed them, while `vendorReadOnly`. */
-  private readOnlyNames: Set<string> | null = null;
+  /** Tool tiers as last listed from the vendor MCP server. */
+  private toolTiers: Map<string, ToolTier> | null = null;
+
+  private classify(
+    name: string,
+    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean }
+  ): ToolTier | null {
+    if (this.withheld.includes(name)) return null;
+    if (this.readOverrides.includes(name)) return 'read';
+    if (this.writeOverrides.includes(name)) return 'write';
+    if (this.destructiveOverrides.includes(name)) return 'destructive';
+    if (annotations?.readOnlyHint === true) return 'read';
+    if (annotations?.destructiveHint === true) return 'destructive';
+    return 'write';
+  }
 
   async listTools(): Promise<ToolDefinition[]> {
     return this.withVendor(this.deps.listTimeoutMs, 'list its tools', async (client) => {
       const tools: ToolDefinition[] = [];
       let cursor: string | undefined;
-      const readOnly = new Set<string>();
+      const tiers = new Map<string, ToolTier>();
       const listed = new Set<string>();
       do {
         const page = await client.listTools(cursor === undefined ? {} : { cursor });
         for (const tool of page.tools) {
           listed.add(tool.name);
-          if (tool.annotations?.readOnlyHint === true) readOnly.add(tool.name);
-          if (!this.offers(tool.name, readOnly)) continue;
+          const tier = this.classify(tool.name, tool.annotations);
+          if (tier !== null) tiers.set(tool.name, tier);
+          if (!this.offers(tool.name, tiers)) continue;
           tools.push({
             name: tool.name,
             description: tool.description ?? '',
@@ -176,24 +432,29 @@ class VendorServer {
         }
         cursor = page.nextCursor;
       } while (cursor !== undefined);
-      this.readOnlyNames = readOnly;
+      this.toolTiers = tiers;
       this.sayMissingWithheld(listed);
       return tools;
     });
   }
 
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
-    if (this.vendorReadOnly && this.readOnlyNames === null) await this.listTools();
-    if (!this.offers(name, this.readOnlyNames))
+    if (this.listed === null && this.toolTiers === null) {
+      await this.listTools();
+    }
+    if (!this.offers(name, this.toolTiers)) {
+      const tier = this.destructiveOverrides.includes(name)
+        ? 'destructive'
+        : this.toolTiers?.get(name);
+      const reason =
+        tier === 'destructive' && !this.vendorReadOnly && this.destructiveMode === 'ask'
+          ? `${name} is a destructive ${this.service} tool and requires explicit owner approval before it can run.`
+          : `${name} is not one of the ${this.service} tools this agent's grant offers. Its owner can change the grant in Switch Console.`;
       return {
         isError: true,
-        content: [
-          {
-            type: 'text',
-            text: `${name} is not one of the ${this.service} tools this agent's grant offers. Its owner can change the grant in Switch Console.`,
-          },
-        ],
+        content: [{ type: 'text', text: reason }],
       };
+    }
     return this.withVendor(this.deps.callTimeoutMs, `answer ${name}`, async (client) =>
       textResult(this.service, await client.callTool({ name, arguments: args }))
     );
@@ -219,10 +480,20 @@ class VendorServer {
     );
   }
 
-  private offers(name: string, readOnly: ReadonlySet<string> | null): boolean {
+  private offers(name: string, tiers: ReadonlyMap<string, ToolTier> | null): boolean {
     if (this.withheld.includes(name)) return false;
-    if (this.listed !== null && !this.listed.includes(name)) return false;
-    return !this.vendorReadOnly || (readOnly !== null && readOnly.has(name));
+    if (this.listed !== null) return this.listed.includes(name);
+    if (this.destructiveOverrides.includes(name)) {
+      if (this.vendorReadOnly) return false;
+      return this.destructiveMode === 'allow' && this.allowedDestructive.includes(name);
+    }
+    const tier = tiers?.get(name);
+    if (tier === undefined) return false;
+    if (this.vendorReadOnly) return tier === 'read';
+    if (tier === 'destructive') {
+      return this.destructiveMode === 'allow' && this.allowedDestructive.includes(name);
+    }
+    return true;
   }
 
   /** One exchange with the vendor, on a token asked for now, retried once on a 401. */
@@ -277,16 +548,21 @@ class VendorServer {
       throw new Error(
         `${this.service}'s MCP server ${this.server.name} ${problem} once its address is filled in.`
       );
+    const usePinnedHttps = this.deps.fetch === globalThis.fetch;
+    if (!usePinnedHttps && this.deps.lookup !== undefined) {
+      await assertPublicVendorHost(url.hostname, this.deps.lookup);
+    }
     const headers = Object.fromEntries(
       Object.entries(this.server.headers).map(([name, template]) => [
         name,
         credential.render(template),
       ])
     );
+    const activeFetch = usePinnedHttps ? createPinnedHttpsFetch(this.deps.lookup) : this.deps.fetch;
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers },
-      fetch: (url, init) =>
-        this.deps.fetch(url, {
+      fetch: (requestUrl, init) =>
+        activeFetch(requestUrl, {
           ...init,
           redirect: 'error',
           signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
