@@ -28,6 +28,7 @@ import {
   awakeSessions,
   mapAgentProcess,
   noSessionMidTurn,
+  MISSING_PROVIDER_TTL_MS,
   PathProviderLocator,
   PROVIDER_TTL_MS,
   providerStatusFrom,
@@ -39,6 +40,7 @@ import {
   statusFingerprint,
   toolStatuses,
   sessionStateOf,
+  STALE_SLACK_MS,
   unusableLoginMessage,
 } from './status';
 import { type AgentRow, ControllerStore } from './store';
@@ -437,7 +439,8 @@ describe('ProviderStatuses', () => {
     expect(runtime.probes).toBe(PROVIDERS - 1);
     expect(changes).toBe(PROVIDERS);
     expect(statuses.snapshot().find((s) => s.provider === 'cursor')?.installed).toBe(false);
-    clock += PROVIDER_TTL_MS - 1;
+    clock += PROVIDER_TTL_MS - STALE_SLACK_MS - 1;
+    // The CLI not found was looked for again meanwhile; the others were not checked.
     await statuses.refreshStale();
     expect(runtime.probes).toBe(PROVIDERS - 1);
     clock += 1;
@@ -448,6 +451,74 @@ describe('ProviderStatuses', () => {
     await statuses.check('claude');
     expect(changes).toBe(PROVIDERS + 1);
     expect(statuses.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('missing');
+  });
+
+  it('looks again within about a minute for a CLI it did not find, checking nothing else', async () => {
+    let clock = NOW;
+    const runtime = new FakeRuntime();
+    const locator = new FakeLocator();
+    const located: string[] = [];
+    const locate = locator.locate.bind(locator);
+    locator.locate = (provider) => {
+      located.push(provider);
+      return locate(provider);
+    };
+    locator.missing.add('goose');
+    const statuses = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator,
+      runtime,
+      sealed: null,
+      probeCwd: '/tmp',
+      now: () => clock,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    await statuses.refreshStale();
+    const goose = () => statuses.snapshot().find((s) => s.provider === 'goose');
+    expect(goose()?.installed).toBe(false);
+    located.length = 0;
+    // Swept every few seconds, as the status poll does: nothing is due yet.
+    for (let at = 5_000; at < MISSING_PROVIDER_TTL_MS - STALE_SLACK_MS; at += 5_000) {
+      clock = NOW + at;
+      await statuses.refreshStale();
+    }
+    expect(located).toEqual([]);
+    // Installed meanwhile: the next sweep after its check expires finds it.
+    locator.missing.delete('goose');
+    clock = NOW + MISSING_PROVIDER_TTL_MS - STALE_SLACK_MS;
+    await statuses.refreshStale();
+    expect(located).toEqual(['goose']);
+    expect(MISSING_PROVIDER_TTL_MS).toBeLessThanOrEqual(65_000);
+    expect(goose()).toMatchObject({ installed: true, version: '1.2.3' });
+    // Found, it is checked as every other: not again before the ten-minute TTL.
+    const probes = runtime.probes;
+    clock += MISSING_PROVIDER_TTL_MS;
+    await statuses.refreshStale();
+    expect(runtime.probes).toBe(probes);
+  });
+
+  it('checks again on a sweep that runs a moment before the ten minutes are up', async () => {
+    let clock = NOW;
+    const runtime = new FakeRuntime();
+    const statuses = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: '/tmp',
+      now: () => clock,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    await statuses.refreshStale();
+    expect(runtime.probes).toBe(PROVIDERS);
+    // A ten-minute timer that fires a second early still finds every check due.
+    clock += PROVIDER_TTL_MS - 1_000;
+    await statuses.refreshStale();
+    expect(runtime.probes).toBe(2 * PROVIDERS);
   });
 
   it('says where each checked CLI was found, for the recheck log', async () => {
@@ -1461,6 +1532,25 @@ describe('ProviderStatuses with logins given to the machine', () => {
     expect(runtime.loginProbes).toHaveLength(3);
     expect(await statuses.check('claude')).toMatchObject({ auth: 'ok', auth_source: 'sealed' });
     expect(statuses.hasUnchecked()).toBe(false);
+  });
+
+  it('leaves a given login whose sign-in check didn’t run to its next use, not to every sweep', async () => {
+    const runtime = new FakeRuntime();
+    runtime.readiness = { status: 'unauthenticated', message: '', models: [] };
+    runtime.loginReadiness = { status: 'unknown', message: 'not linked', models: [] };
+    answer = sealedAnswer(vertexCredentialFixture(), 2, 'vertex');
+    const statuses = buildBox(runtime);
+    await statuses.check('claude');
+    expect(statuses.hasUnchecked()).toBe(true);
+    // The first sweep checks every provider never checked; the next, run
+    // seconds later by the status poll, finds nothing due.
+    await statuses.refreshStale();
+    const probes = runtime.loginProbes.length;
+    await statuses.refreshStale();
+    expect(runtime.loginProbes).toHaveLength(probes);
+    // Its next use checks it again at once.
+    await statuses.givenLogin('claude');
+    expect(runtime.loginProbes).toHaveLength(probes + 1);
   });
 
   it('with box mode off, reads a sign-in check that did not run as before: expired', async () => {

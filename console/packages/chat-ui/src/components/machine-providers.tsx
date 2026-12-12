@@ -294,10 +294,10 @@ function ProviderRow({
               .join('\n') || undefined
           }
         >
-          {!installed ? (
-            <span className="text-[var(--fg-dim)]">—</span>
-          ) : checking ? (
+          {checking ? (
             <span className="text-[var(--fg-dim)]">Checking…</span>
+          ) : !installed ? (
+            <span className="text-[var(--fg-dim)]">—</span>
           ) : (
             <TonePill tone={row.signIn.tone} dot={false} label={row.signIn.label} />
           )}

@@ -171,6 +171,38 @@ describe('MachineProvidersTable', () => {
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   });
 
+  it('rechecks a provider reported not installed, showing it checking', async () => {
+    let finish: (outcome: OperationOutcome) => void = () => {};
+    const app = host({
+      recheckOutcome: vi.fn(
+        () =>
+          new Promise<OperationOutcome>((resolve) => {
+            finish = resolve;
+          })
+      ),
+    });
+    const read = renderWith(
+      <MachineProvidersTable
+        access={ONLINE}
+        machineName="laptop"
+        rows={[
+          row({ provider: 'kiro', name: 'Kiro', installed: false, version: null, canGive: false }),
+        ]}
+        host={app}
+      />
+    );
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    expect(screen.getAllByRole('row')[1]).toHaveTextContent('Not installed');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Recheck Kiro on laptop' }));
+    expect(app.recheck).toHaveBeenCalledWith('kiro');
+    await waitFor(() => expect(screen.getByText('Checking…')).toBeInTheDocument());
+
+    finish({ state: 'succeeded' });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('Checking…')).toBeNull();
+  });
+
   it('shows why a recheck failed, in the machine’s words or the app’s', async () => {
     renderWith(
       <MachineProvidersTable

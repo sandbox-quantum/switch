@@ -809,7 +809,9 @@ export async function runController(
           },
           recheckProvider: async (provider) => {
             // Asked for by someone fixing a login, like the Console recheck,
-            // so the login is tried for real.
+            // so the login is tried for real, and PATH is read again first
+            // so a CLI installed since (into a folder new to PATH) is found.
+            await deps.refreshPath();
             const status = await providers.check(provider, { verify: true });
             await reporter?.sendNow();
             // Agents move onto a login given since, or off one withdrawn.
@@ -1134,6 +1136,9 @@ export async function runController(
   }, timing.resyncMs);
   let lastPeriodic = deps.now();
   const poll = setInterval(() => {
+    // Checks only what has expired: a CLI not found is looked for again within
+    // about a minute, so one installed meanwhile is reported without a restart.
+    void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));
     const within = attached?.settled ? attached.reportWithinS : reportWithinS;
     if (deps.now() - lastPeriodic >= within * 1000) {
       lastPeriodic = deps.now();

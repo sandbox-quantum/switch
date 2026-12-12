@@ -367,7 +367,7 @@ exactly the answer a missing one does.
   - Nothing an agent runs outlives the controller: stopping the controller stops every agent host and session, and the next run starts them again from their journals and confirmed cursors.
 - **Status:** sent on every change, and every `report_within_s`.
   - Machine: os, arch, disk, memory, sessions, and `workspaces_dir` (`~/.switch/agents/<server>`, absolute).
-  - Providers: installed via a PATH lookup, auth via the bundle's `--probe`, cached for 10 min. `provider.recheck` forces a probe.
+  - Providers: installed via a PATH lookup, auth via the bundle's `--probe`, cached for 10 min (a CLI not found, for a minute). `provider.recheck` reads the login shell's PATH again and forces a probe.
   - Agents: read from each running agent host's state and `supervisor/failure.json`, mapped to the contract's process states and reason codes, with `directory`, the working directory its agent host was configured with.
 - **Operations:** `agent.restart` restarts the agent host. `provider.recheck` forces a probe and reports.
 - **Provider logins given to the machine** (`sealed-logins.ts`, contract §5): `enroll` makes an

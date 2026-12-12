@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentBridgeEvent } from '@sandboxaq/switch-agent-runtime';
 import { callOperation, SESSION_SELECTOR_HEADERS } from '@sandboxaq/switch-agent-runtime/hosted';
@@ -13,6 +13,7 @@ import {
   sealProviderLogin,
   writeDevicePolicy,
 } from '@switch-console/agent-providers';
+import { writeNodeCli } from '@switch-console/agent-providers/testing';
 import { grokBuildEnabled, setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -30,6 +31,7 @@ import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
 import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
+import { PathProviderLocator } from './status';
 import { ControllerStore } from './store';
 import { buildWatcherTemplate } from './template';
 import { FakeCore } from './testing/fake-core';
@@ -470,6 +472,69 @@ describe('runController', () => {
 
     expect(pathRefreshes).toBe(1);
     expect(codexIn(core.statusReports.at(-1))).toBe(true);
+  });
+
+  it('finds a CLI installed while it runs within about a minute, without a recheck', async () => {
+    const locator = new FakeLocator();
+    locator.missing.add('codex');
+    let clock = Date.now();
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController({ ...deps(), locator, now: () => clock }, stop.signal);
+    const codex = () =>
+      core.statusReports.at(-1)?.providers.find((entry) => entry.provider === 'codex');
+    await waitFor(() => codex()?.installed === false, 'codex reported missing');
+
+    locator.missing.delete('codex');
+    // The status poll sweeps every few seconds; the missing check expires within the minute.
+    clock += 60_000;
+    await waitFor(() => codex()?.installed === true, 'codex reported installed');
+    expect(codex()?.version).toBe('1.2.3');
+  });
+
+  it('reads PATH again when Switch asks for one provider’s recheck, so a CLI in a new folder is found', async () => {
+    const first = join(dir, 'bin-first');
+    const added = join(dir, 'bin-added');
+    mkdirSync(first);
+    mkdirSync(added);
+    let path = first;
+    let pathRefreshes = 0;
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(
+      {
+        ...deps(),
+        locator: new PathProviderLocator(() => path, join(dir, 'probe-home')),
+        refreshPath: async () => {
+          pathRefreshes += 1;
+          path = [first, added].join(delimiter);
+        },
+      },
+      stop.signal
+    );
+    const codex = () =>
+      core.statusReports.at(-1)?.providers.find((entry) => entry.provider === 'codex');
+    await waitFor(() => codex()?.installed === false, 'codex reported missing');
+
+    // Installed into a folder the login shell's PATH has only gained since.
+    await writeNodeCli(added, 'codex', 'console.log("codex-cli 0.130.0")');
+    core.addOperation({
+      id: 'op-recheck',
+      kind: 'provider.recheck',
+      agent_id: null,
+      params: { provider: 'codex' },
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-recheck',
+      kind: 'provider.recheck',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-recheck'), 'the recheck answered');
+    expect(pathRefreshes).toBe(1);
+    expect(core.results.get('op-recheck')).toMatchObject({
+      outcome: 'succeeded',
+      output: { provider: { provider: 'codex', installed: true, version: '0.130.0' } },
+    });
+    expect(codex()).toMatchObject({ installed: true, version: '0.130.0' });
   });
 
   it('makes the cursor provider Grok Build as its server says, and checks the providers again', async () => {

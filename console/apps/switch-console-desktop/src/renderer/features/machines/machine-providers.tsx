@@ -221,7 +221,8 @@ function providerRow(
       !given.includes(provider.provider) &&
       machine.acceptsLogins &&
       machineLoginKinds(machine, known, flags).kinds.length > 0,
-    canRecheck: known !== null && installed,
+    // Not installed too: a CLI installed since is found at once rather than at the next check.
+    canRecheck: known !== null,
     canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
   };
 }

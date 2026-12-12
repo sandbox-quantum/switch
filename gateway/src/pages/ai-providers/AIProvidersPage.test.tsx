@@ -251,6 +251,27 @@ describe("AIProvidersPage", () => {
     ]);
   });
 
+  it("rechecks a provider the device reported not installed, and shows it installed once found", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        [200, [device("laptop", [report("kiro", { installed: false, version: null })])]],
+        [200, [device("laptop", [report("kiro", { version: "1.4.0" })])]],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+      "POST /management/operations": [201, { id: "op1" }],
+      "GET /management/operations": [200, [{ id: "op1", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Recheck kiro on laptop" }));
+
+    await waitFor(() => expect(providerRow("kiro").textContent).toContain("Installed · v1.4.0"));
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([
+      { controller_id: "laptop", agent_id: null, kind: "provider.recheck", params: { provider: "kiro" } },
+    ]);
+  });
+
   it("says why a device could not check a provider, in its own words", async () => {
     answer({
       "GET /management/controllers": [200, [device("laptop", [report("codex")])]],
