@@ -101,7 +101,11 @@ export function MachineProviderPicker({
     const reported = machine.providers.find((entry) => entry.provider === provider);
     return reported ? { signedIn: reported.ready, boxModelLogin: reported.boxModelLogin } : null;
   };
-  const [chosen, setChosen] = useState<ModelProvider | null>(null);
+  // The box model login picked, for the machine and provider it was picked with: another
+  // provider, or the same on another machine, uses its own default.
+  const [picked, setPicked] = useState<{ for: string; login: ModelProvider } | null>(null);
+  const pickedFor = `${machine.id}/${value ?? ''}`;
+  const chosen = picked?.for === pickedFor ? picked.login : null;
   const fitting = useMemo(() => (value ? fittingFor(value) : []), [value, fittingFor]);
   const used = boxLoginInUse(fitting, chosen, value ? reportFor(value) : null);
   const asked = fitting.length > 1 ? used : null;
@@ -144,7 +148,7 @@ export function MachineProviderPicker({
           machineName={machine.name}
           fitting={fitting}
           value={asked}
-          onChange={setChosen}
+          onChange={(login) => setPicked({ for: pickedFor, login })}
         />
       )}
     </>

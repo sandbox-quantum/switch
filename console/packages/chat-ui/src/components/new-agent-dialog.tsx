@@ -330,7 +330,10 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   const [editedDir, setEditedDir] = useState<string | null>(null);
   const [canManageAgents, setCanManageAgents] = useState(false);
   const [advanced, setAdvanced] = useState<Record<string, FormValue>>({});
-  const [modelLogin, setModelLogin] = useState<ModelProvider | null>(null);
+  // The box model login picked for the agent, for the device and provider it was picked with.
+  const [pickedLogin, setPickedLogin] = useState<{ for: string; login: ModelProvider } | null>(
+    null
+  );
   const [submitState, setSubmitState] = useState<'idle' | 'creating'>('idle');
   const [failure, setFailure] = useState<string | null>(null);
   /** Created, but its settings could not all be set. */
@@ -375,6 +378,9 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
     const reported = device?.providers.find((entry) => entry.provider === id);
     return reported ? { signedIn: reported.ready, boxModelLogin: reported.boxModelLogin } : null;
   };
+  // Picked for another provider or device, it isn't this one's: that uses its own default.
+  const pickedFor = `${deviceId ?? ''}/${providerId ?? ''}`;
+  const modelLogin = pickedLogin?.for === pickedFor ? pickedLogin.login : null;
   const usedLogin = boxLoginInUse(fitting, modelLogin, providerId ? boxReport(providerId) : null);
   const fields = useMemo(() => (provider ? [MODEL_FIELD, ...provider.fields] : []), [provider]);
   useEffect(() => setAdvanced(emptyForm(fields)), [fields]);
@@ -638,7 +644,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             machineName={device.name}
             fitting={fitting}
             value={usedLogin}
-            onChange={setModelLogin}
+            onChange={(login) => setPickedLogin({ for: pickedFor, login })}
           />
         )}
         {host.providersError !== null && host.providersError !== undefined && (

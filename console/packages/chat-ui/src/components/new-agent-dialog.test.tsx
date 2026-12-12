@@ -461,6 +461,47 @@ describe('NewAgentDialog', () => {
       );
     });
 
+    it('forgets the login picked for one provider once another is chosen', async () => {
+      const pi = { ...goose, provider: 'pi' };
+      const host = hostWith({
+        devices: [
+          {
+            ...boxWith({
+              goose: ['anthropic', 'amazon-bedrock'],
+              pi: ['anthropic', 'amazon-bedrock'],
+            }),
+            providers: [...cloud.providers, goose, pi],
+          },
+        ],
+        providers: [...withGoose, { id: 'pi', name: 'Pi', fields: [] }],
+      });
+      show(host);
+      fireEvent.click(screen.getByRole('button', { name: /^Goose/ }));
+      await userEvent.click(screen.getByRole('combobox', { name: 'Model login' }));
+      await userEvent.click(await screen.findByRole('option', { name: 'Amazon Bedrock' }));
+      await waitFor(() =>
+        expect(
+          within(screen.getByRole('button', { name: /^Goose/ })).getByText(
+            "Uses the box's Amazon Bedrock login"
+          )
+        ).toBeTruthy()
+      );
+      fireEvent.click(screen.getByRole('button', { name: /^Pi/ }));
+      expect(
+        within(screen.getByRole('button', { name: /^Pi/ })).getByText(
+          "Uses the box's Anthropic login"
+        )
+      ).toBeTruthy();
+      expect(screen.getByRole('combobox', { name: 'Model login' }).textContent).toContain(
+        'Anthropic'
+      );
+      fill('helper', 'Helps');
+      await act(async () => screen.getByRole('button', { name: 'Add agent' }).click());
+      expect(host.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'pi', advancedConfig: { modelLogin: 'anthropic' } })
+      );
+    });
+
     it('says the box login the box reported, past a refused first one, and starts the agent on it', async () => {
       const host = hostWith({
         devices: [
