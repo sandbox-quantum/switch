@@ -23,6 +23,10 @@ UntaggedOutcome = Literal[
     "one_to_one",
     # Delivered to the room's one agent (One agent mode).
     "one_agent",
+    # Delivered by an opt-in room URL pattern trigger (`delivery/room_triggers.py`).
+    "url_trigger",
+    # Delivered by an opt-in room URL pattern trigger (e.g., GitHub PR link).
+    "url_trigger",
     # Not sent for a decision: small talk ("thanks!"), no text at all, or a
     # post of files with no caption.
     "skipped_small_talk",

@@ -2,6 +2,7 @@ from switch_core.connections.github_manifest import (
     NAME_LIMIT,
     ManifestOrganization,
     app_name,
+    github_app_manifest,
 )
 
 URL = "https://app.switch-hosted.com"
@@ -24,3 +25,20 @@ def test_a_long_organization_name_is_cut_to_githubs_limit() -> None:
     name = app_name(URL, ManifestOrganization("1a2b3c4d", "A" * 80), "1a2b3c")
     assert len(name) == NAME_LIMIT
     assert name.endswith("… (1a2b3c)")
+
+
+def test_manifest_includes_checks_read_for_ci_status() -> None:
+    example_url = "https://switch.example.com"
+    manifest = github_app_manifest(
+        public_url=example_url,
+        callback_url=f"{example_url}/callback",
+        redirect_url=f"{example_url}/redirect",
+        only_owner=False,
+        organization=None,
+        name_tag="a1b2c3",
+    )
+    assert manifest["default_permissions"] == {
+        "contents": "write",
+        "pull_requests": "write",
+        "checks": "read",
+    }

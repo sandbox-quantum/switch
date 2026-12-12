@@ -3,6 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from switch_core.decision.routing import RoomRouting, RoutingMode
+from switch_core.delivery.room_triggers import RoomTriggers
 
 
 class RoomMeta(BaseModel):
@@ -33,3 +34,6 @@ class RoomMeta(BaseModel):
     # A chat started in Switch Console, where an agent arrives without its
     # join line: the console shows who joined.
     console_chat: bool = False
+    # Opt-in deterministic room triggers (`delivery/room_triggers.py`), None
+    # when the room has none.
+    triggers: RoomTriggers | None = None

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import TemplateRunDialog from "./TemplateRunDialog";
+import TemplateRunDialog, { parseTemplateConnectors } from "./TemplateRunDialog";
 import * as api from "../../data/api";
 import * as gatewayFetch from "../../data/gatewayFetch";
 
@@ -181,5 +181,92 @@ room:
     await waitFor(() => {
       expect(screen.getByText(/Missing required param/)).toBeTruthy();
     });
+  });
+
+  it("extracts required connectors from v2 template YAML", () => {
+    const yaml = `version: 2
+resources:
+  pr_triage:
+    type: agent
+    connections:
+      - {service: github, access: read, repos: ["{repo}"]}
+      - linear`;
+    expect(parseTemplateConnectors(yaml)).toEqual([
+      { service: "github", access: "read" },
+      { service: "linear", access: null },
+    ]);
+  });
+
+  it("shows connector preflight status and Connect CTA when missing", async () => {
+    vi.mocked(api.fetchTemplateContent).mockResolvedValue(`version: 2
+params:
+  repo:
+    type: string
+    required: true
+resources:
+  pr_triage:
+    type: agent
+    connections:
+      - {service: github, access: read, repos: ["{repo}"]}`);
+    vi.mocked(api.fetchServiceConnections).mockResolvedValue([
+      { slug: "github", name: "GitHub", status: "not_connected" } as api.ServiceConnection,
+    ]);
+
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t-pr" templateName="PR Review Express" onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Required connectors")).toBeTruthy();
+    expect(await screen.findByText("Not connected")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect GitHub" })).toBeTruthy();
+  });
+
+  it("shows the You're live handoff screen when a room is created", async () => {
+    vi.mocked(api.fetchTemplateContent).mockResolvedValue(`version: 2
+params:
+  repo:
+    type: string
+    required: true
+resources:
+  pr_triage:
+    type: agent
+    connections:
+      - {service: github, access: read, repos: ["{repo}"]}`);
+    vi.mocked(api.fetchServiceConnections).mockResolvedValue([
+      { slug: "github", name: "GitHub", status: "active" } as api.ServiceConnection,
+    ]);
+    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          created_agents: [
+            {
+              slot: "pr_triage",
+              agent_id: "a-pr",
+              name: "acme-pr-triage",
+              machine: { id: "m1", name: "laptop" },
+              listening: true,
+            },
+          ],
+          room: { id: "r-pr", name: "acme/payments-api - PR Reviews" },
+        }),
+        { status: 200 },
+      ),
+    );
+
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t-pr" templateName="PR Review Express" onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/repo/), { target: { value: "acme/payments-api" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run template" }));
+
+    expect(await screen.findByText(/You’re live — PR Review Express/)).toBeTruthy();
+    expect(screen.getByText(/acme\/payments-api - PR Reviews/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open room" })).toBeTruthy();
   });
 });

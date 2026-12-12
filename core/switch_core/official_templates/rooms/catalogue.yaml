@@ -105,6 +105,14 @@ post-mortem-room:
   name: Post-Mortem Room
   description: 'Blameless post-incident review: documenting the timeline, root cause, contributing factors and action items.'
   use_case: engineering
+pr-review-express:
+  name: PR Review Express
+  description: 'Risk-triaged PR review queue: auto-triages GitHub PR links into Express, Standard, and High-Risk lanes with emoji claim tracking and a live backlog.'
+  use_case: engineering
+pr-review-express:
+  name: PR Review Express
+  description: 'Risk-triaged PR review queue: auto-triage GitHub PR links into Express, Standard, or High-Risk lanes with emoji claim tracking.'
+  use_case: engineering
 procurement-review-room:
   name: Procurement Review Room
   description: Evaluating and approving vendor contracts, large purchases and tool subscriptions.

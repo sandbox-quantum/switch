@@ -40,7 +40,14 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import regex
 import yaml
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from switch_core.agent_runs import AgentOrigin, kickoff_fingerprint
 from switch_core.authz import Principal, require_group_filing
@@ -49,6 +56,10 @@ from switch_core.bridges.resource.registry import validate_reference_value
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
 from switch_core.db.models import User, require_tenant_id
+from switch_core.delivery.room_triggers import (
+    NAMED_URL_PATTERNS,
+    normalize_trigger_emoji,
+)
 from switch_core.names import Name
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
@@ -495,6 +506,48 @@ class DocSpec(BaseModel):
     content: str
 
 
+class UrlPatternTriggerSpec(BaseModel):
+    model_config = {"extra": "forbid"}
+    agent: str
+    pattern: str
+
+    @field_validator("pattern")
+    @classmethod
+    def _known_pattern(cls, value: str) -> str:
+        if value not in NAMED_URL_PATTERNS:
+            allowed = ", ".join(sorted(NAMED_URL_PATTERNS))
+            raise ValueError(
+                f"unknown URL trigger pattern {value!r}; expected one of: {allowed}"
+            )
+        return value
+
+
+class ReactionTriggerSpec(BaseModel):
+    model_config = {"extra": "forbid"}
+    agent: str
+    emojis: list[str]
+    on_remove: bool = False
+
+    @field_validator("emojis")
+    @classmethod
+    def _valid_emojis(cls, value: list[str]) -> list[str]:
+        normalized = [
+            normalize_trigger_emoji(e, custom=False)
+            for e in value
+            if isinstance(e, str) and e.strip()
+        ]
+        valid = [e for e in normalized if e not in ("other", "custom")]
+        if not valid:
+            raise ValueError("reaction trigger must name at least one known emoji")
+        return list(dict.fromkeys(valid))
+
+
+class RoomTriggersSpec(BaseModel):
+    model_config = {"extra": "forbid"}
+    url_patterns: list[UrlPatternTriggerSpec] = []
+    reactions: list[ReactionTriggerSpec] = []
+
+
 # The most rooms a group document creates, and agents and people a room
 # document names. Each is created or added on its own, with platform calls, by
 # the request that asked.
@@ -527,6 +580,8 @@ class RoomSpec(BaseModel):
     docs: list[DocSpec] = []
     # Agent name to the alias it can be addressed by in this room.
     aliases: dict[str, str] | None = None
+    # Opt-in deterministic URL pattern and emoji reaction triggers.
+    triggers: RoomTriggersSpec | None = None
     # Used only for a room inside a group's ``rooms:`` list, where each room
     # has its own kickoff. A single-room document puts ``kickoff:`` at the
     # top level, next to ``room:``.
@@ -1276,6 +1331,8 @@ class RoomYamlService:
             await self._rooms.tell_made_by_agent(result.room, origin.agent_id)
         if on_room_made is not None:
             await on_room_made(result.room.name, room_id)
+        if spec.triggers is not None:
+            await self._apply_room_triggers(room_id, spec.triggers)
         failures: list[dict[str, Any]] = list(result.failed_attachments)
 
         created_ref_ids = await self._create_inline_references(
@@ -1670,6 +1727,45 @@ class RoomYamlService:
                     )
             await session.commit()
         return created
+
+    async def _apply_room_triggers(
+        self, room_id: str, triggers: RoomTriggersSpec
+    ) -> None:
+        """Resolve trigger agent names to agent IDs and persist them under
+        `room.metadata_["triggers"]`."""
+        agent_names = sorted(
+            {
+                *(rule.agent for rule in triggers.url_patterns),
+                *(rule.agent for rule in triggers.reactions),
+            }
+        )
+        if not agent_names:
+            return
+        async with self._session_factory() as session:
+            agents = await self._agent_store.get_by_names(session, agent_names)
+            id_by_name = {agent.name: agent.id for agent in agents}
+            payload: dict[str, Any] = {}
+            url_rules = [
+                {"agent_id": id_by_name[rule.agent], "pattern": rule.pattern}
+                for rule in triggers.url_patterns
+                if rule.agent in id_by_name
+            ]
+            if url_rules:
+                payload["url_patterns"] = url_rules
+            rx_rules = [
+                {
+                    "agent_id": id_by_name[rule.agent],
+                    "emojis": list(rule.emojis),
+                    "on_remove": rule.on_remove,
+                }
+                for rule in triggers.reactions
+                if rule.agent in id_by_name
+            ]
+            if rx_rules:
+                payload["reactions"] = rx_rules
+            if payload:
+                await self._room_store.set_triggers(session, room_id, payload)
+                await session.commit()
 
     async def _create_inline_docs(
         self,

@@ -1,7 +1,7 @@
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from sqlalchemy import (
     ColumnElement,
@@ -46,6 +46,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
 from switch_core.decision.routing import RoomRouting, room_routing_in, routing_metadata
+from switch_core.delivery.room_triggers import ROOM_TRIGGERS_KEY
 from switch_core.room_policy import PRIVATE_CHANNELS
 
 # Where a room's name came from, in its `metadata`. Both "channel" and
@@ -156,6 +157,13 @@ class RoomStore:
         await self._set_metadata_key(
             session, room_id, AUTO_ROUTE_FALLBACK_KEY, agent_id
         )
+
+    async def set_triggers(
+        self, session: AsyncSession, room_id: str, triggers: dict[str, Any] | None
+    ) -> None:
+        """Set or clear opt-in deterministic room triggers under
+        `room.metadata_["triggers"]`."""
+        await self._set_metadata_key(session, room_id, ROOM_TRIGGERS_KEY, triggers)
 
     async def claim_decision_notice(
         self, session: AsyncSession, room_id: str, *, every_seconds: int

@@ -73,12 +73,18 @@ from switch_core.providers.github import (
 from switch_core.providers.github_installation import (
     MAX_REPOSITORIES,
     GitHubInstallationCredentials,
+    GitHubPermissionsUnavailableError,
 )
 
 logger = logging.getLogger(__name__)
 
 # A GitHub App permission's levels as `GET /app` names them, least first.
 PERMISSION_LEVELS = ("read", "write", "admin")
+
+# Optional read-only App permissions minted alongside a grant's required
+# permissions when the App installation holds them, and omitted cleanly when an
+# older installation does not (GitHub returns 422).
+OPTIONAL_READ_PERMISSIONS: dict[str, AccessLevel] = {"checks": "read"}
 
 
 def level_permissions(
@@ -575,10 +581,32 @@ class GitHubAdapter:
             raise ServiceAdapterError(
                 "GitHub cannot be granted here: no signing key is configured."
             )
+        requested = {**OPTIONAL_READ_PERMISSIONS, **permissions}
         try:
             token = await self._signer.mint(
-                resources["installation_id"], resources["repository_ids"], permissions
+                resources["installation_id"], resources["repository_ids"], requested
             )
+        except GitHubPermissionsUnavailableError:
+            if requested == permissions:
+                raise _vendor_error(
+                    GitHubPermissionsUnavailableError(
+                        "GitHub refused the requested permissions for this installation."
+                    )
+                ) from None
+            logger.info(
+                "GitHub App installation %s lacks optional permissions %s; "
+                "minting with required grant permissions only.",
+                resources["installation_id"],
+                sorted(set(requested) - set(permissions)),
+            )
+            try:
+                token = await self._signer.mint(
+                    resources["installation_id"],
+                    resources["repository_ids"],
+                    permissions,
+                )
+            except GitHubError as error:
+                raise _vendor_error(error) from None
         except GitHubError as error:
             raise _vendor_error(error) from None
         return IssuedToken(

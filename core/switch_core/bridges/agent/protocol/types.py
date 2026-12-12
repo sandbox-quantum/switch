@@ -274,7 +274,13 @@ class AttachmentRef(BaseModel):
     msgtype: str
 
 
-FollowUp = Literal["thread_follow_up", "channel_follow_up", "main_agent", "one_to_one"]
+FollowUp = Literal[
+    "thread_follow_up",
+    "channel_follow_up",
+    "main_agent",
+    "one_to_one",
+    "url_trigger",
+]
 
 
 class MessagePayload(BaseModel):

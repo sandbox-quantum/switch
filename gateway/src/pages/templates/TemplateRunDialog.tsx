@@ -1,24 +1,33 @@
 import {
+  Alert,
+  Box,
   Button,
+  Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
-  TextField,
-  CircularProgress,
-  Alert,
   FormLabel,
   MenuItem,
   Stack,
+  TextField,
   ToggleButton,
   ToggleButtonGroup,
+  Typography,
 } from "@mui/material";
-import { useState, useEffect } from "react";
+import { useOptionalChatHost } from "@switch-console/chat-ui/host";
+import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router";
 import { createTemplatesClient } from "@switch-console/chat-ui/client/templates-client";
 import { gatewayFetch } from "../../data/gatewayFetch";
-import { fetchTemplateContent } from "../../data/api";
+import {
+  type ServiceConnection,
+  fetchServiceConnections,
+  fetchTemplateContent,
+} from "../../data/api";
 import { useBridges } from "../../data/hooks";
+import { WEB_SERVER_ID } from "../chats/webServer";
 
 const templatesClient = createTemplatesClient({
   call: async (path, request) => {
@@ -43,6 +52,88 @@ type ParamDef = {
   label: string | null;
   default: string | null;
 };
+
+export type RequiredConnector = {
+  service: string;
+  access: "read" | "write" | null;
+};
+
+type LaunchedSummary = {
+  room: { id: string; name: string } | null;
+  createdAgents: { agentId: string; name: string }[];
+};
+
+/** Extract unique `{service, access}` pairs from a template's `connections:` blocks. */
+export function parseTemplateConnectors(yaml: string): RequiredConnector[] {
+  const seen = new Map<string, RequiredConnector>();
+  const lines = yaml.split("\n");
+  let inConnections = false;
+  let connectionsIndent = 0;
+  let pendingService: string | null = null;
+
+  const record = (service: string, access: "read" | "write" | null) => {
+    const slug = service.trim().toLowerCase();
+    if (!slug) return;
+    const prev = seen.get(slug);
+    if (!prev || (prev.access !== "write" && access === "write")) {
+      seen.set(slug, { service: slug, access });
+    }
+  };
+
+  for (const line of lines) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const indent = line.search(/\S/);
+    const header = line.match(/^(\s*)connections:\s*$/);
+    if (header) {
+      inConnections = true;
+      connectionsIndent = header[1].length;
+      pendingService = null;
+      continue;
+    }
+    if (inConnections && indent <= connectionsIndent) {
+      inConnections = false;
+      pendingService = null;
+    }
+    if (!inConnections) continue;
+
+    // Inline mapping: `- {service: github, access: read, repos: ["{repo}"]}`
+    const inlineMatch = line.match(/^\s*-\s*\{(.+)\}\s*$/);
+    if (inlineMatch) {
+      const body = inlineMatch[1];
+      const svc = body.match(/\bservice:\s*["']?([a-zA-Z0-9_-]+)["']?/);
+      const acc = body.match(/\baccess:\s*["']?(read|write)["']?/);
+      if (svc) {
+        record(svc[1], (acc?.[1] as "read" | "write" | undefined) ?? null);
+      }
+      pendingService = null;
+      continue;
+    }
+    // Plain slug item: `- github`
+    const slugMatch = line.match(/^\s*-\s*["']?([a-zA-Z0-9_-]+)["']?\s*$/);
+    if (slugMatch) {
+      record(slugMatch[1], null);
+      pendingService = null;
+      continue;
+    }
+    // Multi-line mapping item: `- service: github` / `access: read`
+    const svcLine = line.match(/^\s*(?:-\s*)?service:\s*["']?([a-zA-Z0-9_-]+)["']?\s*$/);
+    if (svcLine) {
+      pendingService = svcLine[1];
+      record(pendingService, null);
+      continue;
+    }
+    const accLine = line.match(/^\s*access:\s*["']?(read|write)["']?\s*$/);
+    if (accLine && pendingService) {
+      record(pendingService, accLine[1] as "read" | "write");
+    }
+  }
+
+  return [...seen.values()];
+}
+
+function connectorDisplayName(slug: string, catalog: ServiceConnection[] | null): string {
+  return catalog?.find((c) => c.slug === slug)?.name ?? slug.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 /** The `bridge` value that puts the room in Switch rather than on a messaging
  * app, with the person running the template in it: core's `CONSOLE_ROOM`. */
@@ -96,28 +187,46 @@ export default function TemplateRunDialog({
   onClose,
 }: TemplateRunDialogProps) {
   const navigate = useNavigate();
+  const chatHost = useOptionalChatHost();
+  const askBuddy = chatHost?.useAskBuddy(WEB_SERVER_ID) ?? null;
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [templateContent, setTemplateContent] = useState("");
   const [params, setParams] = useState<ParamDef[]>([]);
+  const [requiredConnectors, setRequiredConnectors] = useState<RequiredConnector[]>([]);
+  const [connections, setConnections] = useState<ServiceConnection[] | null>(null);
+  const [launched, setLaunched] = useState<LaunchedSummary | null>(null);
   const [inputs, setInputs] = useState<Record<string, string | boolean>>({});
   const bridges = useBridges();
   const messagingApps = (bridges.data ?? []).filter((b) => b.status === "active");
+
+  const refreshConnections = useCallback(() => {
+    if (typeof fetchServiceConnections !== "function") return;
+    Promise.resolve(fetchServiceConnections())
+      .then((list) => {
+        if (Array.isArray(list)) setConnections(list);
+      })
+      .catch(() => {
+        // Non-blocking preflight: the server enforces connection checks on run.
+      });
+  }, []);
 
   useEffect(() => {
     fetchTemplateContent(templateId)
       .then((content) => {
         setTemplateContent(content);
-        const parsedParams = parseTemplateParams(content);
-        setParams(parsedParams);
+        setParams(parseTemplateParams(content));
+        const reqs = parseTemplateConnectors(content);
+        setRequiredConnectors(reqs);
+        if (reqs.length > 0) refreshConnections();
         setLoading(false);
       })
       .catch((err) => {
         setError(err instanceof Error ? err.message : "Failed to load template");
         setLoading(false);
       });
-  }, [templateId]);
+  }, [templateId, refreshConnections]);
 
   const booleanValue = (param: ParamDef): boolean =>
     typeof inputs[param.name] === "boolean" ? (inputs[param.name] as boolean) : param.default === "true";
@@ -156,10 +265,20 @@ export default function TemplateRunDialog({
         return;
       }
 
+      if (result.room || requiredConnectors.length > 0) {
+        setLaunched({
+          room: result.room ? { id: result.room.id, name: result.room.name } : null,
+          createdAgents: result.createdAgents.map((a) => ({
+            agentId: a.agentId,
+            name: a.name,
+          })),
+        });
+        setRunning(false);
+        return;
+      }
+
       onClose();
-      if (result.room) {
-        navigate(`/rooms/${result.room.id}`);
-      } else if (result.createdAgents.length > 0) {
+      if (result.createdAgents.length > 0) {
         navigate(`/agents/${result.createdAgents[0].agentId}`);
       }
     } catch (err) {
@@ -167,6 +286,84 @@ export default function TemplateRunDialog({
       setRunning(false);
     }
   };
+
+  if (launched !== null) {
+    return (
+      <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+        <DialogTitle>You’re live — {templateName}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 0.5 }}>
+            <Alert severity="success">
+              Switch finished setting up {templateName}. Your team can start using it right away.
+            </Alert>
+            <Stack spacing={1}>
+              {launched.room && (
+                <Typography variant="body2">
+                  • Room ready: <strong>{launched.room.name}</strong>
+                </Typography>
+              )}
+              {launched.createdAgents.length > 0 && (
+                <Typography variant="body2">
+                  • Agent{launched.createdAgents.length === 1 ? "" : "s"} active:{" "}
+                  <strong>{launched.createdAgents.map((a) => `@${a.name}`).join(", ")}</strong>
+                </Typography>
+              )}
+              {requiredConnectors.length > 0 && (
+                <Typography variant="body2">
+                  • Connectors wired:{" "}
+                  <strong>
+                    {requiredConnectors
+                      .map(
+                        (c) =>
+                          `${connectorDisplayName(c.service, connections)} (${c.access === "write" ? "Read + Write" : "Read-only"})`,
+                      )
+                      .join(", ")}
+                  </strong>
+                </Typography>
+              )}
+            </Stack>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={onClose}>Done</Button>
+          {askBuddy && (
+            <Button
+              onClick={() => {
+                const target = launched.room ? `room "${launched.room.name}"` : templateName;
+                askBuddy(
+                  `I just launched ${templateName} (${target}). Help me customize its review rules or protected paths.`,
+                );
+                onClose();
+              }}
+            >
+              Customize with Switch Buddy
+            </Button>
+          )}
+          {launched.room ? (
+            <Button
+              variant="contained"
+              onClick={() => {
+                onClose();
+                navigate(`/rooms/${launched.room!.id}`);
+              }}
+            >
+              Open room
+            </Button>
+          ) : launched.createdAgents.length > 0 ? (
+            <Button
+              variant="contained"
+              onClick={() => {
+                onClose();
+                navigate(`/agents/${launched.createdAgents[0].agentId}`);
+              }}
+            >
+              Open agent
+            </Button>
+          ) : null}
+        </DialogActions>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog open onClose={running ? undefined : onClose} maxWidth="sm" fullWidth>
@@ -186,6 +383,75 @@ export default function TemplateRunDialog({
             <Alert severity="info" sx={{ mb: 2 }}>
               Template running from the web is in early development. For full features including agent selection and configuration, use Switch Console.
             </Alert>
+            {requiredConnectors.length > 0 && (
+              <Box
+                sx={{
+                  mb: 2,
+                  p: 1.5,
+                  borderRadius: 2,
+                  border: 1,
+                  borderColor: "divider",
+                  backgroundColor: "action.hover",
+                }}
+              >
+                <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", mb: 0.75 }}>
+                  <Typography variant="subtitle2">Required connectors</Typography>
+                  <Button size="small" onClick={refreshConnections} disabled={running}>
+                    Recheck
+                  </Button>
+                </Stack>
+                <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 1 }}>
+                  Your sign-in sets the maximum access for each connection. This template only grants the narrow tier shown below (Destructive stays off).
+                </Typography>
+                <Stack spacing={1}>
+                  {requiredConnectors.map((req) => {
+                    const match = connections?.find((c) => c.slug === req.service) ?? null;
+                    const label = connectorDisplayName(req.service, connections);
+                    const tierLabel = req.access === "write" ? "Read + Write" : "Read only";
+                    const active = match?.status === "active";
+                    const needsReauth = match?.status === "needs_reauthorization";
+                    return (
+                      <Stack
+                        key={req.service}
+                        direction="row"
+                        spacing={1}
+                        sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}
+                      >
+                        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                            {label}
+                          </Typography>
+                          <Chip label={tierLabel} size="small" variant="outlined" />
+                        </Stack>
+                        {match === null ? (
+                          <Chip label="Checking…" size="small" />
+                        ) : active ? (
+                          <Chip label="Connected" size="small" color="success" />
+                        ) : (
+                          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                            <Chip
+                              label={needsReauth ? "Reconnect needed" : "Not connected"}
+                              size="small"
+                              color="warning"
+                            />
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              onClick={() => {
+                                onClose();
+                                navigate(`/connectors/${encodeURIComponent(req.service)}`);
+                              }}
+                            >
+                              {needsReauth ? `Reconnect ${label}` : `Connect ${label}`}
+                            </Button>
+                          </Stack>
+                        )}
+                      </Stack>
+                    );
+                  })}
+                </Stack>
+              </Box>
+            )}
             <Stack spacing={2}>
               <TextField
                 label="Template"

@@ -31,13 +31,17 @@ gh api installation/repositories --jq '.repositories[].full_name'
 ## What the grant reaches
 
 - **Read:** clone and fetch; list, view and diff pull requests; read their
-  reviews and comments.
+  reviews, comments, and CI check runs (when the GitHub App installation grants
+  `Checks: Read-only`).
 - **Write:** all of that, and push branches, open pull requests, comment and
   review.
-- Only the granted repositories. Issues, Actions, check runs, commit statuses
-  and workflow files are out of reach: a push that adds or changes a file under
-  `.github/workflows/` is rejected. Other repositories, organization settings
-  and your owner's own account are out of the grant's reach too.
+- Only the granted repositories. Issues, Actions, commit statuses and workflow
+  files are out of reach: a push that adds or changes a file under
+  `.github/workflows/` is rejected. Older GitHub App installations may also
+  lack `Checks: Read-only`, in which case check runs are unavailable and you
+  should proceed without them rather than retrying. Other repositories,
+  organization settings and your owner's own account are out of the grant's
+  reach too.
 - That is the scope, not a fault. When something is refused, tell the user what
   you could not do rather than retrying or looking for other credentials.
 - If `git` or `gh` says GitHub refused its credentials, Switch replaces them:
@@ -74,19 +78,23 @@ gh pr create --base <default-branch> --head <branch> --title "..." --body-file <
 gh pr list --json number,title,state,headRefName,url
 gh pr view <number> --json number,title,body,state,author,baseRefName,headRefName,url
 gh pr diff <number>
+gh pr checks <number>                          # works when Checks: Read-only is granted
 gh pr review <number> --comment --body "..."   # or --approve / --request-changes
 gh pr comment <number> --body "..."
 
 gh api repos/{owner}/{repo}/issues/<number>/comments   # conversation on a pull request
 gh api repos/{owner}/{repo}/pulls/<number>/comments    # inline review comments
 gh api repos/{owner}/{repo}/pulls/<number>/reviews
+gh api repos/{owner}/{repo}/commits/<sha>/check-runs   # CI check runs (when granted)
 ```
 
 Pass `--json` with only the fields you need to `gh pr view` and `gh pr list`.
-Plain `gh pr view` also asks for checks, projects and other data the grant does
-not reach, and fails; so do fields such as `statusCheckRollup`, `projectItems`
-or `closingIssuesReferences`. Do not use `gh pr checks`, `gh issue`, `gh run`
-or `gh workflow`; they need more than the grant gives.
+Plain `gh pr view` also asks for projects and other data the grant does not
+reach, and fails; so do fields such as `projectItems` or
+`closingIssuesReferences`. If `gh pr checks` or `commits/<sha>/check-runs`
+returns 403 on an older GitHub App installation, note that CI check status is
+unavailable rather than retrying. Do not use `gh issue`, `gh run` or
+`gh workflow`; they need more than the grant gives.
 
 An SSH remote (`git@github.com:...`) does not use the grant. Use HTTPS remotes
 for granted repositories.

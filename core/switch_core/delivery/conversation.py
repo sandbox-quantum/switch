@@ -69,6 +69,11 @@ from switch_core.clients.admin_messages import (
 from switch_core.clients.mentions import mention_tokens
 from switch_core.decision.routing import ResolvedRouting, RoutingMode
 from switch_core.delivery.addressing import IncomingMessage
+from switch_core.delivery.room_triggers import (
+    REACTION_TRIGGER_MARKER,
+    RoomTriggers,
+    matching_url_trigger_agents,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -146,6 +151,8 @@ class ConversationRoute(StrEnum):
     # The room's only agent, in an Auto-route or Follow-ups room whose only
     # person sent the message: no model is needed to know whom it is for.
     ONE_TO_ONE = "one_to_one"
+    # Matched an opt-in deterministic URL pattern trigger on the room.
+    URL_TRIGGER = "url_trigger"
 
 
 class UntaggedReach(StrEnum):
@@ -253,6 +260,7 @@ def may_follow(
             AUTO_REPLY_FLAG,
             CARD_ANSWER_MARKER,
             PLATFORM_MARKER,
+            REACTION_TRIGGER_MARKER,
             SENDER_IS_APP_MARKER,
         )
     )
@@ -306,6 +314,7 @@ class ConversationRules:
         mode: RoutingMode,
         agent_id: str | None,
         message: ConversationMessage,
+        triggers: RoomTriggers | None = None,
     ) -> RoomConversation:
         """`message`'s room as the rules see it, for a message that has passed
         `may_follow`. `mode` is the room's routing mode as it acts now:
@@ -319,6 +328,7 @@ class ConversationRules:
             mode=mode,
             agent_id=agent_id,
             message=message,
+            triggers=triggers,
         )
 
 
@@ -340,6 +350,7 @@ class RoomConversation:
         mode: RoutingMode,
         agent_id: str | None,
         message: ConversationMessage,
+        triggers: RoomTriggers | None = None,
     ) -> None:
         self._rules = rules
         self._settings = rules.settings
@@ -349,6 +360,8 @@ class RoomConversation:
         self._mode = mode
         self._one_agent_id = agent_id if mode is RoutingMode.ONE_AGENT else None
         self._message = message
+        self._triggers = triggers
+        self._url_trigger_agents: set[str] | None = None
         self._sent_by_person: bool | None = None
         self._sender_kinds: dict[str, str | None] = {}
         self._thread_rows: list[Message] | None = None
@@ -374,6 +387,16 @@ class RoomConversation:
         """Which rule delivers the message to `agent`, if any."""
         message = self._message
         mode = self._mode
+        if self._url_trigger_agents is None:
+            self._url_trigger_agents = matching_url_trigger_agents(
+                self._triggers, message.body
+            )
+        if agent.id in self._url_trigger_agents:
+            if not await self.from_a_person(session):
+                return ConversationDecision(None, "not sent by a person")
+            return ConversationDecision(
+                ConversationRoute.URL_TRIGGER, "matched a room URL trigger"
+            )
         if mode is RoutingMode.MENTIONS_ONLY:
             # Settled from the room's settings alone: nothing to read.
             return ConversationDecision(None, "the room is set to Mentions only")

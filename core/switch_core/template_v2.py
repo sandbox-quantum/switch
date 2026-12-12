@@ -344,6 +344,30 @@ def compile_v2(text: str, inputs: dict[str, Any], builtins: dict[str, str]) -> C
             room["aliases"] = {
                 agent_name(k, key): v for k, v in room["aliases"].items()
             }
+        if isinstance(room.get("triggers"), dict):
+            triggers_in = room["triggers"]
+            compiled_triggers: dict[str, Any] = {}
+            if isinstance(triggers_in.get("url_patterns"), list):
+                compiled_triggers["url_patterns"] = [
+                    {
+                        **item,
+                        "agent": agent_name(item["agent"], key),
+                    }
+                    if isinstance(item, dict) and "agent" in item
+                    else item
+                    for item in triggers_in["url_patterns"]
+                ]
+            if isinstance(triggers_in.get("reactions"), list):
+                compiled_triggers["reactions"] = [
+                    {
+                        **item,
+                        "agent": agent_name(item["agent"], key),
+                    }
+                    if isinstance(item, dict) and "agent" in item
+                    else item
+                    for item in triggers_in["reactions"]
+                ]
+            room["triggers"] = compiled_triggers
         return room
 
     out: dict[str, Any] = {"version": 1}

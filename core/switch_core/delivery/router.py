@@ -149,6 +149,7 @@ from switch_core.delivery.recipient import (
     file_index,
     post_anchor,
 )
+from switch_core.delivery.room_triggers import room_triggers_in
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.logging_context import STRUCTURED_FIELDS, StructuredValue, log_context
@@ -232,6 +233,7 @@ _ROUTE_OUTCOMES: dict[ConversationRoute, UntaggedOutcome] = {
     ConversationRoute.CHANNEL_FOLLOW_UP: "follow_up",
     ConversationRoute.ONE_TO_ONE: "one_to_one",
     ConversationRoute.MAIN_AGENT: "one_agent",
+    ConversationRoute.URL_TRIGGER: "url_trigger",
 }
 
 
@@ -535,6 +537,7 @@ class RoomReads:
                 auto_route_fallback_agent_id=auto_route_fallback_in(room.metadata_),
                 agent_greeting=(room.metadata_ or {}).get("agent_greeting"),
                 console_chat="chat_operation_id" in (room.metadata_ or {}),
+                triggers=room_triggers_in(room.metadata_),
             ),
             group_id=room.group_id,
             members=sorted(members, key=lambda member: member.agent.id),
@@ -1756,6 +1759,7 @@ class MessageRouter:
             mode=mode,
             agent_id=routing.agent_id,
             message=message,
+            triggers=meta.triggers,
         )
 
     def routing_of(self, meta: RoomMeta) -> ResolvedRouting:

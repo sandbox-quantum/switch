@@ -55,9 +55,9 @@ def _inputs(params: dict) -> dict:
     return inputs
 
 
-def test_the_34_room_templates_are_served():
+def test_the_35_room_templates_are_served():
     rooms = _rooms()
-    assert len(rooms) == 34 == len({t.id for t in rooms})
+    assert len(rooms) == 35 == len({t.id for t in rooms})
     assert all(t.removable for t in rooms)
     assert [t.id for t in rooms] == [f"official:{p.stem}" for p in _DOCUMENTS]
     agents = [t for t in official_templates() if t.kind == "agent"]
@@ -127,6 +127,41 @@ def test_room_template_runs_without_bridge():
     room = RoomSpec.model_validate(yaml.safe_load(plan.document)["room"])
     assert sorted(room.agents) == sorted(a.name for a in plan.new_agents)
     assert room.instructions
+
+
+def test_pr_review_express_template_wires_github_read_skill_doc_and_triggers():
+    template = next(t for t in _rooms() if t.id == "official:pr-review-express")
+    plan = plan_template(
+        template.content,
+        {},
+        {
+            "provider": "claude",
+            "machine": "laptop",
+            "repo": "acme/payments-api",
+            "bridge": "Slack",
+            "protected_paths": "billing/",
+        },
+        builtins=_BUILTINS,
+        machines=_MACHINES,
+        providers=frozenset(provider_ids()),
+    )
+    assert len(plan.new_agents) == 1
+    agent = plan.new_agents[0]
+    assert len(agent.connections) == 1
+    assert agent.connections[0].service == "github"
+    assert agent.connections[0].access == "read"
+    assert agent.connections[0].repositories == ["acme/payments-api"]
+    assert [s["name"] for s in agent.skills] == ["pr-review-express"]
+
+    room = RoomSpec.model_validate(yaml.safe_load(plan.document)["room"])
+    assert [d.name for d in room.docs] == ["PR Queue"]
+    assert room.triggers is not None
+    assert [(r.agent, r.pattern) for r in room.triggers.url_patterns] == [
+        (agent.name, "github_pr")
+    ]
+    assert [(r.agent, r.emojis) for r in room.triggers.reactions] == [
+        (agent.name, ["eyes", "stop", "thread"])
+    ]
 
 
 def test_a_room_template_the_catalogue_does_not_name_fails_loud(tmp_path, monkeypatch):

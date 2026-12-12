@@ -29,6 +29,12 @@ from switch_core.providers.github import (
 logger = logging.getLogger(__name__)
 
 
+class GitHubPermissionsUnavailableError(GitHubError):
+    """GitHub refused the requested permission set on an installation token
+    (HTTP 422), typically because the App installation does not yet hold an
+    optional permission such as `checks: read`."""
+
+
 # GitHub's limit on the repositories one installation token may name.
 MAX_REPOSITORIES = 500
 
@@ -195,6 +201,10 @@ class GitHubInstallationCredentials:
             if rate_limited(response) or response.status_code >= 500:
                 raise GitHubUnavailableError(
                     "GitHub is temporarily unavailable or rate limited. Please retry."
+                )
+            if response.status_code == 422:
+                raise GitHubPermissionsUnavailableError(
+                    "GitHub refused the requested permissions for this installation."
                 )
             if response.status_code != 201:
                 raise GitHubError(

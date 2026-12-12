@@ -92,11 +92,11 @@ def github_app_manifest(
     name_tag: str,
 ) -> dict[str, Any]:
     """Every setting the hand-made App needs: called back at Switch, Contents
-    and Pull requests read and write, installable by any account or, with
-    `only_owner`, only by the account that owns it (a private App), and no
-    webhook, which Switch doesn't use. `hook_attributes` is left out rather
-    than sent inactive: GitHub checks its URL either way, and refuses one it
-    can't reach, such as a server on localhost."""
+    and Pull requests read and write, Checks read-only, installable by any
+    account or, with `only_owner`, only by the account that owns it (a private
+    App), and no webhook, which Switch doesn't use. `hook_attributes` is left
+    out rather than sent inactive: GitHub checks its URL either way, and refuses
+    one it can't reach, such as a server on localhost."""
     return {
         "name": app_name(public_url, organization, name_tag),
         "url": public_url,
@@ -104,7 +104,11 @@ def github_app_manifest(
         "redirect_url": redirect_url,
         "callback_urls": [callback_url],
         "public": not only_owner,
-        "default_permissions": {"contents": "write", "pull_requests": "write"},
+        "default_permissions": {
+            "contents": "write",
+            "pull_requests": "write",
+            "checks": "read",
+        },
         "default_events": [],
         "request_oauth_on_install": False,
     }

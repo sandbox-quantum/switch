@@ -9,6 +9,7 @@ import WebChatHost from "../pages/chats/WebChatHost";
 import { GET_STARTED, sentToGetStarted } from "../pages/get-started/paths";
 import { FULL_WINDOW } from "../routes/roleMatrix";
 import { AREAS, enteredArea } from "../routes/routeTable";
+import FloatingSwitchBuddy from "./FloatingSwitchBuddy";
 import LinkNoticeBanner from "./LinkNoticeBanner";
 import NavRail from "./NavRail";
 import PageErrorBoundary from "./PageErrorBoundary";
@@ -154,6 +155,7 @@ function Shell() {
               </PageErrorBoundary>
             </Stack>
           </Box>
+          <FloatingSwitchBuddy />
         </WithChats>
       </ChatsWaitForFreeBeta>
     </Stack>

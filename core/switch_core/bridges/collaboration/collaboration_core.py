@@ -120,6 +120,7 @@ from switch_core.db.models import (
     ExternalUser,
     ExternalUserClaim,
     Message,
+    Room,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -142,6 +143,13 @@ from switch_core.db.stores.room_store import (
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.addressing import AddressingResolver
+from switch_core.delivery.room_triggers import (
+    REACTION_TRIGGER_MARKER,
+    ReactionDeduper,
+    format_reaction_trigger_message,
+    matching_reaction_trigger_agents,
+    room_triggers_in,
+)
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.events import typed_command
 from switch_core.invite_offers import (
@@ -813,6 +821,7 @@ class CollaborationCore:
         self._max_attachment_bytes = max_attachment_bytes
         self._trust_client = trust_client
         self._platform_deletions = PlatformDeletions()
+        self._reaction_deduper = ReactionDeduper()
 
         self._channel_to_room: dict[str, tuple[str, str]] = {}
         self._room_to_channel: dict[tuple[str, str], str] = {}
@@ -3912,37 +3921,137 @@ class CollaborationCore:
 
     async def _handle_reaction(self, event: InboundReaction) -> None:
         """A reaction added to a post or taken off it: counted in product
-        telemetry (`message_reaction`) and nothing else, as the person who
-        reacted when their chat account is linked. Never fails the bridge: a
-        lookup that goes wrong costs the event its `on`, not the reaction. A
-        channel no room is bridged to is not Switch's, so nothing is counted."""
-        telemetry = getattr(self, "_telemetry", None)
-        if telemetry is None or not telemetry.enabled:
-            return
+        telemetry (`message_reaction`) and forwarded to any opted-in room
+        reaction triggers (`delivery/room_triggers.py`). Never fails the
+        bridge: a lookup that goes wrong costs the event its `on`, not the
+        reaction. A channel no room is bridged to is not Switch's."""
         if event.channel_id not in self._channel_to_room:
             return
-        reaction = reaction_of(event.reaction, custom=event.custom)
-        on, origin = await self._whose_post(event.channel_id, event.message_ref)
-        person = await self._linked_person(event.sender_id)
-        emit_safely_as(
-            telemetry,
-            "message_reaction",
-            # No platform says whether a reaction came from an app, so a
-            # reaction is always counted as the chat account's.
-            Attribution(
-                source="messaging_app",
-                person=person,
-                chat_account=self._counted_chat_account(event.sender_id),
-            ),
-            {
-                "bridge_platform": normalise_platform(self._bridge_type),
-                "reaction": reaction.name,
-                "sentiment": reaction.sentiment,
-                "change": "added" if event.added else "removed",
-                "on": on,
-                "agent_origin": origin,
-            },
-        )
+        telemetry = getattr(self, "_telemetry", None)
+        person = None
+        if telemetry is not None and telemetry.enabled:
+            reaction = reaction_of(event.reaction, custom=event.custom)
+            on, origin = await self._whose_post(event.channel_id, event.message_ref)
+            person = await self._linked_person(event.sender_id)
+            emit_safely_as(
+                telemetry,
+                "message_reaction",
+                # No platform says whether a reaction came from an app, so a
+                # reaction is always counted as the chat account's.
+                Attribution(
+                    source="messaging_app",
+                    person=person,
+                    chat_account=self._counted_chat_account(event.sender_id),
+                ),
+                {
+                    "bridge_platform": normalise_platform(self._bridge_type),
+                    "reaction": reaction.name,
+                    "sentiment": reaction.sentiment,
+                    "change": "added" if event.added else "removed",
+                    "on": on,
+                    "agent_origin": origin,
+                },
+            )
+        await self._dispatch_reaction_triggers(event, linked_person=person)
+
+    async def _dispatch_reaction_triggers(
+        self, event: InboundReaction, *, linked_person: object | None = None
+    ) -> None:
+        """Forward an opted-in emoji reaction to matching agents in the room.
+
+        Rooms without `metadata["triggers"]["reactions"]` return immediately
+        after a single lightweight metadata read. Deduplicated via a bounded
+        TTL cache and marked with `REACTION_TRIGGER_MARKER` so the bridge
+        never echoes the internal event back to Slack/Discord.
+        """
+        room_id, transport_room_id = self._channel_to_room[event.channel_id]
+        try:
+            tenant_id = await self._room_tenant(room_id)
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                room_meta = (
+                    await session.execute(
+                        select(Room.metadata_).where(Room.id == room_id)
+                    )
+                ).scalar_one_or_none()
+                triggers = room_triggers_in(room_meta)
+                emoji, matched_agent_ids = matching_reaction_trigger_agents(
+                    triggers,
+                    raw_reaction=event.reaction,
+                    custom=event.custom,
+                    added=event.added,
+                )
+                if not matched_agent_ids:
+                    return
+                if self._reaction_deduper.is_duplicate(
+                    room_id=room_id,
+                    message_ref=event.message_ref,
+                    sender_id=event.sender_id,
+                    emoji=emoji,
+                    added=event.added,
+                ):
+                    return
+                mapping = await self._bridge_message_map_store.get_by_external_post_id(
+                    session, self._bridge_id, event.message_ref
+                )
+                if mapping is None:
+                    return
+                target_event_id = mapping.transport_event_id
+                agent_names = list(
+                    (
+                        await session.execute(
+                            select(Agent.name).where(Agent.id.in_(matched_agent_ids))
+                        )
+                    ).scalars()
+                )
+            if not agent_names:
+                return
+            person = (
+                linked_person
+                if linked_person is not None
+                else await self._linked_person(event.sender_id)
+            )
+            actor_label = (
+                getattr(person, "name", None)
+                or getattr(person, "email", None)
+                or event.sender_id
+            )
+            human_actor = await self._ensure_human_in_room(
+                external_user_id=event.sender_id,
+                external_username=str(actor_label),
+                room_id=room_id,
+                transport_room_id=transport_room_id,
+            )
+            if human_actor is None:
+                return
+            body = format_reaction_trigger_message(
+                agent_names=agent_names,
+                actor_label=str(actor_label),
+                emoji=emoji,
+                added=event.added,
+                target_event_id=target_event_id,
+            )
+            await human_actor.send_message(
+                transport_room_id,
+                body,
+                format="markdown",
+                thread_root_id=target_event_id,
+                metered=False,
+                extra_content={
+                    REACTION_TRIGGER_MARKER: {
+                        "emoji": emoji,
+                        "added": event.added,
+                        "target_event_id": target_event_id,
+                        "sender_id": event.sender_id,
+                    }
+                },
+            )
+        except Exception:
+            logger.warning(
+                "[BRIDGE-IN] reaction trigger dispatch failed: channel=%s post=%s",
+                _log_id(event.channel_id),
+                _log_id(event.message_ref),
+                exc_info=True,
+            )
 
     async def _whose_post(
         self, channel_id: str, message_ref: str
@@ -6260,6 +6369,13 @@ class CollaborationCore:
         if sender_name is None and not is_system:
             logger.error(
                 "No sender_name in event from %s — skipping outbound", event.sender
+            )
+            return
+
+        if REACTION_TRIGGER_MARKER in event_content:
+            logger.debug(
+                "[BRIDGE-OUT] %s is an internal reaction trigger; it stays in the room",
+                event.event_id,
             )
             return
 
