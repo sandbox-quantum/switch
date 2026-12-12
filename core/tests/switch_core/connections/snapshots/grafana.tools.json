@@ -1,0 +1,990 @@
+{
+  "service": "grafana",
+  "measured_at": "2026-12-11",
+  "tools": [
+    {
+      "name": "agento11y_manage_agents",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "agento11y_manage_conversations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "agento11y_manage_generations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "alerting_manage_routing",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "alerting_rules_read",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "alerting_silences_read",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "analyze_loki_labels",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "app_observability_handler",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "app_observability_operation_handler",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "assistant_search",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "check_datasources_health",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "describe_sql_table",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "diff_tempo_traces",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_alert_group",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_annotation_tags",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_annotations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_assertions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_assistant_conversation",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_chart_options",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_current_oncall_users",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_dashboard_by_uid",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_dashboard_panel_queries",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_dashboard_property",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_dashboard_summary",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_datasource",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_doc",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_incident",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_investigation",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_investigation_report",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_investigation_thread",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_notebook_by_uid",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_oncall_shift",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_page",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_panel_image",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_plugin",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_query_examples",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_resource_description",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_resource_permissions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_role_assignments",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_role_details",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_snapshot",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_tempo_trace",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_tempo_traceql_docs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_xray_trace",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "grafana_app_viz_renderer",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "kubernetes_handler",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_alert_groups",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_all_roles",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_cloudwatch_dimension_values",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_cloudwatch_dimensions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_cloudwatch_log_group_fields",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_cloudwatch_log_groups",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_cloudwatch_metrics",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_cloudwatch_namespaces",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_dashboard_versions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_datasources",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_graphite_metrics",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_graphite_tags",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_incident_custom_fields",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_incidents",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_investigation_evidence",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_investigation_profiles",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_investigations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_loki_label_names",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_loki_label_values",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_notebooks",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_oncall_schedules",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_oncall_teams",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_oncall_users",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_pages",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_prometheus_label_names",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_prometheus_label_values",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_prometheus_metric_metadata",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_prometheus_metric_names",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_pyroscope_label_names",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_pyroscope_label_values",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_pyroscope_profile_types",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_snapshots",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_sql_databases",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_sql_tables",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_team_roles",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_teams",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_tempo_attribute_names",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_tempo_attribute_values",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_user_roles",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_users_by_org",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_azure_log_analytics",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_azure_monitor_metrics",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_azure_resource_graph",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_cloudwatch",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_cloudwatch_logs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_elasticsearch",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_graphite",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_graphite_density",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_loki_logs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_loki_patterns",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_loki_stats",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_prometheus",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_prometheus_histogram",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_pyroscope",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_quickwit",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_tempo_exceptions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "query_tempo_metrics",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "read_page_draft_files",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "render_alert_creation",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "render_alert_status",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "render_notebook_pdf",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "resolve_alert_creation",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "run_panel_query",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_alert_creation_metrics",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_dashboards",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_docs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_folders",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_notebooks",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_plugin_information",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_tempo_traces",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_xray_traces",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "simulate_alert_creation",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "snapshot_page_draft",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "suggest_loki_alloy_label_config",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "user_info",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "wait_for_investigation",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "add_activity_to_incident",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_annotation",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_folder",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_incident",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_investigation",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_notebook",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_page_draft",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "edit_page",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "generate_deeplink",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "save_chart",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "send_feedback",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "agento11y_manage_eval_collections",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "agento11y_manage_eval_rules",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "agento11y_manage_evaluators",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "agento11y_manage_experiments",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "agento11y_manage_test_suites",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "alerting_routing_write",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "alerting_rules_write",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "alerting_silences_write",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "ask_assistant",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "create_alert_creation",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "create_datasource",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "create_snapshot",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete_annotation",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete_notebook",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "delete_snapshot",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "frontend_observability_handler",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "publish_page_draft",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "query_influxdb",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "query_sql",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "render_grafana_app",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update_alert_group",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update_alert_status",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update_annotation",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update_dashboard",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update_datasource",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update_incident",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update_notebook",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "write_page_draft_files",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "grafana_api_request",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "never"
+    },
+    {
+      "name": "install_plugin",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "never"
+    },
+    {
+      "name": "run_gcx_command",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "never"
+    }
+  ]
+}
