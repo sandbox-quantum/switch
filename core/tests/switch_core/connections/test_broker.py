@@ -2206,6 +2206,7 @@ class TestToolLevels:
         assert levels == {
             "read": ["search_items"],
             "write": ["update_item"],
+            "destructive": [],
             "never": ["move_money"],
         }
         [(token, url)] = pt.vendor.labels_read

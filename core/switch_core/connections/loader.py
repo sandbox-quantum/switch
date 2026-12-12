@@ -1525,10 +1525,12 @@ class ConnectionDefinition(BaseModel):
         identity = self.auth.identity
         if (
             identity is not None
-            and (identity.mcp_tool is not None or identity.opaque)
+            and identity.mcp_tool is not None
             and self.mcp is None
         ):
-            raise ValueError("an MCP or opaque identity needs an MCP server")
+            raise ValueError("an MCP identity needs an MCP server")
+        if identity is not None and identity.opaque and self.mcp is None:
+            raise ValueError("an opaque identity needs an MCP server")
         if self.mcp is not None and self.cli is not None:
             raise ValueError(
                 "an oauth entry's tools are its MCP servers or its command-line "

@@ -100,10 +100,19 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
         github_app=app,
         oauth_clients={},
         http=HTTP,
-        registration=REG,
+        registration=replace(REG, public_url="https://switch.example.com"),
         feature_flags={"beta_connectors": True},
     )
-    assert {"marketo", "stripe"} <= set(beta_adapters)
+    assert {
+        "calendly",
+        "grafana",
+        "intercom",
+        "launchdarkly",
+        "marketo",
+        "miro",
+        "stripe",
+        "vercel",
+    } <= set(beta_adapters)
 
 
 def test_github_without_the_app_takes_only_a_pasted_token() -> None:

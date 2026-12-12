@@ -3671,14 +3671,24 @@ def test_only_the_google_products_ask_the_level_before_signing_in():
     assert picking == set(GOOGLE_PRODUCTS) | {
         "box",
         "calendly",
+        "canva",
         "grafana",
         "launchdarkly",
         "miro",
+        "pagerduty",
     }
     # Every other entry is signed in to at its highest level, as before.
     assert connect_levels(CATALOG["linear"].definition) == ["write"]
     assert connect_levels(CATALOG["google-docs"].definition) == ["read", "write"]
-    for slug in ("box", "calendly", "grafana", "launchdarkly", "miro"):
+    for slug in (
+        "box",
+        "calendly",
+        "canva",
+        "grafana",
+        "launchdarkly",
+        "miro",
+        "pagerduty",
+    ):
         assert connect_levels(CATALOG[slug].definition) == ["read", "write"]
     assert connect_levels(CATALOG["zoom"].definition) == ["write"]
 
