@@ -414,7 +414,7 @@ def _start_turn(machine_id: str, run: str) -> tuple[str, str]:
         f"INSERT INTO clients (id, tenant_id, matrix_user_id, display_name, type, created_at) "
         f"VALUES ('{client_id}', '{tenant_id}', '@{name}:lane', '{name}', 'agent', now()); "
         f"INSERT INTO api_keys (id, tenant_id, user_id, key_hash, encrypted_key, label, type, created_at) "
-        f"VALUES ('{key_id}', '{tenant_id}', '{owner_id}', 'hash-{run}', 'enc-{run}', '{name}', 'agent', now()); "
+        f"VALUES ('{key_id}', '{tenant_id}', '{owner_id}', 'hash-{run}', '', '{name}', 'agent', now()); "
         f"INSERT INTO agents (id, tenant_id, name, description, agent_type, connector_type, "
         f"integration_profile, client_id, api_key_id, owner_id, created_at) "
         f"VALUES ('{agent_id}', '{tenant_id}', '{name}', 'rollout turn', 'session_passive', 'external', "
