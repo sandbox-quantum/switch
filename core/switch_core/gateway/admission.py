@@ -152,7 +152,8 @@ class _Line:
             if not turn.done():
                 turn.set_result(None)
                 return
-        self.running -= 1
+        if self.running > 0:
+            self.running -= 1
 
     @property
     def idle(self) -> bool:

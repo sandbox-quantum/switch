@@ -90,9 +90,12 @@ async def test_one_token_past_its_share_waits_then_is_refused_while_another_is_s
         assert other.status_code == 200
         assert refused.status_code == 429
         assert "1 requests running" in _busy(refused)["message"]
+        still_refused = await a.post("/agents/a1/message")
+        assert still_refused.status_code == 429
         routes.release.set()
         assert (await held).status_code == 200
     assert routes.started == ["/agents/a1/hold", "/agents/b1/message"]
+    assert app._callers == {} and app._process.idle
 
 
 async def test_a_turn_freed_in_time_is_taken_by_the_one_waiting() -> None:
