@@ -3,7 +3,7 @@ name: Vercel
 category: Deployment
 description: Inspect Vercel projects, deployments and logs, and manage previews and environment settings, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: Vercel
 links:
   documentation: https://vercel.com/docs/mcp/vercel-mcp

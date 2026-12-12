@@ -15,7 +15,7 @@ from switch_core.connections.loader import CATALOG
 from switch_core.connections.oauth_clients import CimdClient, cimd_client_id
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS
+from switch_core.feature_flags import BETA_CONNECTORS
 from switch_core.keys import Keyring, MasterKey
 
 
@@ -37,14 +37,14 @@ def _broker(flag_on: bool) -> ServiceBroker:
         workspace_gate=False,
         public_url="https://switch.example.test",
         allow_non_expiring_keys=False,
-        feature_flags={EXPERIMENTAL_CONNECTORS: flag_on},
+        feature_flags={BETA_CONNECTORS: flag_on},
     )
 
 
 def test_vercel_catalog_gating_and_minimal_scopes() -> None:
     defn = CATALOG["vercel"].definition
     assert defn.enabled is True
-    assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.feature_flag == BETA_CONNECTORS
     assert defn.auth.oauth is not None and defn.auth.oauth.registration == "cimd"
     assert defn.tools is not None and defn.tools.mode == "classified"
     assert defn.access is not None and defn.access.write is not None
@@ -59,7 +59,7 @@ def test_vercel_catalog_gating_and_minimal_scopes() -> None:
 
     broker_on = _broker(True)
     assert broker_on.is_enabled("vercel") is True
-    assert broker_on.is_experimental("vercel") is True
+    assert broker_on.is_beta("vercel") is True
 
 
 async def test_vercel_oauth_discovery_pkce_refresh_and_revocation() -> None:
