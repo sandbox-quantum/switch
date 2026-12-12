@@ -47,8 +47,10 @@ export async function syncDefinitionSkills(
   for (const skill of skills) {
     if (!isSafeId(skill.name)) continue;
     const dir = join(skillsRoot, skill.name);
+    const skillPath = join(dir, 'SKILL.md');
+    if ((await isSymlink(dir)) || (await isSymlink(skillPath))) continue;
     await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, 'SKILL.md'), skill.content, 'utf8');
+    await writeFile(skillPath, skill.content, 'utf8');
   }
   if (existing) {
     for (const entry of existing) {
