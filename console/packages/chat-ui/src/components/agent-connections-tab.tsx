@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { ArrowRight, ChevronRight, FlaskConical, TriangleAlert, X } from 'lucide-react';
+import { ArrowRight, ChevronRight, TriangleAlert, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ConnectorIcon } from '../contracts/connectors';
 import type {
@@ -519,13 +519,12 @@ function ConnectionDrawer({
         <Icon slug={card.slug} name={card.name} size="md" />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <h3 className="truncate text-sm font-semibold">{card.name}</h3>
-          {card.service?.experimental && (
+          {card.service?.beta && (
             <Badge
               variant="outline"
-              className="shrink-0 gap-1 border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+              className="shrink-0 border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
             >
-              <FlaskConical className="size-3" aria-hidden />
-              Experimental
+              Beta
             </Badge>
           )}
         </div>

@@ -1,4 +1,4 @@
-import { Check, Compass, FlaskConical, MessageSquarePlus, Plus } from 'lucide-react';
+import { Check, Compass, MessageSquarePlus, Plus } from 'lucide-react';
 import type { ReactNode } from 'react';
 import {
   type ConnectorCardView,
@@ -241,13 +241,12 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
       slug={card.slug}
       name={card.name}
       badge={
-        card.experimental && !card.comingSoon ? (
+        card.beta && !card.comingSoon ? (
           <Badge
             variant="outline"
-            className="shrink-0 gap-1 border-border-warning text-foreground-warning"
+            className="shrink-0 border-border-warning text-foreground-warning"
           >
-            <FlaskConical className="size-3" aria-hidden />
-            Experimental
+            Beta
           </Badge>
         ) : undefined
       }
