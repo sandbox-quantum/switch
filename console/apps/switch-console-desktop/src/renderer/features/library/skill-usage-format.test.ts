@@ -46,6 +46,14 @@ describe('skill-usage-format', () => {
       text: 'Never used in 30 days',
       tone: 'amber',
     });
+    expect(formatSkillCardUsage(0, null, oldCreated, now, oldCountedSince, true)).toEqual({
+      text: 'Usage not tracked for some agents',
+      tone: 'muted',
+    });
+    expect(formatSkillDetailUsage(0, null, oldCreated, now, recentCountedSince, true)).toEqual({
+      text: 'Usage not tracked for some agents',
+      tone: 'muted',
+    });
     expect(formatSkillCardUsage(1, todayAt0912, oldCreated, now)).toEqual({
       text: 'Used once in 30 days · last used today at 09:12',
       tone: 'muted',

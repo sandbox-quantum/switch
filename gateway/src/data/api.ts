@@ -3701,6 +3701,7 @@ export interface SkillSummary {
   last_used_at?: string | null;
   usage_counted_since?: string | null;
   usage_tracked?: boolean | null;
+  has_untracked_agents?: boolean;
   attached_at?: string | null;
   created_at: string;
   updated_at: string;

@@ -32,11 +32,14 @@ from switch_core.db.models import (
     AgentDefinition,
     Skill,
     User,
+    agent_user_skills,
     require_tenant_id,
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.server_settings_store import ServerSettingsStore
+from switch_core.db.stores.server_settings_store import (
+    ensure_skill_usage_counted_since_unscoped,
+)
 from switch_core.db.stores.skill_store import SkillBundle, SkillStore
 from switch_core.db.stores.skill_usage_store import SkillUsageStats, SkillUsageStore
 from switch_core.db.stores.user_store import UserStore
@@ -94,7 +97,6 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 _skill_store = SkillStore()
 _skill_usage_store = SkillUsageStore()
-_server_settings_store = ServerSettingsStore()
 _definition_store = AgentDefinitionStore()
 
 
@@ -142,6 +144,8 @@ class SkillSummary(BaseModel):
     usage_counted_since: str | None = None
     # Populated on `/gateway/agents/{agent_id}/skills`: whether loads are tracked for that agent.
     usage_tracked: bool | None = None
+    # True when at least one attached agent's provider does not track skill loads (e.g. Codex).
+    has_untracked_agents: bool = False
     # When this skill was attached to the agent (populated on `/gateway/agents/{agent_id}/skills`).
     attached_at: str | None = None
     created_at: str
@@ -316,14 +320,53 @@ def _iso(value: datetime | str | None) -> str | None:
     return str(value)
 
 
-async def _get_usage_counted_since_iso(session: AsyncSession) -> str:
-    (
-        started_at,
-        inserted,
-    ) = await _server_settings_store.ensure_skill_usage_counted_since(session)
-    if inserted:
-        await session.commit()
+async def _get_usage_counted_since_iso(
+    session_factory: async_sessionmaker[AsyncSession] | None,
+) -> str | None:
+    if session_factory is None:
+        return None
+    started_at = await ensure_skill_usage_counted_since_unscoped(session_factory)
     return started_at.isoformat()
+
+
+async def _skills_with_untracked_agents(
+    session: AsyncSession, skill_ids: list[str]
+) -> set[str]:
+    """Return the subset of `skill_ids` attached to at least one untracked agent
+    (e.g. Codex), computed in a single join."""
+    if not skill_ids:
+        return set()
+    tenant_id = require_tenant_id()
+    rows = (
+        await session.execute(
+            select(
+                agent_user_skills.c.skill_id,
+                Agent,
+                AgentDefinition.definition,
+            )
+            .join(
+                Agent,
+                (Agent.tenant_id == agent_user_skills.c.tenant_id)
+                & (Agent.id == agent_user_skills.c.agent_id),
+            )
+            .outerjoin(
+                AgentDefinition,
+                (AgentDefinition.tenant_id == Agent.tenant_id)
+                & (AgentDefinition.agent_id == Agent.id),
+            )
+            .where(
+                agent_user_skills.c.tenant_id == tenant_id,
+                agent_user_skills.c.skill_id.in_(skill_ids),
+            )
+        )
+    ).all()
+    untracked: set[str] = set()
+    for skill_id, agent, defn in rows:
+        if skill_id in untracked:
+            continue
+        if not agent_usage_tracked(agent, defn if isinstance(defn, dict) else None):
+            untracked.add(skill_id)
+    return untracked
 
 
 async def _agent_usage_tracked_map(
@@ -359,6 +402,7 @@ def _to_summary(
     usage: SkillUsageStats | None = None,
     usage_counted_since: str | None = None,
     usage_tracked: bool | None = None,
+    has_untracked_agents: bool = False,
     attached_at: datetime | None = None,
 ) -> SkillSummary:
     trust_status, trust_note = _effective_trust_fields(
@@ -390,6 +434,7 @@ def _to_summary(
         ),
         usage_counted_since=usage_counted_since,
         usage_tracked=usage_tracked,
+        has_untracked_agents=has_untracked_agents,
         attached_at=attached_at.isoformat() if attached_at is not None else None,
         created_at=_iso(skill.created_at) or "",
         updated_at=_iso(skill.updated_at) or "",
@@ -476,6 +521,9 @@ def _to_detail(
         usage_30d_count=usage.load_count if usage is not None else 0,
         last_used_at=_usage_last_used_iso(usage),
         usage_counted_since=usage_counted_since,
+        has_untracked_agents=any(
+            not tracked_map.get(a.id, True) for a in attached_agents
+        ),
         created_at=_iso(skill.created_at) or "",
         updated_at=_iso(skill.updated_at) or "",
         content=bundle.content,
@@ -536,6 +584,9 @@ async def list_skills(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
+    ] = None,
 ) -> list[SkillSummary]:
     skills = await store.list_for_user(session, user.id)
     ids = [s.id for s in skills]
@@ -544,7 +595,8 @@ async def list_skills(
     bundle_hashes = await store.bundle_hashes(session, ids)
     agent_names = await store.saved_by_agent_names(session, skills)
     usage_by_skill = await _skill_usage_store.usage_for_skills(session, ids)
-    counted_since = await _get_usage_counted_since_iso(session)
+    untracked_skill_ids = await _skills_with_untracked_agents(session, ids)
+    counted_since = await _get_usage_counted_since_iso(session_factory)
     return [
         _to_summary(
             s,
@@ -559,6 +611,7 @@ async def list_skills(
             ),
             usage=usage_by_skill.get(s.id),
             usage_counted_since=counted_since,
+            has_untracked_agents=s.id in untracked_skill_ids,
         )
         for s in skills
     ]
@@ -880,8 +933,8 @@ async def create_skill(
     store: Annotated[SkillStore, Depends(get_skill_store)],
     trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession], Depends(get_session_factory)
-    ],
+        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
+    ] = None,
 ) -> SkillDetail:
     assert body.slug is not None
     existing = await store.get_by_owner_slug(session, user.id, body.slug)
@@ -951,7 +1004,7 @@ async def create_skill(
                 detail=f"You already have a skill named '{body.slug}'",
             ) from exc
         raise
-    counted_since = await _get_usage_counted_since_iso(session)
+    counted_since = await _get_usage_counted_since_iso(session_factory)
     return _to_detail(
         created,
         owner_name=user.name,
@@ -970,8 +1023,8 @@ async def import_skill(
     config: Annotated[SwitchConfig, Depends(get_config)],
     trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession], Depends(get_session_factory)
-    ],
+        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
+    ] = None,
 ) -> SkillImportResponse:
     payload = await _parse_import_payload(request, allow_empty_for_reimport=False)
     draft = await _fetch_draft_from_payload(
@@ -1090,7 +1143,7 @@ async def import_skill(
             ) from exc
         raise
     response.status_code = 201
-    counted_since = await _get_usage_counted_since_iso(session)
+    counted_since = await _get_usage_counted_since_iso(session_factory)
     detail = _to_detail(
         created,
         owner_name=user.name,
@@ -1124,8 +1177,8 @@ async def reimport_skill(
     config: Annotated[SwitchConfig, Depends(get_config)],
     trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession], Depends(get_session_factory)
-    ],
+        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
+    ] = None,
 ) -> SkillReimportResponse:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     skill = bundle.skill
@@ -1277,7 +1330,7 @@ async def reimport_skill(
         session, updated.skill.id
     )
     usage_tracked = await _agent_usage_tracked_map(session, agents)
-    counted_since = await _get_usage_counted_since_iso(session)
+    counted_since = await _get_usage_counted_since_iso(session_factory)
     detail = _to_detail(
         updated,
         owner_name=user.name,
@@ -1309,6 +1362,9 @@ async def get_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
+    ] = None,
 ) -> SkillDetail:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     owner = await user_store.get(session, bundle.skill.owner_id)
@@ -1320,7 +1376,7 @@ async def get_skill(
         session, bundle.skill.id
     )
     usage_tracked = await _agent_usage_tracked_map(session, agents)
-    counted_since = await _get_usage_counted_since_iso(session)
+    counted_since = await _get_usage_counted_since_iso(session_factory)
     return _to_detail(
         bundle,
         owner_name=owner.name if owner else None,
@@ -1347,8 +1403,8 @@ async def update_skill(
     store: Annotated[SkillStore, Depends(get_skill_store)],
     trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession], Depends(get_session_factory)
-    ],
+        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
+    ] = None,
 ) -> SkillDetail:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     skill = bundle.skill
@@ -1486,7 +1542,7 @@ async def update_skill(
         session, updated.skill.id
     )
     usage_tracked = await _agent_usage_tracked_map(session, agents)
-    counted_since = await _get_usage_counted_since_iso(session)
+    counted_since = await _get_usage_counted_since_iso(session_factory)
     return _to_detail(
         updated,
         owner_name=user.name,
@@ -1526,6 +1582,9 @@ async def list_agent_skills(
     session: Annotated[AsyncSession, Depends(get_session)],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
+    ] = None,
 ) -> list[SkillSummary]:
     agent = await _require_owned_agent(session, agent_store, agent_id, user)
     skills = await store.list_agent_skills(session, agent_id)
@@ -1540,7 +1599,7 @@ async def list_agent_skills(
     attached_at_map = await store.agent_skill_attached_at(session, agent_id, ids)
     tracked_map = await _agent_usage_tracked_map(session, [agent])
     tracked = tracked_map.get(agent.id, True)
-    counted_since = await _get_usage_counted_since_iso(session)
+    counted_since = await _get_usage_counted_since_iso(session_factory)
     return [
         _to_summary(
             s,
@@ -1574,6 +1633,9 @@ async def attach_skill_to_agent(
     session: Annotated[AsyncSession, Depends(get_session)],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
+    ] = None,
 ) -> SkillSummary:
     agent = await _require_owned_agent(session, agent_store, agent_id, user)
     skill = await _require_owned_skill(session, store, skill_id, user)
@@ -1617,7 +1679,7 @@ async def attach_skill_to_agent(
     attached_at_map = await store.agent_skill_attached_at(session, agent_id, [skill.id])
     tracked_map = await _agent_usage_tracked_map(session, [agent])
     tracked = tracked_map.get(agent.id, True)
-    counted_since = await _get_usage_counted_since_iso(session)
+    counted_since = await _get_usage_counted_since_iso(session_factory)
     return _to_summary(
         skill,
         owner_name=user.name,

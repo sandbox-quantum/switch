@@ -79,9 +79,13 @@ export function formatSkillCardUsage(
   lastUsedAt: string | null | undefined,
   createdAt: string,
   now: Date = new Date(),
-  usageCountedSince?: string | null
+  usageCountedSince?: string | null,
+  hasUntrackedAgents?: boolean
 ): { text: string; tone: 'muted' | 'amber' } {
   if (count <= 0) {
+    if (hasUntrackedAgents) {
+      return { text: 'Usage not tracked for some agents', tone: 'muted' };
+    }
     if (isNewSkill(createdAt, now)) {
       return { text: 'New', tone: 'muted' };
     }
@@ -106,9 +110,17 @@ export function formatSkillDetailUsage(
   lastUsedAt: string | null | undefined,
   createdAt: string,
   now: Date = new Date(),
-  usageCountedSince?: string | null
+  usageCountedSince?: string | null,
+  hasUntrackedAgents?: boolean
 ): { text: string; tone: 'muted' | 'amber' } {
-  return formatSkillCardUsage(count, lastUsedAt, createdAt, now, usageCountedSince);
+  return formatSkillCardUsage(
+    count,
+    lastUsedAt,
+    createdAt,
+    now,
+    usageCountedSince,
+    hasUntrackedAgents
+  );
 }
 
 export function formatAgentChipUses(count: number, usageTracked?: boolean | null): string {

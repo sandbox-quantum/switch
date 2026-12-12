@@ -18,9 +18,10 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import ServerSetting
+from switch_core.tenant_context import no_tenant
 
 AUTO_ROUTE_DISABLED_KEY = "auto_route_disabled"
 SKILL_USAGE_COUNTED_SINCE_KEY = "skill_usage_counted_since"
@@ -131,3 +132,23 @@ class ServerSettingsStore:
                 except ValueError:
                     pass
         return ts, True
+
+
+async def ensure_skill_usage_counted_since_unscoped(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    now: datetime | None = None,
+) -> datetime:
+    """Read or stamp `server_settings['skill_usage_counted_since']` in a
+    `no_tenant()` session, as `server_settings` belongs to no workspace."""
+    with no_tenant():
+        async with session_factory() as session:
+            (
+                started_at,
+                inserted,
+            ) = await ServerSettingsStore().ensure_skill_usage_counted_since(
+                session, now=now
+            )
+            if inserted:
+                await session.commit()
+            return started_at

@@ -77,6 +77,7 @@ export default function SkillsTab({ refreshKey }: Props) {
                   row.created_at,
                   undefined,
                   row.usage_counted_since,
+                  row.has_untracked_agents,
                 );
                 return (
                   <Typography

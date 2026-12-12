@@ -220,6 +220,12 @@ export async function prepareSharedConfig(
         };
       input.env.CODEX_HOME = prepared.home;
     }
+    // Skill delivery choice: Codex reads Library skills off disk (no read_skill
+    // call or native `Skill:` activity item), Claude uses a local plugin, OpenCode
+    // loads them natively, and all other providers get the `read_skill` index.
+    // If you add another native-file provider that bypasses `read_skill` and
+    // `Skill:` activity, also add it to `_UNTRACKED_USAGE_PROVIDERS` in
+    // `core/switch_core/telemetry/skills.py`.
     let fallbackSkillsContext: string | null = null;
     if (config.start.provider === 'claude') {
       const pluginDir = await prepareClaudeSkillsPlugin(

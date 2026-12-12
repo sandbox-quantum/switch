@@ -38,6 +38,7 @@ type SkillSummaryJson = {
   last_used_at?: string | null;
   usage_counted_since?: string | null;
   usage_tracked?: boolean | null;
+  has_untracked_agents?: boolean;
   attached_at?: string | null;
   created_at: string;
   updated_at: string;
@@ -118,6 +119,7 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     lastUsedAt: r.last_used_at ?? null,
     usageCountedSince: r.usage_counted_since ?? null,
     usageTracked: typeof r.usage_tracked === 'boolean' ? r.usage_tracked : null,
+    hasUntrackedAgents: r.has_untracked_agents === true,
     attachedAt: r.attached_at ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,

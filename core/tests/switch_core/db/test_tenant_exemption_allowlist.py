@@ -539,6 +539,7 @@ _RAW_SESSION_FACTORY_MODULES = {
     # `no_tenant()`. Neither reads anything in a workspace.
     "switch_core.auto_route_admin",
     "switch_core.decision.gate",
+    "switch_core.db.stores.server_settings_store",
 }
 
 # Calls that end in `session_factory` but hand one back rather than open a

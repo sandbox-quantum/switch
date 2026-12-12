@@ -341,6 +341,12 @@ class TestReadSkillUsage:
             stats = await SkillUsageStore().usage_for_skills(s, [bundle.skill.id])
             assert stats[bundle.skill.id].load_count == 1
 
+        # Item 2: record_skill_load stamps usage_counted_since in server_settings
+        async with session_factory() as s:
+            setting = await ServerSettingsStore().get(s, SKILL_USAGE_COUNTED_SINCE_KEY)
+            assert setting is not None
+            assert isinstance(setting.value.get("started_at"), str)
+
         assert telemetry.events == [
             (
                 "skill_loaded",
@@ -414,7 +420,10 @@ class TestReadSkillUsage:
         ]
         assert len(warnings) == 1
         assert warnings[0].exc_info is None
-        assert "Dropped skill load count" in warnings[0].getMessage()
+        msg = warnings[0].getMessage()
+        assert "Dropped skill load count" in msg
+        assert "\n" not in msg
+        assert "[SQL:" not in msg
 
 
 class TestSessionActivitySkillUsage:
@@ -584,6 +593,12 @@ class TestSessionActivitySkillUsage:
             stats = await SkillUsageStore().usage_for_skills(s, [bundle.skill.id])
             assert stats[bundle.skill.id].load_count == 1
 
+        # Item 2: record_skill_load stamps usage_counted_since in server_settings
+        async with session_factory() as s:
+            setting = await ServerSettingsStore().get(s, SKILL_USAGE_COUNTED_SINCE_KEY)
+            assert setting is not None
+            assert isinstance(setting.value.get("started_at"), str)
+
         assert telemetry.events == [
             (
                 "skill_loaded",
@@ -709,22 +724,37 @@ class TestGatewaySkillUsageResponses:
                 session, name="cursor-bot", owner=alice, provider="cursor"
             )
             bundle = await _make_skill(session, owner=alice, slug="tracked-check")
+            claude_only = await _make_skill(session, owner=alice, slug="claude-only")
             store = SkillStore()
             await store.attach_to_agent(session, codex_agent.id, bundle.skill.id)
             await store.attach_to_agent(session, claude_agent.id, bundle.skill.id)
             await store.attach_to_agent(session, cursor_agent.id, bundle.skill.id)
+            await store.attach_to_agent(session, claude_agent.id, claude_only.skill.id)
             await session.commit()
 
         app = _build_gateway_app(session_factory, alice)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as http:
+            list_by_id = {
+                s["id"]: s for s in (await http.get("/gateway/skills")).json()
+            }
+            assert list_by_id[bundle.skill.id]["has_untracked_agents"] is True
+            assert list_by_id[claude_only.skill.id]["has_untracked_agents"] is False
+
             detail_resp = await http.get(f"/gateway/skills/{bundle.skill.id}")
             assert detail_resp.status_code == 200
-            by_id = {a["id"]: a for a in detail_resp.json()["attached_agents"]}
+            detail = detail_resp.json()
+            assert detail["has_untracked_agents"] is True
+            by_id = {a["id"]: a for a in detail["attached_agents"]}
             assert by_id[codex_agent.id]["usage_tracked"] is False
             assert by_id[claude_agent.id]["usage_tracked"] is True
             assert by_id[cursor_agent.id]["usage_tracked"] is True
+
+            claude_only_detail = (
+                await http.get(f"/gateway/skills/{claude_only.skill.id}")
+            ).json()
+            assert claude_only_detail["has_untracked_agents"] is False
 
             codex_skills = (
                 await http.get(f"/gateway/agents/{codex_agent.id}/skills")

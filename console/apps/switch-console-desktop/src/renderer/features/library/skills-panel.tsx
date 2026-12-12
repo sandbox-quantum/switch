@@ -338,7 +338,8 @@ export function SkillsPanel({
                         skill.lastUsedAt,
                         skill.createdAt,
                         undefined,
-                        skill.usageCountedSince
+                        skill.usageCountedSince,
+                        skill.hasUntrackedAgents
                       );
                       return (
                         <span
@@ -478,7 +479,8 @@ function SkillDetailView({
           skill.lastUsedAt,
           skill.createdAt,
           undefined,
-          skill.usageCountedSince
+          skill.usageCountedSince,
+          skill.hasUntrackedAgents
         )
       : null;
   const combinedSubtitle =

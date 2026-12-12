@@ -37,6 +37,7 @@ export type LibrarySkillSummary = {
   lastUsedAt?: string | null;
   usageCountedSince?: string | null;
   usageTracked?: boolean | null;
+  hasUntrackedAgents?: boolean;
   attachedAt?: string | null;
   createdAt: string;
   updatedAt: string;

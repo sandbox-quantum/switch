@@ -316,6 +316,7 @@ export default function SkillDetailPage() {
               skill.created_at,
               undefined,
               skill.usage_counted_since,
+              skill.has_untracked_agents,
             );
             return (
               <Typography

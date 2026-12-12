@@ -99,8 +99,12 @@ export function formatSkillDetailUsage(
   createdAt: string,
   now: Date = new Date(),
   usageCountedSince?: string | null,
+  hasUntrackedAgents?: boolean,
 ): { text: string; tone: "muted" | "amber" } {
   if (count <= 0) {
+    if (hasUntrackedAgents) {
+      return { text: "Usage not tracked for some agents", tone: "muted" };
+    }
     if (isNewSkill(createdAt, now)) {
       return { text: "New", tone: "muted" };
     }
@@ -121,8 +125,12 @@ export function formatWebTableUsage(
   createdAt: string,
   now: Date = new Date(),
   usageCountedSince?: string | null,
+  hasUntrackedAgents?: boolean,
 ): { text: string; tone: "default" | "muted" | "amber" } {
   if (count <= 0) {
+    if (hasUntrackedAgents) {
+      return { text: "Usage not tracked for some agents", tone: "muted" };
+    }
     if (isNewSkill(createdAt, now)) {
       return { text: "New", tone: "muted" };
     }

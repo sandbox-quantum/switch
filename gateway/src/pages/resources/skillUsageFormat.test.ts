@@ -32,6 +32,14 @@ describe("skillUsageFormat", () => {
       text: "Never used",
       tone: "amber",
     });
+    expect(formatWebTableUsage(0, null, oldCreated, now, oldCountedSince, true)).toEqual({
+      text: "Usage not tracked for some agents",
+      tone: "muted",
+    });
+    expect(formatSkillDetailUsage(0, null, oldCreated, now, recentCountedSince, true)).toEqual({
+      text: "Usage not tracked for some agents",
+      tone: "muted",
+    });
     expect(formatWebTableUsage(14, todayAt0912, oldCreated, now)).toEqual({
       text: "14 · last used today",
       tone: "default",

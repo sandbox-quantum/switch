@@ -22,6 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Agent, AgentDefinition, Skill, agent_user_skills
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.server_settings_store import (
+    ensure_skill_usage_counted_since_unscoped,
+)
 from switch_core.db.stores.skill_usage_store import SkillUsageStore
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
@@ -180,12 +183,18 @@ async def record_skill_load(
                     delivery_route=resolved_route,
                     used_at=used_at,
                 )
+        if skill_origin == "library":
+            await ensure_skill_usage_counted_since_unscoped(
+                session_factory, now=used_at
+            )
     except Exception as exc:
+        raw_msg = str(getattr(exc, "orig", exc) or exc).strip()
+        first_line = raw_msg.splitlines()[0] if raw_msg else ""
         logger.warning(
             "Dropped skill load count for agent %s: %s: %s",
             agent_id,
             type(exc).__name__,
-            exc,
+            first_line,
         )
         return
 
