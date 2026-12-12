@@ -1424,3 +1424,22 @@ async def test_tool_labels_say_only_that_the_tools_could_not_be_read(
     assert "private-diagnostic" not in str(exc.value)
     assert "private-diagnostic" not in caplog.text
     assert "example-bearer-value" not in caplog.text
+
+
+async def test_tool_annotations_raise_reauthorization_on_http_401(monkeypatch):
+    request = httpx.Request("POST", "https://mcp.example.test/mcp")
+    response = httpx.Response(401, request=request, text="expired token")
+    err = httpx.HTTPStatusError("401 Unauthorized", request=request, response=response)
+
+    def fail(*args, **kwargs):
+        raise ExceptionGroup("mcp task failed", [err])
+
+    monkeypatch.setattr(oauth, "StreamableHttpTransport", fail)
+    async with guarded_async_client(_NOTHING_ALLOWED) as http:
+        adapter = _adapter(http)
+        with pytest.raises(
+            ReauthorizationRequiredError, match="rejected your sign-in"
+        ) as exc:
+            await adapter.tool_annotations("example-bearer-value", adapter._mcp_url)
+    assert exc.value.__context__ is None
+    assert "expired token" not in str(exc.value)

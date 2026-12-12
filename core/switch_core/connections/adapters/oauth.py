@@ -1320,6 +1320,7 @@ class OAuthAdapter:
         budget = _McpBudget(MCP_RESPONSE_BYTES, MCP_IDENTITY_BYTES, deadline)
         annotations: dict[str, ToolAnnotation] | None = None
         failed: str | None = None
+        reauth = False
         try:
             async with deadline:
                 transport = StreamableHttpTransport(
@@ -1348,11 +1349,27 @@ class OAuthAdapter:
                         for tool in await self._all_tools(client)
                     }
         except Exception as error:
-            failed = type(error).__name__
+            if any(
+                isinstance(leaf, httpx.HTTPStatusError)
+                and leaf.response.status_code == 401
+                for leaf in _leaves(error)
+            ):
+                reauth = True
+            else:
+                failed = type(error).__name__
         except BaseExceptionGroup as group:
-            if not (budget.tripped or deadline.expired()):
-                raise
-            failed = type(group).__name__
+            if any(
+                isinstance(leaf, httpx.HTTPStatusError)
+                and leaf.response.status_code == 401
+                for leaf in _leaves(group)
+            ):
+                reauth = True
+            else:
+                if not (budget.tripped or deadline.expired()):
+                    raise
+                failed = type(group).__name__
+        if reauth:
+            raise ReauthorizationRequiredError(f"{self._name} rejected your sign-in.")
         if failed is not None or annotations is None:
             logging.getLogger(__name__).warning(
                 "Reading %s's MCP tools failed: %s", self._name, failed

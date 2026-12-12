@@ -334,12 +334,16 @@ export function AgentConnectionsTab({
               onSetDestructive={(mode, allowedTools) =>
                 set(opened.slug, 'write', {}, { mode, allowedTools })
               }
+              onReconnect={() => follow(opened.slug)}
               readToolLevels={() => readToolLevels(opened.slug)}
             />
           )}
-          {opened.kind === 'on-off' && opened.service && canReconnectForWrite(opened.service) && (
-            <ReadOnlyConnection name={opened.name} onOpen={() => follow(opened.slug)} />
-          )}
+          {opened.kind === 'on-off' &&
+            opened.service &&
+            opened.service.status !== 'needs_reauthorization' &&
+            canReconnectForWrite(opened.service) && (
+              <ReadOnlyConnection name={opened.name} onOpen={() => follow(opened.slug)} />
+            )}
           {opened.kind === 'github' && (
             <>
               {opened.grant && trouble?.short && (

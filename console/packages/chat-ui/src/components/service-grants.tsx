@@ -1,5 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRight,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -7,9 +8,10 @@ import {
   Pencil,
   Power,
   PowerOff,
+  RefreshCw,
   TriangleAlert,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   DestructiveMode,
   GrantGitHub,
@@ -34,6 +36,60 @@ import { SegmentedControl } from '../primitives/segmented-control';
 import { Switch } from '../primitives/switch';
 
 const FILTER_THRESHOLD = 15;
+const RECONNECT_ERROR_PATTERN =
+  /\breconnect\b|needs a fresh sign-in|sign in again|connector_revoked/i;
+
+function isReconnectError(error: unknown): boolean {
+  if (!error) return false;
+  if (
+    typeof error === 'object' &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'connector_revoked'
+  ) {
+    return true;
+  }
+  const raw = error instanceof Error ? error.message : String(error);
+  return RECONNECT_ERROR_PATTERN.test(raw) || RECONNECT_ERROR_PATTERN.test(failureText(error, ''));
+}
+
+function ReconnectCard({
+  serviceName,
+  agentName,
+  stands,
+  onReconnect,
+}: {
+  serviceName: string;
+  agentName: string;
+  stands: boolean;
+  onReconnect?: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="rounded-lg border border-border-warning bg-background-warning p-3.5"
+    >
+      <div className="flex items-start gap-2.5">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-foreground-warning" aria-hidden />
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-sm font-medium text-foreground">Reconnect {serviceName}</p>
+          <p className="text-xs text-foreground-muted">
+            {stands
+              ? `Your ${serviceName} sign-in expired. Reconnect to restore ${agentName}'s access and load tools.`
+              : `Your ${serviceName} sign-in expired. Reconnect before turning it on for ${agentName}.`}
+          </p>
+          {onReconnect && (
+            <div className="pt-2">
+              <Button size="sm" variant="default" onClick={onReconnect}>
+                Reconnect {serviceName}
+                <ArrowRight className="size-3.5" aria-hidden />
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function TierToolDropdown({
   tierLabel,
@@ -107,6 +163,7 @@ function TierToolDropdown({
 
 function accessSummary({
   stands,
+  needsReconnect,
   grantLevels,
   level,
   destructiveMode,
@@ -114,12 +171,14 @@ function accessSummary({
   allowedDestructiveCount,
 }: {
   stands: boolean;
+  needsReconnect: boolean;
   grantLevels: boolean;
   level: 'read' | 'write';
   destructiveMode: DestructiveMode;
   readCount: number | null;
   allowedDestructiveCount: number;
 }): string {
+  if (needsReconnect) return 'Reconnect needed';
   if (!stands) return 'Off for this agent';
   if (!grantLevels) return 'On for this agent';
   if (level === 'read') {
@@ -147,6 +206,7 @@ export function OnOffGrant({
   onTurnOn,
   onTurnOff,
   onSetDestructive,
+  onReconnect,
   readToolLevels,
 }: {
   service: GrantableService;
@@ -162,7 +222,10 @@ export function OnOffGrant({
   onTurnOff: () => void;
   /** Saves the destructive setting (`off` | `allow` + confirmed tool names). */
   onSetDestructive?: (mode: DestructiveMode, allowedTools: string[]) => void;
+  /** Opens this connector's page so the owner can reconnect it. */
+  onReconnect?: () => void;
 }) {
+  const queryClient = useQueryClient();
   const stands = grantStands(grant);
   const block = onOffGrantBlock(service, stands);
   const level = grant?.access ?? 'read';
@@ -181,10 +244,27 @@ export function OnOffGrant({
   const toolsQuery = useQuery({
     queryKey: ['tool-levels', service.slug],
     queryFn: readToolLevels ?? (async () => ({ read: [], write: [], destructive: [], never: [] })),
-    enabled: stands && isTieredLadder && readToolLevels !== null,
+    enabled:
+      stands &&
+      isTieredLadder &&
+      readToolLevels !== null &&
+      service.status !== 'needs_reauthorization',
     staleTime: 5 * 60_000,
     retry: false,
   });
+
+  const liveReconnectError = toolsQuery.isError && isReconnectError(toolsQuery.error);
+  const needsReconnect = service.status === 'needs_reauthorization' || liveReconnectError;
+  const showBlock =
+    block !== null &&
+    (!needsReconnect || service.unavailable_reason !== null || service.workspace_enabled === false);
+
+  useEffect(() => {
+    if (liveReconnectError && service.status !== 'needs_reauthorization') {
+      void queryClient.invalidateQueries({ queryKey: ['service-connections'] });
+      void queryClient.invalidateQueries({ queryKey: ['workspace-service-connections'] });
+    }
+  }, [liveReconnectError, queryClient, service.status]);
 
   const readTools = toolsQuery.data?.read ?? [];
   const writeTools = toolsQuery.data?.write ?? [];
@@ -194,6 +274,7 @@ export function OnOffGrant({
 
   const summary = accessSummary({
     stands,
+    needsReconnect,
     grantLevels: service.grant_levels,
     level,
     destructiveMode,
@@ -206,8 +287,15 @@ export function OnOffGrant({
       <div className={cn(!hideTitle && 'rounded-lg border border-border p-3')}>
         <div className="flex items-center gap-2">
           {hideTitle ? (
-            <span className="flex flex-1 items-center gap-1.5 text-sm text-foreground-muted">
-              {stands ? (
+            <span
+              className={cn(
+                'flex flex-1 items-center gap-1.5 text-sm',
+                needsReconnect ? 'font-medium text-foreground-warning' : 'text-foreground-muted'
+              )}
+            >
+              {needsReconnect ? (
+                <TriangleAlert className="size-3.5 text-foreground-warning" aria-hidden />
+              ) : stands ? (
                 <Power className="size-3.5 text-foreground-success" aria-hidden />
               ) : (
                 <PowerOff className="size-3.5 text-foreground-muted" aria-hidden />
@@ -218,12 +306,18 @@ export function OnOffGrant({
             <>
               <span className="flex-1 text-sm font-medium">{service.name}</span>
               <Badge variant="outline" className="gap-1">
-                {stands ? (
+                {needsReconnect ? (
+                  <TriangleAlert className="size-3 text-foreground-warning" aria-hidden />
+                ) : stands ? (
                   <Power className="size-3 text-foreground-success" aria-hidden />
                 ) : (
                   <PowerOff className="size-3 text-foreground-muted" aria-hidden />
                 )}
-                {!stands || grant === null ? 'Off' : onOffGrantLabel(service, grant)}
+                {needsReconnect
+                  ? 'Reconnect needed'
+                  : !stands || grant === null
+                    ? 'Off'
+                    : onOffGrantLabel(service, grant)}
               </Badge>
             </>
           )}
@@ -234,36 +328,53 @@ export function OnOffGrant({
             onCheckedChange={(on) => (on ? onTurnOn(null) : onTurnOff())}
           />
         </div>
-        {service.grant_levels && stands && (
-          <div className="mt-2.5 flex flex-col gap-1.5">
-            <SegmentedControl
-              ariaLabel={`${service.name} level for ${agentName}`}
-              value={level}
-              onChange={(next) => {
-                if (!busy && next !== level) onTurnOn(next);
-              }}
-              options={[
-                { value: 'read', label: levelLabel('read'), icon: Eye },
-                {
-                  value: 'write',
-                  label: levelLabel('write'),
-                  icon: Pencil,
-                  disabled: writeBlockedReason !== null,
-                },
-              ]}
+        {needsReconnect ? (
+          <div className="mt-2.5">
+            <ReconnectCard
+              serviceName={service.name}
+              agentName={agentName}
+              stands={stands}
+              onReconnect={onReconnect}
             />
-            {writeBlockedReason !== null && (
-              <p className="text-xs text-foreground-muted">{writeBlockedReason}</p>
-            )}
           </div>
+        ) : (
+          <>
+            {service.grant_levels && stands && (
+              <div className="mt-2.5 flex flex-col gap-1.5">
+                <SegmentedControl
+                  ariaLabel={`${service.name} level for ${agentName}`}
+                  value={level}
+                  onChange={(next) => {
+                    if (!busy && next !== level) onTurnOn(next);
+                  }}
+                  options={[
+                    { value: 'read', label: levelLabel('read'), icon: Eye },
+                    {
+                      value: 'write',
+                      label: levelLabel('write'),
+                      icon: Pencil,
+                      disabled: writeBlockedReason !== null,
+                    },
+                  ]}
+                />
+                {writeBlockedReason !== null && (
+                  <p className="text-xs text-foreground-muted">{writeBlockedReason}</p>
+                )}
+              </div>
+            )}
+            {grant && (
+              <p className="mt-2 text-sm text-foreground-muted">
+                {stands ? grant.summary : accountChangedNote(service.name)}
+              </p>
+            )}
+          </>
         )}
-        {grant && (
-          <p className="mt-2 text-sm text-foreground-muted">
-            {stands ? grant.summary : accountChangedNote(service.name)}
+        {showBlock && <p className="mt-1.5 text-sm text-foreground-muted">{block.reason}</p>}
+        {!needsReconnect && (
+          <p className="mt-1.5 text-xs text-foreground-muted">
+            {onOffGrantNote(agentName, service)}
           </p>
         )}
-        {block && <p className="mt-1.5 text-sm text-foreground-muted">{block.reason}</p>}
-        <p className="mt-1.5 text-xs text-foreground-muted">{onOffGrantNote(agentName, service)}</p>
       </div>
     );
   }
@@ -276,8 +387,15 @@ export function OnOffGrant({
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
           {!hideTitle && <div className="text-sm font-medium">{service.name}</div>}
-          <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
-            {stands ? (
+          <div
+            className={cn(
+              'flex items-center gap-1.5 text-xs',
+              needsReconnect ? 'font-medium text-foreground-warning' : 'text-foreground-muted'
+            )}
+          >
+            {needsReconnect ? (
+              <TriangleAlert className="size-3.5 shrink-0 text-foreground-warning" aria-hidden />
+            ) : stands ? (
               <Power className="size-3.5 shrink-0 text-foreground" aria-hidden />
             ) : (
               <PowerOff className="size-3.5 shrink-0 text-foreground-muted" aria-hidden />
@@ -297,7 +415,14 @@ export function OnOffGrant({
         />
       </div>
 
-      {!stands ? (
+      {needsReconnect ? (
+        <ReconnectCard
+          serviceName={service.name}
+          agentName={agentName}
+          stands={stands}
+          onReconnect={onReconnect}
+        />
+      ) : !stands ? (
         <div className="rounded-lg border border-dashed border-border bg-background-1 px-3 py-4 text-center text-xs text-foreground-muted">
           Turn {service.name} on above to choose Read, Write, and Destructive permissions for{' '}
           {agentName}.
@@ -305,9 +430,26 @@ export function OnOffGrant({
       ) : (
         <div className="flex flex-col gap-2.5">
           {toolsQuery.isError && (
-            <p role="alert" className="text-xs text-destructive">
-              {failureText(toolsQuery.error, `Could not read ${service.name}'s tools.`)}
-            </p>
+            <div
+              role="alert"
+              className="flex flex-col gap-2 rounded-lg border border-border-destructive bg-background-destructive/40 p-3"
+            >
+              <p className="text-xs text-foreground-destructive">
+                {failureText(toolsQuery.error, `Could not load ${service.name}'s tools.`)}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" onClick={() => void toolsQuery.refetch()}>
+                  <RefreshCw className="size-3" aria-hidden />
+                  Try again
+                </Button>
+                {onReconnect && (
+                  <Button size="sm" variant="ghost" onClick={onReconnect}>
+                    Open {service.name}
+                    <ArrowRight className="size-3" aria-hidden />
+                  </Button>
+                )}
+              </div>
+            </div>
           )}
 
           {/* Tier 1: Read (Variant 2 — clean neutral monochrome card, no box fill) */}
@@ -565,11 +707,13 @@ export function OnOffGrant({
         </div>
       )}
 
-      {grant && !stands && (
+      {grant && !stands && !needsReconnect && (
         <p className="text-xs text-foreground-muted">{accountChangedNote(service.name)}</p>
       )}
-      {block && <p className="text-xs text-foreground-muted">{block.reason}</p>}
-      <p className="text-xs text-foreground-muted">{onOffGrantNote(agentName, service)}</p>
+      {showBlock && <p className="text-xs text-foreground-muted">{block.reason}</p>}
+      {!needsReconnect && (
+        <p className="text-xs text-foreground-muted">{onOffGrantNote(agentName, service)}</p>
+      )}
     </div>
   );
 }

@@ -121,11 +121,100 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
     expect(screen.queryByText('tool_1')).toBeNull();
   });
 
-  it('says so when the tools cannot be read', async () => {
-    card(async () => {
+  it('says so when the tools cannot be read and offers retry and connector link', async () => {
+    const onReconnect = vi.fn();
+    const read = vi.fn(async () => {
       throw new Error('Switch could not read Stripe’s tools.');
     });
-    expect((await screen.findByRole('alert')).textContent).toContain('could not read');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={STRIPE}
+          grant={READ}
+          agentName="helper"
+          busy={false}
+          onTurnOn={() => {}}
+          onTurnOff={() => {}}
+          onReconnect={onReconnect}
+          readToolLevels={read}
+        />
+      </QueryClientProvider>
+    );
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('could not read');
+    expect(screen.queryByText(/0 tools/i)).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: /Try again/i }));
+    expect(read).toHaveBeenCalledTimes(2);
+
+    await userEvent.click(screen.getByRole('button', { name: /Open Stripe/i }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a Reconnect card with direct link and hides empty tiers when status is needs_reauthorization', async () => {
+    const onReconnect = vi.fn();
+    const read = vi.fn(async () => LEVELS);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={{ ...STRIPE, status: 'needs_reauthorization' }}
+          grant={READ}
+          agentName="helper"
+          busy={false}
+          hideTitle
+          onTurnOn={() => {}}
+          onTurnOff={() => {}}
+          onSetDestructive={() => {}}
+          onReconnect={onReconnect}
+          readToolLevels={read}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByText('Reconnect needed')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Your Stripe sign-in expired.');
+    expect(read).not.toHaveBeenCalled();
+    expect(screen.queryByText('Read')).toBeNull();
+    expect(screen.queryByText(/0 tools/i)).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: /Reconnect Stripe/i }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches to the Reconnect card when reading tools fails with connector_revoked', async () => {
+    const onReconnect = vi.fn();
+    const read = vi.fn(async () => {
+      throw Object.assign(new Error('Stripe rejected your sign-in. Reconnect Stripe.'), {
+        code: 'connector_revoked',
+      });
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={STRIPE}
+          grant={READ}
+          agentName="helper"
+          busy={false}
+          hideTitle
+          onTurnOn={() => {}}
+          onTurnOff={() => {}}
+          onSetDestructive={() => {}}
+          onReconnect={onReconnect}
+          readToolLevels={read}
+        />
+      </QueryClientProvider>
+    );
+
+    const btn = await screen.findByRole('button', { name: /Reconnect Stripe/i });
+    expect(screen.getByText('Reconnect needed')).toBeTruthy();
+    expect(screen.queryByText('View and search without making changes.')).toBeNull();
+    expect(screen.queryByText(/0 tools/i)).toBeNull();
+
+    await userEvent.click(btn);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
   });
 
   it('renders simple Read / Read and write segmented control where levels are not vendor-labeled', () => {
