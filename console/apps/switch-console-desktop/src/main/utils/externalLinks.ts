@@ -26,21 +26,17 @@ export function requestExternalLinkOpen(url: string) {
   });
 }
 
-type FrameNavigation = { preventDefault: () => void };
+type FrameNavigation = { url: string; preventDefault: () => void };
 
 /**
  * Stop a frame navigating anywhere but web content. A frame pointed at a
  * custom scheme hands the URL to whichever app the OS registered for it, with
  * no click and no question asked.
  */
-function refuseNonWebNavigation(
-  navigation: FrameNavigation,
-  url: string | undefined,
-  source: string
-): void {
-  if (url !== undefined && isWebContentUrl(url)) return;
+function refuseNonWebNavigation(navigation: FrameNavigation, source: string): void {
+  if (isWebContentUrl(navigation.url)) return;
   navigation.preventDefault();
-  log.warn('Blocked a navigation with an unsupported scheme', { source, url });
+  log.warn('Blocked a navigation with an unsupported scheme', { source, url: navigation.url });
 }
 
 /**
@@ -60,12 +56,8 @@ export function registerServerPageLinkHandlers(contents: WebContents): void {
     else log.warn('Blocked a window with an unsupported scheme from a server page', { url });
     return { action: 'deny' };
   });
-  contents.on('will-frame-navigate', (navigation) =>
-    refuseNonWebNavigation(navigation, navigation.url, 'server')
-  );
-  contents.on('will-redirect', (navigation, url = navigation.url) =>
-    refuseNonWebNavigation(navigation, url, 'server')
-  );
+  contents.on('will-frame-navigate', (navigation) => refuseNonWebNavigation(navigation, 'server'));
+  contents.on('will-redirect', (navigation) => refuseNonWebNavigation(navigation, 'server'));
 }
 
 /**
@@ -104,7 +96,7 @@ export function registerExternalLinkHandlers(win: BrowserWindow) {
   });
 
   // Intercept navigations that would leave the app
-  wc.on('will-navigate', (event, url = event.url) => {
+  wc.on('will-navigate', (event, url) => {
     if (isAppRendererUrl(url)) return;
     event.preventDefault();
     route(url);

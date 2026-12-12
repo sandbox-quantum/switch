@@ -19,13 +19,8 @@ const { registerExternalLinkHandlers, registerServerPageLinkHandlers } =
   await import('./externalLinks');
 const { externalLinkOpenRequestedChannel } = await import('@shared/events/appEvents');
 
-type Navigation = { url?: string; isMainFrame?: boolean; preventDefault: () => void };
-type NavigationListener = (
-  navigation: Navigation,
-  url?: string,
-  isInPlace?: boolean,
-  isMainFrame?: boolean
-) => void;
+type Navigation = { url: string; isMainFrame: boolean; preventDefault: () => void };
+type NavigationListener = (navigation: Navigation, url?: string) => void;
 
 /** A stand-in for a window's web contents that records what was registered on it. */
 function fakeContents() {
@@ -47,12 +42,8 @@ function fakeContents() {
     /** Whether the named navigation event was refused for `url`. */
     refused(event: string, url: string, isMainFrame = true): boolean {
       const preventDefault = vi.fn();
-      if (event === 'will-frame-navigate') {
-        listeners.get(event)!({ url, isMainFrame, preventDefault });
-      } else {
-        // `will-navigate` and `will-redirect` pass `(event, url, isInPlace, isMainFrame)`.
-        listeners.get(event)!({ preventDefault }, url, false, isMainFrame);
-      }
+      // `will-navigate` still passes the URL as its second argument.
+      listeners.get(event)!({ url, isMainFrame, preventDefault }, url);
       return preventDefault.mock.calls.length > 0;
     },
   };
