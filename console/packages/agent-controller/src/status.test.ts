@@ -1978,6 +1978,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        supervised: false,
         now: () => NOW,
         meminfo: async () => null,
       });
@@ -2035,6 +2036,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        supervised: false,
         now: () => NOW,
         meminfo,
       });
@@ -2084,6 +2086,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        supervised: false,
         now: () => NOW,
         cpuPercent,
       });
@@ -2097,6 +2100,49 @@ describe('StatusCollector', () => {
     expect(statusFingerprint(read)).toBe(statusFingerprint(none));
     const tooHigh = { ...read, seq: 1, machine: { ...read.machine, cpu_used_percent: 100.5 } };
     expect(statusReportSchema.safeParse(tooHigh).success).toBe(false);
+  });
+
+  it('lists restarting among what it can do only when something starts it again', async () => {
+    const runtime = new FakeRuntime();
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    const features = async (supervised: boolean) => {
+      const report = await new StatusCollector({
+        context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+        box: false,
+        store,
+        runtime,
+        providers,
+        tools: async () => [],
+        attached: () => true,
+        dataDir: dir,
+        workspacesDir: join(dir, 'workspaces'),
+        deviceId: null,
+        version: '0.1.0',
+        updatedBy: 'self',
+        supervised,
+        now: () => NOW,
+      }).collect({ revision: 1, agents: [] });
+      expect(statusReportSchema.safeParse({ ...report, seq: 1 }).success).toBe(true);
+      return report.controller.features;
+    };
+    // Run by Switch Console or as a service.
+    expect(await features(true)).toEqual([
+      'provider.login.browser',
+      'skills.isolated',
+      'controller.restart',
+    ]);
+    // Run by hand: it refuses a restart, so says it can't.
+    expect(await features(false)).toEqual(['provider.login.browser', 'skills.isolated']);
   });
 
   it('builds a report the protocol accepts, keeping since across reports', async () => {
@@ -2130,6 +2176,7 @@ describe('StatusCollector', () => {
       deviceId: 'd'.repeat(64),
       version: '0.1.0',
       updatedBy: 'self',
+      supervised: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2244,6 +2291,7 @@ describe('StatusCollector', () => {
       deviceId: 'd'.repeat(64),
       version: '0.1.0',
       updatedBy: 'self',
+      supervised: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2423,6 +2471,7 @@ describe('StatusCollector', () => {
       deviceId: null,
       version: '0.1.0',
       updatedBy: 'self',
+      supervised: false,
       now: () => NOW,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2739,6 +2788,7 @@ describe('a resting agent', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        supervised: false,
         now: () => NOW,
       });
       store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');

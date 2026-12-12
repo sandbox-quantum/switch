@@ -6082,6 +6082,11 @@ type ManagementControllerJson = {
   public_key?: { alg: string; key: string; key_id: string } | null;
   version?: string | null;
   browser_sign_in?: boolean;
+  /**
+   * Whether its controller restarts itself when asked (`controller.restart`);
+   * null from a controller too old to say. Console doesn't ask, so unread.
+   */
+  can_restart?: boolean | null;
   connection?: {
     connected_at: string;
     disconnected_at: string | null;

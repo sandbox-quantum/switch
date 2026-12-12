@@ -173,6 +173,12 @@ export interface Controller {
   workspaces_dir?: string | null;
   /** Its controller signs a provider in through a browser: false for one too old to, or that has not said yet. */
   browser_sign_in: boolean;
+  /**
+   * Its controller restarts itself when asked (run by Switch Console or as a
+   * service): false for one run by hand, null for one too old to say. Absent
+   * from older servers.
+   */
+  can_restart?: boolean | null;
 }
 
 export interface Definition {

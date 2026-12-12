@@ -659,6 +659,7 @@ export async function runController(
     deviceId: deps.deviceId,
     version: deps.version,
     updatedBy: deps.updatedBy,
+    supervised: deps.supervised,
     now: deps.now,
     ...boxed?.collectorDeps(hub),
   });

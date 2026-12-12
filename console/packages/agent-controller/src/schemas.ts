@@ -27,6 +27,12 @@ export const PROTOCOL_VERSION = 2;
  * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
  */
 export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated'] as const;
+/**
+ * Listed too by a supervised controller (run by Switch Console or as a
+ * service): it runs a `controller.restart`, since something starts it again
+ * once it ends. One run by hand refuses it (`not_supervised`) and leaves it out.
+ */
+export const RESTART_FEATURE = 'controller.restart';
 /** How Switch bounds the list: at most 32 names, each of this form. */
 export const MAX_CONTROLLER_FEATURES = 32;
 export const CONTROLLER_FEATURE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;

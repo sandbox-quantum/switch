@@ -91,6 +91,9 @@ _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
+# It runs a `controller.restart`: something restarts it once it ends (Switch
+# Console, or a service), which a controller run by hand lacks.
+RESTART_FEATURE = "controller.restart"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -995,6 +998,7 @@ def controller_view(
         "version": controller.version,
         "release": release_view(controller, release),
         "browser_sign_in": can_sign_in_through_a_browser(controller),
+        "can_restart": can_restart(controller),
         "state": state,
         "last_seen_at": wire_time_or_none(controller.last_seen_at),
         "connection": connection_view(controller, leases),
@@ -1012,6 +1016,15 @@ def can_sign_in_through_a_browser(controller: AgentController) -> bool:
     status. Which providers it signs in that way is the client's list, as
     before."""
     return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
+
+
+def can_restart(controller: AgentController) -> bool | None:
+    """Whether the controller restarts itself when asked (`controller.restart`):
+    one that says so in its status. Null from a controller older than its
+    list of features, which can't say, so its owner may still ask."""
+    if controller.features is None:
+        return None
+    return RESTART_FEATURE in controller.features
 
 
 def supports_isolated_skills(controller: AgentController | None) -> bool:

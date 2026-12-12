@@ -537,6 +537,41 @@ describe('runController', () => {
     expect(codex()).toMatchObject({ installed: true, version: '0.130.0' });
   });
 
+  it('says it can restart only when supervised, and refuses a restart run by hand with why', async () => {
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)?.controller.features).not.toContain('controller.restart');
+    core.addOperation({
+      id: 'op-restart',
+      kind: 'controller.restart',
+      agent_id: null,
+      params: {},
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-restart',
+      kind: 'controller.restart',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-restart'), 'the restart answered');
+    expect(core.results.get('op-restart')).toMatchObject({
+      outcome: 'failed',
+      error: {
+        code: 'not_supervised',
+        message: expect.stringContaining('Restart it on the machine'),
+      },
+    });
+    stop.abort();
+    expect(await running).toBe('stopped');
+
+    stop = new AbortController();
+    const before = core.statusReports.length;
+    running = runController({ ...deps(), supervised: true }, stop.signal);
+    await waitFor(() => core.statusReports.length > before, 'a status report');
+    expect(core.statusReports.at(-1)?.controller.features).toContain('controller.restart');
+  });
+
   it('makes the cursor provider Grok Build as its server says, and checks the providers again', async () => {
     const rechecks = new ProviderRechecks();
     let pathRefreshes = 0;
