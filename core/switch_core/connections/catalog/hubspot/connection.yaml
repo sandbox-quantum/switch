@@ -1,7 +1,77 @@
 slug: hubspot
 name: HubSpot
 category: CRM
-description: Read and update HubSpot contacts, companies and deals.
-enabled: false
+description: Read and update HubSpot contacts, companies, deals and engagements, as you.
+enabled: true
+feature_flag: beta_connectors
+publisher: HubSpot
+links:
+  documentation: https://developers.hubspot.com/mcp
+  support: https://help.hubspot.com/
+  privacy: https://legal.hubspot.com/privacy-policy
+adapter: oauth
 auth:
   type: oauth
+  # HubSpot issues 30-minute OAuth tokens with rotating refresh tokens.
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-10:
+    # https://mcp.hubspot.com/.well-known/oauth-authorization-server advertises
+    # PKCE S256 and `client_secret_post` with no dynamic registration endpoint,
+    # so the server operator registers a HubSpot OAuth app and configures it via
+    # HUBSPOT_CLIENT_CONFIG_PATH.
+    registration: static
+    client_settings: HUBSPOT
+    redirect: [core]
+    # Live-probed 2026-12-11: HubSpot's /oauth/v3/token answers a probe code
+    # with `invalid_request` (BAD_AUTH_CODE) rather than `invalid_grant`, while
+    # its advertised introspection endpoint answers 200 `{"active": false}`.
+    introspection_url: https://mcp.hubspot.com/oauth/v3/token/introspect
+    unchecked: >-
+      HubSpot doesn't verify these details until your first sign-in. Connect
+      HubSpot once to confirm.
+    # HubSpot AS metadata does not advertise a revocation endpoint; revoke via
+    # HubSpot's explicit OAuth revocation endpoint on disconnect.
+    revocation_url: https://api.hubapi.com/oauth/2026-09/token/revoke
+  identity:
+    # Live-verified 2026-12-11: HubSpot's `get_user_details` MCP tool returns
+    # `accountId`, `userId`, and `userInformation.email`.
+    mcp_tool: get_user_details
+    account_id: [accountId, userId]
+    label: userInformation.email
+# HubSpot OAuth tokens expire after 1800 seconds (30 minutes).
+token: { kind: pass_through, max_lifetime: 1800 }
+mcp:
+  servers:
+    - { name: hubspot, url: "https://mcp.hubspot.com" }
+access:
+  # Live-probed 2026-12-10: HubSpot MCP PRM & AS metadata advertise
+  # `scopes_supported: []` because permissions are configured on the static
+  # HubSpot app. Switch enforces Read / Write / Destructive boundaries via
+  # `tools.mode: classified`.
+  unscoped: true
+  read:
+    scopes: []
+  write:
+    scopes: []
+tools:
+  # Follow live-verified HubSpot MCP tool annotations (44 tools measured live
+  # 2026-12-11 from https://mcp.hubspot.com) with explicit destructive and
+  # never overrides; unlabeled tools safely default to `write`.
+  mode: classified
+  destructive:
+    - import_contacts
+    - manage_crm_objects
+    - manage_campaign_objects
+    - manage_custom_pipelines
+    - manage_custom_properties
+    - manage_landing_page
+    - manage_marketing_email
+    - manage_segment
+    - manage_social_posts
+  never:
+    # Schema mutations and user administration are withheld from every grant.
+    - manage_object_type_renames
+    - manage_object_type_activations
+    - delete_object_schema
+    - manage_hubspot_users
