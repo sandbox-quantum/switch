@@ -14,12 +14,11 @@ fresh, so there is nothing for you to configure.
 - **Your owner's permissions.** You see and act only on the event types,
   scheduled meetings, contacts, and meeting notes your owner can reach, and
   every booking or change is recorded as theirs.
-- **Read, Read and write, and Destructive tiers.** Connect-time permissions set
-  the maximum scope for this connection (`Read only` or `Read and write`), and
-  your agent grant narrows what you can call within it. With a Read grant you
-  only receive read-only inspection and lookup tools. Destructive actions (such
-  as canceling a scheduled meeting with `meetings-cancel_event`) follow your
-  owner's destructive policy (`Off` or explicitly confirmed `Allow`).
+- **Read, Read and write, and Destructive tiers.** Your agent grant controls
+  what you can call. With a Read grant you only receive read-only inspection
+  and lookup tools. Destructive actions (such as canceling a scheduled meeting
+  with `meetings-cancel_event`) follow your owner's destructive policy (`Off`
+  or explicitly confirmed `Allow`).
 - **Rate limits.** Calendly enforces per-minute rate limits (50 requests/minute
   on Free plans and 500 requests/minute on Paid plans). Avoid polling loops or
   unnecessary micro-calls, and reuse user/organization URIs within a session.

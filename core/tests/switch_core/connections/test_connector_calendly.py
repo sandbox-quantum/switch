@@ -145,25 +145,21 @@ def test_calendly_catalog_gating_pick_level_and_classification() -> None:
     assert identity.account_id == "resource.uri"
     assert identity.label == "resource.email"
 
-    # Connect-level ceiling picker separates Read vs Write scopes
-    assert defn.pick_level_at_connect is True
-    assert connect_levels(defn) == ["read", "write"]
+    # Calendly Doorkeeper rejects read-only subsets of the DCR MCP scopes;
+    # sign-in requests the full 5-scope bundle and per-agent grants enforce tiers.
+    assert defn.pick_level_at_connect is False
+    assert connect_levels(defn) == ["write"]
     assert defn.access is not None
     assert defn.access.read is not None and defn.access.write is not None
-    assert defn.access.read.scopes == [
-        "mcp:scheduling:read",
-        "mcp:contacts:read",
-        "mcp:notetaker:read",
-    ]
-    assert defn.access.write.scopes == [
+    expected_scopes = [
         "mcp:scheduling:read",
         "mcp:scheduling:write",
         "mcp:contacts:read",
         "mcp:contacts:write",
         "mcp:notetaker:read",
     ]
-    assert "mcp:scheduling:write" not in defn.access.read.scopes
-    assert "mcp:contacts:write" not in defn.access.read.scopes
+    assert defn.access.read.scopes == expected_scopes
+    assert defn.access.write.scopes == expected_scopes
 
     # 3-tier classification with live-captured destructive & never overrides
     assert defn.tools is not None and defn.tools.mode == "classified"
@@ -279,8 +275,8 @@ def test_calendly_build_adapters_requires_public_url_when_flag_enabled() -> None
     assert isinstance(client, RegisteredClient)
     assert client._request["redirect_uris"] == [core_callback(public_url, "calendly")]
     assert client._request["scope"] == (
-        "mcp:scheduling:read mcp:contacts:read mcp:notetaker:read "
-        "mcp:scheduling:write mcp:contacts:write"
+        "mcp:scheduling:read mcp:scheduling:write "
+        "mcp:contacts:read mcp:contacts:write mcp:notetaker:read"
     )
 
     defn = CATALOG["calendly"].definition
@@ -476,7 +472,7 @@ async def test_calendly_discovery_dcr_pkce_scopes_identity_refresh_and_disconnec
         assert dcr_requests[-1]["token_endpoint_auth_method"] == "none"
         assert dcr_requests[-1]["redirect_uris"] == [https_cb]
 
-        # Read-only connect-time scope ceiling over Core HTTPS callback
+        # Connect-time authorize URL over Core HTTPS callback
         read_url = await adapter.authorization_url(
             redirect_uri=https_cb,
             state="calendly-state-read",
@@ -491,10 +487,11 @@ async def test_calendly_discovery_dcr_pkce_scopes_identity_refresh_and_disconnec
         assert read_qs["redirect_uri"] == [https_cb]
         assert read_qs["resource"] == ["https://mcp.calendly.com/"]
         assert read_qs["scope"] == [
-            "mcp:scheduling:read mcp:contacts:read mcp:notetaker:read"
+            "mcp:scheduling:read mcp:scheduling:write "
+            "mcp:contacts:read mcp:contacts:write mcp:notetaker:read"
         ]
 
-        # Write connect-time scope ceiling over Core HTTPS callback
+        # Write connect-time authorize URL matches the same 5-scope bundle
         write_url = await adapter.authorization_url(
             redirect_uri=https_cb,
             state="calendly-state-write",
