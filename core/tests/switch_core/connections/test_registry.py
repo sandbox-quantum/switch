@@ -561,8 +561,8 @@ async def test_a_service_with_no_app_to_set_up_is_just_not_set_up(
         "Atlassian is not set up here.",
     )
     assert (await standing(broker, "atlassian")).server_setup_needed is False
-    clickup = (await standing(broker, "clickup")).unavailable
-    assert clickup is not None and clickup.code == "coming_soon"
+    calendly = (await standing(broker, "calendly")).unavailable
+    assert calendly is not None and calendly.code == "coming_soon"
 
 
 async def test_a_key_that_never_expires_is_neither_connected_nor_granted(

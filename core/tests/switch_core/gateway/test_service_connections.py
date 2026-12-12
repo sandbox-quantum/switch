@@ -151,14 +151,14 @@ class TestConnections:
         assert entries["atlassian"]["mcp_urls"] == ["https://mcp.atlassian.com/v2/mcp"]
         # No workspace switch on this server: nobody decided, it reads as on.
         assert (github["organization_locked"], github["decided_by"]) == (False, None)
-        clickup = entries["clickup"]
-        assert (clickup["pass_through"], clickup["token_lifetime"]) == (False, None)
-        assert clickup["configured"] is False
-        assert clickup["unavailable_code"] == "coming_soon"
-        assert clickup["enabled"] is False
-        assert clickup["connectable"] is False
-        assert clickup["status"] == "not_connected"
-        assert (clickup["method"], clickup["choices"]) == (None, None)
+        calendly = entries["calendly"]
+        assert (calendly["pass_through"], calendly["token_lifetime"]) == (False, None)
+        assert calendly["configured"] is False
+        assert calendly["unavailable_code"] == "coming_soon"
+        assert calendly["enabled"] is False
+        assert calendly["connectable"] is False
+        assert calendly["status"] == "not_connected"
+        assert (calendly["method"], calendly["choices"]) == (None, None)
         atlassian = entries["atlassian"]
         assert (atlassian["pass_through"], atlassian["token_lifetime"]) == (
             True,
@@ -174,7 +174,7 @@ class TestConnections:
         assert atlassian["levels_from_vendor"] is False
         # Their own connection is theirs to disconnect; there is nothing to
         # disconnect where they have none.
-        assert (github["can_revoke"], clickup["can_revoke"]) == (True, False)
+        assert (github["can_revoke"], calendly["can_revoke"]) == (True, False)
         assert atlassian["agent_access_note"] is None
         assert "hour after each sign-in" in entries["sentry"]["agent_access_note"]
 
@@ -345,11 +345,11 @@ class TestGrants:
         owner = await add_member(harness.session_factory, "ada")
         agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
 
-        clickup = await _put(harness, owner, agent_id, {"resources": {}}, "clickup")
+        calendly = await _put(harness, owner, agent_id, {"resources": {}}, "calendly")
         unknown = await _put(harness, owner, agent_id, {"resources": {}}, "nowhere")
 
-        assert clickup.status_code == 422
-        assert clickup.json()["detail"] == "Not available yet."
+        assert calendly.status_code == 422
+        assert calendly.json()["detail"] == "Not available yet."
         assert unknown.status_code == 404
 
     async def test_tool_levels_are_only_for_a_vendor_labelled_service(
@@ -800,7 +800,7 @@ class TestYourAgents:
         response = await _agents(harness, member)
         assert (response.status_code, response.json()) == (200, [])
 
-    @pytest.mark.parametrize("service", ["nowhere", "clickup"])
+    @pytest.mark.parametrize("service", ["nowhere", "calendly"])
     async def test_an_unknown_or_placeholder_service_is_not_found(
         self, harness: Harness, service: str
     ) -> None:

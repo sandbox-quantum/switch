@@ -32,7 +32,6 @@ PLACEHOLDERS = {
     "box",
     "calendly",
     "canva",
-    "clickup",
     "dropbox",
     "grafana",
     "hubspot",
@@ -60,6 +59,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "atlassian",
         "bigquery",
         "bitbucket",
+        "clickup",
         "cloudflare",
         "datadog",
         "google-calendar",
@@ -88,6 +88,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "atlassian",
         "bigquery",
         "bitbucket",
+        "clickup",
         "cloudflare",
         "datadog",
         "github",
@@ -118,6 +119,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["atlassian"].skill_files
     assert "SKILL.md" in CATALOG["bigquery"].skill_files
     assert "SKILL.md" in CATALOG["bitbucket"].skill_files
+    assert "SKILL.md" in CATALOG["clickup"].skill_files
     assert "SKILL.md" in CATALOG["cloudflare"].skill_files
     assert "SKILL.md" in CATALOG["snowflake"].skill_files
     assert "SKILL.md" in CATALOG["datadog"].skill_files
@@ -1510,28 +1512,28 @@ def test_the_stripe_skill_keeps_safe_defaults():
 
 
 def test_rejects_unknown_keys(catalog_copy):
-    path = catalog_copy / "clickup" / "connection.yaml"
+    path = catalog_copy / "calendly" / "connection.yaml"
     path.write_text(path.read_text() + "icon: jira.svg\n")
-    with pytest.raises(CatalogError, match="clickup is invalid"):
+    with pytest.raises(CatalogError, match="calendly is invalid"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_invalid_yaml(catalog_copy):
-    (catalog_copy / "clickup" / "connection.yaml").write_text("slug: [clickup\n")
-    with pytest.raises(CatalogError, match="clickup is invalid"):
+    (catalog_copy / "calendly" / "connection.yaml").write_text("slug: [calendly\n")
+    with pytest.raises(CatalogError, match="calendly is invalid"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_unknown_auth_type(catalog_copy):
-    path = catalog_copy / "clickup" / "connection.yaml"
+    path = catalog_copy / "calendly" / "connection.yaml"
     path.write_text(path.read_text().replace("type: oauth", "type: password"))
-    with pytest.raises(CatalogError, match="clickup is invalid"):
+    with pytest.raises(CatalogError, match="calendly is invalid"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_a_slug_that_differs_from_its_directory(catalog_copy):
-    path = catalog_copy / "clickup" / "connection.yaml"
-    path.write_text(path.read_text().replace("slug: clickup", "slug: jira"))
+    path = catalog_copy / "calendly" / "connection.yaml"
+    path.write_text(path.read_text().replace("slug: calendly", "slug: jira"))
     with pytest.raises(CatalogError, match="different slug"):
         load_catalog(catalog_copy)
 
@@ -1550,19 +1552,17 @@ def test_rejects_a_skill_whose_name_differs_from_the_slug(catalog_copy):
 
 
 def test_rejects_a_category_outside_the_list(catalog_copy):
-    path = catalog_copy / "clickup" / "connection.yaml"
+    path = catalog_copy / "calendly" / "connection.yaml"
     path.write_text(
-        path.read_text().replace(
-            "category: Project management", "category: Task tracking"
-        )
+        path.read_text().replace("category: Meetings", "category: Task tracking")
     )
-    with pytest.raises(CatalogError, match="(?s)clickup is invalid.*category"):
+    with pytest.raises(CatalogError, match="(?s)calendly is invalid.*category"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_a_placeholder_that_ships_a_skill(catalog_copy):
     shutil.copytree(
-        catalog_copy / "github" / "skill", catalog_copy / "clickup" / "skill"
+        catalog_copy / "github" / "skill", catalog_copy / "calendly" / "skill"
     )
     with pytest.raises(CatalogError, match="must not ship a skill"):
         load_catalog(catalog_copy)
@@ -1584,7 +1584,7 @@ def test_rejects_a_symlink_in_a_skill(catalog_copy, tmp_path):
 
 
 def test_rejects_unexpected_files_beside_the_definition(catalog_copy):
-    (catalog_copy / "clickup" / "icon.svg").write_text("<svg/>")
+    (catalog_copy / "calendly" / "icon.svg").write_text("<svg/>")
     with pytest.raises(CatalogError, match="unexpected files"):
         load_catalog(catalog_copy)
 
@@ -1683,13 +1683,13 @@ def test_rejects_write_without_read(catalog_copy):
 
 
 def test_a_placeholder_may_describe_its_levels(catalog_copy):
-    path = catalog_copy / "clickup" / "connection.yaml"
+    path = catalog_copy / "calendly" / "connection.yaml"
     path.write_text(
         path.read_text()
         + "access:\n  read: { scopes: [read:jira-work] }\n"
         + "tools:\n  mode: listed\n  read: [search_issues]\n  write: []\n"
     )
-    definition = load_catalog(catalog_copy)["clickup"].definition
+    definition = load_catalog(catalog_copy)["calendly"].definition
     assert definition.level_tools("read") == ["search_issues"]
 
 
@@ -2586,7 +2586,7 @@ def test_takes_a_token_note_of_400_characters(catalog_copy):
 
 
 def test_only_an_oauth_entry_reads_consent_markers(catalog_copy):
-    path = catalog_copy / "clickup" / "connection.yaml"
+    path = catalog_copy / "calendly" / "connection.yaml"
     path.write_text(
         path.read_text()
         + "access:\n  read: { scopes: [items_read] }\n"
@@ -3647,10 +3647,11 @@ def test_only_the_google_products_ask_the_level_before_signing_in():
         for slug, entry in CATALOG.items()
         if entry.definition.pick_level_at_connect
     }
-    assert picking == set(GOOGLE_PRODUCTS)
+    assert picking == set(GOOGLE_PRODUCTS) | {"clickup"}
     # Every other entry is signed in to at its highest level, as before.
     assert connect_levels(CATALOG["linear"].definition) == ["write"]
     assert connect_levels(CATALOG["google-docs"].definition) == ["read", "write"]
+    assert connect_levels(CATALOG["clickup"].definition) == ["read", "write"]
 
 
 def test_google_workspace_is_replaced_by_the_products():
