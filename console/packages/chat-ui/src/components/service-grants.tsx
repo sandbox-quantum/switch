@@ -453,9 +453,11 @@ export function OnOffGrant({
               <p className="mt-1.5 text-xs text-foreground-muted">
                 {!writeActive
                   ? 'Requires Write above.'
-                  : destructiveMode === 'off'
-                    ? 'Blocked — no deletes or irreversible changes.'
-                    : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. New ones stay blocked.`}
+                  : confirmingAllow
+                    ? 'Confirm below to allow these destructive tools.'
+                    : destructiveMode === 'off'
+                      ? 'Off — turn on to allow deletes and irreversible changes.'
+                      : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. New ones stay blocked.`}
               </p>
               <TierToolDropdown
                 tierLabel="destructive"

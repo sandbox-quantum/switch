@@ -155,10 +155,13 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
 
     expect(await screen.findByRole('button', { name: /View 1 destructive tool/i })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Ask me' })).toBeNull();
-    expect(screen.getByText('Blocked — no deletes or irreversible changes.')).toBeTruthy();
+    expect(
+      screen.getByText('Off — turn on to allow deletes and irreversible changes.')
+    ).toBeTruthy();
     const toggle = screen.getByRole('switch', { name: 'Destructive access for Stripe' });
     await userEvent.click(toggle);
     expect(onSetDestructive).not.toHaveBeenCalled();
+    expect(screen.getByText('Confirm below to allow these destructive tools.')).toBeTruthy();
 
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog.textContent).toContain('delete_customer');
