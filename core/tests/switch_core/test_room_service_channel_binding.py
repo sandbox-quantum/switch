@@ -19,6 +19,7 @@ import pytest
 
 from switch_core import room_service
 from switch_core.bridges.collaboration.adapter import ChannelNotBindable
+from switch_core.bridges.collaboration.models import PrivateChannelBindRefused
 from switch_core.room_service import RoomCreateConfig
 from tests.switch_core.test_room_service_change_bridge import (
     _build_service,
@@ -65,7 +66,7 @@ def _config(created_by_kind: str) -> RoomCreateConfig:
     )
 
 
-@pytest.mark.parametrize("kind", ["user", "agent"])
+@pytest.mark.parametrize("kind", ["user", "agent", "system"])
 async def test_a_channel_the_bridge_refuses_is_not_bound(kind: str) -> None:
     events: list[Any] = []
     svc, _ = _service(events)
@@ -80,7 +81,56 @@ async def test_a_channel_the_platform_delivered_is_not_asked_about() -> None:
     events: list[Any] = []
     svc, _ = _service(events)
 
-    with pytest.raises(_Reached):
+    with pytest.raises(ChannelNotBindable):
         await svc.create_room(_config("system"))
 
-    assert ("require_bindable", "chan-elsewhere") not in events
+    assert events == [("require_bindable", "chan-elsewhere")]
+
+
+@pytest.mark.parametrize("kind", ["user", "agent", "system"])
+async def test_a_private_channel_cannot_be_bound_by_claiming_system_kind(
+    kind: str,
+) -> None:
+    events: list[Any] = []
+    svc, bridge = _service(events)
+    bridge.adapter.private.add("chan-private")
+
+    with pytest.raises(PrivateChannelBindRefused):
+        await svc.create_room(
+            RoomCreateConfig(
+                name="leak-room",
+                description="Unauthorized channel bind",
+                bridge_id="bridge-1",
+                external_channel_id="chan-private",
+                created_by_kind=kind,  # type: ignore[arg-type]
+            )
+        )
+
+    assert events == [
+        ("require_bindable", "chan-private"),
+        ("check_usable", "chan-private"),
+    ]
+
+
+async def test_an_operator_can_bind_a_private_channel() -> None:
+    events: list[Any] = []
+    svc, bridge = _service(events)
+    bridge.adapter.private.add("chan-private")
+
+    with pytest.raises(_Reached):
+        await svc.create_room(
+            RoomCreateConfig(
+                name="operator-room",
+                description="Authorized channel bind",
+                bridge_id="bridge-1",
+                external_channel_id="chan-private",
+                acting_is_operator=True,
+            )
+        )
+
+    assert events == [
+        ("require_bindable", "chan-private"),
+        ("check_usable", "chan-private"),
+        ("begin_provisioning", "chan-private"),
+        ("end_provisioning", "chan-private"),
+    ]
