@@ -816,10 +816,9 @@ describe("one-click GitHub setup", () => {
     });
     const steps = setupInstructions(zoom, "external", PUBLIC_URL);
     expect(steps).toHaveLength(2);
-    expect(steps[0]?.tag).toBe("Fastest · zero editing");
     expect(steps[0]?.download?.filename).toBe("switch-zoom-manifest.json");
-    expect(steps[0]?.download?.label).toBe("Download switch-zoom-manifest.json");
-    expect(steps[0]?.download?.note).toContain("Generated locally in your browser");
+    expect(steps[0]?.download?.label).toBe("Download manifest");
+    expect(steps[0]?.download?.note).toBe("Generated locally — no secrets included.");
     const parsedManifest = JSON.parse(steps[0]!.download!.content);
     expect(parsedManifest.display_information.display_name).toBe("Switch");
     expect(parsedManifest.oauth_information.usage).toBe("USER_OPERATION");
@@ -835,13 +834,12 @@ describe("one-click GitHub setup", () => {
       href: "https://marketplace.zoom.us/develop/create",
     });
     expect(steps[1]?.text).toContain("Build from an app manifest");
-    expect(steps[1]?.text).toContain("Development");
+    expect(steps[1]?.after).toContain("Development");
     expect(steps[1]?.after).toContain("Client ID and Client Secret");
 
     const fallback = manualSetupFallback(zoom);
     expect(fallback).not.toBeNull();
-    expect(fallback?.title).toBe("Prefer to configure manually instead?");
-    expect(fallback?.meta).toBe("Redirect URL & 5 scopes");
+    expect(fallback?.title).toBe("Set up manually instead");
     expect(fallback?.redirectUris).toEqual([zoomCallback]);
     expect(fallback?.scopesText).toBe(
       "Minimal scopes required — adding extra scopes is optional and up to you.",

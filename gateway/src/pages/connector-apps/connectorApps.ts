@@ -46,7 +46,6 @@ export interface InstructionDownload {
 
 export interface ManualSetupFallback {
   title: string;
-  meta: string;
   redirectHeading: string;
   redirectText: string;
   redirectUris: string[];
@@ -67,8 +66,6 @@ export interface Instruction {
   fields: SetupField[];
   /** The step as an action, shown above its text; absent where the text says it all. */
   title?: string;
-  /** Optional short badge shown beside the step title. */
-  tag?: string;
   /** Optional locally generated file download (e.g. a vendor app manifest JSON). */
   download?: InstructionDownload;
   /** Said after the step's link and values: what to do once they are in, or a limit to know. */
@@ -789,32 +786,29 @@ export function setupInstructions(
       null,
       2,
     );
-    const scopePhrase =
-      app.scopes.length > 0 ? `the ${app.scopes.length} minimal scopes` : "the required scopes";
     return [
       {
-        title: "Download the Zoom app manifest",
-        tag: "Fastest · zero editing",
-        text: `Pre-fills User-managed mode, your Switch redirect URL, and ${scopePhrase} automatically.`,
+        title: "Download the manifest",
+        text: "Pre-fills User-managed mode, redirect URL, and minimal scopes.",
         copy: [],
         link: null,
         items: [],
         fields: [],
         download: {
           filename: "switch-zoom-manifest.json",
-          label: "Download switch-zoom-manifest.json",
+          label: "Download manifest",
           content: manifestJson,
-          note: "Generated locally in your browser. Contains no secrets or account data.",
+          note: "Generated locally — no secrets included.",
         },
       },
       {
-        title: "Upload in Zoom App Marketplace & copy credentials",
-        text: "Open Zoom, choose Develop → Build from an app manifest, upload switch-zoom-manifest.json, and click Create. Stay on the Development tab (works immediately for your Zoom account with no review; use Production only when publishing publicly).",
+        title: "Upload in Zoom & copy credentials",
+        text: "Open Develop → Build from an app manifest, upload the file, and click Create.",
         copy: [],
         link: { label: "Open Zoom App Marketplace", href: "https://marketplace.zoom.us/develop/create" },
         items: [],
         fields: [],
-        after: "Copy the Client ID and Client Secret from the left sidebar, then continue.",
+        after: "Stay on Development (no review needed), then copy Client ID and Client Secret.",
       },
     ];
   }
@@ -834,12 +828,11 @@ export function setupInstructions(
 export function manualSetupFallback(app: ConnectorApp): ManualSetupFallback | null {
   if (app.slug !== ZOOM) return null;
   return {
-    title: "Prefer to configure manually instead?",
-    meta: app.scopes.length > 0 ? `Redirect URL & ${app.scopes.length} scopes` : "Redirect URL",
-    redirectHeading: "1. Redirect URL (paste into both Redirect URL for OAuth & OAuth Allow List)",
-    redirectText: "In Zoom Marketplace, open Develop → Build App → General App → User-managed (Development tab).",
+    title: "Set up manually instead",
+    redirectHeading: "Redirect URL (OAuth & Allow List)",
+    redirectText: "Open Develop → Build App → General App → User-managed (Development tab).",
     redirectUris: app.redirect_uris,
-    scopesHeading: `2. Granular Scopes (${app.scopes.length})`,
+    scopesHeading: `Scopes (${app.scopes.length})`,
     scopesText: "Minimal scopes required — adding extra scopes is optional and up to you.",
     scopes: app.scopes,
   };
