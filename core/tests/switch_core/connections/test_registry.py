@@ -85,17 +85,25 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
         "cloudflare",
         "datadog",
         "linear",
-        "marketo",
         "monday",
         "notion",
         "pendo",
         "sentry",
-        "stripe",
         "supabase",
         "trello",
     }
     assert isinstance(adapters["github"], GitHubAdapter)
     assert adapters["github"].can_issue is True
+
+    beta_adapters = build_adapters(
+        CATALOG,
+        github_app=app,
+        oauth_clients={},
+        http=HTTP,
+        registration=REG,
+        feature_flags={"beta_connectors": True},
+    )
+    assert {"marketo", "stripe"} <= set(beta_adapters)
 
 
 def test_github_without_the_app_takes_only_a_pasted_token() -> None:
