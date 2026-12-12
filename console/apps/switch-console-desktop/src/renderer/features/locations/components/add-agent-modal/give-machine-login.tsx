@@ -366,11 +366,14 @@ export function GiveBoxModelLoginForm({
   machine,
   modelProviders,
   onClose,
+  ready,
 }: {
   serverId: string;
   machine: OwnedMachine;
   modelProviders: readonly ModelProvider[];
   onClose: () => void;
+  /** Awaited before anything is sent to the box: Switch Cloud stopped is started first, after asking. */
+  ready: () => Promise<void>;
 }) {
   const { sealTo, sealing, keyMayHaveChanged } = useMachineSealing(serverId, machine);
   return (
@@ -380,6 +383,7 @@ export function GiveBoxModelLoginForm({
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);
+        await ready();
         try {
           return (
             await rpc.managedAgents.giveBoxModelLogin({

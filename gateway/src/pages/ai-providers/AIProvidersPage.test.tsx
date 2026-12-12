@@ -800,6 +800,32 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     expect(JSON.stringify(given?.body)).not.toContain("sk-ant-not-real");
   });
 
+  it("offers no model login form before the server's providers are read, nor without a sealing key", async () => {
+    answer({
+      "GET /management/controllers": [200, [await box()]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, []],
+      "GET /management/providers": [500, { detail: "down" }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+    let section = await screen.findByRole("region", { name: "Model logins" });
+    expect(await within(section).findByText("No model login yet.")).toBeTruthy();
+    expect(within(section).queryByRole("button", { name: "Add a model login" })).toBeNull();
+    cleanup();
+    providersQueryClient.clear();
+
+    answer({
+      "GET /management/controllers": [200, [await box({ public_key: null })]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, []],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+    section = await screen.findByRole("region", { name: "Model logins" });
+    expect(await within(section).findByText("No model login yet.")).toBeTruthy();
+    expect(within(section).queryByRole("button", { name: "Add a model login" })).toBeNull();
+  });
+
   it("removes a model login once confirmed, naming the providers it signs out", async () => {
     const calls = answer({
       "GET /management/controllers": [200, [await box()]],

@@ -147,6 +147,7 @@ export function MachineProviders({
           error={listed.error}
           given={given}
           flags={flags}
+          access={access}
         />
       )}
       {missing &&
@@ -174,7 +175,7 @@ export function MachineProviders({
 
 /**
  * A Switch Cloud box's model logins: listed, added (sealed in Console to the
- * box's key), and removed after a confirmation naming the providers the
+ * box's key, once it can be reached: `access`), and removed after a confirmation naming the providers the
  * server offers that used it.
  */
 function MachineModelLogins({
@@ -184,6 +185,7 @@ function MachineModelLogins({
   error,
   given,
   flags,
+  access,
 }: {
   serverId: string;
   machine: MachineDetail;
@@ -191,21 +193,27 @@ function MachineModelLogins({
   error: unknown;
   given: readonly string[];
   flags: FeatureFlags;
+  access: MachineProvidersAccess;
 }) {
   const candidates = boxLoginCandidates(machine, flags, given);
+  const modelProviders = boxModelProviders(candidates.map((candidate) => candidate.support));
   return (
     <BoxModelLoginsSection
       machineName={machine.name}
       logins={logins}
       error={error}
       candidates={candidates}
+      modelProviders={modelProviders}
+      access={access}
+      acceptsLogins={machine.acceptsLogins}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
-      addForm={(onClose) => (
+      addForm={(onClose, ready) => (
         <GiveBoxModelLoginForm
           serverId={serverId}
           machine={machine}
-          modelProviders={boxModelProviders(candidates.map((candidate) => candidate.support))}
+          modelProviders={modelProviders}
           onClose={onClose}
+          ready={ready}
         />
       )}
       remove={(modelProvider) =>

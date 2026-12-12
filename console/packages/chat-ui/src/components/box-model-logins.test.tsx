@@ -8,6 +8,7 @@ import type { ModelProvider } from '../model/model-key-login';
 import { noProviderSupport, type ProviderSupport } from '../model/provider-catalogue';
 import { BoxModelLoginsSection, GiveBoxModelLogin } from './box-model-logins';
 import type { OperationOutcome } from './give-machine-login';
+import type { MachineProvidersAccess } from './machine-providers';
 
 afterEach(cleanup);
 
@@ -41,18 +42,43 @@ function withQueries(node: ReactNode) {
   render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
 }
 
-function section(logins: BoxModelLogin[] | undefined, remove = vi.fn(async () => {})) {
+function section(
+  logins: BoxModelLogin[] | undefined,
+  remove = vi.fn(async () => {}),
+  {
+    modelProviders = ['anthropic', 'amazon-bedrock'] as ModelProvider[],
+    access = { kind: 'online' } as MachineProvidersAccess,
+    acceptsLogins = true,
+    sent = vi.fn(),
+  } = {}
+) {
   withQueries(
     <BoxModelLoginsSection
       machineName="Switch Cloud"
       logins={logins}
       error={null}
       candidates={candidates}
+      modelProviders={modelProviders}
+      access={access}
+      acceptsLogins={acceptsLogins}
       queryKey={['test']}
-      addForm={(onClose) => (
-        <button type="button" onClick={onClose}>
-          the add form
-        </button>
+      addForm={(onClose, ready) => (
+        <>
+          <button type="button" onClick={onClose}>
+            the add form
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              ready().then(
+                () => sent('sent'),
+                (error: Error) => sent(error.message)
+              )
+            }
+          >
+            send the login
+          </button>
+        </>
       )}
       remove={remove}
       failureText={(_error, fallback) => fallback}
@@ -69,6 +95,52 @@ describe('the Model logins section of a Switch Cloud box', () => {
     expect(screen.getByRole('button', { name: 'the add form' })).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'the add form' }));
     expect(screen.queryByRole('button', { name: 'the add form' })).toBeNull();
+  });
+
+  it('offers no add form while no model provider is known, nor where the box takes no login', () => {
+    section([], undefined, { modelProviders: [] });
+    expect(screen.queryByRole('button', { name: 'Add a model login' })).toBeNull();
+    cleanup();
+    section([], undefined, { acceptsLogins: false });
+    expect(screen.queryByRole('button', { name: 'Add a model login' })).toBeNull();
+    cleanup();
+    section([], undefined, { access: { kind: 'offline' } });
+    expect(screen.queryByRole('button', { name: 'Add a model login' })).toBeNull();
+  });
+
+  it('says why a box that cannot be reached takes no login', async () => {
+    section([], undefined, {
+      access: { kind: 'blocked', reason: 'an administrator stopped it.' },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Add a model login' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(
+        "Switch can't give Switch Cloud a model login: an administrator stopped it."
+      )
+    ).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'the add form' })).toBeNull();
+  });
+
+  it('starts Switch Cloud its owner stopped before the login is sent, after asking', async () => {
+    const start = vi.fn(async () => {});
+    const sent = vi.fn();
+    section([], undefined, { access: { kind: 'start', start }, sent });
+    await userEvent.click(screen.getByRole('button', { name: 'Add a model login' }));
+    await userEvent.click(screen.getByRole('button', { name: 'send the login' }));
+    let dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Start Switch Cloud?')).toBeVisible();
+    expect(sent).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() =>
+      expect(sent).toHaveBeenCalledWith('Switch Cloud was not started, so nothing was sent.')
+    );
+    expect(start).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'send the login' }));
+    dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start and add' }));
+    await waitFor(() => expect(sent).toHaveBeenLastCalledWith('sent'));
+    expect(start).toHaveBeenCalledOnce();
   });
 
   it('lists each model login with its revision', () => {
@@ -99,6 +171,22 @@ describe('the Model logins section of a Switch Cloud box', () => {
 });
 
 describe('the box model login form', () => {
+  it('says there is nothing to give a login for, rather than failing, with no model provider', () => {
+    withQueries(
+      <GiveBoxModelLogin
+        machineName="Switch Cloud"
+        modelProviders={[]}
+        queryKey={['test']}
+        give={vi.fn()}
+        outcome={async (): Promise<OperationOutcome> => ({ state: 'succeeded' })}
+        failureText={(_error, fallback) => fallback}
+        sealing={null}
+        onClose={() => {}}
+      />
+    );
+    expect(screen.getByText('No provider on Switch Cloud takes a model login.')).toBeVisible();
+  });
+
   it('gives a model provider key under the model provider it is for', async () => {
     const give = vi.fn(async () => 'op-1');
     withQueries(

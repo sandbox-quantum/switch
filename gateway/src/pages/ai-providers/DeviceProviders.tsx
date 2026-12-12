@@ -386,6 +386,7 @@ export function DeviceProviders({
           support={support}
           given={given}
           offered={offered}
+          access={access}
         />
       )}
       {missing && (
@@ -400,7 +401,7 @@ export function DeviceProviders({
 /**
  * A Switch Cloud box's model logins: listed, added with the model provider
  * key form (sealed in this browser for the box alone, under the model
- * provider's box login id), and removed after a confirmation naming the
+ * provider's box login id, once it can be reached: `access`), and removed after a confirmation naming the
  * providers that used it, of those the server offers.
  */
 function DeviceModelLogins({
@@ -411,6 +412,7 @@ function DeviceModelLogins({
   support,
   given,
   offered,
+  access,
 }: {
   device: Controller;
   logins: BoxModelLogin[] | undefined;
@@ -419,6 +421,7 @@ function DeviceModelLogins({
   support: (provider: string) => ProviderSupport;
   given: readonly string[];
   offered: readonly string[];
+  access: MachineProvidersAccess;
 }) {
   const name = deviceName(device);
   const candidates = offered.map((id) => {
@@ -431,24 +434,30 @@ function DeviceModelLogins({
       report: report ? boxLoginReport(report) : null,
     };
   });
+  // None until the server's providers are read: the form is offered once there is one to give.
+  const modelProviders = boxModelProviders(candidates.map((candidate) => candidate.support));
   return (
     <BoxModelLoginsSection
       machineName={name}
       logins={logins}
       error={error}
       candidates={candidates}
+      modelProviders={modelProviders}
+      access={access}
+      acceptsLogins={Boolean(device.public_key)}
       queryKey={PROVIDERS_KEY}
-      addForm={(onClose) => (
+      addForm={(onClose, ready) => (
         <GiveBoxModelLogin
           machineName={name}
-          modelProviders={boxModelProviders(candidates.map((candidate) => candidate.support))}
+          modelProviders={modelProviders}
           queryKey={PROVIDERS_KEY}
-          give={(login) =>
-            giveMachineLogin(device, modelLoginId(login.provider), {
+          give={async (login) => {
+            await ready();
+            return giveMachineLogin(device, modelLoginId(login.provider), {
               kind: "model-key",
               credential: modelKeyLoginCredential(login),
-            })
-          }
+            });
+          }}
           outcome={(operationId) =>
             operationOutcome(device.id, operationId, {
               expired: `${name} did not take the login up in time. Try again.`,
