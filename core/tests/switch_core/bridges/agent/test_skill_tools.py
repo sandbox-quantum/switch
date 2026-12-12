@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -41,6 +42,7 @@ from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import (
+    get_config,
     get_session,
     get_session_factory,
     get_trust_client,
@@ -152,8 +154,6 @@ def _build_gateway_app(
 ) -> FastAPI:
     app = FastAPI()
     app.include_router(skills_router, prefix="/gateway")
-    from switch_core.gateway.dependencies import get_config
-
     app.dependency_overrides[get_config] = lambda: SimpleNamespace()
 
     async def _get_user() -> User:
@@ -624,8 +624,6 @@ class TestAgentSkillTools:
         self,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        import asyncio
-
         async with session_factory() as session:
             alice = await add_user(session, name="alice-race")
             owner_only = owner_only_policy([]).model_dump()
