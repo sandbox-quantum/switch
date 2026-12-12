@@ -162,7 +162,9 @@ def build_adapter(
                     keyring=registration.keyring,
                     http=http,
                     client_name=client_name(
-                        registration.public_url, registration.server_name
+                        registration.public_url,
+                        registration.server_name,
+                        plain=oauth.plain_client_name,
                     ),
                     redirect_uris=uris,
                     scopes=every_scope(definition),

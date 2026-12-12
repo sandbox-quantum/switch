@@ -345,6 +345,10 @@ class OAuthClient(BaseModel):
     choices: list[ApiKeyField] = Field(default_factory=list, max_length=4)
     allow_list: AllowList | None = None
     manual_sign_in: bool = False
+    # Some dynamic-registration servers (e.g. Calendly/Doorkeeper) reject
+    # parentheses or dots in `client_name` and allow only letters, digits,
+    # spaces, and hyphens.
+    plain_client_name: bool = False
     # Another entry whose app this one signs in through: one client the
     # operator registers once, for several products of one vendor.
     shares_app: str | None = Field(default=None, pattern=SLUG_PATTERN)
@@ -363,6 +367,8 @@ class OAuthClient(BaseModel):
             raise ValueError("allow_list is for an entry that lists core")
         if self.manual_sign_in and "loopback" not in self.redirect:
             raise ValueError("manual_sign_in is for an entry that lists loopback")
+        if self.plain_client_name and self.registration != "dynamic":
+            raise ValueError("plain_client_name is for a dynamically registered client")
         names = [field.name for field in self.choices]
         if len(set(names)) != len(names):
             raise ValueError("two choices share a name")
