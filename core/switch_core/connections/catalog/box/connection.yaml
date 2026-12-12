@@ -3,7 +3,7 @@ name: Box
 category: File storage
 description: Search, read, and manage files, folders, and metadata in Box, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: Box
 links:
   documentation: https://developer.box.com/guides/box-mcp/remote

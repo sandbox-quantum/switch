@@ -35,7 +35,7 @@ from switch_core.connections.loader import CATALOG, SKILL_FORBIDDEN
 from switch_core.connections.sign_in_flows import StoredFlow, digest
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS
+from switch_core.feature_flags import BETA_CONNECTORS
 from switch_core.keys import Keyring, MasterKey
 from switch_core.outbound import OutboundPolicy, OutboundURLRefused
 from switch_core.tenant_context import tenant_scope
@@ -63,7 +63,7 @@ def _broker(flag_on: bool) -> ServiceBroker:
         workspace_gate=False,
         public_url="https://switch.example.test",
         allow_non_expiring_keys=False,
-        feature_flags={EXPERIMENTAL_CONNECTORS: flag_on},
+        feature_flags={BETA_CONNECTORS: flag_on},
     )
 
 
@@ -170,7 +170,7 @@ def test_box_catalog_gating_scopes_lifetime_and_skill() -> None:
     assert defn.enabled is True
     assert defn.category == "File storage"
     assert defn.publisher == "Box"
-    assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.feature_flag == BETA_CONNECTORS
     assert defn.adapter == "oauth"
     assert defn.auth.refresh == "rotating"
     assert defn.auth.oauth is not None
@@ -236,7 +236,7 @@ def test_box_catalog_gating_scopes_lifetime_and_skill() -> None:
 
     broker_on = _broker(True)
     assert broker_on.is_enabled("box") is True
-    assert broker_on.is_experimental("box") is True
+    assert broker_on.is_beta("box") is True
 
 
 async def test_box_discovery_pkce_connect_ceiling_padded_lifetime_identity_and_revocation() -> (
