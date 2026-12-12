@@ -308,11 +308,14 @@ export default function SkillDetailPage() {
           )}
         </Typography>
         {canShowUsage &&
+          typeof skill.usage_30d_count === "number" &&
           (() => {
             const usage = formatSkillDetailUsage(
-              skill.usage_30d_count ?? 0,
+              skill.usage_30d_count,
               skill.last_used_at,
               skill.created_at,
+              undefined,
+              skill.usage_counted_since,
             );
             return (
               <Typography
@@ -441,7 +444,10 @@ export default function SkillDetailPage() {
                 label={
                   [
                     agent.display_name || agent.name,
-                    canShowUsage ? formatAgentChipUses(agent.usage_30d_count ?? 0) : null,
+                    canShowUsage &&
+                    (agent.usage_tracked === false || typeof agent.usage_30d_count === "number")
+                      ? formatAgentChipUses(agent.usage_30d_count ?? 0, agent.usage_tracked)
+                      : null,
                     agent.controller_supports_skills === false ? "not active yet" : null,
                   ]
                     .filter(Boolean)

@@ -252,6 +252,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                       </Typography>
                     )}
                     {canShowUsage &&
+                      (skill.usage_tracked === false || typeof skill.usage_30d_count === "number") &&
                       (() => {
                         const usage = formatAgentSkillUsage(
                           skill.usage_30d_count ?? 0,
@@ -259,6 +260,9 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                           skill.attached_at,
                           skill.created_at,
                           agentName || "this agent",
+                          undefined,
+                          skill.usage_counted_since,
+                          skill.usage_tracked,
                         );
                         return (
                           <Typography

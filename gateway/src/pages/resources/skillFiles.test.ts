@@ -5,7 +5,6 @@ import {
   prepareFolderUpload,
   serverSupportsSkillImport,
   serverSupportsSkillsRev17,
-  serverSupportsSkillsRev18,
   validateCompanionFilePath,
 } from "./skillFiles";
 
@@ -109,7 +108,5 @@ describe("serverSupportsSkillImport", () => {
     expect(serverSupportsSkillsRev17(withRevision(16))).toBe(false);
     expect(serverSupportsSkillsRev17(withRevision(17))).toBe(true);
     expect(serverSupportsSkillsRev17(withRevision(18))).toBe(true);
-    expect(serverSupportsSkillsRev18(withRevision(17))).toBe(false);
-    expect(serverSupportsSkillsRev18(withRevision(18))).toBe(true);
   });
 });

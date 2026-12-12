@@ -13,6 +13,8 @@ const SHORT_MONTHS = [
   'Dec',
 ] as const;
 
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
 export function formatUsageCount(count: number): string {
   if (count >= 999_950) {
     return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
@@ -21,6 +23,24 @@ export function formatUsageCount(count: number): string {
     return `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k`;
   }
   return String(count);
+}
+
+export function formatShortDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  return `${date.getDate()} ${SHORT_MONTHS[date.getMonth()]}`;
+}
+
+export function isWithinInitialCountingWindow(
+  usageCountedSince: string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!usageCountedSince) return false;
+  const started = new Date(usageCountedSince).getTime();
+  if (Number.isNaN(started)) return false;
+  return now.getTime() - started < THIRTY_DAYS_MS;
 }
 
 export function formatRelativeUsedAt(iso: string, now: Date = new Date()): string {
@@ -58,12 +78,17 @@ export function formatSkillCardUsage(
   count: number,
   lastUsedAt: string | null | undefined,
   createdAt: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  usageCountedSince?: string | null
 ): { text: string; tone: 'muted' | 'amber' } {
   if (count <= 0) {
-    return isNewSkill(createdAt, now)
-      ? { text: 'New', tone: 'muted' }
-      : { text: 'Never used in 30 days', tone: 'amber' };
+    if (isNewSkill(createdAt, now)) {
+      return { text: 'New', tone: 'muted' };
+    }
+    if (usageCountedSince && isWithinInitialCountingWindow(usageCountedSince, now)) {
+      return { text: `No uses since ${formatShortDate(usageCountedSince)}`, tone: 'muted' };
+    }
+    return { text: 'Never used in 30 days', tone: 'amber' };
   }
   const head =
     count === 1 ? 'Used once in 30 days' : `Used ${formatUsageCount(count)} times in 30 days`;
@@ -80,25 +105,16 @@ export function formatSkillDetailUsage(
   count: number,
   lastUsedAt: string | null | undefined,
   createdAt: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  usageCountedSince?: string | null
 ): { text: string; tone: 'muted' | 'amber' } {
-  if (count <= 0) {
-    return isNewSkill(createdAt, now)
-      ? { text: 'New', tone: 'muted' }
-      : { text: 'Never used in 30 days', tone: 'amber' };
-  }
-  const head =
-    count === 1 ? 'Used once in 30 days' : `Used ${formatUsageCount(count)} times in 30 days`;
-  if (!lastUsedAt) {
-    return { text: head, tone: 'muted' };
-  }
-  return {
-    text: `${head}, last used ${formatRelativeUsedAt(lastUsedAt, now)}`,
-    tone: 'muted',
-  };
+  return formatSkillCardUsage(count, lastUsedAt, createdAt, now, usageCountedSince);
 }
 
-export function formatAgentChipUses(count: number): string {
+export function formatAgentChipUses(count: number, usageTracked?: boolean | null): string {
+  if (usageTracked === false) {
+    return 'Usage not tracked for this agent';
+  }
   return count === 1 ? '1 use' : `${formatUsageCount(count)} uses`;
 }
 
@@ -108,8 +124,13 @@ export function formatAgentSkillUsage(
   attachedAt: string | null | undefined,
   createdAt: string,
   agentName: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  usageCountedSince?: string | null,
+  usageTracked?: boolean | null
 ): { text: string; tone: 'muted' | 'amber' } {
+  if (usageTracked === false) {
+    return { text: 'Usage not tracked for this agent', tone: 'muted' };
+  }
   if (count <= 0) {
     if (attachedAt && isNewSkill(attachedAt, now)) {
       return {
@@ -119,6 +140,9 @@ export function formatAgentSkillUsage(
     }
     if (!attachedAt && isNewSkill(createdAt, now)) {
       return { text: 'New', tone: 'muted' };
+    }
+    if (usageCountedSince && isWithinInitialCountingWindow(usageCountedSince, now)) {
+      return { text: `No uses since ${formatShortDate(usageCountedSince)}`, tone: 'muted' };
     }
     return { text: `Never used by ${agentName} in 30 days`, tone: 'amber' };
   }
@@ -130,7 +154,7 @@ export function formatAgentSkillUsage(
     return { text: head, tone: 'muted' };
   }
   return {
-    text: `${head} · last ${formatRelativeUsedAt(lastUsedAt, now)}`,
+    text: `${head} · last used ${formatRelativeUsedAt(lastUsedAt, now)}`,
     tone: 'muted',
   };
 }

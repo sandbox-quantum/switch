@@ -30,6 +30,8 @@ export default function SkillsTab({ refreshKey }: Props) {
   const { data, error, loading, refetch } = useLoad(loadSkills);
   useRefetchOnRefresh(refreshKey, refetch);
   const rows = useMemo(() => data ?? [], [data]);
+  const showUsageColumn =
+    canShowUsage && (rows.length === 0 || rows.some((r) => typeof r.usage_30d_count === "number"));
 
   const columns = useMemo<TableColumn<SkillSummary>[]>(
     () => [
@@ -58,19 +60,23 @@ export default function SkillsTab({ refreshKey }: Props) {
       },
       descriptionColumn(),
       countColumn("attached_agents_count", "Agents", 90),
-      ...(canShowUsage
+      ...(showUsageColumn
         ? [
             {
               field: "usage_30d_count",
               headerName: "Used, 30 days",
-              width: 170,
+              width: 190,
               type: "number" as const,
-              valueGetter: (_value: unknown, row: SkillSummary) => row.usage_30d_count ?? 0,
+              valueGetter: (_value: unknown, row: SkillSummary) =>
+                typeof row.usage_30d_count === "number" ? row.usage_30d_count : null,
               renderCell: ({ row }: { row: SkillSummary }) => {
+                if (typeof row.usage_30d_count !== "number") return null;
                 const usage = formatWebTableUsage(
-                  row.usage_30d_count ?? 0,
+                  row.usage_30d_count,
                   row.last_used_at,
                   row.created_at,
+                  undefined,
+                  row.usage_counted_since,
                 );
                 return (
                   <Typography
@@ -100,7 +106,7 @@ export default function SkillsTab({ refreshKey }: Props) {
         valueFormatter: (value) => formatDateTime(value as Date | null),
       },
     ],
-    [canShowUsage],
+    [showUsageColumn],
   );
 
   return (

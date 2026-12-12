@@ -217,13 +217,17 @@ export function AgentSkillsTab({
                     <p className="text-muted-foreground mt-0.5 text-xs">{skill.description}</p>
                   )}
                   {usageSupported &&
+                    (skill.usageTracked === false || typeof skill.usage30dCount === 'number') &&
                     (() => {
                       const usage = formatAgentSkillUsage(
                         skill.usage30dCount ?? 0,
                         skill.lastUsedAt,
                         skill.attachedAt,
                         skill.createdAt,
-                        agentName
+                        agentName,
+                        undefined,
+                        skill.usageCountedSince,
+                        skill.usageTracked
                       );
                       return (
                         <p

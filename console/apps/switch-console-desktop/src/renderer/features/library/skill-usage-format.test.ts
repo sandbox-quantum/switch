@@ -15,6 +15,8 @@ describe('skill-usage-format', () => {
   const todayAt0912 = new Date(2026, 11, 12, 9, 12, 0).toISOString();
   const yesterday = new Date(2026, 11, 11, 18, 0, 0).toISOString();
   const dec4 = new Date(2026, 11, 4, 8, 0, 0).toISOString();
+  const recentCountedSince = new Date(2026, 11, 10, 0, 0, 0).toISOString();
+  const oldCountedSince = new Date(2026, 10, 1, 0, 0, 0).toISOString();
 
   it('formats counts with rounding for large numbers', () => {
     expect(formatUsageCount(0)).toBe('0');
@@ -31,9 +33,16 @@ describe('skill-usage-format', () => {
     expect(formatRelativeUsedAt(dec4, now)).toBe('4 Dec');
   });
 
-  it('formats skill card and detail usage lines per design', () => {
-    expect(formatSkillCardUsage(0, null, newCreated, now)).toEqual({ text: 'New', tone: 'muted' });
-    expect(formatSkillCardUsage(0, null, oldCreated, now)).toEqual({
+  it('formats skill card and detail usage lines with counted-since guard', () => {
+    expect(formatSkillCardUsage(0, null, newCreated, now, recentCountedSince)).toEqual({
+      text: 'New',
+      tone: 'muted',
+    });
+    expect(formatSkillCardUsage(0, null, oldCreated, now, recentCountedSince)).toEqual({
+      text: 'No uses since 10 Dec',
+      tone: 'muted',
+    });
+    expect(formatSkillCardUsage(0, null, oldCreated, now, oldCountedSince)).toEqual({
       text: 'Never used in 30 days',
       tone: 'amber',
     });
@@ -46,25 +55,41 @@ describe('skill-usage-format', () => {
       tone: 'muted',
     });
     expect(formatSkillDetailUsage(5, dec4, oldCreated, now)).toEqual({
-      text: 'Used 5 times in 30 days, last used 4 Dec',
+      text: 'Used 5 times in 30 days · last used 4 Dec',
       tone: 'muted',
     });
   });
 
-  it('formats attached chip uses and per-agent usage lines', () => {
+  it('formats attached chip uses and per-agent usage lines including untracked providers', () => {
     expect(formatAgentChipUses(0)).toBe('0 uses');
     expect(formatAgentChipUses(1)).toBe('1 use');
     expect(formatAgentChipUses(14)).toBe('14 uses');
+    expect(formatAgentChipUses(0, false)).toBe('Usage not tracked for this agent');
+
+    expect(
+      formatAgentSkillUsage(0, null, dec4, oldCreated, 'codex-bot', now, oldCountedSince, false)
+    ).toEqual({
+      text: 'Usage not tracked for this agent',
+      tone: 'muted',
+    });
     expect(formatAgentSkillUsage(0, null, todayAt0912, oldCreated, 'reviewer', now)).toEqual({
       text: 'New · attached today at 09:12',
       tone: 'muted',
     });
-    expect(formatAgentSkillUsage(0, null, dec4, oldCreated, 'reviewer', now)).toEqual({
+    expect(
+      formatAgentSkillUsage(0, null, dec4, oldCreated, 'reviewer', now, recentCountedSince, true)
+    ).toEqual({
+      text: 'No uses since 10 Dec',
+      tone: 'muted',
+    });
+    expect(
+      formatAgentSkillUsage(0, null, dec4, oldCreated, 'reviewer', now, oldCountedSince, true)
+    ).toEqual({
       text: 'Never used by reviewer in 30 days',
       tone: 'amber',
     });
     expect(formatAgentSkillUsage(3, yesterday, dec4, oldCreated, 'reviewer', now)).toEqual({
-      text: 'Used 3 times by reviewer in 30 days · last yesterday',
+      text: 'Used 3 times by reviewer in 30 days · last used yesterday',
       tone: 'muted',
     });
   });

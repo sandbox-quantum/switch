@@ -3674,6 +3674,7 @@ export interface SkillAttachedAgent {
   controller_supports_skills?: boolean | null;
   usage_30d_count?: number;
   last_used_at?: string | null;
+  usage_tracked?: boolean;
 }
 
 export type SkillTrustStatus = "clean" | "alerted" | "errored";
@@ -3698,6 +3699,8 @@ export interface SkillSummary {
   template_update_available?: boolean;
   usage_30d_count?: number;
   last_used_at?: string | null;
+  usage_counted_since?: string | null;
+  usage_tracked?: boolean | null;
   attached_at?: string | null;
   created_at: string;
   updated_at: string;

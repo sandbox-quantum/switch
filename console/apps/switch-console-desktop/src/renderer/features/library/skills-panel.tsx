@@ -331,11 +331,14 @@ export function SkillsPanel({
                         : `In ${skill.attachedAgentsCount} agents`}
                   </span>
                   {usageSupported &&
+                    typeof skill.usage30dCount === 'number' &&
                     (() => {
                       const usage = formatSkillCardUsage(
-                        skill.usage30dCount ?? 0,
+                        skill.usage30dCount,
                         skill.lastUsedAt,
-                        skill.createdAt
+                        skill.createdAt,
+                        undefined,
+                        skill.usageCountedSince
                       );
                       return (
                         <span
@@ -468,9 +471,16 @@ function SkillDetailView({
         on {new Date(importedAt).toLocaleDateString()}
       </>
     ) : null;
-  const usageLine = usageSupported
-    ? formatSkillDetailUsage(skill.usage30dCount ?? 0, skill.lastUsedAt, skill.createdAt)
-    : null;
+  const usageLine =
+    usageSupported && typeof skill.usage30dCount === 'number'
+      ? formatSkillDetailUsage(
+          skill.usage30dCount,
+          skill.lastUsedAt,
+          skill.createdAt,
+          undefined,
+          skill.usageCountedSince
+        )
+      : null;
   const combinedSubtitle =
     subtitleLine || usageLine ? (
       <span className="flex flex-col gap-0.5">
@@ -603,11 +613,12 @@ function SkillDetailView({
               >
                 <Bot className="text-muted-foreground size-3.5" />
                 {agent.displayName || agent.name}
-                {usageSupported && (
-                  <span className="text-muted-foreground">
-                    · {formatAgentChipUses(agent.usage30dCount ?? 0)}
-                  </span>
-                )}
+                {usageSupported &&
+                  (agent.usageTracked === false || typeof agent.usage30dCount === 'number') && (
+                    <span className="text-muted-foreground">
+                      · {formatAgentChipUses(agent.usage30dCount ?? 0, agent.usageTracked)}
+                    </span>
+                  )}
                 {agent.controllerSupportsSkills === false && (
                   <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:text-amber-200">
                     not active yet
