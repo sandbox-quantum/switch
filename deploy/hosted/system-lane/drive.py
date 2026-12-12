@@ -477,9 +477,6 @@ def rollout(state: Path, forward: Forward, timeout_s: float) -> int:
     )
     forward.restart()
 
-    def stopped(name: str) -> bool:
-        return bool(_machine_row(boxes[name])["desired"] != "running")
-
     def spared() -> bool:
         row, (replicas, image) = _machine_row(boxes["ada"]), _box_spec(ns["ada"])
         if row["desired"] != "running" or replicas != 1 or image != old:
@@ -488,26 +485,25 @@ def rollout(state: Path, forward: Forward, timeout_s: float) -> int:
             )
         return False
 
-    if not _until("Core to stop Bob's and Cy's boxes", lambda: spared() or (stopped("bob") and stopped("cy")),
-                  timeout_s):  # fmt: skip
+    def moved_and_up(name: str) -> bool:
+        if _machine_row(boxes[name])["image"] == new:
+            return True
+        if _box_spec(ns[name]) == (0, new) and _machine_row(boxes[name])["desired"] != "running":
+            _wake(people[name][2], boxes[name])
+        return False
+
+    if not _until(
+        "Bob's and Cy's boxes on the new image",
+        lambda: spared() or (moved_and_up("bob") and moved_and_up("cy")),
+        timeout_s,
+    ):
         return 1
-    _say(stopped=["bob", "cy"], spared="ada")
+    _say(moved=["bob", "cy"], spared="ada")
     # Five more of Core's sweeps (every 15 s) while the turn lasts: Ada's box stays as it was.
     held = time.monotonic() + 75
     while time.monotonic() < held:
         spared()
         time.sleep(3)
-    if not _until(
-        "Bob's box to move", lambda: _box_spec(ns["bob"]) == (0, new), timeout_s
-    ):
-        return 1
-    _wake(people["bob"][2], boxes["bob"])
-    if wait_ready([(people["bob"][2], boxes["bob"])], timeout_s) or not _until(
-        "Bob's box on the new image",
-        lambda: _machine_row(boxes["bob"])["image"] == new,
-        timeout_s,
-    ):
-        return 1
     end = _machine_row(boxes["ada"])["now"]
     turns = state / "turns.json"
     kept = json.loads(turns.read_text()) if turns.exists() else []
@@ -516,12 +512,9 @@ def rollout(state: Path, forward: Forward, timeout_s: float) -> int:
     _in_box(ns["ada"], f"rm {BUSY}")
     _end_turn(turn_tenant, turn_agent)
     _say(turn="ended", machine=boxes["ada"], at=end)
-    if not _until("Ada's and Cy's boxes to move", lambda: all(
-            _box_spec(ns[n]) == (0, new) for n in ("ada", "cy")), timeout_s):  # fmt: skip
+    if not _until("Ada's box on the new image", lambda: moved_and_up("ada"), timeout_s):
         return 1
-    for name in ("ada", "cy"):
-        _wake(people[name][2], boxes[name])
-    if wait_ready([(people[n][2], boxes[n]) for n in ("ada", "cy")], timeout_s):
+    if wait_ready([(people[n][2], boxes[n]) for n in ("ada", "bob", "cy")], timeout_s):
         return 1
     if not _until("every box on the new image", lambda: all(
             _machine_row(m)["image"] == new for m in boxes.values()), timeout_s):  # fmt: skip
