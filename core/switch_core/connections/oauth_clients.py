@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -237,10 +238,16 @@ def redirect_uris(
     return uris
 
 
-def client_name(public_url: str | None, server_name: str) -> str:
+def client_name(
+    public_url: str | None, server_name: str, *, plain: bool = False
+) -> str:
     """What the vendor's consent screen calls Switch: it and its host."""
     host = urlsplit(public_url).hostname if public_url else None
-    return f"Switch ({host or server_name})"
+    target = host or server_name
+    if plain:
+        cleaned = re.sub(r"[^A-Za-z0-9 -]+", "-", target).strip(" -")
+        return f"Switch - {cleaned}" if cleaned else "Switch"
+    return f"Switch ({target})"
 
 
 class RegisteredClient:
