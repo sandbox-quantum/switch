@@ -208,7 +208,7 @@ async def list_service_connections(
                 if definition.mcp is None
                 else [server.url for server in definition.mcp.servers],
                 "enabled": broker.is_enabled(definition.slug),
-                "experimental": broker.is_experimental(definition.slug),
+                "beta": broker.is_beta(definition.slug),
                 "auth_type": definition.auth.type,
                 "connectable": standing.connectable,
                 "configured": unavailable is None,

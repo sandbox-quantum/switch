@@ -2,7 +2,7 @@
 """Layer 3 scheduled read-only drift probe for Switch service connectors.
 
 Strictly non-mutating: performs only HTTP GET discovery metadata checks
-(RFC 9728 / RFC 8414) for enabled and experimental OAuth MCP connectors,
+(RFC 9728 / RFC 8414) for enabled and beta OAuth MCP connectors,
 verifying PKCE S256 support and endpoint reachability without calling any
 mutating vendor APIs.
 """
