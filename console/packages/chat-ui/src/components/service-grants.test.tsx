@@ -85,7 +85,9 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
 
     const readTrigger = await screen.findByRole('button', { name: /View 2 read tools/i });
     expect(read).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('Tools Stripe marks as read-only.')).toBeTruthy();
+    expect(
+      screen.getByText('Search, browse, and read data in Stripe without making changes.')
+    ).toBeTruthy();
     // Tools are hidden until the tier dropdown is expanded
     expect(screen.queryByText('stripe_api_read')).toBeNull();
     expect(screen.queryByText('stripe_api_write')).toBeNull();
@@ -97,7 +99,7 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
     await userEvent.click(screen.getByRole('button', { name: /View 1 write tool/i }));
     expect(onTurnOn).not.toHaveBeenCalled();
     expect(screen.getByText('stripe_api_write').className).toContain('text-foreground-passive');
-    expect(screen.getByText('Requires Write access above.')).toBeTruthy();
+    expect(screen.getByText('Turn on Write above to allow destructive actions.')).toBeTruthy();
 
     // Restricted (`never`) tools stay collapsed until clicked
     expect(screen.queryByText('send_money')).toBeNull();
@@ -155,7 +157,9 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
 
     expect(await screen.findByRole('button', { name: /View 1 destructive tool/i })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Ask me' })).toBeNull();
-    expect(screen.getByText('Hidden and refused.')).toBeTruthy();
+    expect(
+      screen.getByText("Blocked — helper can't delete items or make irreversible changes.")
+    ).toBeTruthy();
     const toggle = screen.getByRole('switch', { name: 'Destructive access for Stripe' });
     await userEvent.click(toggle);
     expect(onSetDestructive).not.toHaveBeenCalled();

@@ -327,7 +327,7 @@ export function OnOffGrant({
               <Badge variant="outline">Included</Badge>
             </div>
             <p className="mt-1.5 text-xs text-foreground-muted">
-              Tools {service.name} marks as read-only.
+              Search, browse, and read data in {service.name} without making changes.
             </p>
             {toolsQuery.isPending && readToolLevels !== null ? (
               <p className="mt-2 text-xs text-foreground-muted">Reading {service.name}'s tools…</p>
@@ -390,8 +390,8 @@ export function OnOffGrant({
               {writeBlockedReason !== null
                 ? writeBlockedReason
                 : writeActive
-                  ? 'Reversible creates and updates (unlabeled tools default here).'
-                  : 'Turn on Write to unlock creating and updating records.'}
+                  ? `Create and update items in ${service.name}.`
+                  : `Turn on to let ${agentName} create and update items.`}
             </p>
             <TierToolDropdown
               tierLabel="write"
@@ -409,7 +409,7 @@ export function OnOffGrant({
                   ? 'border-dashed border-border bg-background-1 opacity-45'
                   : destructiveMode === 'allow'
                     ? 'border-destructive/40 bg-background'
-                    : 'border-border bg-background'
+                    : 'border-dashed border-border bg-background-1 opacity-75'
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -452,10 +452,10 @@ export function OnOffGrant({
               </div>
               <p className="mt-1.5 text-xs text-foreground-muted">
                 {!writeActive
-                  ? 'Requires Write access above.'
+                  ? 'Turn on Write above to allow destructive actions.'
                   : destructiveMode === 'off'
-                    ? 'Hidden and refused.'
-                    : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. A destructive tool added later stays blocked until you allow it.`}
+                    ? `Blocked — ${agentName} can't delete items or make irreversible changes.`
+                    : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. Any new destructive tool stays blocked until you allow it.`}
               </p>
               <TierToolDropdown
                 tierLabel="destructive"
