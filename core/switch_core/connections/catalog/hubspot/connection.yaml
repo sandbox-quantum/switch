@@ -3,7 +3,7 @@ name: HubSpot
 category: CRM
 description: Read and update HubSpot contacts, companies, deals and engagements, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: HubSpot
 links:
   documentation: https://developers.hubspot.com/mcp
