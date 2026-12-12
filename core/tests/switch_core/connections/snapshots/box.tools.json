@@ -1,0 +1,192 @@
+{
+  "service": "box",
+  "measured_at": "2026-12-12",
+  "tools": [
+    {
+      "name": "get_file_content",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_file_details",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_file_preview",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_folder_details",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_hub_details",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_hub_items",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_metadata_template_schema",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_preview_page",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_web_link_details",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_file_comments",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_file_versions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_folder_content_by_folder_id",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_hubs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_item_collaborations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_metadata_templates",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_tasks",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_files_keyword",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_files_metadata",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_folders_by_name",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "who_am_i",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "add_items_to_hub",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "copy_file",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "copy_folder",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "copy_hub",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_box_note",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_file_comment",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_folder",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_hub",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_task",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "upload_file",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_metadata_template",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    }
+  ]
+}

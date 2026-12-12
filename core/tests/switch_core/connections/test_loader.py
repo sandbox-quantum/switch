@@ -29,7 +29,6 @@ from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, KNOWN_FEATURE_
 
 PLACEHOLDERS = {
     "azure-devops",
-    "box",
     "calendly",
     "canva",
     "clickup",
@@ -60,6 +59,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "atlassian",
         "bigquery",
         "bitbucket",
+        "box",
         "cloudflare",
         "datadog",
         "google-calendar",
@@ -88,6 +88,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "atlassian",
         "bigquery",
         "bitbucket",
+        "box",
         "cloudflare",
         "datadog",
         "github",
@@ -118,6 +119,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["atlassian"].skill_files
     assert "SKILL.md" in CATALOG["bigquery"].skill_files
     assert "SKILL.md" in CATALOG["bitbucket"].skill_files
+    assert "SKILL.md" in CATALOG["box"].skill_files
     assert "SKILL.md" in CATALOG["cloudflare"].skill_files
     assert "SKILL.md" in CATALOG["snowflake"].skill_files
     assert "SKILL.md" in CATALOG["datadog"].skill_files
@@ -3647,10 +3649,11 @@ def test_only_the_google_products_ask_the_level_before_signing_in():
         for slug, entry in CATALOG.items()
         if entry.definition.pick_level_at_connect
     }
-    assert picking == set(GOOGLE_PRODUCTS)
+    assert picking == set(GOOGLE_PRODUCTS) | {"box"}
     # Every other entry is signed in to at its highest level, as before.
     assert connect_levels(CATALOG["linear"].definition) == ["write"]
     assert connect_levels(CATALOG["google-docs"].definition) == ["read", "write"]
+    assert connect_levels(CATALOG["box"].definition) == ["read", "write"]
 
 
 def test_google_workspace_is_replaced_by_the_products():
