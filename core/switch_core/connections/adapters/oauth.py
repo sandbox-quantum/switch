@@ -1077,6 +1077,7 @@ class OAuthAdapter:
     def _identity_of(self, body: dict[str, Any] | list[Any]) -> Identity:
         """The account an identity answer's body names."""
         paths = self._identity.account_id
+        assert paths is not None
         try:
             parts = (
                 [_path_value(body, path) for path in paths]
