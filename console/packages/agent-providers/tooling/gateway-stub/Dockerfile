@@ -1,7 +1,7 @@
 # The model-provider CLIs a Switch Cloud box runs, at the box image's pins (deploy/hosted/box/image/Dockerfile),
 # beside the recording gateway stub, for checking which routes each CLI calls for each model provider. No
 # controller: each CLI is run by hand (run.sh), with its self-update off, under `--network none` against the stub.
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
+FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
 
 ARG CLAUDE_CODE_VERSION=2.1.308
 ARG CLINE_VERSION=3.0.76
