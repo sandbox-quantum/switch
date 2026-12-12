@@ -9,7 +9,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import (
@@ -74,6 +74,16 @@ from switch_core.skill_validation import (
     validate_skill_name,
     validate_skill_total_bytes,
 )
+from switch_core.skills_notify import (
+    SkillsChangeNotifier as SkillsChangeNotifier,
+)
+from switch_core.skills_notify import (
+    notify_agent_skills_changed,
+    nudge_after_commit,
+)
+from switch_core.skills_notify import (
+    set_skills_change_notifier as set_skills_change_notifier,
+)
 from switch_core.template_skills import skill_template_update_flags
 from switch_core.trust.client import NullTrustClient, TrustClient
 from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
@@ -86,39 +96,6 @@ _definition_store = AgentDefinitionStore()
 
 def get_skill_store() -> SkillStore:
     return _skill_store
-
-
-class SkillsChangeNotifier(Protocol):
-    async def agent_skills_changed(
-        self, session: AsyncSession, tenant_id: str, agent_ids: list[str]
-    ) -> dict[str, int]: ...
-
-    def nudge_controllers(self, tenant_id: str, revisions: dict[str, int]) -> None: ...
-
-
-_skills_change_notifier: SkillsChangeNotifier | None = None
-
-
-def set_skills_change_notifier(notifier: SkillsChangeNotifier | None) -> None:
-    """Register the management-layer notifier for skill attachment/edit changes."""
-    global _skills_change_notifier
-    _skills_change_notifier = notifier
-
-
-async def notify_agent_skills_changed(
-    session: AsyncSession, agent_ids: list[str]
-) -> dict[str, int]:
-    """Bump managed agent definitions + controller revisions before commit."""
-    if _skills_change_notifier is None or not agent_ids:
-        return {}
-    return await _skills_change_notifier.agent_skills_changed(
-        session, require_tenant_id(), agent_ids
-    )
-
-
-def nudge_after_commit(revisions: dict[str, int]) -> None:
-    if _skills_change_notifier is not None and revisions:
-        _skills_change_notifier.nudge_controllers(require_tenant_id(), revisions)
 
 
 _ISOLATED_SKILLS_FEATURE = "skills.isolated"

@@ -181,9 +181,11 @@ resources:
         self,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        # Missing description refused
+        # Missing description on new form refused; legacy {name, content} derives one
         with pytest.raises(TemplateSkillError, match="description"):
-            parse_agent_skills([{"name": "no-desc", "content": "# No desc\n"}])
+            parse_agent_skills(
+                [{"name": "no-desc", "title": "No Desc", "content": "# No desc\n"}]
+            )
         # Frontmatter description preserved when spec omits description
         fm_specs = parse_agent_skills(
             [
@@ -1580,3 +1582,358 @@ resources:
             )
         finally:
             set_skills_change_notifier(None)
+
+    async def test_from_template_console_real_payload_undo_nudge_and_legacy_description(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Blocking #1 (Console real payload with slot=agent name, agents: placeholder
+        matching, unclaimed skills refused), Should-fix #3 (undo restores in-place
+        update and notifies+nudges attached agents), and Should-fix #4 (legacy
+        {name, content} derives description while new form still requires one)."""
+
+        # Should-fix #4: legacy {name, content} derives description from first plain line
+        # or falls back to skill name; new form without description is still refused.
+        legacy_parsed = parse_agent_skills(
+            [
+                {"name": "legacy-one", "content": "\n# Quick Checklist\nStep 1.\n"},
+                {"name": "legacy-blank", "content": "---\n---\n"},
+            ],
+            strict_inline=True,
+        )
+        assert legacy_parsed[0].description == "Quick Checklist"
+        assert legacy_parsed[1].description == "legacy-blank"
+
+        legacy_doc = """agent:
+  name: legacy-bot
+  skills:
+    - name: legacy-one
+      content: |
+        # Quick Checklist
+        Step 1.
+"""
+        validate_template_skills_for_save(legacy_doc)
+
+        for new_form_missing_desc in (
+            {"name": "new-with-title", "title": "Title", "content": "# Body\n"},
+            {
+                "name": "new-with-files",
+                "content": "# Body\n",
+                "files": {"a.txt": "hi"},
+            },
+            {"name": "new-empty-desc", "description": "", "content": "# Body\n"},
+        ):
+            with pytest.raises(TemplateSkillError) as exc_info:
+                parse_agent_skills([new_form_missing_desc], strict_inline=True)
+            assert exc_info.value.code == "invalid_skills"
+
+        # Blocking #1 + Should-fix #3: real HTTP route tests with Console's exact payload
+        class _FakeRoomYaml:
+            async def resolve_defaults(self, _text, inputs, **_kw):
+                return dict(inputs or {})
+
+            async def builtins_for(self, *, user_id, name, email, **_kw):
+                return {"$creator": name or email or user_id}
+
+        tenant_id = require_tenant_id()
+        harness = build_harness(session_factory)
+        harness.protocol.config.feature_flags = {
+            "additional_agent_providers": True,
+            "grok_build": False,
+        }
+        harness.gateway_app.include_router(rooms_router, prefix="/rooms")
+        harness.gateway_app.include_router(templates_router)
+        harness.gateway_app.include_router(skills_router)
+        harness.gateway_app.dependency_overrides[gw_deps.get_agent_store] = lambda: (
+            harness.protocol.agent_store
+        )
+        harness.gateway_app.dependency_overrides[gw_deps.get_room_yaml_service] = (
+            lambda: _FakeRoomYaml()
+        )
+        harness.gateway_app.dependency_overrides[gw_deps.get_trust_client] = lambda: (
+            NullTrustClient()
+        )
+        owner = await add_member(session_factory, "console-v1-owner")
+
+        # Seed owner's Library with a named skill and a clashing skill
+        async with session_factory() as session:
+            store = SkillStore()
+            named_skill = await store.create_with_files(
+                session,
+                Skill(
+                    tenant_id=tenant_id,
+                    slug="my-named",
+                    title="My Named",
+                    description="Existing named skill",
+                    owner_id=owner.id,
+                ),
+                content="---\nname: my-named\ndescription: Existing named skill\n---\n\n# Named\n",
+            )
+            await store.create_with_files(
+                session,
+                Skill(
+                    tenant_id=tenant_id,
+                    slug="shared-notes",
+                    title="My Shared Notes",
+                    description="My own copy",
+                    owner_id=owner.id,
+                ),
+                content="---\nname: shared-notes\ndescription: My own copy\n---\n\n# Personal\n",
+            )
+            v1_singular_doc = """agent:
+  name: notes-v1f
+  provider: claude
+  machine: v1c-box
+  directory: "/tmp/notes-v1f"
+  instructions: "Take notes."
+  skills:
+    - my-named
+    - name: fresh-inline
+      description: Fresh inline skill
+      content: "# Fresh Inline\\n"
+    - name: shared-notes
+      content: |
+        # Template Shared Notes
+        From template.
+"""
+            v1_list_doc = """agents:
+  - name: "{team}-reviewer"
+    provider: claude
+    machine: v1c-box
+    directory: "/tmp/reviewer"
+    instructions: "Review."
+    skills:
+      - my-named
+"""
+            tpl_singular = Template(
+                tenant_id=tenant_id,
+                owner_id=owner.id,
+                name="notes-kit",
+                description="v1 singular",
+                kind="agent",
+                content=v1_singular_doc,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            tpl_list = Template(
+                tenant_id=tenant_id,
+                owner_id=owner.id,
+                name="review-list-kit",
+                description="v1 list",
+                kind="agent",
+                content=v1_list_doc,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            session.add_all([tpl_singular, tpl_list])
+            await session.commit()
+
+        captured_plans: list[tuple[str, tuple[str, ...]]] = []
+
+        async def _fake_create(_self, _tid, _uid, checked):
+            for c in checked:
+                captured_plans.append((c.plan.slot, c.plan.attach_skill_ids))
+            return []
+
+        transport = httpx.ASGITransport(app=harness.app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            ctrl = await enroll_console(harness, client, owner, name="v1c-box")
+            await connect(client, ctrl)
+            assert (
+                await report_status(client, ctrl, 1, providers=[provider("claude")])
+            ).status_code == 200
+
+            def _console_agent(name: str) -> dict[str, object]:
+                return {
+                    # Console sends slot = setup.name (NOT "agent"!)
+                    "slot": name,
+                    "name": name,
+                    "description": "Helper",
+                    "display_name": None,
+                    "instructions": "Take notes.",
+                    "provider": "claude",
+                    "machine": "v1c-box",
+                    "model": None,
+                    "advanced_config": {},
+                    "isolation": "shared",
+                    "auto_mode": False,
+                    "auto_approve": False,
+                    "directory": f"/tmp/{name}",
+                    "addressing": "owner",
+                    "can_manage_agents": False,
+                    "connections": [],
+                }
+
+            # 1a. Singular v1 template with Console's real payload (slot="notes-v1f")
+            # and clash choice "rename" -> attaches my-named, fresh-inline, and shared-notes-notes-kit!
+            with patch(
+                "switch_core.template_runs.TemplateAgents.create",
+                new=_fake_create,
+            ):
+                resp_rename = await client.post(
+                    "/gateway/rooms/from-template",
+                    cookies=cookies_for(owner),
+                    json={
+                        "agents": [_console_agent("notes-v1f")],
+                        "yaml": None,
+                        "inputs": {},
+                        "template_name": "notes-kit",
+                        "template_id": tpl_singular.id,
+                        "skill_resolutions": {"shared-notes": "rename"},
+                    },
+                )
+            assert resp_rename.status_code == 201, resp_rename.text
+            assert len(captured_plans) == 1
+            slot_name, attached_ids = captured_plans[0]
+            assert slot_name == "notes-v1f"
+            async with session_factory() as session:
+                store = SkillStore()
+                fresh = await store.get_by_owner_slug(session, owner.id, "fresh-inline")
+                renamed = await store.get_by_owner_slug(
+                    session, owner.id, "shared-notes-notes-kit"
+                )
+                assert fresh is not None
+                assert renamed is not None
+                assert set(attached_ids) == {named_skill.skill.id, fresh.id, renamed.id}
+
+            # 1b. agents: list with placeholder "{team}-reviewer" matched via inputs
+            captured_plans.clear()
+            with patch(
+                "switch_core.template_runs.TemplateAgents.create",
+                new=_fake_create,
+            ):
+                resp_list = await client.post(
+                    "/gateway/rooms/from-template",
+                    cookies=cookies_for(owner),
+                    json={
+                        "agents": [_console_agent("acme-reviewer")],
+                        "yaml": None,
+                        "inputs": {"team": "acme"},
+                        "template_name": "review-list-kit",
+                        "template_id": tpl_list.id,
+                    },
+                )
+            assert resp_list.status_code == 201, resp_list.text
+            assert captured_plans == [("acme-reviewer", (named_skill.skill.id,))]
+
+            # 1c. Unclaimed template skills refused 422 (never silently skipped!)
+            resp_unclaimed = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [_console_agent("totally-other-agent")],
+                    "yaml": None,
+                    "inputs": {"team": "acme"},
+                    "template_name": "review-list-kit",
+                    "template_id": tpl_list.id,
+                },
+            )
+            assert resp_unclaimed.status_code == 422, resp_unclaimed.text
+            assert (
+                resp_unclaimed.json()["detail"]["code"] == "unmatched_template_skills"
+            )
+
+            # 1d. Unsaved from-template (no template_id) whose yaml has unclaimed skills -> 422
+            resp_no_id_unclaimed = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [_console_agent("totally-other-agent")],
+                    "yaml": v1_list_doc,
+                    "inputs": {"team": "acme"},
+                    "template_name": "unsaved-list",
+                },
+            )
+            assert resp_no_id_unclaimed.status_code == 422, resp_no_id_unclaimed.text
+            assert (
+                resp_no_id_unclaimed.json()["detail"]["code"]
+                == "unmatched_template_skills"
+            )
+
+            # Should-fix #3: undo restoring an in-place update notifies & nudges attached agents!
+            undo_nudged: list[tuple[str, dict[str, int]]] = []
+
+            class _UndoNotifier:
+                async def agent_skills_changed(
+                    self, session: AsyncSession, tid: str, agent_ids: list[str]
+                ) -> dict[str, int]:
+                    return {aid: 99 for aid in agent_ids}
+
+                def nudge_controllers(
+                    self, tid: str, revisions: dict[str, int]
+                ) -> None:
+                    undo_nudged.append((tid, dict(revisions)))
+
+            async with session_factory() as session:
+                suffix = uuid.uuid4().hex[:8]
+                k = ApiKey(
+                    user_id=owner.id,
+                    key_hash=f"hash-undo-nudge-{suffix}",
+                    encrypted_key="enc",
+                    label="undo-agent",
+                    type="agent",
+                )
+                c = Client(
+                    transport_user_id=f"@undo-agent-{suffix}:test.local",
+                    display_name="Undo Agent",
+                    type="agent",
+                )
+                session.add_all([k, c])
+                await session.flush()
+                att_agent = Agent(
+                    name="undo-agent",
+                    description="",
+                    agent_type="always_on",
+                    connector_type="claude_code",
+                    integration_profile="mcp",
+                    owner_id=owner.id,
+                    client_id=c.id,
+                    api_key_id=k.id,
+                    addressing_policy=owner_only_policy([]).model_dump(),
+                )
+                session.add(att_agent)
+                await session.flush()
+                fresh_row = await SkillStore().get_by_owner_slug(
+                    session, owner.id, "fresh-inline"
+                )
+                assert fresh_row is not None
+                await SkillStore().attach_to_agent(session, att_agent.id, fresh_row.id)
+                tpl_row = await session.get(Template, tpl_singular.id)
+                assert tpl_row is not None
+                tpl_row.content = tpl_row.content.replace(
+                    "Fresh Inline", "Fresh Inline V2"
+                )
+                await session.commit()
+
+            set_skills_change_notifier(_UndoNotifier())
+            try:
+                with patch(
+                    "switch_core.template_runs.TemplateAgents.create",
+                    side_effect=RunUndone("simulated failure after update", []),
+                ):
+                    resp_undo = await client.post(
+                        "/gateway/rooms/from-template",
+                        cookies=cookies_for(owner),
+                        json={
+                            "agents": [_console_agent("notes-v1f-2")],
+                            "yaml": None,
+                            "inputs": {},
+                            "template_name": "notes-kit",
+                            "template_id": tpl_singular.id,
+                            "skill_resolutions": {"shared-notes": "use_existing"},
+                        },
+                    )
+                assert resp_undo.status_code == 409, resp_undo.text
+                # Expect 2 nudges for att_agent: one on the in-place update, one on the undo restore!
+                agent_nudges = [
+                    revs
+                    for tid, revs in undo_nudged
+                    if tid == tenant_id and att_agent.id in revs
+                ]
+                assert len(agent_nudges) == 2, (
+                    f"expected 2 nudges (update + undo restore), got {undo_nudged}"
+                )
+            finally:
+                set_skills_change_notifier(None)

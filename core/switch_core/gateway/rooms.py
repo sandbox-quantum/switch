@@ -183,7 +183,7 @@ from switch_core.template_skills import (
     SkillResolutionChoice,
     TemplateSkillError,
     UpdatedSkillSnapshot,
-    extract_template_agent_skills,
+    match_template_skills_to_plans,
     materialize_template_skills,
     parse_agent_skills,
     undo_materialized_template_skills,
@@ -927,22 +927,24 @@ async def run_template_with_agents(
     any_client_skills = any(bool(agent.skills) for agent in body.agents)
     try:
         plans = [agent.plan() for agent in body.agents]
-        if loaded is not None and any(not p.library_skills for p in plans):
-            template_skills = {
-                slot: tuple(specs)
-                for slot, _, specs in extract_template_agent_skills(
-                    loaded.content,
-                    allow_reserved_inline=(
-                        loaded.id == BUDDY_TEMPLATE_ID and not any_client_skills
-                    ),
+        if loaded is not None:
+            plans = match_template_skills_to_plans(
+                loaded.content,
+                plans,
+                inputs=body.inputs,
+                allow_reserved_inline=(
+                    loaded.id == BUDDY_TEMPLATE_ID and not any_client_skills
+                ),
+            )
+        elif body.yaml is not None:
+            yaml_source = vouched_source(body.yaml, None)
+            if yaml_source is None or yaml_source.template_id != BUDDY_TEMPLATE_ID:
+                plans = match_template_skills_to_plans(
+                    body.yaml,
+                    plans,
+                    inputs=body.inputs,
+                    allow_reserved_inline=False,
                 )
-            }
-            plans = [
-                dc_replace(p, library_skills=template_skills[p.slot])
-                if not p.library_skills and p.slot in template_skills
-                else p
-                for p in plans
-            ]
     except (TemplateSkillError, ValueError) as exc:
         code = exc.code if isinstance(exc, TemplateSkillError) else "invalid_skills"
         slug = exc.slug if isinstance(exc, TemplateSkillError) else None

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from dataclasses import replace as dc_replace
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -28,9 +30,13 @@ from switch_core.skill_validation import (
     validate_skill_name,
     validate_skill_total_bytes,
 )
+from switch_core.skills_notify import notify_agent_skills_changed, nudge_after_commit
 from switch_core.template_yaml import load_template_yaml
 from switch_core.trust.client import TrustClient
 from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
+
+if TYPE_CHECKING:
+    from switch_core.template_runs import NewAgentPlan
 
 BUDDY_TEMPLATE_ID = "official:switch-buddy"
 SYSTEM_SKILL_NAMES: frozenset[str] = frozenset({"switch"})
@@ -59,6 +65,7 @@ class TemplateSkillSpec:
     title: str | None = None
     description: str | None = None
     files: tuple[tuple[str, str], ...] = ()
+    legacy_no_description: bool = False
 
     @property
     def files_dict(self) -> dict[str, str]:
@@ -133,6 +140,7 @@ async def undo_materialized_template_skills(
     async with tenant_session(session_factory, tenant_id) as session:
         for skill_id in created_skill_ids:
             await skill_store.delete(session, skill_id)
+        notify_ids: set[str] = set()
         for snap in updated_snapshots:
             await skill_store.update_fields(
                 session,
@@ -147,7 +155,16 @@ async def undo_materialized_template_skills(
                 trust_note=snap.trust_note,
                 trust_checked_sha256=snap.trust_checked_sha256,
             )
+            for att in await skill_store.list_skill_agents(session, snap.skill_id):
+                notify_ids.add(att.id)
+        revisions = (
+            await notify_agent_skills_changed(session, sorted(notify_ids))
+            if notify_ids
+            else {}
+        )
         await session.commit()
+        if revisions:
+            nudge_after_commit(revisions)
 
 
 _FM_BLOCK_RE = re.compile(
@@ -201,25 +218,45 @@ def _normalize_legacy_frontmatter(raw_content: str) -> str:
     return f"{match.group(1)}{candidate_header}{match.group(3)}{match.group(4)}"
 
 
+_LIST_PREFIX_RE = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+)")
+_HR_RE = re.compile(r"^(?:---+|\*\*\*+|___+)$")
+_PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
+
+
+def _derive_legacy_description(content: str, fallback_name: str) -> str:
+    """Derive a plain description from the first plain line of a legacy
+    `{name, content}` skill, falling back to the skill's name."""
+    body = content
+    fm = _FM_BLOCK_RE.match(content)
+    if fm:
+        body = fm.group(4)
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line or _HR_RE.match(line):
+            continue
+        line = line.lstrip("#>").strip()
+        line = _LIST_PREFIX_RE.sub("", line).strip()
+        if line:
+            return line[:1024]
+    return fallback_name[:1024]
+
+
 def _strict_validate_inline_spec(spec: TemplateSkillSpec) -> TemplateSkillSpec:
     """Validate an inline TemplateSkillSpec strictly for Library import."""
+    has_desc = spec.description is not None and bool(spec.description.strip())
+    raw_item: dict[str, Any] = {
+        "name": spec.name,
+        "content": spec.content or "",
+    }
+    if not (spec.legacy_no_description and not has_desc):
+        if spec.title is not None:
+            raw_item["title"] = spec.title
+        if has_desc:
+            raw_item["description"] = spec.description
+        if spec.files:
+            raw_item["files"] = spec.files_dict
     try:
-        return parse_agent_skills(
-            [
-                {
-                    "name": spec.name,
-                    "content": spec.content or "",
-                    **({"title": spec.title} if spec.title is not None else {}),
-                    **(
-                        {"description": spec.description}
-                        if spec.description is not None and spec.description.strip()
-                        else {}
-                    ),
-                    **({"files": spec.files_dict} if spec.files else {}),
-                }
-            ],
-            strict_inline=True,
-        )[0]
+        return parse_agent_skills([raw_item], strict_inline=True)[0]
     except (TemplateSkillError, ValueError) as exc:
         raise TemplateSkillError("invalid_skills", str(exc), slug=spec.name) from exc
 
@@ -312,6 +349,8 @@ def parse_agent_skills(
                 "invalid_skills",
                 f"skill {slug!r} files must be a mapping of relative path to text content.",
             )
+        is_legacy_shape = set(item.keys()) <= {"name", "content"}
+        desc: str | None
         if strict_inline:
             normalized_content = _normalize_legacy_frontmatter(raw_content)
             candidate_desc = (
@@ -321,11 +360,16 @@ def parse_agent_skills(
             )
             desc = validate_skill_description(candidate_desc)
             if not desc:
-                raise TemplateSkillError(
-                    "invalid_skills",
-                    f"Inline skill {slug!r} must include a description (in the template spec or SKILL.md frontmatter).",
-                    slug=slug,
-                )
+                if is_legacy_shape:
+                    desc = validate_skill_description(
+                        _derive_legacy_description(normalized_content, slug)
+                    )
+                else:
+                    raise TemplateSkillError(
+                        "invalid_skills",
+                        f"Inline skill {slug!r} must include a description (in the template spec or SKILL.md frontmatter).",
+                        slug=slug,
+                    )
             validate_skill_content(normalized_content)
             canonical = render_skill_markdown(
                 slug,
@@ -353,6 +397,7 @@ def parse_agent_skills(
                 title=title,
                 description=desc,
                 files=tuple(sorted(validated_files.items())),
+                legacy_no_description=is_legacy_shape and raw_desc is None,
             )
         )
     return specs
@@ -392,6 +437,142 @@ def extract_template_agent_skills(
             label = str(spec.get("display_name") or spec.get("name") or slot)
             out.append((slot, label, parsed))
     return out
+
+
+def _render_name_placeholders(raw_name: str, inputs: dict[str, Any] | None) -> str:
+    if not inputs or "{" not in raw_name:
+        return raw_name
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1).strip()
+        val = inputs.get(key)
+        return str(val) if val is not None and str(val) != "" else match.group(0)
+
+    return _PLACEHOLDER_RE.sub(_replace, raw_name)
+
+
+def _placeholder_name_regex(rendered_name: str) -> re.Pattern[str] | None:
+    if "{" not in rendered_name or "}" not in rendered_name:
+        return None
+    parts: list[str] = []
+    pos = 0
+    for match in _PLACEHOLDER_RE.finditer(rendered_name):
+        parts.append(re.escape(rendered_name[pos : match.start()]))
+        parts.append(r".+")
+        pos = match.end()
+    parts.append(re.escape(rendered_name[pos:]))
+    return re.compile(r"\A" + "".join(parts) + r"\Z")
+
+
+def match_template_skills_to_plans(
+    document: str,
+    plans: Sequence[NewAgentPlan],
+    *,
+    inputs: dict[str, Any] | None = None,
+    allow_reserved_inline: bool = False,
+) -> list[NewAgentPlan]:
+    """Attach template-declared skills to resolved `POST /rooms/from-template` plans.
+
+    - Single `agent:` form: when there is one plan, it takes the agent's skills
+      regardless of what `slot` name the client sent.
+    - `agents:` list or v2 `resources:`: matches each template agent after
+      rendering `{param}` placeholders (and falling back to placeholder regex
+      matching when a Console-only param is absent from `inputs`).
+    - Never silently skips skills: if a template declares skills that no plan
+      claimed, raises `TemplateSkillError("unmatched_template_skills", ...)`.
+    """
+    data = load_template_yaml(document)
+    if not isinstance(data, dict):
+        return list(plans)
+
+    entries: list[tuple[str, str, bool, tuple[TemplateSkillSpec, ...]]] = []
+    resources = data.get("resources")
+    if isinstance(resources, dict):
+        for key, spec in resources.items():
+            if isinstance(spec, dict) and spec.get("type") == "agent":
+                raw_skills = spec.get("skills")
+                if not raw_skills:
+                    continue
+                parsed = parse_agent_skills(
+                    raw_skills,
+                    allow_reserved_inline=allow_reserved_inline,
+                    strict_inline=not allow_reserved_inline,
+                )
+                if parsed:
+                    raw_name = str(spec.get("name") or key)
+                    entries.append((str(key), raw_name, False, tuple(parsed)))
+    elif isinstance(data.get("agent"), dict):
+        spec = data["agent"]
+        raw_skills = spec.get("skills")
+        if raw_skills:
+            parsed = parse_agent_skills(
+                raw_skills,
+                allow_reserved_inline=allow_reserved_inline,
+                strict_inline=not allow_reserved_inline,
+            )
+            if parsed:
+                raw_name = str(spec.get("name") or "agent")
+                entries.append(("agent", raw_name, True, tuple(parsed)))
+    elif isinstance(data.get("agents"), list):
+        for idx, spec in enumerate(data["agents"]):
+            if not isinstance(spec, dict):
+                continue
+            raw_skills = spec.get("skills")
+            if not raw_skills:
+                continue
+            parsed = parse_agent_skills(
+                raw_skills,
+                allow_reserved_inline=allow_reserved_inline,
+                strict_inline=not allow_reserved_inline,
+            )
+            if parsed:
+                raw_name = str(spec.get("name") or f"agent-{idx + 1}")
+                entries.append((raw_name, raw_name, False, tuple(parsed)))
+
+    if not entries:
+        return list(plans)
+
+    claimed: set[int] = set()
+    matched_by_index: dict[int, tuple[TemplateSkillSpec, ...]] = {}
+    for raw_slot, raw_name, is_singular, specs in entries:
+        rendered = _render_name_placeholders(raw_name, inputs)
+        chosen: int | None = None
+        if is_singular and len(plans) == 1 and 0 not in claimed:
+            chosen = 0
+        if chosen is None:
+            for idx, plan in enumerate(plans):
+                if idx in claimed:
+                    continue
+                if (
+                    plan.slot == raw_slot
+                    or plan.slot == rendered
+                    or plan.name == rendered
+                ):
+                    chosen = idx
+                    break
+        if chosen is None:
+            pattern = _placeholder_name_regex(rendered)
+            if pattern is not None:
+                for idx, plan in enumerate(plans):
+                    if idx in claimed:
+                        continue
+                    if pattern.match(plan.name) or pattern.match(plan.slot):
+                        chosen = idx
+                        break
+        if chosen is None:
+            raise TemplateSkillError(
+                "unmatched_template_skills",
+                f"Template skills for agent '{rendered}' could not be matched to any agent in this run.",
+            )
+        claimed.add(chosen)
+        matched_by_index[chosen] = specs
+
+    return [
+        dc_replace(plan, library_skills=matched_by_index[idx])
+        if not plan.library_skills and idx in matched_by_index
+        else plan
+        for idx, plan in enumerate(plans)
+    ]
 
 
 async def _find_identical_renamed_copy(
@@ -1073,10 +1254,10 @@ async def skill_template_update_flags(
 
     flags: dict[str, bool] = {}
     for s in candidates:
-        spec_map = specs_by_template_id.get(s.template_id or "")
-        if not spec_map:
+        tpl_specs = specs_by_template_id.get(s.template_id or "")
+        if not tpl_specs:
             continue
         bundle = await skill_store.get_bundle(session, s.id)
-        if bundle is not None and skill_has_template_update(bundle, spec_map):
+        if bundle is not None and skill_has_template_update(bundle, tpl_specs):
             flags[s.id] = True
     return flags
