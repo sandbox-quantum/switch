@@ -365,8 +365,9 @@ it("shows the workspace's catalog, everything on Discover and what the person ha
   expect(button(/^Example/, grid(page)!)).toBeDefined();
   expect(page.querySelector('button[aria-label="Connect Example"]')).not.toBeNull();
   expect(button(/^Linear/, grid(page)!)).toBeUndefined();
-  expect(button(/^Linear/, comingSoonGrid(page)!)?.disabled).toBe(true);
-  expect(button(/^Linear/, comingSoonGrid(page)!)?.textContent).toMatch(/Coming soon/);
+  expect(comingSoonGrid(page)?.textContent).toContain('Linear');
+  expect(comingSoonGrid(page)?.querySelector('button')).toBeNull();
+  expect(page.querySelector('#connectors-coming-soon')?.textContent).toMatch(/^Coming soon/);
 
   await act(async () => page.querySelector<HTMLElement>('button[aria-label="Yours"]')!.click());
   await vi.waitFor(() => expect(button(/^Example/, grid(page)!)).toBeUndefined());
@@ -397,7 +398,7 @@ it("lists the ones that can't be used here last in their section", async () => {
     .filter((text) => /^(Atlassian|GitHub|Example)/.test(text))
     .map((text) => text.match(/^(Atlassian|GitHub|Example)/)![1]);
   expect(names).toEqual(['Example', 'Atlassian', 'GitHub']);
-  expect(page.querySelector('#connectors-built')?.textContent).toMatch(/^Supported/);
+  expect(comingSoonGrid(page)?.textContent).toContain('Linear');
 });
 
 it('stays on the tab the person picks', async () => {
@@ -531,7 +532,7 @@ it('says when a search on Yours finds only a coming soon service on Discover', a
     expect(page.textContent).toContain('None of your connectors match “linear”.')
   );
   await act(async () => button(/^Search Discover for/, page)!.click());
-  await vi.waitFor(() => expect(button(/^Linear/, comingSoonGrid(page)!)).toBeDefined());
+  await vi.waitFor(() => expect(comingSoonGrid(page)?.textContent).toContain('Linear'));
 });
 
 it('offers a way to Discover from an empty Yours', async () => {

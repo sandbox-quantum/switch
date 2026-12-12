@@ -353,8 +353,8 @@ it('turns a connected on/off service on with no level to choose', async () => {
 
   await vi.waitFor(() => expect(exampleSwitch(el)).not.toBeNull());
   expect(el.textContent).toContain('Off');
-  expect(el.textContent).toContain('helper acts as you at Example');
-  expect(el.textContent).toContain('within a minute');
+  expect(el.textContent).toContain('When enabled, helper accesses Example on your behalf');
+  expect(el.textContent).toContain('within one minute');
   expect(el.textContent).not.toContain('stays valid at Example');
   await act(async () => exampleSwitch(el)!.click());
   await vi.waitFor(() =>
@@ -500,7 +500,7 @@ it('says a key service is used with the owner’s key, and nothing of tokens exp
 
   await vi.waitFor(() => expect(exampleSwitch(el)).not.toBeNull());
   expect(el.textContent).toContain(
-    'On, helper uses Example with your key, as far as the key allows. Turning it off stops its sessions using Example within a minute.'
+    "When enabled, helper accesses Example using your key, within the key's permissions. Disabling access takes effect within one minute."
   );
   expect(el.textContent).not.toContain('token');
   expect(el.textContent).not.toContain('expires');
