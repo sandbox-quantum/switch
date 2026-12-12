@@ -39,7 +39,6 @@ PLACEHOLDERS = {
     "intercom",
     "launchdarkly",
     "microsoft-365",
-    "miro",
     "new-relic",
     "pagerduty",
     "servicenow",
@@ -75,6 +74,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "linear",
         "monday",
         "marketo",
+        "miro",
         "salesforce",
         "snowflake",
         "stripe",
@@ -100,6 +100,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-workspace",
         "linear",
         "marketo",
+        "miro",
         "monday",
         "notion",
         "pendo",
@@ -126,6 +127,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["notion"].skill_files
     assert "SKILL.md" in CATALOG["sentry"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
+    assert "SKILL.md" in CATALOG["miro"].skill_files
     assert "SKILL.md" in CATALOG["monday"].skill_files
     assert "SKILL.md" in CATALOG["pendo"].skill_files
     assert "SKILL.md" in CATALOG["salesforce"].skill_files
@@ -3647,10 +3649,11 @@ def test_only_the_google_products_ask_the_level_before_signing_in():
         for slug, entry in CATALOG.items()
         if entry.definition.pick_level_at_connect
     }
-    assert picking == set(GOOGLE_PRODUCTS)
+    assert picking == set(GOOGLE_PRODUCTS) | {"miro"}
     # Every other entry is signed in to at its highest level, as before.
     assert connect_levels(CATALOG["linear"].definition) == ["write"]
     assert connect_levels(CATALOG["google-docs"].definition) == ["read", "write"]
+    assert connect_levels(CATALOG["miro"].definition) == ["read", "write"]
 
 
 def test_google_workspace_is_replaced_by_the_products():
