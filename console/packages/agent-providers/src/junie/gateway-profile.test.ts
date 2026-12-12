@@ -1,5 +1,15 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -122,6 +132,45 @@ describe("Junie's model profile at the provider gateway", () => {
     expect(JSON.parse(await readFile(profile, 'utf8')).id).toBe('grok-4');
     if (process.platform !== 'win32') expect((await stat(profile)).mode & 0o777).toBe(0o600);
   });
+
+  it('replaces a config and profile left readable to others with private ones, whole, leaving nothing behind', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'junie-gateway-'));
+    const config = join(dir, 'config.json');
+    const profile = join(dir, 'models', 'switch.json');
+    await mkdir(join(dir, 'models'));
+    await writeFile(config, JSON.stringify({ theme: 'dark' }), { mode: 0o644 });
+    await writeFile(profile, '{}', { mode: 0o644 });
+    await chmod(config, 0o644);
+    await chmod(profile, 0o644);
+    const env = junieGatewayEnvironment({ provider: 'openai', endpoint: ENDPOINT, token: TOKEN });
+    await prepareJunieGatewayHome({ ...env, JUNIE_HOME: dir });
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({
+      theme: 'dark',
+      model: 'custom:switch',
+    });
+    if (process.platform !== 'win32') {
+      expect((await stat(config)).mode & 0o777).toBe(0o600);
+      expect((await stat(profile)).mode & 0o777).toBe(0o600);
+    }
+    // No temporary file is left beside them.
+    expect((await readdir(dir)).sort()).toEqual(['config.json', 'models']);
+    expect(await readdir(join(dir, 'models'))).toEqual(['switch.json']);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'writes through no link left where the config goes',
+    async () => {
+      dir = await mkdtemp(join(tmpdir(), 'junie-gateway-'));
+      const elsewhere = join(dir, 'elsewhere.json');
+      await writeFile(elsewhere, '{"kept":true}');
+      await mkdir(join(dir, 'home'));
+      await symlink(elsewhere, join(dir, 'home', 'config.json'));
+      const env = junieGatewayEnvironment({ provider: 'openai', endpoint: ENDPOINT, token: TOKEN });
+      await prepareJunieGatewayHome({ ...env, JUNIE_HOME: join(dir, 'home') });
+      expect(await readFile(elsewhere, 'utf8')).toBe('{"kept":true}');
+      expect((await stat(join(dir, 'home', 'config.json'))).isFile()).toBe(true);
+    }
+  );
 
   it('switches the home to the Bedrock proxy, and back', async () => {
     dir = await mkdtemp(join(tmpdir(), 'junie-gateway-'));

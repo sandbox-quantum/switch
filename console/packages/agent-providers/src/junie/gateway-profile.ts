@@ -1,6 +1,9 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { constants } from 'node:fs';
+import { mkdir, mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { replaceFile } from '../host/replace-file';
 import type { ModelProvider } from '../model-key-login';
 import { defaultModel } from '../providers/default-models';
 import type { GatewayModelKey } from '../providers/support';
@@ -160,6 +163,33 @@ async function readConfig(path: string): Promise<Record<string, unknown>> {
   }
 }
 
+/**
+ * Writes `text` to `path` whole or not at all, private to this user: into a
+ * fresh file beside it (never one already there, nor through a link), renamed
+ * over it. A launch reading it meanwhile reads the old file or the new, never
+ * half of one, and a file Junie made readable to others is replaced, not
+ * kept with its permissions.
+ */
+async function writePrivate(path: string, text: string): Promise<void> {
+  const temporary = `${path}.${randomBytes(6).toString('hex')}.switch-new`;
+  const file = await open(
+    temporary,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+    0o600
+  );
+  try {
+    try {
+      await file.writeFile(text);
+    } finally {
+      await file.close();
+    }
+    await replaceFile(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
+
 function object(text: string, name: string): Record<string, unknown> {
   const value = JSON.parse(text) as unknown;
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -172,7 +202,8 @@ function object(text: string, name: string): Record<string, unknown> {
  * Junie's home: `JUNIE_HOME` where the login names one (the agent's own), or
  * a folder of the launch's own otherwise (a sign-in check), removed by
  * `cleanup`. Only Switch's profile, proxy and choice in `config.json` change;
- * anything else Junie keeps there stays. Files are private to this user.
+ * anything else Junie keeps there stays. Each file is replaced whole, private
+ * to this user (`writePrivate`).
  * `env` comes back with `JUNIE_HOME` set and the JSON variables taken out.
  * Without either, `env` comes back as it is.
  */
@@ -199,17 +230,16 @@ export async function prepareJunieGatewayHome(
       config.provider = PROXY_NAME;
       if (config.model === JUNIE_GATEWAY_MODEL) delete config.model;
     } else if (profile) {
-      await writeFile(
+      await writePrivate(
         profilePath,
-        JSON.stringify(object(profile, JUNIE_GATEWAY_PROFILE), null, 2),
-        { mode: 0o600 }
+        JSON.stringify(object(profile, JUNIE_GATEWAY_PROFILE), null, 2)
       );
       if (proxies.length > 0) config.proxies = proxies;
       else delete config.proxies;
       if (config.provider === PROXY_NAME) delete config.provider;
       config.model = JUNIE_GATEWAY_MODEL;
     }
-    await writeFile(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+    await writePrivate(configPath, JSON.stringify(config, null, 2));
   } catch (error) {
     await cleanup?.();
     throw error;
