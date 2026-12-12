@@ -3,7 +3,7 @@ name: Calendly
 category: Meetings
 description: Look up event types, availability, contacts, and scheduled meetings, or schedule and manage events in Calendly as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: Calendly
 links:
   documentation: https://developer.calendly.com/docs/mcp/calendly-mcp-server

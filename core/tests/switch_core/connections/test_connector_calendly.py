@@ -55,7 +55,7 @@ from switch_core.connections.registry import (
 from switch_core.connections.sign_in_flows import SignInFlows, StoredFlow, digest
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS
+from switch_core.feature_flags import BETA_CONNECTORS
 from switch_core.keys import Keyring, MasterKey
 from switch_core.outbound import OutboundPolicy, OutboundURLRefused
 
@@ -86,7 +86,7 @@ def _broker(
         workspace_gate=False,
         public_url=public_url,
         allow_non_expiring_keys=False,
-        feature_flags={EXPERIMENTAL_CONNECTORS: flag_on},
+        feature_flags={BETA_CONNECTORS: flag_on},
     )
 
 
@@ -94,7 +94,7 @@ def test_calendly_catalog_gating_pick_level_and_classification() -> None:
     entry = CATALOG["calendly"]
     defn = entry.definition
     assert defn.enabled is True
-    assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.feature_flag == BETA_CONNECTORS
     assert defn.adapter == "oauth"
     assert defn.category == "Meetings"
     assert defn.publisher == "Calendly"
@@ -215,7 +215,7 @@ def test_calendly_catalog_gating_pick_level_and_classification() -> None:
     for forbidden in SKILL_FORBIDDEN:
         assert forbidden.lower() not in lower_skill
 
-    # Experimental feature flag gating
+    # Beta feature flag gating
     broker_off = _broker(False)
     assert broker_off.is_enabled("calendly") is False
     with pytest.raises(ServiceError) as exc:
@@ -224,7 +224,7 @@ def test_calendly_catalog_gating_pick_level_and_classification() -> None:
 
     broker_on = _broker(True)
     assert broker_on.is_enabled("calendly") is True
-    assert broker_on.is_experimental("calendly") is True
+    assert broker_on.is_beta("calendly") is True
 
 
 def test_calendly_build_adapters_requires_public_url_when_flag_enabled() -> None:
@@ -242,7 +242,7 @@ def test_calendly_build_adapters_requires_public_url_when_flag_enabled() -> None
         oauth_clients={},
         http=http,
         registration=reg_no_public,
-        feature_flags={EXPERIMENTAL_CONNECTORS: False},
+        feature_flags={BETA_CONNECTORS: False},
     )
     assert "calendly" not in adapters_off
 
@@ -254,7 +254,7 @@ def test_calendly_build_adapters_requires_public_url_when_flag_enabled() -> None
             oauth_clients={},
             http=http,
             registration=reg_no_public,
-            feature_flags={EXPERIMENTAL_CONNECTORS: True},
+            feature_flags={BETA_CONNECTORS: True},
         )
 
     # Flag on + HTTPS public URL: registers Core HTTPS callback only
@@ -271,7 +271,7 @@ def test_calendly_build_adapters_requires_public_url_when_flag_enabled() -> None
         oauth_clients={},
         http=http,
         registration=reg_with_public,
-        feature_flags={EXPERIMENTAL_CONNECTORS: True},
+        feature_flags={BETA_CONNECTORS: True},
     )
     adapter = adapters_on["calendly"]
     assert isinstance(adapter, OAuthAdapter)
