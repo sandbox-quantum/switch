@@ -61,6 +61,7 @@ import { CONTROLLER_CREDENTIAL, type SecretStore } from './secrets';
 import type { SelfUpdater } from './self-update';
 import { SocketCalls } from './socket-calls';
 import {
+  ChosenBoxLoginRefused,
   noSessionMidTurn,
   type ProviderLocator,
   type ProviderSeed,
@@ -680,7 +681,13 @@ export async function runController(
     ensureCredentials: async (agentId, provider, modelLogin) =>
       ensureRelayCredentials(
         agentId,
-        isProvider(provider) ? await providers.givenLogin(provider, modelLogin) : null,
+        // A refused pick withdraws the login; starting the agent says why.
+        isProvider(provider)
+          ? await providers.givenLogin(provider, modelLogin).catch((error: unknown) => {
+              if (error instanceof ChosenBoxLoginRefused) return null;
+              throw error;
+            })
+          : null,
         { runtime, relay, log, ...(boxed ? { box: { front: boxed.frontLogin() } } : {}) }
       ),
     givenLogin: (provider, modelLogin) => providers.givenLogin(provider, modelLogin),

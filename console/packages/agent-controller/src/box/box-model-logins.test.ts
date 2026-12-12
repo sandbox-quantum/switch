@@ -11,7 +11,7 @@ import { silentLogger } from '../log';
 import { boxModelProvidersFor, modelProviderOf } from '../model-logins';
 import type { SealedLoginResponse } from '../schemas';
 import { type BoxModelLogin, type GivenLogin, SealedLogins } from '../sealed-logins';
-import { ProviderStatuses } from '../status';
+import { ChosenBoxLoginRefused, ProviderStatuses } from '../status';
 import { FakeLocator, FakeRuntime } from '../testing/fake-runtime';
 import { BoxModelLogins, givenLoginFromBoxModelLogin } from './box-model-logins';
 import { ChatgptTokenCache } from './chatgpt-tokens';
@@ -188,6 +188,25 @@ describe('the box’s model logins', () => {
     expect(fetches.filter((id) => id === 'model:anthropic')).toHaveLength(3);
   });
 
+  it('passes over one its check refused for the next that fits, and gives it only when none does', async () => {
+    held['model:anthropic'] = boxLogin('anthropic');
+    held['model:amazon-bedrock'] = boxLogin('amazon-bedrock');
+    const box = logins();
+    const refused = (login: GivenLogin) => login.boxModelLogin === 'anthropic';
+    expect((await box.resolve('claude', undefined, refused))?.login.boxModelLogin).toBe(
+      'amazon-bedrock'
+    );
+    // Picked or not, a refused one comes after any that fits.
+    expect((await box.resolve('claude', 'anthropic', refused))?.login.boxModelLogin).toBe(
+      'amazon-bedrock'
+    );
+    held['model:amazon-bedrock'] = undefined;
+    box.forget('amazon-bedrock');
+    expect((await box.resolve('claude', undefined, refused))?.login.boxModelLogin).toBe(
+      'anthropic'
+    );
+  });
+
   it('says why one can’t be opened, and tries the next', async () => {
     held['model:anthropic'] = boxLogin('anthropic');
     const box = new BoxModelLogins({
@@ -301,13 +320,61 @@ describe('a provider signing in with the box’s model login', () => {
     expect((await providers.givenLogin('cline', 'xai'))?.boxModelLogin).toBe('anthropic');
   });
 
-  it('doesn’t give an agent a picked box login its model provider refuses', async () => {
+  it('says a picked box login its model provider refuses failed, rather than giving the agent another', async () => {
     give('model:anthropic', 'model-key', key('anthropic', { model: 'claude-sonnet-5' }));
     give('model:groq', 'model-key', key('groq', { model: 'llama-3.3-70b-versatile' }));
     const { providers } = statuses({
       check: async (login) => (login.revision.startsWith('model:groq') ? 'rejected' : 'ok'),
     });
-    expect((await providers.givenLogin('cline', 'groq'))?.boxModelLogin).toBe('anthropic');
+    const refused = providers.givenLogin('cline', 'groq');
+    await expect(refused).rejects.toBeInstanceOf(ChosenBoxLoginRefused);
+    await expect(refused).rejects.toMatchObject({
+      reason: 'provider_login_expired',
+      message: expect.stringMatching(/^The box's Groq login didn't work: Groq didn't accept/),
+    });
+    // Agents that picked none still get the one that works.
+    expect((await providers.givenLogin('cline'))?.boxModelLogin).toBe('anthropic');
+  });
+
+  it('passes over a box login its check refused, for the next one that fits', async () => {
+    give('model:anthropic', 'model-key', key('anthropic', { model: 'claude-sonnet-5' }));
+    give('model:amazon-bedrock', 'model-key', key('amazon-bedrock', { region: 'eu-central-1' }));
+    const checked: string[] = [];
+    const { providers } = statuses({
+      check: async (login) => {
+        checked.push(login.revision);
+        return login.revision.startsWith('model:anthropic') ? 'rejected' : 'ok';
+      },
+    });
+    // One mistyped Anthropic key doesn't sign out what works on Bedrock.
+    for (const provider of ['claude', 'cline'])
+      expect(await providers.check(provider, { verify: true }), provider).toMatchObject({
+        auth: 'ok',
+        auth_source: 'sealed',
+        box_model_login: 'amazon-bedrock',
+      });
+    expect(await providers.givenLogin('claude')).toMatchObject({
+      kind: 'bedrock',
+      boxModelLogin: 'amazon-bedrock',
+    });
+    // Later checks go straight to the one that works.
+    checked.length = 0;
+    expect((await providers.check('cline')).box_model_login).toBe('amazon-bedrock');
+    expect(checked.every((revision) => revision.startsWith('model:amazon-bedrock'))).toBe(true);
+    // An agent that picked the refused one is told it failed.
+    await expect(providers.givenLogin('cline', 'anthropic')).rejects.toThrow(
+      /^The box's Anthropic login didn't work/
+    );
+  });
+
+  it('says a picked box login failed when it is the one the provider was refused on', async () => {
+    give('model:anthropic', 'model-key', key('anthropic', { model: 'claude-sonnet-5' }));
+    const { providers } = statuses({ check: async () => 'rejected' });
+    expect((await providers.check('cline', { verify: true })).auth).toBe('expired');
+    await expect(providers.givenLogin('cline', 'anthropic')).rejects.toThrow(
+      /^The box's Anthropic login didn't work/
+    );
+    expect(await providers.givenLogin('cline')).toBeNull();
   });
 
   it('says the box’s login was refused, with the model provider’s name', async () => {

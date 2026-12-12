@@ -135,11 +135,14 @@ export class BoxModelLogins {
    * `choice` where the box has that one and the provider can use it, else
    * the first of its model providers the box has a login for. Null when none
    * fits, or box model logins aren't offered. One that can't be opened is
-   * said, and the next is tried. A failure to reach Switch throws.
+   * said, and the next is tried; so is one `refused` names (its check refused
+   * it), which comes back only when nothing else fits. A failure to reach
+   * Switch throws.
    */
   async resolve(
     provider: string,
-    choice?: string
+    choice?: string,
+    refused?: (login: GivenLogin) => boolean
   ): Promise<{ login: GivenLogin; problems: LoginProblem[] } | null> {
     if (!this.enabled()) return null;
     const candidates = boxModelProvidersFor(provider);
@@ -148,6 +151,7 @@ export class BoxModelLogins {
       ...candidates.filter((each) => each !== choice),
     ];
     const problems: LoginProblem[] = [];
+    let refusedOne: GivenLogin | null = null;
     for (const modelProvider of ordered) {
       const got = await this.get(modelProvider);
       if ('problem' in got) {
@@ -155,8 +159,9 @@ export class BoxModelLogins {
         continue;
       }
       const login = givenLoginFromBoxModelLogin(provider, got.login);
-      if (login) return { login, problems };
+      if (login && refused?.(login)) refusedOne ??= login;
+      else if (login) return { login, problems };
     }
-    return null;
+    return refusedOne ? { login: refusedOne, problems } : null;
   }
 }
