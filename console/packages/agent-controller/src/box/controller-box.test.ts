@@ -8,6 +8,7 @@ import {
   generateSealingKeyPair,
   HUB_CLOSE,
   HUB_PROTOCOL,
+  modelKeyLoginCredential,
   providerRuntimeIds,
   sealProviderLogin,
 } from '@switch-console/agent-providers';
@@ -908,6 +909,46 @@ describe('runController on a split box with the provider gateway', () => {
     } as never)) as { env: Record<string, string>; done: () => void };
     expect(kept.env).toEqual({ COPILOT_GITHUB_TOKEN: 'github_pat_given' });
     kept.done();
+    // A model provider's key Junie or Cline runs on is checked as an agent runs
+    // it: through the gateway (Junie's Bedrock proxy or model profile, Cline's
+    // settings), every model provider a box offers them, never the key.
+    const modelKey = (provider: string, key: Record<string, string>) =>
+      ({
+        status: 'connected',
+        provider,
+        revision: '1',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({ key: 'REAL-model-key', ...key } as never),
+      }) as never;
+    const keys: Record<string, string>[] = [
+      { provider: 'amazon-bedrock', region: 'eu-central-1' },
+      { provider: 'xai' },
+      { provider: 'groq' },
+      { provider: 'anthropic' },
+    ];
+    for (const key of keys) {
+      const junie = (await probeEnv!('junie', modelKey('junie', key))) as {
+        env: Record<string, string>;
+        done: () => void;
+      };
+      expect(junie).not.toBeNull();
+      expect(JSON.stringify(junie.env)).not.toContain('REAL');
+      expect(JSON.stringify(junie.env)).toContain('swpg_');
+      expect(junie.env.JUNIE_API_KEY).toBe('');
+      expect(
+        key.provider === 'amazon-bedrock'
+          ? junie.env.SWITCH_JUNIE_BEDROCK_PROXY
+          : junie.env.SWITCH_JUNIE_MODEL_PROFILE
+      ).toBeTruthy();
+      junie.done();
+    }
+    const cline = (await probeEnv!(
+      'cline',
+      modelKey('cline', { provider: 'amazon-bedrock', region: 'eu-central-1' })
+    )) as { env: Record<string, string>; done: () => void };
+    expect(JSON.stringify(cline.env)).not.toContain('REAL');
+    expect(cline.env.CLINE_API_KEY?.startsWith('swpg_')).toBe(true);
+    cline.done();
   });
 });
 
