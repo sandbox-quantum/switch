@@ -515,10 +515,20 @@ export function MachineProviderPicker<P extends string>({
   // A provider no Switch Cloud device runs, whatever the device has reported so far.
   const keptOff = (option: MachineProviderOption<P>) =>
     cloud && !option.ready ? (offCloud?.(option.id) ?? null) : null;
+  // Switch Cloud's check of it hasn't run yet: its CLIs come with the box, so
+  // the check is soon, and may well find it signed in. A person's own machine
+  // can take longer to report, and a login is how a headless one gets one.
+  const checking = (option: MachineProviderOption<P>) =>
+    cloud && !option.ready && (option.problem?.endsWith('not checked yet') ?? false);
   // Installed there but not signed in, with a login the machine can be given.
   const givable = acceptsLogins
     ? options.filter(
-        (option) => !option.ready && !missing(option) && !keptOff(option) && loginOffered(option.id)
+        (option) =>
+          !option.ready &&
+          !missing(option) &&
+          !keptOff(option) &&
+          !checking(option) &&
+          loginOffered(option.id)
       )
     : [];
   const [giving, setGiving] = useState<P | null>(null);
@@ -527,13 +537,15 @@ export function MachineProviderPicker<P extends string>({
       ? 'Ready'
       : keptOff(option)
         ? keptOff(option)
-        : cloud && missing(option)
-          ? 'Coming soon'
-          : loginInCard && option.problem === 'not installed'
-            ? `Not installed on ${machineName}`
-            : loginInCard && option.problem === 'not available'
-              ? `Not available on ${machineName}`
-              : capitalize(option.problem);
+        : checking(option)
+          ? 'Checking…'
+          : cloud && missing(option)
+            ? 'Coming soon'
+            : loginInCard && option.problem === 'not installed'
+              ? `Not installed on ${machineName}`
+              : loginInCard && option.problem === 'not available'
+                ? `Not available on ${machineName}`
+                : capitalize(option.problem);
 
   useEffect(() => {
     if (value) return;

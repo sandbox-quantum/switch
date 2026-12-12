@@ -178,14 +178,53 @@ describe('NewAgentDialog', () => {
     expect(
       screen.queryByRole('button', { name: 'Sign in with OpenCode on Switch Cloud' })
     ).toBeNull();
-    // Not reported yet, so a login may be what it needs.
+    // Not reported yet: Switch Cloud's check is still to run, and may find it signed in.
+    expect(screen.getByRole('button', { name: /^Antigravity/ }).textContent).toContain('Checking…');
+    expect(
+      screen.queryByRole('button', { name: 'Sign in with Antigravity on Switch Cloud' })
+    ).toBeNull();
+  });
+
+  it('says Checking… on Switch Cloud cards before it reports, then shows what it found', () => {
+    const unreported = { ...cloud, providers: [], providersSettled: false };
+    const host = hostWith({ devices: [unreported], loginOffered: () => true });
+    const { rerender } = render(
+      <Dialog open>
+        <DialogContent>
+          <NewAgentDialog host={host} />
+        </DialogContent>
+      </Dialog>
+    );
+    for (const name of [/^Claude/, /^Codex/])
+      expect(screen.getByRole('button', { name }).textContent).toContain('Checking…');
+    expect(screen.queryByRole('button', { name: /^Sign in with/ })).toBeNull();
+
+    rerender(
+      <Dialog open>
+        <DialogContent>
+          <NewAgentDialog host={{ ...host, devices: [cloud] }} />
+        </DialogContent>
+      </Dialog>
+    );
+    expect(screen.getByRole('button', { name: /^Claude/ }).textContent).toContain('Ready');
+    expect(screen.getByRole('button', { name: /^Codex/ }).textContent).toContain('Not signed in');
+    expect(screen.getByRole('button', { name: 'Sign in with Codex on Switch Cloud' })).toBeTruthy();
+  });
+
+  it('offers Sign in on a person’s own machine for a provider it has not reported yet', () => {
+    show(
+      hostWith({
+        devices: [laptop],
+        providers: [...providers, { id: 'antigravity', name: 'Antigravity', fields: [] }],
+        loginOffered: () => true,
+      })
+    );
+    // Its report can take longer, and a login is how a headless machine gets one.
     expect(screen.getByRole('button', { name: /^Antigravity/ }).textContent).toContain(
       'Not checked yet'
     );
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Sign in with Antigravity on Switch Cloud' })
-    );
-    expect(screen.getByText('Give Switch Cloud a antigravity login')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Antigravity on laptop' }));
+    expect(screen.getByText('Give laptop a antigravity login')).toBeTruthy();
   });
 
   it('says on Switch Cloud that a provider kept off it runs on your own computer, offering no login', () => {
