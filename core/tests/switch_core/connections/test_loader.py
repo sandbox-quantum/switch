@@ -34,7 +34,6 @@ PLACEHOLDERS = {
     "clickup",
     "dropbox",
     "intercom",
-    "launchdarkly",
     "microsoft-365",
     "new-relic",
     "servicenow",
@@ -70,6 +69,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "pagerduty",
         "pendo",
         "sentry",
+        "launchdarkly",
         "linear",
         "monday",
         "marketo",
@@ -101,6 +101,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-workspace",
         "grafana",
         "hubspot",
+        "launchdarkly",
         "linear",
         "marketo",
         "miro",
@@ -132,6 +133,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["grafana"].skill_files
     assert "SKILL.md" in CATALOG["notion"].skill_files
     assert "SKILL.md" in CATALOG["sentry"].skill_files
+    assert "SKILL.md" in CATALOG["launchdarkly"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
     assert "SKILL.md" in CATALOG["miro"].skill_files
     assert "SKILL.md" in CATALOG["monday"].skill_files
@@ -3659,6 +3661,7 @@ def test_only_the_google_products_ask_the_level_before_signing_in():
         if entry.definition.pick_level_at_connect
     }
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert picking == set(GOOGLE_PRODUCTS) | {"miro"}
     # Every other entry is signed in to at its highest level, as before.
     assert connect_levels(CATALOG["linear"].definition) == ["write"]
@@ -3671,6 +3674,13 @@ def test_only_the_google_products_ask_the_level_before_signing_in():
     assert connect_levels(CATALOG["google-docs"].definition) == ["read", "write"]
     assert connect_levels(CATALOG["grafana"].definition) == ["read", "write"]
 >>>>>>> feat/connector-grafana
+=======
+    assert picking == set(GOOGLE_PRODUCTS) | {"launchdarkly"}
+    # Every other entry is signed in to at its highest level, as before.
+    assert connect_levels(CATALOG["linear"].definition) == ["write"]
+    assert connect_levels(CATALOG["google-docs"].definition) == ["read", "write"]
+    assert connect_levels(CATALOG["launchdarkly"].definition) == ["read", "write"]
+>>>>>>> feat/connector-launchdarkly
 
 
 def test_google_workspace_is_replaced_by_the_products():
