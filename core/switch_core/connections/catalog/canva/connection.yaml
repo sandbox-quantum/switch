@@ -1,7 +1,96 @@
 slug: canva
 name: Canva
 category: Design
-description: Create and export Canva designs.
-enabled: false
+description: Search, inspect, create and export Canva designs, folders and brand assets, as you.
+enabled: true
+feature_flag: beta_connectors
+publisher: Canva
+links:
+  documentation: https://www.canva.dev/docs/connect/canva-mcp-server-setup/
+  support: https://www.canva.com/help/
+  privacy: https://www.canva.com/policies/privacy-policy/
+adapter: oauth
 auth:
   type: oauth
+  # Canva issues strictly single-use rotating refresh tokens alongside 4-hour
+  # OAuth tokens.
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-11:
+    # https://mcp.canva.com/.well-known/oauth-protected-resource/mcp points to
+    # https://mcp.canva.com, whose AS metadata advertises dynamic client
+    # registration (https://mcp.canva.com/register), PKCE S256, and revocation
+    # (https://mcp.canva.com/token). While /register accepts HTTPS URIs,
+    # /authorize rejects non-allowlisted HTTPS redirect URIs (`400 Invalid
+    # redirect URI.`) for both DCR and CIMD, whereas loopback callbacks
+    # redirect cleanly to Canva sign-in. Using loopback + manual_sign_in
+    # supports direct Console sign-in and web paste-back sign-in with zero
+    # static secrets.
+    registration: dynamic
+    redirect: [loopback]
+    manual_sign_in: true
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    revocation_discovered: true
+    revocation_ends_tokens: true
+  identity:
+    # Canva's MCP server does not expose an OIDC userinfo endpoint; read the
+    # signed-in account from its read-only identity MCP tool.
+    mcp_tool: get-logged-in-account-details
+    account_id: id
+    label: display_name
+# Canva OAuth tokens live 4 hours (14400 seconds).
+token: { kind: pass_through, max_lifetime: 14400 }
+mcp:
+  servers:
+    - { name: canva, url: "https://mcp.canva.com/mcp" }
+# People pick Read only or Read and write before signing in (maximal scopes for
+# the connection); per-agent Read / Write / Destructive grants narrow within it.
+pick_level_at_connect: true
+access:
+  # Minimal granular scopes from live PRM scopes_supported.
+  # Explicitly excluded: `brandtemplate:content:write` and `help:answers:write`
+  # so agents cannot overwrite organization brand templates.
+  read:
+    scopes:
+      - profile:read
+      - design:meta:read
+      - design:content:read
+      - folder:read
+      - brandtemplate:meta:read
+      - brandtemplate:content:read
+      - comment:read
+      - asset:read
+      - brandkit:read
+  write:
+    scopes:
+      - profile:read
+      - design:meta:read
+      - design:content:read
+      - design:content:write
+      - folder:read
+      - folder:write
+      - brandtemplate:meta:read
+      - brandtemplate:content:read
+      - comment:read
+      - comment:write
+      - asset:read
+      - asset:write
+      - brandkit:read
+tools:
+  # Follow live-verified Canva MCP tool annotations (43 tools measured live
+  # 2026-12-11 from https://mcp.canva.com/mcp) with explicit destructive and
+  # never overrides; unlabeled tools safely default to `write`.
+  mode: classified
+  destructive:
+    - edit-design
+    - merge-designs
+    - move-item-to-folder
+    - resize-design
+    - delete-asset
+    - delete-comment
+  never:
+    # Organization folder/template deletion and brand template publishing are
+    # withheld from every grant.
+    - delete-folder
+    - delete-brand-template
+    - publish-brand-template
