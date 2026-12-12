@@ -4418,7 +4418,7 @@ export interface ServiceConnection {
   category: string;
   description: string;
   enabled: boolean;
-  experimental?: boolean;
+  beta?: boolean;
   connectable: boolean;
   /** Why the service cannot be granted to agents on this server; null when it can. */
   unavailable_reason: string | null;

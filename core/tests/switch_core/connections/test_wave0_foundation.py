@@ -1,5 +1,5 @@
 """Layer 1 & Layer 2 Wave 0 connector foundation tests:
-- Experimental umbrella feature flag (`experimental_connectors`) gating
+- Beta umbrella feature flag (`beta_connectors`) gating
 - 3-tier tool classification (`read`, `write`, `destructive`, `never`) & contract snapshots
 - Styled OAuth callback HTML safety & XSS escaping
 """
@@ -25,7 +25,7 @@ from switch_core.connections.loader import (
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS, KNOWN_FEATURE_FLAGS
+from switch_core.feature_flags import BETA_CONNECTORS, KNOWN_FEATURE_FLAGS
 from switch_core.gateway.service_flows import _page
 from switch_core.keys import Keyring, MasterKey
 
@@ -80,18 +80,22 @@ def _minimal_oauth_definition(**overrides: Any) -> ConnectionDefinition:
     return ConnectionDefinition.model_validate(base)
 
 
-class TestExperimentalConnectorFeatureFlag:
+class TestBetaConnectorFeatureFlag:
     def test_flag_is_registered_and_off_by_default(self) -> None:
-        assert EXPERIMENTAL_CONNECTORS in KNOWN_FEATURE_FLAGS
+        assert BETA_CONNECTORS in KNOWN_FEATURE_FLAGS
 
     def test_unknown_feature_flag_rejected_by_loader(self) -> None:
         with pytest.raises(ValidationError, match="unknown feature flag"):
             _minimal_oauth_definition(feature_flag="not_a_real_flag")
 
-    def test_experimental_connector_hidden_when_flag_off_and_active_when_on(
+    def test_marketo_snowflake_and_stripe_are_gated_by_beta_connectors(self) -> None:
+        for slug in ("marketo", "snowflake", "stripe"):
+            assert CATALOG[slug].definition.feature_flag == BETA_CONNECTORS
+
+    def test_beta_connector_hidden_when_flag_off_and_active_when_on(
         self,
     ) -> None:
-        definition = _minimal_oauth_definition(feature_flag=EXPERIMENTAL_CONNECTORS)
+        definition = _minimal_oauth_definition(feature_flag=BETA_CONNECTORS)
         catalog = {definition.slug: Connection(definition=definition, skill_files={})}
         keyring = Keyring(
             keys=(MasterKey("k1", b"test-secret-key-for-wave0-tests!!"),),
@@ -111,7 +115,7 @@ class TestExperimentalConnectorFeatureFlag:
             oauth_clients={},
             http=http,
             registration=reg,
-            feature_flags={EXPERIMENTAL_CONNECTORS: False},
+            feature_flags={BETA_CONNECTORS: False},
         )
         assert definition.slug not in adapters_off
 
@@ -128,10 +132,10 @@ class TestExperimentalConnectorFeatureFlag:
             workspace_gate=False,
             public_url="https://switch.example.test",
             allow_non_expiring_keys=False,
-            feature_flags={EXPERIMENTAL_CONNECTORS: False},
+            feature_flags={BETA_CONNECTORS: False},
         )
         assert broker_off.is_enabled(definition.slug) is False
-        assert broker_off.is_experimental(definition.slug) is False
+        assert broker_off.is_beta(definition.slug) is False
         with pytest.raises(ServiceError) as err:
             broker_off._entry(definition.slug)
         assert err.value.status_code == 404
@@ -142,7 +146,7 @@ class TestExperimentalConnectorFeatureFlag:
             oauth_clients={},
             http=http,
             registration=reg,
-            feature_flags={EXPERIMENTAL_CONNECTORS: True},
+            feature_flags={BETA_CONNECTORS: True},
         )
         assert definition.slug in adapters_on
 
@@ -159,10 +163,10 @@ class TestExperimentalConnectorFeatureFlag:
             workspace_gate=False,
             public_url="https://switch.example.test",
             allow_non_expiring_keys=False,
-            feature_flags={EXPERIMENTAL_CONNECTORS: True},
+            feature_flags={BETA_CONNECTORS: True},
         )
         assert broker_on.is_enabled(definition.slug) is True
-        assert broker_on.is_experimental(definition.slug) is True
+        assert broker_on.is_beta(definition.slug) is True
 
 
 class TestThreeTierToolClassification:
@@ -358,11 +362,11 @@ class TestHostCapabilityEnforcement:
 
     def test_replace_adapter_refuses_flag_gated_service_when_flag_off(self) -> None:
         definition = _minimal_oauth_definition(
-            slug="demo-exp", feature_flag=EXPERIMENTAL_CONNECTORS
+            slug="demo-beta", feature_flag=BETA_CONNECTORS
         )
-        broker = self._broker_for(definition, {EXPERIMENTAL_CONNECTORS: False})
-        broker.replace_adapter("demo-exp", object())  # type: ignore[arg-type]
-        assert "demo-exp" not in broker._adapters
+        broker = self._broker_for(definition, {BETA_CONNECTORS: False})
+        broker.replace_adapter("demo-beta", object())  # type: ignore[arg-type]
+        assert "demo-beta" not in broker._adapters
 
 
 class TestPastedParamsUnwrapping:
