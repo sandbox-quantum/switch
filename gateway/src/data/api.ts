@@ -3701,6 +3701,46 @@ export interface SkillDetail extends SkillSummary {
   files: Record<string, string>;
   attached_agents: SkillAttachedAgent[];
   edited_since_import?: boolean;
+  template_id?: string | null;
+  template_update_available?: boolean;
+}
+
+export type TemplateSkillPreviewStatus =
+  | "new"
+  | "clash"
+  | "reused"
+  | "built_in"
+  | "not_found";
+
+export interface TemplateSkillPreviewRow {
+  name: string;
+  kind: "inline" | "named";
+  status: TemplateSkillPreviewStatus;
+  suggested_slug: string | null;
+  existing_skill_id: string | null;
+}
+
+export interface TemplateSkillPreviewPanel {
+  slot: string;
+  agent_name: string;
+  skills: TemplateSkillPreviewRow[];
+}
+
+export interface TemplateSkillPreviewResponse {
+  template_id: string;
+  template_name: string;
+  skill_plan: TemplateSkillPreviewPanel[];
+}
+
+export async function previewTemplateSkills(
+  templateId: string,
+): Promise<TemplateSkillPreviewResponse> {
+  const res = await gatewayFetch(
+    `${BASE}/templates/${encodeURIComponent(templateId)}/preview`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw await failure(res);
+  return res.json();
 }
 
 export interface SkillCreateInput {

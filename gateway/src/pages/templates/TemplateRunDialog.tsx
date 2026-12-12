@@ -1,9 +1,15 @@
 import {
+  Box,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
+  Paper,
+  Radio,
+  RadioGroup,
   TextField,
   CircularProgress,
   Alert,
@@ -12,13 +18,20 @@ import {
   Stack,
   ToggleButton,
   ToggleButtonGroup,
+  Typography,
 } from "@mui/material";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router";
 import { createTemplatesClient } from "@switch-console/chat-ui/client/templates-client";
+import { useAuth } from "../../data/AuthContext";
 import { gatewayFetch } from "../../data/gatewayFetch";
-import { fetchTemplateContent } from "../../data/api";
+import {
+  fetchTemplateContent,
+  previewTemplateSkills,
+  type TemplateSkillPreviewPanel,
+} from "../../data/api";
 import { useBridges } from "../../data/hooks";
+import { serverSupportsSkillSavedBy } from "../resources/skillFiles";
 
 const templatesClient = createTemplatesClient({
   call: async (path, request) => {
@@ -96,28 +109,56 @@ export default function TemplateRunDialog({
   onClose,
 }: TemplateRunDialogProps) {
   const navigate = useNavigate();
+  const { session } = useAuth();
+  const canPreviewSkills = serverSupportsSkillSavedBy(session);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [templateContent, setTemplateContent] = useState("");
   const [params, setParams] = useState<ParamDef[]>([]);
   const [inputs, setInputs] = useState<Record<string, string | boolean>>({});
+  const [skillPanels, setSkillPanels] = useState<TemplateSkillPreviewPanel[]>([]);
+  const [skillResolutions, setSkillResolutions] = useState<
+    Record<string, "rename" | "use_existing">
+  >({});
   const bridges = useBridges();
   const messagingApps = (bridges.data ?? []).filter((b) => b.status === "active");
 
   useEffect(() => {
-    fetchTemplateContent(templateId)
-      .then((content) => {
+    let active = true;
+    const previewPromise = canPreviewSkills
+      ? previewTemplateSkills(templateId).catch(() => null)
+      : Promise.resolve(null);
+    Promise.all([fetchTemplateContent(templateId), previewPromise])
+      .then(([content, preview]) => {
+        if (!active) return;
         setTemplateContent(content);
         const parsedParams = parseTemplateParams(content);
         setParams(parsedParams);
+        const panels = preview?.skill_plan ?? [];
+        setSkillPanels(panels);
+        const defaults: Record<string, "rename" | "use_existing"> = {};
+        for (const panel of panels) {
+          for (const row of panel.skills) {
+            if (row.status === "clash") defaults[row.name] = "rename";
+          }
+        }
+        setSkillResolutions(defaults);
         setLoading(false);
       })
       .catch((err) => {
+        if (!active) return;
         setError(err instanceof Error ? err.message : "Failed to load template");
         setLoading(false);
       });
-  }, [templateId]);
+    return () => {
+      active = false;
+    };
+  }, [templateId, canPreviewSkills]);
+
+  const missingSkill = skillPanels
+    .flatMap((panel) => panel.skills)
+    .find((row) => row.status === "not_found");
 
   const booleanValue = (param: ParamDef): boolean =>
     typeof inputs[param.name] === "boolean" ? (inputs[param.name] as boolean) : param.default === "true";
@@ -148,6 +189,7 @@ export default function TemplateRunDialog({
         filled: {},
         templateName,
         templateId,
+        ...(Object.keys(skillResolutions).length > 0 ? { skillResolutions } : {}),
       });
 
       if (result.kind === "refused") {
@@ -243,6 +285,89 @@ export default function TemplateRunDialog({
                   />
                 ),
               )}
+              {skillPanels.map((panel) => (
+                <Paper key={panel.slot} variant="outlined" sx={{ p: 2 }}>
+                  <Typography variant="subtitle2">
+                    Skills · attached to {panel.agent_name}
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 1.5 }}>
+                    Skills the template carries are copied into your Library.
+                  </Typography>
+                  <Stack spacing={1.5}>
+                    {panel.skills.map((row) => (
+                      <Box key={row.name}>
+                        <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+                          <Chip
+                            size="small"
+                            label={
+                              row.status === "new"
+                                ? "New"
+                                : row.status === "clash"
+                                  ? "Name in use"
+                                  : row.status === "reused"
+                                    ? "Reused"
+                                    : row.status === "built_in"
+                                      ? "Built in"
+                                      : "Not found"
+                            }
+                            color={
+                              row.status === "new"
+                                ? "success"
+                                : row.status === "clash"
+                                  ? "warning"
+                                  : row.status === "reused"
+                                    ? "info"
+                                    : row.status === "not_found"
+                                      ? "error"
+                                      : "default"
+                            }
+                          />
+                          <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
+                            {row.name}
+                          </Typography>
+                        </Stack>
+                        <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
+                          {row.status === "new"
+                            ? "Added to your Library from this template."
+                            : row.status === "clash"
+                              ? "You already have a different skill with this name."
+                              : row.status === "reused"
+                                ? "Your copy from the last time you used this template."
+                                : row.status === "built_in"
+                                  ? "Switch's own skill."
+                                  : `This template needs a skill called ${row.name} that you don't have.`}
+                        </Typography>
+                        {row.status === "clash" && (
+                          <RadioGroup
+                            value={skillResolutions[row.name] ?? "rename"}
+                            onChange={(e) =>
+                              setSkillResolutions((prev) => ({
+                                ...prev,
+                                [row.name]: e.target.value as "rename" | "use_existing",
+                              }))
+                            }
+                            sx={{ mt: 0.5, pl: 1 }}
+                          >
+                            <FormControlLabel
+                              value="rename"
+                              control={<Radio size="small" />}
+                              label={`Add the template's as ${row.suggested_slug ?? `${row.name}-${templateName}`}`}
+                            />
+                            <FormControlLabel
+                              value="use_existing"
+                              control={<Radio size="small" />}
+                              label={`Use my existing ${row.name} instead`}
+                            />
+                          </RadioGroup>
+                        )}
+                      </Box>
+                    ))}
+                  </Stack>
+                </Paper>
+              ))}
+              {missingSkill && (
+                <Alert severity="error">{`${missingSkill.name} isn't in your Library.`}</Alert>
+              )}
             </Stack>
           </>
         )}
@@ -251,7 +376,11 @@ export default function TemplateRunDialog({
         <Button onClick={onClose} disabled={running || loading}>
           Cancel
         </Button>
-        <Button onClick={handleRun} variant="contained" disabled={running || loading}>
+        <Button
+          onClick={handleRun}
+          variant="contained"
+          disabled={running || loading || missingSkill !== undefined}
+        >
           {running ? <CircularProgress size={20} /> : "Run template"}
         </Button>
       </DialogActions>

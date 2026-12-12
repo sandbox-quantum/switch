@@ -7,11 +7,23 @@ import * as gatewayFetch from "../../data/gatewayFetch";
 
 vi.mock("../../data/api");
 vi.mock("../../data/gatewayFetch");
+vi.mock("../../data/AuthContext", () => ({
+  useAuth: () => ({
+    session: {
+      server: { version: "0.33.3", contracts: { "gateway-api": { speaks: 17, accepts: 2 } } },
+    },
+  }),
+}));
 
 describe("TemplateRunDialog", () => {
   beforeEach(() => {
     vi.mocked(api.fetchTemplateContent).mockResolvedValue("template: content");
     vi.mocked(api.fetchBridges).mockResolvedValue([]);
+    vi.mocked(api.previewTemplateSkills).mockResolvedValue({
+      template_id: "t1",
+      template_name: "Test Template",
+      skill_plan: [],
+    });
     vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
       new Response(
         JSON.stringify({

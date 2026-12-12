@@ -893,7 +893,9 @@ class _Planner:
         skills: list[dict[str, str]] = []
         library_skills: list[TemplateSkillSpec] = []
         try:
-            parsed_skills = parse_agent_skills(skills_raw, allow_reserved_inline=True)
+            parsed_skills = parse_agent_skills(
+                skills_raw, allow_reserved_inline=True, strict_inline=False
+            )
             library_skills.extend(parsed_skills)
             for spec in parsed_skills:
                 if spec.kind == "inline" and spec.content is not None:

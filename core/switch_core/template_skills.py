@@ -95,7 +95,10 @@ def _validate_named_skill(raw: str) -> str:
 
 
 def parse_agent_skills(
-    raw_skills: Any, *, allow_reserved_inline: bool = False
+    raw_skills: Any,
+    *,
+    allow_reserved_inline: bool = False,
+    strict_inline: bool = True,
 ) -> list[TemplateSkillSpec]:
     """Parse an agent's `skills:` list into `TemplateSkillSpec` items.
 
@@ -162,25 +165,30 @@ def parse_agent_skills(
                 "invalid_skills",
                 f"skill {slug!r} files must be a mapping of relative path to text content.",
             )
-        desc = validate_skill_description(
-            raw_desc
-            if raw_desc is not None
-            else extract_frontmatter_description(raw_content)
-        )
-        validate_skill_content(raw_content)
-        canonical = render_skill_markdown(
-            slug,
-            desc,
-            raw_content,
-            fallback_to_frontmatter=(raw_desc is None),
-        )
-        validate_skill_content(canonical)
-        validated_files = (
-            validate_skill_files(raw_files, strict=True) or {}
-            if raw_files is not None
-            else {}
-        )
-        validate_skill_total_bytes(canonical, validated_files)
+        if strict_inline:
+            desc = validate_skill_description(
+                raw_desc
+                if raw_desc is not None
+                else extract_frontmatter_description(raw_content)
+            )
+            validate_skill_content(raw_content)
+            canonical = render_skill_markdown(
+                slug,
+                desc,
+                raw_content,
+                fallback_to_frontmatter=(raw_desc is None),
+            )
+            validate_skill_content(canonical)
+            validated_files = (
+                validate_skill_files(raw_files, strict=True) or {}
+                if raw_files is not None
+                else {}
+            )
+            validate_skill_total_bytes(canonical, validated_files)
+        else:
+            desc = (raw_desc or "").strip()
+            canonical = raw_content
+            validated_files = dict(raw_files) if raw_files is not None else {}
         title = (raw_title.strip() or slug) if raw_title is not None else slug
         specs.append(
             TemplateSkillSpec(
@@ -221,7 +229,9 @@ def extract_template_agent_skills(
         if not raw_skills:
             continue
         parsed = parse_agent_skills(
-            raw_skills, allow_reserved_inline=allow_reserved_inline
+            raw_skills,
+            allow_reserved_inline=allow_reserved_inline,
+            strict_inline=not allow_reserved_inline,
         )
         if parsed:
             label = str(spec.get("display_name") or spec.get("name") or slot)
@@ -305,6 +315,28 @@ async def preview_template_skills(
                     )
                 continue
 
+            # Validate inline skills strictly before importing into Library.
+            try:
+                spec = parse_agent_skills(
+                    [
+                        {
+                            "name": spec.name,
+                            "content": spec.content or "",
+                            **({"title": spec.title} if spec.title is not None else {}),
+                            **(
+                                {"description": spec.description}
+                                if spec.description is not None
+                                else {}
+                            ),
+                            **({"files": spec.files_dict} if spec.files else {}),
+                        }
+                    ],
+                    strict_inline=True,
+                )[0]
+            except (TemplateSkillError, ValueError) as exc:
+                raise TemplateSkillError(
+                    "invalid_skills", str(exc), slug=spec.name
+                ) from exc
             # Inline skill
             if spec.name in planned_inline_slugs:
                 status, suggested, existing_id = planned_inline_slugs[spec.name]
@@ -388,6 +420,28 @@ async def materialize_template_skills(
                         slug=spec.name,
                     )
                 continue
+            # Validate inline skills strictly before importing into Library.
+            try:
+                spec = parse_agent_skills(
+                    [
+                        {
+                            "name": spec.name,
+                            "content": spec.content or "",
+                            **({"title": spec.title} if spec.title is not None else {}),
+                            **(
+                                {"description": spec.description}
+                                if spec.description is not None
+                                else {}
+                            ),
+                            **({"files": spec.files_dict} if spec.files else {}),
+                        }
+                    ],
+                    strict_inline=True,
+                )[0]
+            except (TemplateSkillError, ValueError) as exc:
+                raise TemplateSkillError(
+                    "invalid_skills", str(exc), slug=spec.name
+                ) from exc
             # Inline skill
             if spec.name in by_template_key or spec.name in inline_to_import:
                 continue

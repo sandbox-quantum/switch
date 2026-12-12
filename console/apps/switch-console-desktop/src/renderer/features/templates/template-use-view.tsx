@@ -42,6 +42,7 @@ import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree
 import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -65,6 +66,7 @@ import {
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
 import { describeRemoteDirRefusal } from '@shared/core/remote-hosts/remote-dir';
+import { serverSupportsSkillSavedBy } from '@shared/core/switch-servers/gateway-compatibility';
 import { CONSOLE_ROOM, NEW } from '@shared/core/switch-servers/room-template-params';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 import { consoleRunPermissions, permissionsOnCreate } from './use/agent-permissions';
@@ -362,6 +364,33 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   const params = useViewParams();
   const { serverId, intoRoomId = null } = params;
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
+  const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
+  const skillPreviewSupported = serverSupportsSkillSavedBy(serverDeclaration);
+  const [skillResolutions, setSkillResolutions] = useState<
+    Record<string, 'rename' | 'use_existing'>
+  >({});
+  const skillPreviewQuery = useQuery({
+    queryKey: ['template-skill-preview', workspaceId, params.templateId],
+    queryFn: () =>
+      rpc.workspaces.previewTemplateSkills({
+        workspaceId: workspaceId as string,
+        templateId: params.templateId as string,
+      }),
+    enabled: workspaceId !== null && Boolean(params.templateId) && skillPreviewSupported,
+  });
+  const skillPanels = skillPreviewQuery.data?.skillPlan ?? [];
+  const missingSkill = skillPanels
+    .flatMap((panel) => panel.skills)
+    .find((row) => row.status === 'not_found');
+  useEffect(() => {
+    const defaults: Record<string, 'rename' | 'use_existing'> = {};
+    for (const panel of skillPanels) {
+      for (const row of panel.skills) {
+        if (row.status === 'clash') defaults[row.name] = 'rename';
+      }
+    }
+    setSkillResolutions((prev) => ({ ...defaults, ...prev }));
+  }, [skillPanels]);
   const serverFlags = useFeatureFlags(serverId || null);
   // Without the server's group_chats flag there are no Switch Console rooms.
   const consoleOffered = serverFlags.group_chats;
@@ -1005,17 +1034,19 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                   ? 'Checking your machines on this server…'
                   : slotProblems.length > 0
                     ? slotProblems[0]
-                    : newSlots.length > 0 && !hostReachable
-                      ? `${remoteLabel} cannot be reached right now.`
-                      : newSlots.length > 0 && !hostReady
-                        ? hostReadiness.checking
-                          ? `Checking what ${remoteLabel} has installed…`
-                          : `${remoteLabel} is missing setup the agents need.`
-                        : !makesRoom
-                          ? null // no room is made, so nothing below applies
-                          : creatorBlocked
-                            ? 'Link your messaging account first.'
-                            : null;
+                    : missingSkill !== undefined
+                      ? `${missingSkill.name} isn't in your Library.`
+                      : newSlots.length > 0 && !hostReachable
+                        ? `${remoteLabel} cannot be reached right now.`
+                        : newSlots.length > 0 && !hostReady
+                          ? hostReadiness.checking
+                            ? `Checking what ${remoteLabel} has installed…`
+                            : `${remoteLabel} is missing setup the agents need.`
+                          : !makesRoom
+                            ? null // no room is made, so nothing below applies
+                            : creatorBlocked
+                              ? 'Link your messaging account first.'
+                              : null;
   // Existing agents in the room whose addressing policy blocks messages from
   // another member. New agents get the template's addressing at creation.
   const handoffBlocked = useMemo(() => {
@@ -1319,6 +1350,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         filled,
         templateName: loaded.name,
         templateId: templateId ?? null,
+        ...(Object.keys(skillResolutions).length > 0 ? { skillResolutions } : {}),
         entryPoint: 'template',
       });
     } catch (e) {
@@ -2251,6 +2283,99 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                         toggle={null}
                       />
                     ))}
+                  {skillPanels.map((panel) => (
+                    <div
+                      key={panel.slot}
+                      className="flex flex-col gap-3 rounded-[11px] border border-border bg-background p-4"
+                    >
+                      <div className="flex flex-col gap-0.5">
+                        <h3 className="text-sm font-medium text-foreground">
+                          Skills · attached to {panel.agentName}
+                        </h3>
+                        <p className="text-xs text-foreground-muted">
+                          Skills the template carries are copied into your Library.
+                        </p>
+                      </div>
+                      <div className="flex flex-col gap-3">
+                        {panel.skills.map((row) => (
+                          <div key={row.name} className="flex flex-col gap-1 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={cn(
+                                  'rounded px-1.5 py-0.5 text-[11px] font-medium',
+                                  row.status === 'new' &&
+                                    'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                                  row.status === 'clash' &&
+                                    'bg-amber-500/15 text-amber-800 dark:text-amber-300',
+                                  row.status === 'reused' &&
+                                    'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+                                  row.status === 'built_in' && 'bg-muted text-foreground-muted',
+                                  row.status === 'not_found' && 'bg-destructive/15 text-destructive'
+                                )}
+                              >
+                                {row.status === 'new'
+                                  ? 'New'
+                                  : row.status === 'clash'
+                                    ? 'Name in use'
+                                    : row.status === 'reused'
+                                      ? 'Reused'
+                                      : row.status === 'built_in'
+                                        ? 'Built in'
+                                        : 'Not found'}
+                              </span>
+                              <span className="font-mono text-foreground">{row.name}</span>
+                            </div>
+                            <p className="text-foreground-muted">
+                              {row.status === 'new'
+                                ? 'Added to your Library from this template.'
+                                : row.status === 'clash'
+                                  ? 'You already have a different skill with this name.'
+                                  : row.status === 'reused'
+                                    ? 'Your copy from the last time you used this template.'
+                                    : row.status === 'built_in'
+                                      ? "Switch's own skill."
+                                      : `This template needs a skill called ${row.name} that you don't have.`}
+                            </p>
+                            {row.status === 'clash' && (
+                              <div className="mt-1 flex flex-col gap-1.5 pl-1">
+                                <label className="flex cursor-pointer items-center gap-2 text-foreground">
+                                  <input
+                                    type="radio"
+                                    name={`skill-clash-${panel.slot}-${row.name}`}
+                                    checked={(skillResolutions[row.name] ?? 'rename') === 'rename'}
+                                    onChange={() =>
+                                      setSkillResolutions((prev) => ({
+                                        ...prev,
+                                        [row.name]: 'rename',
+                                      }))
+                                    }
+                                  />
+                                  <span>
+                                    Add the template&apos;s as{' '}
+                                    {row.suggestedSlug ?? `${row.name}-${loaded.name}`}
+                                  </span>
+                                </label>
+                                <label className="flex cursor-pointer items-center gap-2 text-foreground">
+                                  <input
+                                    type="radio"
+                                    name={`skill-clash-${panel.slot}-${row.name}`}
+                                    checked={skillResolutions[row.name] === 'use_existing'}
+                                    onChange={() =>
+                                      setSkillResolutions((prev) => ({
+                                        ...prev,
+                                        [row.name]: 'use_existing',
+                                      }))
+                                    }
+                                  />
+                                  <span>Use my existing {row.name} instead</span>
+                                </label>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
                 <ResolvedDocument
                   yamlText={loaded.yamlText}
