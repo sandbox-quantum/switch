@@ -736,7 +736,15 @@ describe("AgentListPage", () => {
               status: {
                 providers: [
                   ...cloudDevice.status.providers,
-                  { provider: "goose", installed: true, auth: "ok", version: "1", auth_source: "sealed", checked_at: "2026-11-25T08:00:00Z" },
+                  {
+                    provider: "goose",
+                    installed: true,
+                    auth: "ok",
+                    version: "1",
+                    auth_source: "sealed",
+                    checked_at: "2026-11-25T08:00:00Z",
+                    box_model_login: "anthropic",
+                  },
                 ],
               },
             },
@@ -779,6 +787,84 @@ describe("AgentListPage", () => {
       await userEvent.click(picker);
       await userEvent.click(await screen.findByRole("option", { name: "Amazon Bedrock" }));
       await waitFor(() => expect(within(card).getByText("Uses the box's Amazon Bedrock login")).toBeTruthy());
+
+      fireEvent.change(within(dialog).getByPlaceholderText("Name this agent"), { target: { value: "helper" } });
+      fireEvent.change(within(dialog).getByPlaceholderText("What is this agent for?"), { target: { value: "Helps" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add agent" }));
+
+      expect(await screen.findByText("agent page")).toBeTruthy();
+      const post = vi.mocked(fetch).mock.calls.find(([input, init]) => init?.method === "POST" && String(input).endsWith("/management/agents"));
+      expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+        definition: { provider: "goose", advanced_config: { modelLogin: "amazon-bedrock" } },
+      });
+    });
+
+    it("says the model login Switch Cloud reported a provider runs on, past a refused first one", async () => {
+      signedInAs("member", { ...managed, additional_agent_providers: true });
+      const goose = servedProvider("goose", "Goose");
+      answer({
+        "GET /hosted-machines": [200, { available: false, machines: [] }],
+        "GET /agents": [200, []],
+        "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: true }],
+        "GET /management/controllers": [
+          200,
+          [
+            {
+              ...cloudDevice,
+              model_logins: true,
+              status: {
+                providers: [
+                  ...cloudDevice.status.providers,
+                  {
+                    provider: "goose",
+                    installed: true,
+                    auth: "ok",
+                    version: "1",
+                    auth_source: "sealed",
+                    checked_at: "2026-11-25T08:00:00Z",
+                    box_model_login: "amazon-bedrock",
+                  },
+                ],
+              },
+            },
+          ],
+        ],
+        "GET /management/controllers/box/provider-logins": [
+          200,
+          [
+            { provider: "model:anthropic", revision: 1, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" },
+            { provider: "model:amazon-bedrock", revision: 1, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" },
+          ],
+        ],
+        "GET /management/providers": [
+          200,
+          {
+            providers: [
+              ...providers.providers,
+              { ...goose, cloud: { ...goose.cloud!, model_providers: ["anthropic", "amazon-bedrock"] } },
+            ],
+          },
+        ],
+        "POST /management/agents": [201, { agent_id: "a9", name: "helper" }],
+        "PUT /agents/a9/addressing-policy": [200, {}],
+      });
+      render(
+        <MemoryRouter initialEntries={["/agents"]}>
+          <Routes>
+            <Route path="/agents" element={<AgentListPage />} />
+            <Route path="/chats/agents/:id" element={<p>agent page</p>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
+      const dialog = await screen.findByRole("dialog");
+      const card = await within(dialog).findByRole("button", { name: /^Goose/ });
+      // The box refused its Anthropic login and runs Goose on Bedrock.
+      await waitFor(() => expect(within(card).getByText("Uses the box's Amazon Bedrock login")).toBeTruthy());
+      expect(within(card).queryByText(/Anthropic/)).toBeNull();
+      fireEvent.click(card);
+      expect(within(dialog).getByRole("combobox", { name: "Model login" }).textContent).toContain("Amazon Bedrock");
 
       fireEvent.change(within(dialog).getByPlaceholderText("Name this agent"), { target: { value: "helper" } });
       fireEvent.change(within(dialog).getByPlaceholderText("What is this agent for?"), { target: { value: "Helps" } });

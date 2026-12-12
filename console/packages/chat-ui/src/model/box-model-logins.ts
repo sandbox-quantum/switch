@@ -113,34 +113,95 @@ export function fittingBoxLogins(
 }
 
 /**
+ * What a box last reported of a provider, as far as box model logins go:
+ * whether it is signed in, and the model provider whose box model login it
+ * runs on (the controller's `box_model_login`), set where that is its login,
+ * working or not.
+ */
+export type BoxLoginReport = {
+  /** Installed and signed in. */
+  signedIn: boolean;
+  /** The model provider whose box model login it runs on; absent or null where it runs on none. */
+  boxModelLogin?: string | null;
+};
+
+/**
+ * The box model login the box reported a provider runs on: the model
+ * provider it named; null where it reported the provider signed in some
+ * other way; undefined where it has not said yet (no report, or not signed
+ * in and naming none, as right after a login is given).
+ */
+export function reportedBoxLogin(
+  report: BoxLoginReport | null | undefined
+): ModelProvider | null | undefined {
+  if (!report) return undefined;
+  if (report.boxModelLogin && isModelProvider(report.boxModelLogin)) return report.boxModelLogin;
+  return report.signedIn ? null : undefined;
+}
+
+/**
  * The box model login a provider uses: the one its agent names (`chosen`)
- * where it fits, else the first that fits; null where none does.
+ * where it fits; else the one its box reported it runs on (`report`), which
+ * passes over one the box refused; else, until the box has said, the first
+ * that fits. Null where none does.
  */
 export function boxLoginInUse(
   fitting: readonly ModelProvider[],
-  chosen: ModelProvider | null = null
+  chosen: ModelProvider | null = null,
+  report?: BoxLoginReport | null
 ): ModelProvider | null {
   if (chosen !== null && fitting.includes(chosen)) return chosen;
+  const reported = reportedBoxLogin(report);
+  if (reported === null) return null;
+  // One no longer listed (just removed) is a report out of date: the guess stands until the next.
+  if (reported !== undefined && fitting.includes(reported)) return reported;
   return fitting[0] ?? null;
 }
 
-/** What a provider row or New agent card says of a provider signed in with a box model login. */
-export function boxLoginNote(provider: ModelProvider): string {
-  return `Uses the box's ${modelProviderLabel(provider)} login`;
+/** Whether the box reported `used`, the box model login a provider uses, as not working for it. */
+export function boxLoginFailed(
+  used: ModelProvider | null,
+  report: BoxLoginReport | null | undefined
+): boolean {
+  return used !== null && report?.signedIn === false && reportedBoxLogin(report) === used;
 }
 
-/** A provider a box model login could be used by: its id and name, its support, and whether it has its own login. */
+/**
+ * What a provider row or New agent card says of a provider signed in with a
+ * box model login, or, where the box reported that login failing (`failed`),
+ * that it didn't work, as the box says.
+ */
+export function boxLoginNote(provider: ModelProvider, failed = false): string {
+  const label = modelProviderLabel(provider);
+  return failed ? `The box's ${label} login didn't work` : `Uses the box's ${label} login`;
+}
+
+/** What a New agent card says of the box model login a provider uses (`used`); null where it uses none. */
+export function boxLoginCardNote(
+  used: ModelProvider | null,
+  report: BoxLoginReport | null | undefined
+): string | null {
+  return used ? boxLoginNote(used, boxLoginFailed(used, report)) : null;
+}
+
+/**
+ * A provider a box model login could be used by: its id and name, its
+ * support, whether it has its own login, and what the box last reported of
+ * it (`report`; absent before it has).
+ */
 export type BoxLoginCandidate = {
   id: string;
   name: string;
   support: ProviderSupport;
   ownLogin: boolean;
+  report?: BoxLoginReport | null;
 };
 
 /**
  * What removing the box model login for `removed` does: the providers it
- * signs out (they use it and no other box login fits them), and those that
- * move to another box login (`to`).
+ * signs out (they use it, as the box reported, and no other box login fits
+ * them), and those that move to another box login (`to`). A provider moves
+ * only to one after `removed` in its order: one before was passed over.
  */
 export function boxLoginRemoval(
   removed: ModelProvider,
@@ -151,8 +212,8 @@ export function boxLoginRemoval(
   const moved: { name: string; to: ModelProvider }[] = [];
   for (const candidate of candidates) {
     const fitting = fittingBoxLogins(candidate.support, logins, candidate.ownLogin);
-    if (boxLoginInUse(fitting) !== removed) continue;
-    const next = fitting.find((provider) => provider !== removed);
+    if (boxLoginInUse(fitting, null, candidate.report) !== removed) continue;
+    const next = fitting[fitting.indexOf(removed) + 1];
     if (next) moved.push({ name: candidate.name, to: next });
     else signedOut.push(candidate.name);
   }

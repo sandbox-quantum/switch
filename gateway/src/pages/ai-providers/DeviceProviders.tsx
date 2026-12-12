@@ -11,7 +11,9 @@ import { providerAccess } from "@switch-console/chat-ui/model/cloud-machine-stat
 import type { BrowserSignInHost, MachineLoginInput } from "@switch-console/chat-ui/contracts/machine-logins";
 import { bedrockLoginCredential } from "@switch-console/chat-ui/model/bedrock-login";
 import {
+  type BoxLoginReport,
   type BoxModelLogin,
+  boxLoginInUse,
   boxLoginNote,
   boxModelLogins,
   boxModelLoginsOffered,
@@ -138,7 +140,10 @@ export function providerRows(
     const can = support(report.provider);
     // Cursor's or Antigravity's sign-in a cloud device keeps itself: removed by signing it out there.
     const keptOnDevice = cloud && keptOnCloudDevice(can) && report.auth === "ok";
-    const boxLogin = cloud ? (fittingBoxLogins(can, boxLogins, given.includes(report.provider))[0] ?? null) : null;
+    // The box login the device reported it runs on, past one it refused; the first that fits until it has.
+    const boxLogin = cloud
+      ? boxLoginInUse(fittingBoxLogins(can, boxLogins, given.includes(report.provider)), null, boxLoginReport(report))
+      : null;
     const onBoxLogin =
       boxLogin !== null && report.installed && report.auth === "ok" && report.auth_source !== "local";
     return {
@@ -178,6 +183,11 @@ export function providerRows(
   });
 }
 
+/** What a device reported of a provider, as far as box model logins go. */
+export function boxLoginReport(report: ProviderStatus): BoxLoginReport {
+  return { signedIn: report.installed && report.auth === "ok", boxModelLogin: report.box_model_login };
+}
+
 /** Whether this page can give `provider` a login: a browser sign-in, or what can be pasted or picked here, that the device takes. */
 export function loginOffered(provider: ProviderSupport, cloud = false): boolean {
   return browserSignInKind(provider, cloud) !== null || providerLoginKinds(provider, false, cloud).length > 0;
@@ -198,7 +208,12 @@ export function providerReport(report: ProviderStatus) {
             : report.auth_problem
             ? "sign-in could not be checked"
             : "sign-in not checked yet";
-  return { provider: report.provider, ready: problem === null, problem };
+  return {
+    provider: report.provider,
+    ready: problem === null,
+    problem,
+    ...(report.box_model_login ? { boxModelLogin: report.box_model_login } : {}),
+  };
 }
 
 /** Runs a browser sign-in for `provider` on the device: started there, followed and finished here. */
@@ -406,12 +421,16 @@ function DeviceModelLogins({
   offered: readonly string[];
 }) {
   const name = deviceName(device);
-  const candidates = offered.map((id) => ({
-    id,
-    name: label(id),
-    support: support(id),
-    ownLogin: given.includes(id),
-  }));
+  const candidates = offered.map((id) => {
+    const report = device.status?.providers.find((entry) => entry.provider === id);
+    return {
+      id,
+      name: label(id),
+      support: support(id),
+      ownLogin: given.includes(id),
+      report: report ? boxLoginReport(report) : null,
+    };
+  });
   return (
     <BoxModelLoginsSection
       machineName={name}

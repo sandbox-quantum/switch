@@ -1,4 +1,4 @@
-import { boxModelLogins } from '@switch-console/chat-ui/model/box-model-logins';
+import { boxLoginRemoval, boxModelLogins } from '@switch-console/chat-ui/model/box-model-logins';
 import { describe, expect, it, vi } from 'vitest';
 import { allFeatureFlagsOff, type FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type {
@@ -13,7 +13,7 @@ vi.mock('@renderer/features/locations/components/add-agent-modal/give-machine-lo
   machineLoginKinds: () => ({ kinds: [{ value: 'model-key', label: 'Model provider key' }] }),
 }));
 
-const { providerRow } = await import('./machine-providers');
+const { boxLoginCandidates, providerRow } = await import('./machine-providers');
 
 const on: FeatureFlags = { ...allFeatureFlagsOff(), additional_agent_providers: true };
 
@@ -51,7 +51,7 @@ const now = new Date('2026-12-11T12:00:00Z');
 
 describe("a provider's row on a Switch Cloud box with model logins", () => {
   it('says it uses the box’s login, and can still be given its own', () => {
-    const row = providerRow(goose(), box, now, [], on, anthropic);
+    const row = providerRow(goose({ boxModelLogin: 'anthropic' }), box, now, [], on, anthropic);
     expect(row.source).toBe("Uses the box's Anthropic login");
     expect(row.canGive).toBe(true);
     expect(row.canRemove).toBe(false);
@@ -80,6 +80,47 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
     ).toBeNull();
     expect(providerRow(goose({ authSource: 'local' }), box, now, [], on, anthropic).source).toBe(
       'On the device'
+    );
+  });
+
+  const both = boxModelLogins([
+    { provider: 'model:anthropic', revision: 1, updatedAt: null },
+    { provider: 'model:amazon-bedrock', revision: 1, updatedAt: null },
+  ]);
+  // The box refused its Anthropic login: Goose runs on Bedrock, Claude Code has no other.
+  const onBedrock = goose({ boxModelLogin: 'amazon-bedrock' });
+  const refused = goose({
+    provider: 'claude',
+    ready: false,
+    problem: 'login expired',
+    detail: "The box's Anthropic login didn't work: invalid x-api-key",
+    boxModelLogin: 'anthropic',
+  });
+
+  it('says the box login the box reported, past a refused first one', () => {
+    expect(providerRow(onBedrock, box, now, [], on, both).source).toBe(
+      "Uses the box's Amazon Bedrock login"
+    );
+    const claude = providerRow(refused, box, now, [], on, both);
+    expect(claude.source).toBeNull();
+    expect(claude.signIn.detail).toBe("The box's Anthropic login didn't work: invalid x-api-key");
+    // Until the box has said, the first that fits.
+    expect(
+      providerRow(goose({ ready: false, problem: 'not signed in' }), box, now, [], on, both).source
+    ).toBeNull();
+    expect(providerRow(goose(), box, now, [], on, both).source).toBe('Sent from Switch Console');
+  });
+
+  it('names on removal the providers the box reported using that login', () => {
+    const machine = { ...box, providers: [onBedrock, refused] } as MachineDetail;
+    const candidates = boxLoginCandidates(machine, on, []);
+    expect(boxLoginRemoval('amazon-bedrock', candidates, both).signedOut).toEqual(['Goose']);
+    expect(boxLoginRemoval('amazon-bedrock', candidates, both).moved).toEqual([]);
+    const anthropicRemoval = boxLoginRemoval('anthropic', candidates, both);
+    expect(anthropicRemoval.signedOut).not.toContain('Goose');
+    expect(anthropicRemoval.moved.map((each) => each.name)).not.toContain('Goose');
+    expect([...anthropicRemoval.signedOut, ...anthropicRemoval.moved.map((m) => m.name)]).toContain(
+      'Claude Code'
     );
   });
 });

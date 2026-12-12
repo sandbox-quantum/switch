@@ -396,10 +396,14 @@ describe('NewAgentDialog', () => {
   });
 
   describe('box model logins', () => {
-    const goose = { provider: 'goose', ready: true, problem: null };
-    const boxWith = (fits: Record<string, ModelProvider[]>): NewAgentDevice => ({
+    // Signed in, as the box reported, with its Anthropic login.
+    const goose = { provider: 'goose', ready: true, problem: null, boxModelLogin: 'anthropic' };
+    const boxWith = (
+      fits: Record<string, ModelProvider[]>,
+      reported: NewAgentDevice['providers'][number] = goose
+    ): NewAgentDevice => ({
       ...cloud,
-      providers: [...cloud.providers, goose],
+      providers: [...cloud.providers, reported],
       modelLoginsFor: (provider) => fits[provider] ?? [],
     });
     const withGoose = [...providers, { id: 'goose', name: 'Goose', fields: [] }];
@@ -455,6 +459,56 @@ describe('NewAgentDialog', () => {
           advancedConfig: { modelLogin: 'amazon-bedrock' },
         })
       );
+    });
+
+    it('says the box login the box reported, past a refused first one, and starts the agent on it', async () => {
+      const host = hostWith({
+        devices: [
+          boxWith(
+            { goose: ['anthropic', 'amazon-bedrock'] },
+            { ...goose, boxModelLogin: 'amazon-bedrock' }
+          ),
+        ],
+        providers: withGoose,
+      });
+      show(host);
+      const card = screen.getByRole('button', { name: /^Goose/ });
+      expect(within(card).getByText("Uses the box's Amazon Bedrock login")).toBeTruthy();
+      expect(within(card).queryByText(/Anthropic/)).toBeNull();
+      fireEvent.click(card);
+      expect(screen.getByRole('combobox', { name: 'Model login' }).textContent).toContain(
+        'Amazon Bedrock'
+      );
+      fill('helper', 'Helps');
+      await act(async () => screen.getByRole('button', { name: 'Add agent' }).click());
+      expect(host.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'goose',
+          advancedConfig: { modelLogin: 'amazon-bedrock' },
+        })
+      );
+    });
+
+    it('says a box login the box reported failing didn’t work', () => {
+      show(
+        hostWith({
+          devices: [
+            boxWith(
+              { goose: ['anthropic'] },
+              {
+                provider: 'goose',
+                ready: false,
+                problem: 'login expired',
+                boxModelLogin: 'anthropic',
+              }
+            ),
+          ],
+          providers: withGoose,
+        })
+      );
+      const card = screen.getByRole('button', { name: /^Goose/ });
+      expect(within(card).getByText("The box's Anthropic login didn't work")).toBeTruthy();
+      expect(within(card).queryByText(/Uses the box/)).toBeNull();
     });
   });
 });

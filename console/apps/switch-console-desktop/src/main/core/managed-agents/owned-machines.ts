@@ -55,6 +55,7 @@ export function machineProvider(report: ControllerProviderReport): MachineProvid
         ? null
         : report.problem,
     loginHelps: report.loginHelps,
+    ...(report.boxModelLogin ? { boxModelLogin: report.boxModelLogin } : {}),
   };
 }
 

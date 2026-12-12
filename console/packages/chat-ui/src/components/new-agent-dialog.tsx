@@ -8,7 +8,12 @@ import {
 } from 'react';
 import type { AddressingPolicy } from '../contracts/switch-servers';
 import { newAgentMessage } from '../model/ask-buddy-messages';
-import { boxLoginInUse, boxLoginNote, MODEL_LOGIN_CONFIG_KEY } from '../model/box-model-logins';
+import {
+  type BoxLoginReport,
+  boxLoginCardNote,
+  boxLoginInUse,
+  MODEL_LOGIN_CONFIG_KEY,
+} from '../model/box-model-logins';
 import {
   MACHINE_REST_BADGE,
   type MachineRest,
@@ -71,8 +76,18 @@ export type NewAgentDevice = {
   workspacesDir: string | null;
   /** It keeps a key a provider login can be sealed to. */
   acceptsLogins: boolean;
-  /** Each provider it reported: ready (installed and signed in), or why not. Empty before it has. */
-  providers: { provider: string; ready: boolean; problem: string | null }[];
+  /**
+   * Each provider it reported: ready (installed and signed in), or why not,
+   * and the model provider whose box model login it runs on
+   * (`boxModelLogin`, the controller's `box_model_login`), where it does.
+   * Empty before it has.
+   */
+  providers: {
+    provider: string;
+    ready: boolean;
+    problem: string | null;
+    boxModelLogin?: string | null;
+  }[];
   /** It has reported every provider it runs (`providerReportSettled`): one missing is not available there. */
   providersSettled: boolean;
   /**
@@ -355,7 +370,12 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
     () => (device && providerId ? (device.modelLoginsFor?.(providerId) ?? []) : []),
     [device, providerId]
   );
-  const usedLogin = boxLoginInUse(fitting, modelLogin);
+  // What the device reported of a provider: the box model login it runs on, past one refused.
+  const boxReport = (id: string): BoxLoginReport | null => {
+    const reported = device?.providers.find((entry) => entry.provider === id);
+    return reported ? { signedIn: reported.ready, boxModelLogin: reported.boxModelLogin } : null;
+  };
+  const usedLogin = boxLoginInUse(fitting, modelLogin, providerId ? boxReport(providerId) : null);
   const fields = useMemo(() => (provider ? [MODEL_FIELD, ...provider.fields] : []), [provider]);
   useEffect(() => setAdvanced(emptyForm(fields)), [fields]);
 
@@ -603,9 +623,12 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             loginInCard
             giveLogin={(id, onClose) => host.giveLogin(device, id, onClose)}
             note={(id) => {
+              const report = boxReport(id);
               const used =
-                id === providerId ? usedLogin : boxLoginInUse(device.modelLoginsFor?.(id) ?? []);
-              return used ? boxLoginNote(used) : null;
+                id === providerId
+                  ? usedLogin
+                  : boxLoginInUse(device.modelLoginsFor?.(id) ?? [], null, report);
+              return boxLoginCardNote(used, report);
             }}
           />
         )}

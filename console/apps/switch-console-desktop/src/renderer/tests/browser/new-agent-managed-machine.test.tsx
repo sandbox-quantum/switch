@@ -19,6 +19,7 @@ const advancedConfigSchema = vi.hoisted(() => vi.fn());
 const giveMachineLogin = vi.hoisted(() => vi.fn());
 const machineLoginOutcome = vi.hoisted(() => vi.fn());
 const machineSealingKey = vi.hoisted(() => vi.fn());
+const machineListedLogins = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 // The server's additional_agent_providers flag; on unless a test turns it off.
 const flagState = vi.hoisted(() => ({ additionalProviders: true }));
 
@@ -42,6 +43,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       giveMachineLogin,
       machineLoginOutcome,
       machineSealingKey,
+      machineListedLogins,
       localClaudeUsesVertex: async () => false,
     },
     featureFlags: {
@@ -76,6 +78,7 @@ let root: Root | null = null;
 
 beforeEach(() => {
   flagState.additionalProviders = true;
+  machineListedLogins.mockReset().mockResolvedValue([]);
   embeddedEnable.mockReset().mockResolvedValue(undefined);
   defaultWorkspace.mockReset().mockResolvedValue('/home/me/.switch/workspaces/pm-agent');
   hostEnable.mockReset().mockResolvedValue(undefined);
@@ -423,6 +426,54 @@ describe('the providers a server machine offers', () => {
     const names = [...el.querySelectorAll('button')].map((button) => button.textContent ?? '');
     expect(names.some((name) => name.startsWith('Claude Code'))).toBe(true);
     expect(names.some((name) => name.startsWith('Goose'))).toBe(false);
+  });
+
+  it('says on a card the box login the box reported, past a refused first one', async () => {
+    machineListedLogins.mockResolvedValue([
+      { provider: 'model:anthropic', revision: 1, updatedAt: null },
+      { provider: 'model:amazon-bedrock', revision: 1, updatedAt: null },
+    ]);
+    const onModelLoginChange = vi.fn();
+    const el = await render(
+      <MachineProviderPicker
+        serverId="server-1"
+        machine={{
+          ...BOX,
+          cloud: true,
+          kind: 'ec2',
+          modelLogins: true,
+          providers: [
+            // The box refused its Anthropic login: Goose runs on Bedrock, Claude Code on nothing.
+            {
+              provider: 'claude',
+              ready: false,
+              problem: 'login expired',
+              detail: "The box's Anthropic login didn't work: invalid x-api-key",
+              loginHelps: true,
+              boxModelLogin: 'anthropic',
+            },
+            {
+              provider: 'goose',
+              ready: true,
+              problem: null,
+              detail: null,
+              loginHelps: true,
+              boxModelLogin: 'amazon-bedrock',
+            },
+          ],
+        }}
+        value="goose"
+        onChange={vi.fn()}
+        defaultAgent="goose"
+        onModelLoginChange={onModelLoginChange}
+      />
+    );
+    await vi.waitFor(() =>
+      expect(tile(el, 'Goose').textContent).toContain("Uses the box's Amazon Bedrock login")
+    );
+    expect(tile(el, 'Goose').textContent).not.toContain('Anthropic');
+    expect(tile(el, 'Claude Code').textContent).toContain("The box's Anthropic login didn't work");
+    expect(onModelLoginChange).toHaveBeenLastCalledWith('amazon-bedrock');
   });
 
   it('picks the one ready provider for the user', async () => {

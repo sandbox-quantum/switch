@@ -50,6 +50,19 @@ describe('machineProvider', () => {
     });
   });
 
+  it('keeps the box model login the machine reported the provider runs on', () => {
+    expect(
+      machineProvider({
+        provider: 'goose',
+        installed: true,
+        auth: 'ok',
+        problem: null,
+        loginHelps: true,
+        boxModelLogin: 'amazon-bedrock',
+      }).boxModelLogin
+    ).toBe('amazon-bedrock');
+  });
+
   it('keeps what the machine warns of a ready provider, still ready', () => {
     const warning =
       'Signed in to Kiro CLI with the login stored on this device, which Kiro uses instead of the KIRO_API_KEY it was given. Run kiro-cli logout on this device to use the key.';

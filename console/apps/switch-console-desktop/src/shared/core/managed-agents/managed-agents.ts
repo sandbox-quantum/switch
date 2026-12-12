@@ -96,6 +96,11 @@ export type MachineProvider = {
   detail: string | null;
   /** False when signing in with the provider's login command would not make it ready. */
   loginHelps: boolean;
+  /**
+   * The model provider whose box model login it runs on, as the machine
+   * reported (its `box_model_login`), working or not; absent where none.
+   */
+  boxModelLogin?: string;
 };
 
 /**

@@ -678,13 +678,60 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     vi.unstubAllGlobals();
   });
 
-  async function box(extra: Partial<Controller> = {}) {
+  // Signed in, as the box reported, with its Anthropic login, unless `reports` says otherwise.
+  async function box(extra: Partial<Controller> = {}, reports?: ProviderStatus[]) {
     return device(
       "cloud-1",
-      [report("claude", { auth_source: "sealed" }), report("goose", { auth_source: "sealed" })],
+      reports ?? [
+        report("claude", { auth_source: "sealed", box_model_login: "anthropic" }),
+        report("goose", { auth_source: "sealed", box_model_login: "anthropic" }),
+      ],
       { kind: "ec2", public_key: await sealingKey(), model_logins: true, ...extra },
     );
   }
+
+  // The box refused the Anthropic login, so it runs Goose on Bedrock; Claude Code has no other.
+  const REFUSED_ANTHROPIC = [
+    report("claude", {
+      auth: "expired",
+      auth_source: "sealed",
+      box_model_login: "anthropic",
+      auth_problem: "The box's Anthropic login didn't work: invalid x-api-key",
+    }),
+    report("goose", { auth_source: "sealed", box_model_login: "amazon-bedrock" }),
+  ];
+
+  it("says the box login the box reported a provider runs on, past a refused first one", async () => {
+    answer({
+      "GET /management/controllers": [200, [await box({}, REFUSED_ANTHROPIC)]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, LISTED],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("Goose").textContent).toContain("Uses the box's Amazon Bedrock login"));
+    expect(providerRow("Goose").textContent).not.toContain("Anthropic");
+    expect(providerRow("Claude Code").textContent).toContain("Sign-in expired");
+    expect(within(providerRow("Claude Code")).getByTitle(/^The box's Anthropic login didn't work/)).toBeTruthy();
+    expect(providerRow("Claude Code").textContent).not.toContain("Uses the box's");
+  });
+
+  it("names on removal the providers the box reported using that login", async () => {
+    answer({
+      "GET /management/controllers": [200, [await box({}, REFUSED_ANTHROPIC)]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, LISTED],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove the Amazon Bedrock model login from Switch Cloud" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("This signs out Goose on Switch Cloud");
+    expect(dialog.textContent).not.toContain("No provider");
+    expect(dialog.textContent).not.toContain("Claude Code");
+  });
 
   it("lists the box's model logins, and says on each provider row which one it uses", async () => {
     answer({

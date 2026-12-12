@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  boxLoginCardNote,
+  boxLoginFailed,
   boxLoginInUse,
   boxLoginNote,
   boxLoginRemoval,
@@ -12,6 +14,7 @@ import {
   modelLoginId,
   modelProviderOfLogin,
   ownLogins,
+  reportedBoxLogin,
 } from './box-model-logins';
 import type { ModelProvider } from './model-key-login';
 import { noProviderSupport, type ProviderSupport } from './provider-catalogue';
@@ -109,5 +112,67 @@ describe('box model logins', () => {
     expect(boxLoginRemovalDescription('xai', 'Switch Cloud', { signedOut: [], moved: [] })).toMatch(
       /^No provider on Switch Cloud uses it now\./
     );
+  });
+
+  it('follow the box login the box reported, past a refused first one', () => {
+    const logins = boxModelLogins(listed);
+    const fitting = fittingBoxLogins(goose, logins, false);
+    // The Anthropic login was refused, so the box runs Goose on Bedrock.
+    const onBedrock = { signedIn: true, boxModelLogin: 'amazon-bedrock' };
+    expect(reportedBoxLogin(onBedrock)).toBe('amazon-bedrock');
+    expect(boxLoginInUse(fitting, null, onBedrock)).toBe('amazon-bedrock');
+    expect(boxLoginCardNote('amazon-bedrock', onBedrock)).toBe(
+      "Uses the box's Amazon Bedrock login"
+    );
+    // The agent's own pick still wins.
+    expect(boxLoginInUse(fitting, 'anthropic', onBedrock)).toBe('anthropic');
+    // Signed in some other way: no box login.
+    expect(boxLoginInUse(fitting, null, { signedIn: true })).toBeNull();
+    // Not reported yet, or not signed in and naming none (a login just given): the first that fits.
+    expect(reportedBoxLogin(undefined)).toBeUndefined();
+    expect(boxLoginInUse(fitting, null, undefined)).toBe('anthropic');
+    expect(boxLoginInUse(fitting, null, { signedIn: false, boxModelLogin: null })).toBe(
+      'anthropic'
+    );
+    // A reported login no longer listed is out of date.
+    expect(boxLoginInUse(['anthropic'], null, onBedrock)).toBe('anthropic');
+    // A box login the box reported failing says so.
+    const refused = { signedIn: false, boxModelLogin: 'anthropic' };
+    expect(boxLoginInUse(fitting, null, refused)).toBe('anthropic');
+    expect(boxLoginFailed('anthropic', refused)).toBe(true);
+    expect(boxLoginFailed('anthropic', onBedrock)).toBe(false);
+    expect(boxLoginCardNote('anthropic', refused)).toBe("The box's Anthropic login didn't work");
+    expect(boxLoginCardNote(null, refused)).toBeNull();
+  });
+
+  it('name on removal the providers the box reported using it', () => {
+    const logins = boxModelLogins(listed);
+    const onBedrock = { signedIn: true, boxModelLogin: 'amazon-bedrock' };
+    const candidates = [
+      { id: 'claude', name: 'Claude Code', support: claude, ownLogin: false },
+      { id: 'goose', name: 'Goose', support: goose, ownLogin: false, report: onBedrock },
+      { id: 'qwen', name: 'Qwen Code', support: qwen, ownLogin: false, report: onBedrock },
+      {
+        id: 'cline',
+        name: 'Cline',
+        support: onCloud('cline', ['anthropic', 'amazon-bedrock']),
+        ownLogin: false,
+        report: { signedIn: false, boxModelLogin: 'anthropic' },
+      },
+    ];
+    // Goose passed over the refused Anthropic login: removing Bedrock signs it out, never moves it back.
+    const bedrock = boxLoginRemoval('amazon-bedrock', candidates, logins);
+    expect(bedrock).toEqual({
+      signedOut: ['Goose'],
+      moved: [{ name: 'Qwen Code', to: 'anthropic' }],
+    });
+    expect(boxLoginRemovalDescription('amazon-bedrock', 'Switch Cloud', bedrock)).toMatch(
+      /^This signs out Goose on Switch Cloud/
+    );
+    // Claude Code has not reported yet, so its first fitting login stands; Cline's failing one is still its.
+    expect(boxLoginRemoval('anthropic', candidates, logins)).toEqual({
+      signedOut: ['Claude Code'],
+      moved: [{ name: 'Cline', to: 'amazon-bedrock' }],
+    });
   });
 });

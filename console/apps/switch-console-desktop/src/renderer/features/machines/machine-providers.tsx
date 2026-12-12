@@ -7,7 +7,10 @@ import {
 } from '@switch-console/chat-ui/components/machine-providers';
 import { localSignInDetail } from '@switch-console/chat-ui/components/remove-provider-login';
 import {
+  type BoxLoginCandidate,
+  type BoxLoginReport,
   type BoxModelLogin,
+  boxLoginInUse,
   boxLoginNote,
   boxModelLogins,
   boxModelLoginsOffered,
@@ -39,6 +42,7 @@ import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type {
   MachineDetail,
+  MachineProvider,
   MachineProviderDetail,
 } from '@shared/core/managed-agents/managed-agents';
 import { isCloudMachine } from '@shared/core/managed-agents/managed-agents';
@@ -188,12 +192,7 @@ function MachineModelLogins({
   given: readonly string[];
   flags: FeatureFlags;
 }) {
-  const candidates = offeredAgentProviders(flags).map((provider) => ({
-    id: provider.id,
-    name: providerDisplayName(provider.id) ?? provider.id,
-    support: providerSupportOn(provider.id, flags),
-    ownLogin: given.includes(provider.id),
-  }));
+  const candidates = boxLoginCandidates(machine, flags, given);
   return (
     <BoxModelLoginsSection
       machineName={machine.name}
@@ -219,6 +218,28 @@ function MachineModelLogins({
       failureText={failureText}
     />
   );
+}
+
+/**
+ * The providers the server offers that could use one of `machine`'s box
+ * model logins, each with what the machine last reported of it, so removing
+ * one names those it reported using it.
+ */
+export function boxLoginCandidates(
+  machine: MachineDetail,
+  flags: FeatureFlags,
+  given: readonly string[]
+): BoxLoginCandidate[] {
+  return offeredAgentProviders(flags).map((provider) => {
+    const reported = machine.providers.find((entry) => entry.provider === provider.id);
+    return {
+      id: provider.id,
+      name: providerDisplayName(provider.id) ?? provider.id,
+      support: providerSupportOn(provider.id, flags),
+      ownLogin: given.includes(provider.id),
+      report: reported ? boxLoginReport(reported) : null,
+    };
+  });
 }
 
 /**
@@ -276,12 +297,16 @@ export function providerRow(
     installed &&
     provider.ready &&
     keptOnCloudDevice(providerSupport(provider.provider));
-  const boxLogin =
+  // The box login the machine reported it runs on, past one it refused; the first that fits until it has.
+  const boxLogin = boxLoginInUse(
     fittingBoxLogins(
       providerSupportOn(provider.provider, flags),
       boxLogins,
       given.includes(provider.provider)
-    )[0] ?? null;
+    ),
+    null,
+    boxLoginReport(provider)
+  );
   const onBoxLogin =
     boxLogin !== null && installed && provider.ready && provider.authSource !== 'local';
   return {
@@ -320,6 +345,11 @@ export function providerRow(
     canRecheck: known !== null && installed,
     canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
   };
+}
+
+/** What a machine reported of a provider, as far as box model logins go. */
+export function boxLoginReport(provider: MachineProvider): BoxLoginReport {
+  return { signedIn: provider.ready, boxModelLogin: provider.boxModelLogin };
 }
 
 /** The sign-in pill's tone: signed in, a check still to come, or signed out. */

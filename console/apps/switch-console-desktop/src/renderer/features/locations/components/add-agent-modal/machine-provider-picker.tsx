@@ -3,8 +3,9 @@ import {
   MachineProviderPicker as SharedMachineProviderPicker,
 } from '@switch-console/chat-ui/components/new-agent-form';
 import {
+  type BoxLoginReport,
+  boxLoginCardNote,
   boxLoginInUse,
-  boxLoginNote,
   boxModelLogins,
   boxModelLoginsOffered,
   fittingBoxLogins,
@@ -95,9 +96,14 @@ export function MachineProviderPicker({
     },
     [modelLogins, listed.data, flags]
   );
+  // What the machine reported of a provider: the box model login it runs on, past one refused.
+  const reportFor = (provider: AgentProviderId): BoxLoginReport | null => {
+    const reported = machine.providers.find((entry) => entry.provider === provider);
+    return reported ? { signedIn: reported.ready, boxModelLogin: reported.boxModelLogin } : null;
+  };
   const [chosen, setChosen] = useState<ModelProvider | null>(null);
   const fitting = useMemo(() => (value ? fittingFor(value) : []), [value, fittingFor]);
-  const used = boxLoginInUse(fitting, chosen);
+  const used = boxLoginInUse(fitting, chosen, value ? reportFor(value) : null);
   const asked = fitting.length > 1 ? used : null;
   useEffect(() => onModelLoginChange?.(asked), [asked, onModelLoginChange]);
 
@@ -126,8 +132,10 @@ export function MachineProviderPicker({
           />
         )}
         note={(provider) => {
-          const login = provider === value ? used : boxLoginInUse(fittingFor(provider));
-          return login ? boxLoginNote(login) : null;
+          const report = reportFor(provider);
+          const login =
+            provider === value ? used : boxLoginInUse(fittingFor(provider), null, report);
+          return boxLoginCardNote(login, report);
         }}
       />
       {value && asked && (
