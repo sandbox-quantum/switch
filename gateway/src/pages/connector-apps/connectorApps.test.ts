@@ -794,5 +794,41 @@ describe("one-click GitHub setup", () => {
     expect(pagerduty[0]?.text).toContain("Scoped OAuth");
     expect(pagerduty[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`]);
     expect(pagerduty[2]?.items).toEqual(["openid", "incidents.read", "incidents.write"]);
+
+    const box = setupInstructions(
+      app({
+        slug: "box",
+        name: "Box",
+        configuration_variables: ["BOX_CLIENT_CONFIG_PATH"],
+        redirect_uri: `${PUBLIC_URL}/gateway/service-connections/box/flows/callback`,
+        redirect_uris: [`${PUBLIC_URL}/gateway/service-connections/box/flows/callback`],
+        scopes: ["root_readonly", "root_readwrite"],
+      }),
+      "external",
+      PUBLIC_URL,
+    );
+    expect(box[0]?.link).toEqual({
+      label: "Open Box Developer Console",
+      href: "https://app.box.com/developers/console",
+    });
+    expect(box[0]?.text).toContain("Create a New App");
+    expect(box[0]?.text).toContain("App Type: User");
+    expect(box[0]?.text).toContain("Admin Console → Integrations → MCP");
+    expect(box[1]?.copy).toEqual([`${PUBLIC_URL}/gateway/service-connections/box/flows/callback`]);
+    expect(box[2]?.text).toContain("Minimal scopes required — adding extra scopes is optional and up to you.");
+    expect(box[2]?.items).toEqual(["root_readonly", "root_readwrite"]);
+    expect(box[2]?.after).toContain("Save Changes");
+    expect(
+      moveChecklist(
+        app({
+          slug: "box",
+          name: "Box",
+          source: "configuration",
+          configuration_variables: ["BOX_CLIENT_CONFIG_PATH"],
+        }),
+      )[1]?.text,
+    ).toBe(
+      "Remove BOX_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.boxClientSecret.",
+    );
   });
 });
