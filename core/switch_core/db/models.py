@@ -1657,6 +1657,9 @@ class Skill(TenantScoped, Base):
     trust_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     trust_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     trust_checked_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    saved_by_agent_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

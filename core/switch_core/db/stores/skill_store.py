@@ -211,6 +211,7 @@ class SkillStore:
         trust_status: str | None | object = _UNSET,
         trust_note: str | None | object = _UNSET,
         trust_checked_sha256: str | None | object = _UNSET,
+        saved_by_agent_id: str | None | object = _UNSET,
     ) -> SkillBundle:
         tenant_id = require_tenant_id()
         bundle = await self.get_bundle(session, skill_id)
@@ -237,6 +238,8 @@ class SkillStore:
             skill.trust_note = trust_note  # type: ignore[assignment]
         if trust_checked_sha256 is not _UNSET:
             skill.trust_checked_sha256 = trust_checked_sha256  # type: ignore[assignment]
+        if saved_by_agent_id is not _UNSET:
+            skill.saved_by_agent_id = saved_by_agent_id  # type: ignore[assignment]
 
         next_content = content if content is not None else bundle.content
         next_files = dict(files) if files is not None else dict(bundle.files)
@@ -508,3 +511,24 @@ class SkillStore:
                 h.update(f"{path}\0{digest}\n".encode())
             out[skill_id] = h.hexdigest()
         return out
+
+    async def saved_by_agent_names(
+        self, session: AsyncSession, skills: list[Skill]
+    ) -> dict[str, str]:
+        """Map `saved_by_agent_id` values present on `skills` to display_name or name."""
+        agent_ids = sorted(
+            {s.saved_by_agent_id for s in skills if s.saved_by_agent_id is not None}
+        )
+        if not agent_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        rows = await session.execute(
+            select(Agent.id, Agent.display_name, Agent.name).where(
+                Agent.tenant_id == tenant_id,
+                Agent.id.in_(agent_ids),
+            )
+        )
+        return {
+            agent_id: (display_name or name)
+            for agent_id, display_name, name in rows.all()
+        }

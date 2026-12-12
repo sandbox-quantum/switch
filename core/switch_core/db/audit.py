@@ -114,6 +114,11 @@ class AuditAction(StrEnum):
     WORKSPACE_SERVICE_DISABLED = "workspace_service.disabled"
     WORKSPACE_SKILLS_GITHUB_IMPORT_ENABLED = "workspace_skills_github_import.enabled"
     WORKSPACE_SKILLS_GITHUB_IMPORT_DISABLED = "workspace_skills_github_import.disabled"
+    # An agent saved, attached, or detached a Library skill on behalf of its
+    # owner via the agent MCP skill tools (`bridges/agent/operations/skills.py`).
+    SKILL_SAVED_BY_AGENT = "skill.saved_by_agent"
+    SKILL_ATTACHED_BY_AGENT = "skill.attached_by_agent"
+    SKILL_DETACHED_BY_AGENT = "skill.detached_by_agent"
     # Switch posted "I was restarted…" in a room as a managed agent: for its
     # controller or for a box that never came back.
     AGENT_RESTART_NOTICE_POSTED = "agent.restart_notice_posted"

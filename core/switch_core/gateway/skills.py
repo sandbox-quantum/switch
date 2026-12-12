@@ -144,6 +144,8 @@ class SkillSummary(BaseModel):
     imported_at: str | None = None
     trust_status: str | None = None
     trust_note: str | None = None
+    saved_by_agent_id: str | None = None
+    saved_by_agent_name: str | None = None
     created_at: str
     updated_at: str
 
@@ -313,6 +315,7 @@ def _to_summary(
     attached_agents_count: int,
     file_count: int,
     bundle_sha256: str | None = None,
+    saved_by_agent_name: str | None = None,
 ) -> SkillSummary:
     trust_status, trust_note = _effective_trust_fields(
         skill, current_bundle_sha256=bundle_sha256
@@ -331,6 +334,8 @@ def _to_summary(
         imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
         trust_status=trust_status,
         trust_note=trust_note,
+        saved_by_agent_id=skill.saved_by_agent_id,
+        saved_by_agent_name=saved_by_agent_name,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
     )
@@ -376,6 +381,7 @@ def _to_detail(
     owner_name: str | None,
     attached_agents: list[Agent],
     skill_support: dict[str, bool] | None = None,
+    saved_by_agent_name: str | None = None,
 ) -> SkillDetail:
     skill = bundle.skill
     support = skill_support or {}
@@ -397,6 +403,8 @@ def _to_detail(
         imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
         trust_status=trust_status,
         trust_note=trust_note,
+        saved_by_agent_id=skill.saved_by_agent_id,
+        saved_by_agent_name=saved_by_agent_name,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
         content=bundle.content,
@@ -456,6 +464,7 @@ async def list_skills(
     counts = await store.attached_agent_counts(session, ids)
     file_counts = await store.file_counts(session, ids)
     bundle_hashes = await store.bundle_hashes(session, ids)
+    agent_names = await store.saved_by_agent_names(session, skills)
     return [
         _to_summary(
             s,
@@ -463,6 +472,11 @@ async def list_skills(
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
             bundle_sha256=bundle_hashes.get(s.id),
+            saved_by_agent_name=(
+                agent_names.get(s.saved_by_agent_id)
+                if s.saved_by_agent_id is not None
+                else None
+            ),
         )
         for s in skills
     ]
@@ -1157,6 +1171,7 @@ async def reimport_skill(
         trust_status=verdict.status,
         trust_note=verdict.note,
         trust_checked_sha256=reimport_trust_sha,
+        saved_by_agent_id=None,
     )
     agents = await store.list_skill_agents(session, updated.skill.id)
     revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
@@ -1192,11 +1207,17 @@ async def get_skill(
     owner = await user_store.get(session, bundle.skill.owner_id)
     agents = await store.list_skill_agents(session, bundle.skill.id)
     support = await _controller_skill_support(session, [a.id for a in agents])
+    agent_names = await store.saved_by_agent_names(session, [bundle.skill])
     return _to_detail(
         bundle,
         owner_name=owner.name if owner else None,
         attached_agents=agents,
         skill_support=support,
+        saved_by_agent_name=(
+            agent_names.get(bundle.skill.saved_by_agent_id)
+            if bundle.skill.saved_by_agent_id is not None
+            else None
+        ),
     )
 
 
@@ -1320,6 +1341,7 @@ async def update_skill(
             trust_status=verdict.status,
             trust_note=verdict.note,
             trust_checked_sha256=update_trust_sha,
+            saved_by_agent_id=None,
         )
         agents = await store.list_skill_agents(session, updated.skill.id)
         revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
@@ -1368,6 +1390,7 @@ async def list_agent_skills(
     counts = await store.attached_agent_counts(session, ids)
     file_counts = await store.file_counts(session, ids)
     bundle_hashes = await store.bundle_hashes(session, ids)
+    agent_names = await store.saved_by_agent_names(session, skills)
     return [
         _to_summary(
             s,
@@ -1375,6 +1398,11 @@ async def list_agent_skills(
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
             bundle_sha256=bundle_hashes.get(s.id),
+            saved_by_agent_name=(
+                agent_names.get(s.saved_by_agent_id)
+                if s.saved_by_agent_id is not None
+                else None
+            ),
         )
         for s in skills
     ]
@@ -1428,12 +1456,18 @@ async def attach_skill_to_agent(
     counts = await store.attached_agent_counts(session, [skill.id])
     file_counts = await store.file_counts(session, [skill.id])
     bundle_hashes = await store.bundle_hashes(session, [skill.id])
+    agent_names = await store.saved_by_agent_names(session, [skill])
     return _to_summary(
         skill,
         owner_name=user.name,
         attached_agents_count=counts.get(skill.id, 0),
         file_count=file_counts.get(skill.id, 1),
         bundle_sha256=bundle_hashes.get(skill.id),
+        saved_by_agent_name=(
+            agent_names.get(skill.saved_by_agent_id)
+            if skill.saved_by_agent_id is not None
+            else None
+        ),
     )
 
 
