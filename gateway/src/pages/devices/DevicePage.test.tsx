@@ -103,7 +103,7 @@ describe("DevicePage", () => {
     expect(screen.queryByText(/is restarting/)).toBeNull();
   });
 
-  it("offers Restart only where the device says it restarts itself, or is too old to say", async () => {
+  it("hides Restart only where the device says it runs by hand", async () => {
     signedInAs("member");
     const laptop = device("laptop");
     const withRestart = (can_restart: boolean | null | undefined) =>
@@ -116,6 +116,9 @@ describe("DevicePage", () => {
     expect(await screen.findByRole("button", { name: /Rename/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Restart controller/ })).toBeNull();
 
+    // true: it restarts itself. null: today's and older releases, which list
+    // neither restart feature (a browser sign-in alone is no answer). undefined:
+    // an older server.
     for (const can_restart of [true, null, undefined]) {
       cleanup();
       providersQueryClient.clear();

@@ -429,7 +429,7 @@ export function useWebDevicesHost({
       return {
         renamable: live && device?.controller != null && (row?.can_edit ?? device.controller.can_edit) && !machine.cloud,
         removable: live && row !== null && row.can_remove,
-        // Only where the device says it restarts itself; one too old to say keeps the button.
+        // Hidden only where the device says it runs by hand; one too old to say either way keeps the button.
         restartable:
           live && row !== null && row.can_recheck && !machine.cloud && device?.controller?.can_restart !== false,
         restarting: restarting === machine.id,

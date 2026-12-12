@@ -30,9 +30,15 @@ export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated']
 /**
  * Listed too by a supervised controller (run by Switch Console or as a
  * service): it runs a `controller.restart`, since something starts it again
- * once it ends. One run by hand refuses it (`not_supervised`) and leaves it out.
+ * once it ends.
  */
 export const RESTART_FEATURE = 'controller.restart';
+/**
+ * Listed instead by a controller run by hand: it refuses a `controller.restart`
+ * (`not_supervised`). Releases older than both list neither, so Switch can't
+ * tell which they are.
+ */
+export const UNSUPERVISED_FEATURE = 'controller.unsupervised';
 /** How Switch bounds the list: at most 32 names, each of this form. */
 export const MAX_CONTROLLER_FEATURES = 32;
 export const CONTROLLER_FEATURE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;

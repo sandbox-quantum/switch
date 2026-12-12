@@ -27,6 +27,7 @@ import {
   CONTROLLER_FEATURES,
   type Platform,
   RESTART_FEATURE,
+  UNSUPERVISED_FEATURE,
   type ProcessState,
   isProvider,
   PROTOCOL_VERSION,
@@ -1247,7 +1248,7 @@ export class StatusCollector {
       deviceId: string | null;
       version: string;
       updatedBy: UpdatedBy;
-      /** Whether something starts this controller again once it ends (`RESTART_FEATURE`). */
+      /** Whether something starts this controller again once it ends (`RESTART_FEATURE`, else `UNSUPERVISED_FEATURE`). */
       supervised: boolean;
       now: () => number;
       /** Told each agent's awake count from its health, for the box valve's floor. */
@@ -1393,7 +1394,10 @@ export class StatusCollector {
         assignment_revision: assignment?.revision ?? 0,
         updated_by: this.deps.updatedBy,
         started_at: this.startedAt,
-        features: [...CONTROLLER_FEATURES, ...(this.deps.supervised ? [RESTART_FEATURE] : [])],
+        features: [
+          ...CONTROLLER_FEATURES,
+          this.deps.supervised ? RESTART_FEATURE : UNSUPERVISED_FEATURE,
+        ],
       },
       machine: {
         platform: contractPlatform(),

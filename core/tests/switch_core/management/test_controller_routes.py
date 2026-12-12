@@ -780,7 +780,9 @@ class TestStatus:
             # Run by Console or as a service: it restarts itself when asked.
             (["provider.login.browser", "controller.restart"], True),
             # Run by hand: ending it would only stop it.
-            (["provider.login.browser"], False),
+            (["provider.login.browser", "controller.unsupervised"], False),
+            # Today's release: it lists features, but neither of these.
+            (["provider.login.browser", "skills.isolated"], None),
             # Older than the list of features: it can't say.
             (None, None),
         ],

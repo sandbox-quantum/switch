@@ -2142,7 +2142,11 @@ describe('StatusCollector', () => {
       'controller.restart',
     ]);
     // Run by hand: it refuses a restart, so says it can't.
-    expect(await features(false)).toEqual(['provider.login.browser', 'skills.isolated']);
+    expect(await features(false)).toEqual([
+      'provider.login.browser',
+      'skills.isolated',
+      'controller.unsupervised',
+    ]);
   });
 
   it('builds a report the protocol accepts, keeping since across reports', async () => {
@@ -2191,7 +2195,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser', 'skills.isolated'],
+      features: ['provider.login.browser', 'skills.isolated', 'controller.unsupervised'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -2306,7 +2310,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser', 'skills.isolated'],
+      features: ['provider.login.browser', 'skills.isolated', 'controller.unsupervised'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([

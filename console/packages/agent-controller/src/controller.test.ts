@@ -542,6 +542,7 @@ describe('runController', () => {
     running = runController(deps(), stop.signal);
     await waitFor(() => core.statusReports.length > 0, 'a status report');
     expect(core.statusReports.at(-1)?.controller.features).not.toContain('controller.restart');
+    expect(core.statusReports.at(-1)?.controller.features).toContain('controller.unsupervised');
     core.addOperation({
       id: 'op-restart',
       kind: 'controller.restart',
@@ -570,6 +571,7 @@ describe('runController', () => {
     running = runController({ ...deps(), supervised: true }, stop.signal);
     await waitFor(() => core.statusReports.length > before, 'a status report');
     expect(core.statusReports.at(-1)?.controller.features).toContain('controller.restart');
+    expect(core.statusReports.at(-1)?.controller.features).not.toContain('controller.unsupervised');
   });
 
   it('makes the cursor provider Grok Build as its server says, and checks the providers again', async () => {

@@ -175,8 +175,8 @@ export interface Controller {
   browser_sign_in: boolean;
   /**
    * Its controller restarts itself when asked (run by Switch Console or as a
-   * service): false for one run by hand, null for one too old to say. Absent
-   * from older servers.
+   * service): false for one that says it runs by hand, null for one too old to
+   * say either way. Absent from older servers.
    */
   can_restart?: boolean | null;
 }
