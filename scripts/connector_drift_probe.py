@@ -34,6 +34,7 @@ async def probe_oauth_discovery(
 ) -> dict[str, Any]:
     parsed = urlparse(mcp_url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
+    path = parsed.path.rstrip("/")
     result: dict[str, Any] = {
         "service": slug,
         "mcp_url": mcp_url,
@@ -41,10 +42,24 @@ async def probe_oauth_discovery(
         "warnings": [],
         "errors": [],
     }
-    prm_url = f"{origin}/.well-known/oauth-protected-resource"
+    # RFC 9728 §3.1: try path-suffixed PRM first (e.g. Intercom's
+    # `/.well-known/oauth-protected-resource/mcp`), then fall back to origin root.
+    prm_candidates = [
+        *([f"{origin}/.well-known/oauth-protected-resource{path}"] if path else []),
+        f"{origin}/.well-known/oauth-protected-resource",
+    ]
     try:
-        await policy.check_url(prm_url, schemes=("https",))
-        prm = await client.get(prm_url, follow_redirects=False)
+        prm = None
+        prm_url = prm_candidates[-1]
+        for candidate in prm_candidates:
+            await policy.check_url(candidate, schemes=("https",))
+            response = await client.get(candidate, follow_redirects=False)
+            prm = response
+            prm_url = candidate
+            if response.status_code not in (404, 405):
+                break
+        assert prm is not None
+        result["prm_url"] = prm_url
         result["prm_status"] = prm.status_code
         as_origin = origin
         if prm.status_code == 200:

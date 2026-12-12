@@ -274,7 +274,9 @@ async def get_my_context() -> dict[str, Any]:
                     "service": grant.service,
                     "access": grant.access,
                     "account": None
-                    if connection is None or state == "account_changed"
+                    if connection is None
+                    or state == "account_changed"
+                    or not connection.external_identity
                     else connection.external_identity,
                     "state": state,
                     "repositories": grant.resources.get("repository_names"),

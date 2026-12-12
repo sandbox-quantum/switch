@@ -36,7 +36,6 @@ PLACEHOLDERS = {
     "dropbox",
     "grafana",
     "hubspot",
-    "intercom",
     "launchdarkly",
     "microsoft-365",
     "miro",
@@ -69,6 +68,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-slides",
         "google-workspace",
         "gitlab",
+        "intercom",
         "notion",
         "pendo",
         "sentry",
@@ -98,6 +98,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-sheets",
         "google-slides",
         "google-workspace",
+        "intercom",
         "linear",
         "marketo",
         "monday",
@@ -123,6 +124,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["datadog"].skill_files
     assert "SKILL.md" in CATALOG["google-workspace"].skill_files
     assert "SKILL.md" in CATALOG["gitlab"].skill_files
+    assert "SKILL.md" in CATALOG["intercom"].skill_files
     assert "SKILL.md" in CATALOG["notion"].skill_files
     assert "SKILL.md" in CATALOG["sentry"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
@@ -2130,7 +2132,10 @@ def test_the_vendors_whose_admin_allows_the_web_callback_say_so():
         if connection.definition.auth.oauth is not None
         and connection.definition.auth.oauth.manual_sign_in
     }
-    assert manual == allowing
+    # Intercom's hosted MCP server rejects unapproved non-loopback HTTPS
+    # redirects without an org admin allow-list UI, so it offers manual
+    # loopback sign-in without `allow_list`.
+    assert manual == allowing | {"intercom"}
 
 
 GET_IDENTITY = (
@@ -2238,25 +2243,25 @@ def test_a_static_client_may_name_its_choices_in_its_endpoints(catalog_copy):
             GET_IDENTITY.replace(
                 "  identity:\n", "  identity:\n    introspection: true\n"
             ),
-            "exactly one of url, mcp_tool, introspection or token_response",
+            "exactly one of url, mcp_tool, introspection, token_response or opaque",
         ),
         (
             INTROSPECTION_IDENTITY.replace(
                 "  identity:\n", "  identity:\n    mcp_tool: whoami\n"
             ),
-            "exactly one of url, mcp_tool, introspection or token_response",
+            "exactly one of url, mcp_tool, introspection, token_response or opaque",
         ),
         (
             INTROSPECTION_IDENTITY.replace(
                 "introspection: true", "introspection: false"
             ),
-            "exactly one of url, mcp_tool, introspection or token_response",
+            "exactly one of url, mcp_tool, introspection, token_response or opaque",
         ),
         (
             GET_IDENTITY.replace(
                 "  identity:\n", "  identity:\n    token_response: true\n"
             ),
-            "exactly one of url, mcp_tool, introspection or token_response",
+            "exactly one of url, mcp_tool, introspection, token_response or opaque",
         ),
         (
             INTROSPECTION_IDENTITY.replace(

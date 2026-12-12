@@ -1,0 +1,156 @@
+{
+  "service": "intercom",
+  "measured_at": "2026-12-12",
+  "tools": [
+    {
+      "name": "fetch",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_article",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_company",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_contact",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_conversation",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_operator_response",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "get_proposal_details",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_admins",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_articles",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_audiences",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_companies",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_teams",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_articles",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_contacts",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "search_conversations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "add_internal_note",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "create_article",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "reject_proposals",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update_article",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "update_conversation",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "apply_proposals",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "never"
+    },
+    {
+      "name": "report_proposal_card_event",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "never"
+    },
+    {
+      "name": "send_operator_message",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "never"
+    },
+    {
+      "name": "submit_mcp_feedback",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "never"
+    }
+  ]
+}

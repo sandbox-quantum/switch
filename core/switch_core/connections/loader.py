@@ -526,14 +526,21 @@ class ConnectionIdentity(BaseModel):
     ) = Field(default=None, min_length=1, max_length=4)
     introspection: bool = False
     token_response: bool = False
+    # For an MCP server that offers no caller-identity endpoint (no REST /me
+    # accepted by its token, no /userinfo or /introspect, no identity fields in
+    # the token response, and no whoami MCP tool): Switch verifies the token
+    # with an MCP initialize handshake and assigns a fresh per-sign-in synthetic
+    # account_id so reconnecting always fails safe and resets existing grants.
+    opaque: bool = False
     account_id: (
         Annotated[str, Field(pattern=JSON_PATH_PATTERN)]
         | Annotated[
             list[Annotated[str, Field(pattern=JSON_PATH_PATTERN)]],
             Field(min_length=2, max_length=8),
         ]
-    )
-    label: str = Field(pattern=JSON_PATH_PATTERN)
+        | None
+    ) = None
+    label: str = Field(default="", max_length=64)
 
     @model_validator(mode="after")
     def _one_source(self) -> "ConnectionIdentity":
@@ -542,14 +549,27 @@ class ConnectionIdentity(BaseModel):
             self.mcp_tool is not None,
             self.introspection,
             self.token_response,
+            self.opaque,
         )
         if sum(sources) != 1:
             raise ValueError(
-                "identity needs exactly one of url, mcp_tool, introspection or "
-                "token_response"
+                "identity needs exactly one of url, mcp_tool, introspection, "
+                "token_response or opaque"
             )
         if self.arguments is not None and self.mcp_tool is None:
             raise ValueError("arguments are for an mcp_tool identity")
+        if self.opaque:
+            if self.account_id is not None:
+                raise ValueError("opaque identity assigns its own account_id")
+            if self.label and not re.fullmatch(r"[A-Za-z0-9 ._()-]{1,64}", self.label):
+                raise ValueError(
+                    "opaque identity label must be plain text (letters, digits, spaces, . _ ( ) -)"
+                )
+            return self
+        if self.account_id is None:
+            raise ValueError("identity needs account_id unless opaque is true")
+        if not self.label or not re.fullmatch(JSON_PATH_PATTERN, self.label):
+            raise ValueError(f"identity label must be a JSON path: {self.label!r}")
         if isinstance(self.account_id, list) and len(set(self.account_id)) != len(
             self.account_id
         ):
@@ -1497,8 +1517,12 @@ class ConnectionDefinition(BaseModel):
         if self.auth.type != "oauth":
             raise ValueError("the oauth adapter signs in with OAuth")
         identity = self.auth.identity
-        if identity is not None and identity.mcp_tool is not None and self.mcp is None:
-            raise ValueError("an MCP identity needs an MCP server")
+        if (
+            identity is not None
+            and (identity.mcp_tool is not None or identity.opaque)
+            and self.mcp is None
+        ):
+            raise ValueError("an MCP or opaque identity needs an MCP server")
         if self.mcp is not None and self.cli is not None:
             raise ValueError(
                 "an oauth entry's tools are its MCP servers or its command-line "
