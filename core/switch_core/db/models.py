@@ -1752,7 +1752,6 @@ class SkillUsageDaily(Base):
 
     __tablename__ = "skill_usage_daily"
     __table_args__ = (
-        Index("ix_skill_usage_daily_tenant_id", "tenant_id"),
         Index(
             "ix_skill_usage_daily_tenant_skill_date",
             "tenant_id",

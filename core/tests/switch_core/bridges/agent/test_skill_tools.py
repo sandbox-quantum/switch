@@ -147,6 +147,7 @@ def _init_protocol(
     fake_protocol = SimpleNamespace(
         session_factory=session_factory,
         trust_client=trust_client or NullTrustClient(),
+        telemetry=None,
     )
     op_context.init_operations_protocol(fake_protocol)  # type: ignore[arg-type]
     return prev

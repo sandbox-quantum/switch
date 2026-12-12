@@ -43,11 +43,6 @@ def upgrade() -> None:
         ),
     )
     op.create_index(
-        "ix_skill_usage_daily_tenant_id",
-        "skill_usage_daily",
-        ["tenant_id"],
-    )
-    op.create_index(
         "ix_skill_usage_daily_tenant_skill_date",
         "skill_usage_daily",
         ["tenant_id", "skill_id", "usage_date"],

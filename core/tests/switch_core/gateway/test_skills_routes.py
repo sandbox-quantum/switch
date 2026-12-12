@@ -579,7 +579,7 @@ class TestSkillsCRUDAndAttachments:
             await session.commit()
 
             init_operations_protocol(
-                SimpleNamespace(session_factory=session_factory)  # type: ignore[arg-type]
+                SimpleNamespace(session_factory=session_factory, telemetry=None)  # type: ignore[arg-type]
             )
             with call_context(
                 CallContext(agent_id=agent.id, session_key=None, session=None)

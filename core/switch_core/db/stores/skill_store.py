@@ -385,6 +385,27 @@ class SkillStore:
         )
         return list(result.scalars().all())
 
+    async def agent_skill_attached_at(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        skill_ids: list[str],
+    ) -> dict[str, datetime]:
+        """Return `{skill_id: attached_at}` for the given agent's attached skills."""
+        if not skill_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        rows = (
+            await session.execute(
+                select(agent_skills.c.skill_id, agent_skills.c.attached_at).where(
+                    agent_skills.c.tenant_id == tenant_id,
+                    agent_skills.c.agent_id == agent_id,
+                    agent_skills.c.skill_id.in_(skill_ids),
+                )
+            )
+        ).all()
+        return {skill_id: attached_at for skill_id, attached_at in rows}
+
     async def list_bundles_for_agents(
         self,
         session: AsyncSession,

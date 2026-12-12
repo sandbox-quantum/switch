@@ -37,6 +37,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import (
     get_agent_store,
+    get_config,
     get_session,
     get_session_factory,
     get_trust_client,
@@ -72,8 +73,9 @@ async def _make_agent(
     *,
     name: str,
     owner: User,
-    provider: str = "claude",
+    provider: str | None = "claude",
     built_in_skills: list[dict[str, Any]] | None = None,
+    known_agent_type: str | None = None,
 ) -> Agent:
     tenant_id = require_tenant_id()
     suffix = uuid.uuid4().hex[:8]
@@ -91,32 +93,43 @@ async def _make_agent(
     )
     session.add_all([api_key, client])
     await session.flush()
+    connector_label = (
+        "OpenCode CLI"
+        if (provider == "opencode" or known_agent_type == "opencode")
+        else "Claude Code"
+    )
     agent = Agent(
         name=name,
         description="",
         agent_type="always_on",
-        connector_type="claude_code" if provider == "claude" else provider,
+        connector_type=connector_label,
         integration_profile="mcp",
         owner_id=owner.id,
         client_id=client.id,
         api_key_id=api_key.id,
         addressing_policy=owner_only_policy([]).model_dump(),
+        metadata_=(
+            {"known_agent_type": known_agent_type}
+            if known_agent_type is not None
+            else None
+        ),
     )
     session.add(agent)
     await session.flush()
-    defn = AgentDefinition(
-        tenant_id=tenant_id,
-        agent_id=agent.id,
-        owner_id=owner.id,
-        revision=1,
-        desired_state="running",
-        definition={
-            "provider": provider,
-            "skills": built_in_skills or [],
-        },
-    )
-    session.add(defn)
-    await session.flush()
+    if provider is not None:
+        defn = AgentDefinition(
+            tenant_id=tenant_id,
+            agent_id=agent.id,
+            owner_id=owner.id,
+            revision=1,
+            desired_state="running",
+            definition={
+                "provider": provider,
+                "skills": built_in_skills or [],
+            },
+        )
+        session.add(defn)
+        await session.flush()
     return agent
 
 
@@ -136,6 +149,7 @@ def _build_gateway_app(
     app.dependency_overrides[get_session_factory] = lambda: session_factory
     app.dependency_overrides[get_user_store] = lambda: UserStore()
     app.dependency_overrides[get_agent_store] = lambda: AgentStore()
+    app.dependency_overrides[get_config] = lambda: SimpleNamespace(feature_flags={})
     app.dependency_overrides[get_trust_client] = lambda: NullTrustClient()
     return app
 
@@ -202,6 +216,15 @@ class TestSkillUsageAnalytics:
                 agent_id=a2.id,
                 delivery_route="native_claude",
                 used_at=old_day,
+            )
+            # Future date -> excluded by upper bound (usage_date <= today)
+            await usage_store.record_load(
+                s,
+                tenant_id=tenant_id,
+                skill_id=s1.skill.id,
+                agent_id=a2.id,
+                delivery_route="native_claude",
+                used_at=now + timedelta(days=5),
             )
 
         async with tenant_session(session_factory, tenant_id) as s:
@@ -327,7 +350,11 @@ class TestSkillUsageAnalytics:
                 session, name="claude-bot", owner=alice, provider="claude"
             )
             opencode_agent = await _make_agent(
-                session, name="opencode-bot", owner=alice, provider="opencode"
+                session,
+                name="opencode-bot",
+                owner=alice,
+                provider=None,
+                known_agent_type="opencode",
             )
             store = SkillStore()
             skill_bundle = await store.create_with_files(
@@ -389,7 +416,26 @@ class TestSkillUsageAnalytics:
             occurred_at=now,
             usage=[],
         )
-        # 3. Transition in-progress -> completed -> counted ONCE
+        # 2b. Subagent item titled "Skill: caveman" -> NOT counted (S2)
+        await svc.report_item(
+            claude_agent.id,
+            "sess-1",
+            turn_id="t-1",
+            item_id="tool-subagent",
+            kind="tool-activity",
+            subagent=True,
+            revision=1,
+            status="completed",
+            title="Skill: caveman",
+            text="",
+            command_id=None,
+            room_id=None,
+            thread_id=None,
+            message_id=None,
+            occurred_at=now,
+            usage=[],
+        )
+        # 3. Transition in-progress -> completed (even with far-future client occurred_at, S1 uses server time!)
         await svc.report_item(
             claude_agent.id,
             "sess-1",
@@ -404,7 +450,7 @@ class TestSkillUsageAnalytics:
             room_id=None,
             thread_id=None,
             message_id=None,
-            occurred_at=now,
+            occurred_at=now + timedelta(days=200),
             usage=[],
         )
         # 4. Duplicate completed update (higher revision) -> NOT counted again!
@@ -557,7 +603,41 @@ class TestSkillUsageAnalytics:
                 f"/gateway/agents/{claude_agent.id}/skills"
             )
             assert agent_skills_resp.status_code == 200
-            assert agent_skills_resp.json()[0]["usage_30d_count"] == 1
+            agent_skill_row = agent_skills_resp.json()[0]
+            assert agent_skill_row["usage_30d_count"] == 1
+            assert agent_skill_row["attached_at"] is not None
+
+            # S4: re-import response carries usage_30d_count, last_used_at, and per-agent counts
+            reimport_payload = {
+                "source": "folder",
+                "folder_name": "caveman",
+                "files": {
+                    "SKILL.md": "---\nname: caveman\ndescription: Short replies v2\n---\n\n# Caveman v2\n"
+                },
+                "confirm": False,
+            }
+            preview_resp = await http.post(
+                f"/gateway/skills/{skill_bundle.skill.id}/reimport",
+                json=reimport_payload,
+            )
+            assert preview_resp.status_code == 200, preview_resp.text
+            confirm_resp = await http.post(
+                f"/gateway/skills/{skill_bundle.skill.id}/reimport",
+                json={
+                    **reimport_payload,
+                    "confirm": True,
+                    "preview_sha256": preview_resp.json()["preview_sha256"],
+                },
+            )
+            assert confirm_resp.status_code == 200, confirm_resp.text
+            reimported_skill = confirm_resp.json()["skill"]
+            assert reimported_skill["usage_30d_count"] == 2
+            assert reimported_skill["last_used_at"] is not None
+            reimported_agents = {
+                a["id"]: a for a in reimported_skill["attached_agents"]
+            }
+            assert reimported_agents[claude_agent.id]["usage_30d_count"] == 1
+            assert reimported_agents[opencode_agent.id]["usage_30d_count"] == 1
 
     async def test_cross_tenant_skill_is_never_counted_in_another_tenant(
         self,

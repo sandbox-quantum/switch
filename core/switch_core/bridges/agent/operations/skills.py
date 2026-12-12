@@ -393,7 +393,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
 
     await record_skill_load(
         protocol.session_factory,
-        getattr(protocol, "telemetry", None),
+        protocol.telemetry,
         tenant_id=tenant_id,
         agent_id=agent_id,
         slug=slug,

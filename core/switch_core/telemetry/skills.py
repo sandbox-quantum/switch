@@ -1,9 +1,10 @@
 """Server-side recording and pseudonymous product telemetry for skill loads.
 
-Runs in its own short transaction after a `read_skill` (`SKILL.md` only) or a
-native `Skill: <slug>` tool-activity completion has committed. A database or
-telemetry error is logged and swallowed so recording usage never breaks an
-agent's tool call or session activity stream.
+Runs in its own short transaction (with `SET LOCAL lock_timeout = '2s'`) after a
+`read_skill` (`SKILL.md` only) or a native `Skill: <slug>` tool-activity
+completion has committed. A database, lock-timeout, or telemetry error is logged
+and swallowed so recording usage never breaks or stalls an agent's tool call or
+session activity stream.
 
 Amplitude receives only closed-enum values (`skill_origin`, `provider`,
 `delivery_route`) — never skill slugs, names, content, or raw IDs.
@@ -15,7 +16,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Agent, AgentDefinition, Skill, agent_user_skills
@@ -24,6 +25,7 @@ from switch_core.db.stores.skill_usage_store import SkillUsageStore
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.service import emit_safely_as
+from switch_core.telemetry.snapshot import normalise_known_agent_type
 
 if TYPE_CHECKING:
     from switch_core.telemetry import TelemetryService
@@ -31,22 +33,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _USAGE_STORE = SkillUsageStore()
 
-_CONNECTOR_TO_PROVIDER: dict[str, str] = {
-    "claude_code": "claude",
-    "claude": "claude",
-    "codex": "codex",
-    "opencode": "opencode",
-    "cursor": "cursor",
-    "antigravity": "antigravity",
-    "pi": "pi",
-    "copilot": "copilot",
-    "kiro": "kiro",
-    "goose": "goose",
-    "qwen": "qwen",
-    "droid": "droid",
-    "cline": "cline",
-    "junie": "junie",
-    "hermes": "hermes",
+_LOCK_TIMEOUT_SQL = text("SET LOCAL lock_timeout = '2s'")
+
+_RUNTIME_TO_PROVIDER: dict[str, str] = {
+    "claude-code": "claude",
 }
 
 
@@ -55,7 +45,7 @@ def _normalise_provider(raw: object) -> str:
         cleaned = raw.strip().lower()
         if cleaned in PROVIDER.values:
             return cleaned
-        mapped = _CONNECTOR_TO_PROVIDER.get(cleaned)
+        mapped = _RUNTIME_TO_PROVIDER.get(cleaned)
         if mapped and mapped in PROVIDER.values:
             return mapped
     return "other"
@@ -69,16 +59,16 @@ async def record_skill_load(
     agent_id: str,
     slug: str,
     delivery_route: str | None = None,
-    occurred_at: datetime | None = None,
     known_library_skill_id: str | None = None,
     known_is_system: bool | None = None,
 ) -> None:
-    """Record one skill load in `skill_usage_daily` (for Library skills) and emit
-    the pseudonymous `skill_loaded` telemetry event. Never raises."""
+    """Record one skill load in `skill_usage_daily` (for Library skills) using
+    server UTC time and emit the pseudonymous `skill_loaded` telemetry event.
+    Never raises."""
     cleaned_slug = slug.strip()
     if not cleaned_slug:
         return
-    used_at = (occurred_at or datetime.now(UTC)).astimezone(UTC)
+    used_at = datetime.now(UTC)
     source = current_attribution().source
 
     owner_id: str | None = None
@@ -88,6 +78,7 @@ async def record_skill_load(
 
     try:
         async with tenant_session(session_factory, tenant_id) as db, db.begin():
+            await db.execute(_LOCK_TIMEOUT_SQL)
             agent = (
                 await db.execute(
                     select(Agent).where(
@@ -113,7 +104,9 @@ async def record_skill_load(
                 if def_row is not None and isinstance(def_row.definition, dict)
                 else {}
             )
-            raw_provider = definition.get("provider") or agent.connector_type
+            raw_provider = definition.get("provider") or normalise_known_agent_type(
+                agent.metadata_
+            )
             provider = _normalise_provider(raw_provider)
 
             if delivery_route is None:

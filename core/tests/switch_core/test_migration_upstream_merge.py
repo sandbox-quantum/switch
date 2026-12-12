@@ -143,6 +143,7 @@ _AFTER_SEVENTEENTH = (
     "c8d4e1f9a207",  # skills trust_checked_sha256
     "d1e5f2a8b309",  # skills saved_by_agent_id
     "e2f6a3b9c410",  # skills template provenance and composite agent FK
+    "f3a7b4c8d921",  # skill_usage_daily table
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

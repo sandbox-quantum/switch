@@ -129,8 +129,13 @@ class SkillSummary(BaseModel):
     saved_by_agent_name: str | None = None
     template_id: str | None = None
     template_update_available: bool = False
+    # Workspace-wide 30-day load count on `/gateway/skills` and `/gateway/skills/{id}`;
+    # scoped to the requested agent on `/gateway/agents/{agent_id}/skills`.
     usage_30d_count: int = 0
+    # Latest UTC load timestamp within the 30-day window (same scope as `usage_30d_count`).
     last_used_at: str | None = None
+    # When this skill was attached to the agent (populated on `/gateway/agents/{agent_id}/skills`).
+    attached_at: str | None = None
     created_at: str
     updated_at: str
 
@@ -305,6 +310,7 @@ def _to_summary(
     saved_by_agent_name: str | None = None,
     template_update_available: bool = False,
     usage: SkillUsageStats | None = None,
+    attached_at: datetime | None = None,
 ) -> SkillSummary:
     trust_status, trust_note = _effective_trust_fields(
         skill, current_bundle_sha256=bundle_sha256
@@ -333,6 +339,7 @@ def _to_summary(
             if usage is not None and usage.last_used_at is not None
             else None
         ),
+        attached_at=attached_at.isoformat() if attached_at is not None else None,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
     )
@@ -1195,8 +1202,17 @@ async def reimport_skill(
     await session.commit()
     nudge_after_commit(revisions)
     support = await _controller_skill_support(session, [a.id for a in agents])
+    usage_map = await _skill_usage_store.usage_for_skills(session, [updated.skill.id])
+    usage_by_agent = await _skill_usage_store.usage_for_skill_by_agent(
+        session, updated.skill.id
+    )
     detail = _to_detail(
-        updated, owner_name=user.name, attached_agents=agents, skill_support=support
+        updated,
+        owner_name=user.name,
+        attached_agents=agents,
+        skill_support=support,
+        usage=usage_map.get(updated.skill.id),
+        usage_by_agent=usage_by_agent,
     )
     return SkillReimportResponse(
         status="reimported",
@@ -1439,6 +1455,7 @@ async def list_agent_skills(
     usage_by_skill = await _skill_usage_store.usage_for_agent_skills(
         session, agent_id, ids
     )
+    attached_at_map = await store.agent_skill_attached_at(session, agent_id, ids)
     return [
         _to_summary(
             s,
@@ -1452,6 +1469,7 @@ async def list_agent_skills(
                 else None
             ),
             usage=usage_by_skill.get(s.id),
+            attached_at=attached_at_map.get(s.id),
         )
         for s in skills
     ]
@@ -1509,6 +1527,7 @@ async def attach_skill_to_agent(
     usage_by_skill = await _skill_usage_store.usage_for_agent_skills(
         session, agent_id, [skill.id]
     )
+    attached_at_map = await store.agent_skill_attached_at(session, agent_id, [skill.id])
     return _to_summary(
         skill,
         owner_name=user.name,
@@ -1521,6 +1540,7 @@ async def attach_skill_to_agent(
             else None
         ),
         usage=usage_by_skill.get(skill.id),
+        attached_at=attached_at_map.get(skill.id),
     )
 
 

@@ -312,7 +312,9 @@ class AgentSessionActivityService:
                 f"text at most {MAX_TEXT_CHARS}.",
             )
         tenant_id = require_tenant_id()
-        is_skill_activity = kind == "tool-activity" and title.startswith("Skill: ")
+        is_skill_activity = (
+            kind == "tool-activity" and not subagent and title.startswith("Skill: ")
+        )
         skill_slug = title[len("Skill: ") :].strip() if is_skill_activity else ""
         async with tenant_session(self._sessions, tenant_id) as db, db.begin():
             if announcer is not None:
@@ -418,7 +420,6 @@ class AgentSessionActivityService:
                 tenant_id=tenant_id,
                 agent_id=agent_id,
                 slug=skill_slug,
-                occurred_at=occurred_at,
             )
         return moved
 

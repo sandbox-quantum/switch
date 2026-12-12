@@ -79,9 +79,8 @@ class SkillUsageStore:
         if not skill_ids:
             return {}
         tenant_id = require_tenant_id()
-        cutoff = (now or datetime.now(UTC)).astimezone(UTC).date() - timedelta(
-            days=days - 1
-        )
+        today = (now or datetime.now(UTC)).astimezone(UTC).date()
+        cutoff = today - timedelta(days=days - 1)
         rows = (
             await session.execute(
                 select(
@@ -93,6 +92,7 @@ class SkillUsageStore:
                     SkillUsageDaily.tenant_id == tenant_id,
                     SkillUsageDaily.skill_id.in_(list(skill_ids)),
                     SkillUsageDaily.usage_date >= cutoff,
+                    SkillUsageDaily.usage_date <= today,
                 )
                 .group_by(SkillUsageDaily.skill_id)
             )
@@ -111,9 +111,8 @@ class SkillUsageStore:
         now: datetime | None = None,
     ) -> dict[str, SkillUsageStats]:
         tenant_id = require_tenant_id()
-        cutoff = (now or datetime.now(UTC)).astimezone(UTC).date() - timedelta(
-            days=days - 1
-        )
+        today = (now or datetime.now(UTC)).astimezone(UTC).date()
+        cutoff = today - timedelta(days=days - 1)
         rows = (
             await session.execute(
                 select(
@@ -125,6 +124,7 @@ class SkillUsageStore:
                     SkillUsageDaily.tenant_id == tenant_id,
                     SkillUsageDaily.skill_id == skill_id,
                     SkillUsageDaily.usage_date >= cutoff,
+                    SkillUsageDaily.usage_date <= today,
                 )
                 .group_by(SkillUsageDaily.agent_id)
             )
@@ -146,9 +146,8 @@ class SkillUsageStore:
         if not skill_ids:
             return {}
         tenant_id = require_tenant_id()
-        cutoff = (now or datetime.now(UTC)).astimezone(UTC).date() - timedelta(
-            days=days - 1
-        )
+        today = (now or datetime.now(UTC)).astimezone(UTC).date()
+        cutoff = today - timedelta(days=days - 1)
         rows = (
             await session.execute(
                 select(
@@ -161,6 +160,7 @@ class SkillUsageStore:
                     SkillUsageDaily.agent_id == agent_id,
                     SkillUsageDaily.skill_id.in_(list(skill_ids)),
                     SkillUsageDaily.usage_date >= cutoff,
+                    SkillUsageDaily.usage_date <= today,
                 )
                 .group_by(SkillUsageDaily.skill_id)
             )
