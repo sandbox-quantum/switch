@@ -124,3 +124,26 @@ async def test_a_room_that_does_not_exist_is_refused(env: dict[str, Any]) -> Non
             user_names=["sam"],
             room_ids=["nope"],
         )
+
+
+async def test_another_agent_needs_can_manage_agents_and_same_owner(
+    env: dict[str, Any],
+) -> None:
+    bob = await _agent_id(env, "claude-code.bob")
+    with pytest.raises(PermissionError, match="not allowed to manage agents"):
+        await _suggest(env, agent_name="claude-code.bob", user_names=["sam"])
+
+    async with env["session_factory"]() as session:
+        await env["protocol"].agent_store.update(
+            session, env["agent_id"], can_manage_agents=True
+        )
+        await session.commit()
+
+    with pytest.raises(ValueError, match="Your owner has no agent named 'orphan'"):
+        await _suggest(env, agent_name="orphan", user_names=["sam"])
+
+    out = await _suggest(env, agent_name="claude-code.bob", user_names=["sam"])
+    assert out == {
+        "agent_id": bob,
+        "link": f"switchdash://open/agent-rule/{bob}?allow_username=sam",
+    }

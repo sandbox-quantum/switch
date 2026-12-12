@@ -9,6 +9,7 @@ from switch_hosted_controller.node_gate import GateNode, check_namespaces, proxy
 from switch_hosted_controller.node_gate_jobs import (
     CHECK_CLUSTER_ROLE,
     GATE1_TAINT,
+    PROXY,
     GateConfigError,
     check_jobs,
     gate_config_from,
@@ -487,3 +488,71 @@ def test_check_namespaces_carry_their_own_label_for_squid_never_the_users():
         assert labels["switch.dev/check"] == ns.removeprefix("agents-")
         assert re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?", labels["switch.dev/check"])
         assert "switch.dev/user" not in labels
+
+
+def test_proxy_check_script_routes_both_http_and_https_via_proxy(monkeypatch, capsys):
+    import time
+    import urllib.request as u
+
+    config = cfg()
+    plan = [[e.verdict, e.label, e.url, e.via_proxy] for e in config.all_proxy_entries()]
+    monkeypatch.setenv("NODE_IP", "10.0.0.17")
+    monkeypatch.setenv("PROXY_HOST", config.proxy_host)
+    monkeypatch.setenv("PROXY_PORT", str(config.proxy_port))
+    monkeypatch.setenv("PLAN", json.dumps(plan))
+    monkeypatch.delenv("PROXY_URL", raising=False)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    recorded = []
+    real_build_opener = u.build_opener
+
+    def fake_build_opener(*handlers):
+        proxy_handler = next(h for h in handlers if isinstance(h, u.ProxyHandler))
+        opener = real_build_opener(*handlers)
+
+        def fake_open(fullurl, data=None, timeout=None):
+            req = u.Request(fullurl) if isinstance(fullurl, str) else fullurl
+            for method in (f"{req.type}_open", "default_open"):
+                if hasattr(proxy_handler, method):
+                    getattr(proxy_handler, method)(req)
+            recorded.append((req.full_url, req.type, req.host, proxy_handler.proxies))
+            raise OSError("blocked")
+
+        opener.open = fake_open
+        return opener
+
+    monkeypatch.setattr(u, "build_opener", fake_build_opener)
+    exec(PROXY, {})
+
+    expected_proxy = f"http://{config.proxy_host}:{config.proxy_port}"
+    by_label = {
+        entry.label: rec for entry, rec in zip(config.all_proxy_entries(), recorded, strict=True)
+    }
+    # responder_url is http:// and must use the proxy when via_proxy=True, and bypass it when via_proxy=False
+    _, scheme, host, proxies = by_label["via proxy the responder"]
+    assert scheme == "http"
+    assert proxies == {"http": expected_proxy, "https": expected_proxy}
+    assert host == f"{config.proxy_host}:{config.proxy_port}"
+
+    _, scheme, host, proxies = by_label["direct the responder"]
+    assert scheme == "http"
+    assert proxies == {}
+    assert host == "gate-responder.switch-node-gate.svc:8080"
+
+    _, scheme, host, proxies = by_label["pypi"]
+    assert scheme == "https"
+    assert proxies == {"http": expected_proxy, "https": expected_proxy}
+    assert host == f"{config.proxy_host}:{config.proxy_port}"
+
+    # When PROXY_URL is configured (proxy_login), both http and https use PROXY_URL
+    recorded.clear()
+    login_url = f"http://gate-check:{'a' * 43}@{config.proxy_host}:{config.proxy_port}"
+    monkeypatch.setenv("PROXY_URL", login_url)
+    exec(PROXY, {})
+    by_label_login = {
+        entry.label: rec for entry, rec in zip(config.all_proxy_entries(), recorded, strict=True)
+    }
+    _, scheme, host, proxies = by_label_login["via proxy the responder"]
+    assert scheme == "http"
+    assert proxies == {"http": login_url, "https": login_url}
+    assert host == f"{config.proxy_host}:{config.proxy_port}"
