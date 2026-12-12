@@ -169,7 +169,7 @@ describe('TemplateSkillsPreviewSection', () => {
       />
     );
     const text = container!.textContent ?? '';
-    expect(text).toContain("Skills aren't added to an existing agent.");
+    expect(text).toContain("Skills aren't added to an existing agent (Code Reviewer).");
     expect(text).not.toContain('Skills · attached to Code Reviewer');
     expect(text).not.toContain('pr-review');
     expect(text).not.toContain('Name in use');

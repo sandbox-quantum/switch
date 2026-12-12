@@ -2351,3 +2351,22 @@ resources:
                 )
             assert resp_fixed.status_code == 201, resp_fixed.text
             assert captured == [("reviewer", "writer", ())]
+
+            # 7. Older Console naming B `"writer"` while A `writer` (allow_existing)
+            # is filled by an existing agent -> `reviewer` (non-allow_existing) is unclaimed -> 422!
+            resp_older_collision = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [_agent("writer", "writer")],
+                    "yaml": None,
+                    "inputs": {},
+                    "template_name": "fixed-allow-kit",
+                    "template_id": tpl_fixed.id,
+                },
+            )
+            assert resp_older_collision.status_code == 422, resp_older_collision.text
+            assert (
+                resp_older_collision.json()["detail"]["code"]
+                == "unmatched_template_skills"
+            )

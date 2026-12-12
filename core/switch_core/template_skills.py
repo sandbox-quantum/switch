@@ -587,12 +587,11 @@ def match_template_skills_to_plans(
             matched_by_plan[idx] = entry.specs
 
     for entry in entries:
-        if entry.specs and entry.raw_slot not in claimed_slots:
-            if not entry.allow_existing:
-                raise TemplateSkillError(
-                    "unmatched_template_skills",
-                    f"Template skills for agent '{entry.raw_slot}' could not be matched to any agent in this run.",
-                )
+        if entry.raw_slot not in claimed_slots and not entry.allow_existing:
+            raise TemplateSkillError(
+                "unmatched_template_skills",
+                f"Template agent '{entry.raw_slot}' could not be matched to any agent in this run.",
+            )
 
     return [
         dc_replace(plan, library_skills=matched_by_plan[idx])

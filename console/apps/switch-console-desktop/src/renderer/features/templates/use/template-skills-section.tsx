@@ -1,18 +1,29 @@
 import type { TemplateSkillPreviewPanel } from '@main/core/switch-servers/gateway-client';
 import { cn } from '@renderer/utils/utils';
 
-export function resolveSkillPanelHeading(
+export function resolveSkillPanelLabel(
   agentName: string,
   values: Record<string, string | number | boolean | undefined>
-): string {
+): string | null {
   const resolved = agentName.replace(/\{([^{}]+)\}/g, (_, key: string) => {
     const val = values[key.trim()];
     return typeof val === 'string' && val.trim() ? val.trim() : `{${key}}`;
   });
   if (!resolved.trim() || /\{[^{}]+\}/.test(resolved)) {
+    return null;
+  }
+  return resolved.trim();
+}
+
+export function resolveSkillPanelHeading(
+  agentName: string,
+  values: Record<string, string | number | boolean | undefined>
+): string {
+  const label = resolveSkillPanelLabel(agentName, values);
+  if (label === null) {
     return 'Skills';
   }
-  return `Skills · attached to ${resolved}`;
+  return `Skills · attached to ${label}`;
 }
 
 export function TemplateSkillsPreviewSection({
@@ -44,6 +55,7 @@ export function TemplateSkillsPreviewSection({
       )}
       {panels.map((panel) => {
         const isFilledExisting = filledSlots?.has(panel.slot) ?? false;
+        const slotLabel = resolveSkillPanelLabel(panel.agentName, values);
         return (
           <div
             key={panel.slot}
@@ -51,7 +63,9 @@ export function TemplateSkillsPreviewSection({
           >
             {isFilledExisting ? (
               <p className="text-xs text-foreground-muted">
-                Skills aren&apos;t added to an existing agent.
+                {slotLabel
+                  ? `Skills aren't added to an existing agent (${slotLabel}).`
+                  : "Skills aren't added to an existing agent."}
               </p>
             ) : (
               <>
