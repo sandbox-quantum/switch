@@ -120,9 +120,6 @@ describe("the Connectors catalogue", () => {
     expect(screen.getByRole("heading", { name: /^Connected/ })).toBeTruthy();
     expect(screen.getByRole("heading", { name: /^Supported/ })).toBeTruthy();
     const soon = screen.getByRole("region", { name: /^Coming soon/ });
-    // Coming soon starts collapsed on Discover until opened or searched.
-    expect(within(soon).queryByText("Asana")).toBeNull();
-    fireEvent.click(within(soon).getByRole("button", { name: /Coming soon/ }));
     expect(within(soon).getByText("Asana")).toBeTruthy();
     expect(within(soon).queryByText("Datadog")).toBeNull();
     const shown = screen.getAllByText(/^(Google Workspace|Atlassian|Datadog|Asana)$/).map((node) => node.textContent);
@@ -443,7 +440,6 @@ describe("the Connectors catalogue", () => {
     renderPage();
 
     expect(await screen.findByText("Off in this workspace")).toBeTruthy();
-    fireEvent.click(within(screen.getByRole("region", { name: /^Coming soon/ })).getByRole("button", { name: /Coming soon/ }));
     const shown = screen.getAllByText(/^(Google Workspace|Atlassian|Datadog|Asana)$/).map((node) => node.textContent);
     expect(shown).toEqual(["Datadog", "Google Workspace", "Atlassian", "Asana"]);
   });

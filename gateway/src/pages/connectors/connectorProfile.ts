@@ -216,7 +216,7 @@ export function catalogueMeta(
   connection: Pick<ServiceConnection, "category">,
   peopleConnected: number | null,
 ): string {
-  if (peopleConnected === null) return connection.category;
+  if (peopleConnected === null || peopleConnected === 0) return connection.category;
   const people = peopleConnected === 1 ? "1 person" : `${peopleConnected} people`;
   return `${connection.category} · ${people} connected`;
 }

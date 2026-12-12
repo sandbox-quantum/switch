@@ -34,39 +34,39 @@ export function ConnectorTile({
   control: ReactNode;
   children: ReactNode;
 }) {
-  const lines = (
-    <>
-      <span className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate text-sm font-medium text-foreground">{name}</span>
-        {badge}
-      </span>
-      {children}
-    </>
+  const title = (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span className="truncate text-sm font-medium text-foreground">{name}</span>
+      {badge}
+    </span>
   );
   return (
     <div
       className={cn(
-        'relative isolate flex items-start gap-3 rounded-lg border border-border p-4 transition-colors',
+        'relative isolate flex flex-col gap-2 rounded-lg border border-border p-3.5 transition-colors',
         !inert && onOpen && 'hover:bg-background-tertiary-2'
       )}
     >
-      <Icon slug={slug} name={name} size="lg" />
-      {onOpen ? (
-        <button
-          type="button"
-          disabled={inert}
-          onClick={onOpen}
-          className="focus-visible:ring-ring min-w-0 flex-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none enabled:cursor-pointer disabled:cursor-not-allowed"
-        >
-          {/* Stretched over the tile, so the whole tile opens it while the
-              control beside it keeps its own target. */}
-          <span aria-hidden className="absolute inset-0 rounded-lg" />
-          {lines}
-        </button>
-      ) : (
-        <div className="min-w-0 flex-1">{lines}</div>
-      )}
-      {control && <div className="relative z-10 flex shrink-0 items-center gap-2">{control}</div>}
+      <div className="flex items-center gap-2.5">
+        <Icon slug={slug} name={name} size="md" />
+        {onOpen ? (
+          <button
+            type="button"
+            disabled={inert}
+            onClick={onOpen}
+            className="focus-visible:ring-ring min-w-0 flex-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none enabled:cursor-pointer disabled:cursor-not-allowed"
+          >
+            {/* Stretched over the tile, so the whole tile opens it while the
+                control beside it keeps its own target. */}
+            <span aria-hidden className="absolute inset-0 rounded-lg" />
+            {title}
+          </button>
+        ) : (
+          <div className="min-w-0 flex-1">{title}</div>
+        )}
+        {control && <div className="relative z-10 flex shrink-0 items-center gap-2">{control}</div>}
+      </div>
+      {children && <div className="flex min-w-0 flex-col gap-1.5">{children}</div>}
     </div>
   );
 }

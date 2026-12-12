@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Compass, MessageSquarePlus, Plus } from 'lucide-react';
+import { Check, Compass, MessageSquarePlus, Plus } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import {
   type ConnectorCardView,
@@ -119,7 +119,6 @@ export function ConnectorsCatalog({
   const { Search } = host;
   const [group, setGroup] = useState<CatalogGroupId>('all');
   const [release, setRelease] = useState<ReleaseFilter>('all');
-  const [soonExpanded, setSoonExpanded] = useState(false);
 
   const builtPool = (cards ?? []).filter((view) => !view.comingSoon);
   const hasBeta = builtPool.some((view) => view.beta);
@@ -139,8 +138,7 @@ export function ConnectorsCatalog({
     count: releaseFilteredBuilt.filter((view) => groupOf(view) === g.id).length,
   })).filter((g) => g.count > 0);
   const distinctGroups = new Set(builtPool.map((view) => groupOf(view)));
-  const showCategoryPills = distinctGroups.size >= 2;
-  const showFilterRow = Boolean(cards && cards.length > 0 && (showCategoryPills || hasBeta));
+  const showCategoryPills = Boolean(cards && cards.length > 0 && distinctGroups.size >= 2);
 
   useEffect(() => {
     if (group !== 'all' && !populatedGroups.some((g) => g.id === group)) {
@@ -187,43 +185,39 @@ export function ConnectorsCatalog({
               onChange={(event) => onQueryChange(event.target.value)}
             />
           }
+          filters={
+            hasBeta ? (
+              <SegmentedControl
+                ariaLabel="Release tier"
+                value={release}
+                onChange={setRelease}
+                options={RELEASE_OPTIONS}
+              />
+            ) : undefined
+          }
         />
       )}
-      {showFilterRow && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {showCategoryPills ? (
-            <div
-              role="group"
-              aria-label="Connector categories"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              <CategoryPill
-                label="All"
-                count={releaseFilteredBuilt.length}
-                active={activeGroup === 'all'}
-                onClick={() => setGroup('all')}
-              />
-              {populatedGroups.map((g) => (
-                <CategoryPill
-                  key={g.id}
-                  label={g.label}
-                  count={g.count}
-                  active={activeGroup === g.id}
-                  onClick={() => setGroup(g.id)}
-                />
-              ))}
-            </div>
-          ) : (
-            <span />
-          )}
-          {hasBeta && (
-            <SegmentedControl
-              ariaLabel="Release tier"
-              value={release}
-              onChange={setRelease}
-              options={RELEASE_OPTIONS}
+      {showCategoryPills && (
+        <div
+          role="group"
+          aria-label="Connector categories"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <CategoryPill
+            label="All"
+            count={releaseFilteredBuilt.length}
+            active={activeGroup === 'all'}
+            onClick={() => setGroup('all')}
+          />
+          {populatedGroups.map((g) => (
+            <CategoryPill
+              key={g.id}
+              label={g.label}
+              count={g.count}
+              active={activeGroup === g.id}
+              onClick={() => setGroup(g.id)}
             />
-          )}
+          ))}
         </div>
       )}
       {notices}
@@ -243,8 +237,6 @@ export function ConnectorsCatalog({
           tab={tab}
           query={query}
           emptyCatalog={emptyCatalog}
-          soonExpanded={soonExpanded}
-          onToggleSoon={() => setSoonExpanded((open) => !open)}
           onBrowse={() => onTabChange('discover')}
           host={host}
         />
@@ -309,8 +301,6 @@ function ConnectorGrid({
   tab,
   query,
   emptyCatalog,
-  soonExpanded,
-  onToggleSoon,
   onBrowse,
   host,
 }: {
@@ -322,8 +312,6 @@ function ConnectorGrid({
   tab: ConnectorsTab;
   query: string;
   emptyCatalog: string;
-  soonExpanded: boolean;
-  onToggleSoon: () => void;
   /** Switches to Discover, keeping the search. */
   onBrowse: () => void;
   host: ConnectorsHost;
@@ -361,10 +349,10 @@ function ConnectorGrid({
   const card = (view: ConnectorCardView) => (
     <ConnectorCard key={view.slug} card={view} host={host} />
   );
-  // Entries nobody can connect yet sit in a collapsed disclosure below the
-  // rest, so a long list never pushes usable connectors out of sight (while
-  // searching auto-expands matches). Within the supported section, connected
-  // cards lead, followed by ready cards, with blocked / needs-setup last.
+  // Entries nobody can connect yet sit as compact chips below the rest, so
+  // they stay discoverable without adding a wall of empty cards. Within the
+  // supported section, connected cards lead, followed by ready cards, with
+  // blocked / needs-setup last.
   const built = cards
     .filter((view) => !view.comingSoon)
     .sort((a, b) => Number(a.blocked) - Number(b.blocked));
@@ -378,7 +366,6 @@ function ConnectorGrid({
       ? built.filter((view) => view.quick !== 'connected')
       : [];
   const splitConnected = connected.length > 0 && otherBuilt.length > 0;
-  const showSoonGrid = soonExpanded || query.trim().length > 0 || built.length === 0;
 
   if (comingSoon.length === 0)
     return (
@@ -454,39 +441,33 @@ function ConnectorGrid({
         className="flex flex-col gap-3 border-t border-border pt-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            aria-expanded={showSoonGrid}
-            onClick={onToggleSoon}
-            className="focus-visible:ring-ring inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-left text-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:outline-none"
-          >
-            <ChevronRight
-              className={cn(
-                'size-4 shrink-0 text-foreground-muted transition-transform',
-                showSoonGrid && 'rotate-90'
-              )}
-              aria-hidden
-            />
-            <SectionTitle id="connectors-coming-soon" title="Coming soon" count={comingSoon.length} />
-          </button>
+          <SectionTitle id="connectors-coming-soon" title="Coming soon" count={comingSoon.length} />
           {tab === 'discover' && <RequestConnector onRequest={host.requestConnector} />}
         </div>
-        {showSoonGrid && (
-          <>
-            <p className="text-sm text-foreground-muted">
-              Not available yet. They appear above once they can be connected.
-            </p>
-            <div role="group" aria-label="Coming soon connectors" className={GRID}>
-              {comingSoon.map(card)}
-            </div>
-          </>
-        )}
+        <div role="group" aria-label="Coming soon connectors" className="flex flex-wrap gap-2">
+          {comingSoon.map((view) => (
+            <span
+              key={view.slug}
+              title={view.description}
+              className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground-muted"
+            >
+              <host.Icon slug={view.slug} name={view.name} size="sm" />
+              <span className="font-medium text-foreground">{view.name}</span>
+              {(view.category || view.meta) && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{view.category ?? view.meta}</span>
+                </>
+              )}
+            </span>
+          ))}
+        </div>
       </section>
     </div>
   );
 }
 
-const GRID = 'grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3';
+const GRID = 'grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3';
 
 function SectionTitle({ id, title, count }: { id: string; title: string; count: number }) {
   return (
@@ -557,15 +538,17 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
         ) : null
       }
     >
-      <span className="mt-1 line-clamp-2 block text-sm text-foreground-muted">
+      <span className="line-clamp-2 text-sm text-foreground-muted" title={card.description}>
         {card.description}
       </span>
-      <span className="mt-2 flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
+      <span className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
         {card.meta}
         {card.badge && <Badge variant={TONE_BADGE[card.badge.tone]}>{card.badge.label}</Badge>}
       </span>
       {card.detail && (
-        <span className="mt-1 block text-xs text-foreground-muted">{card.detail}</span>
+        <span className="line-clamp-1 text-xs text-foreground-muted" title={card.detail}>
+          {card.detail}
+        </span>
       )}
     </ConnectorTile>
   );
