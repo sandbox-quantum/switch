@@ -82,7 +82,11 @@ export default function SkillsTab({ refreshKey }: Props) {
                 return (
                   <Typography
                     variant="body2"
+                    noWrap
+                    title={usage.title ?? usage.text}
                     sx={{
+                      minWidth: 0,
+                      width: "100%",
                       color:
                         usage.tone === "amber"
                           ? "warning.main"

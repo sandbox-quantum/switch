@@ -126,10 +126,14 @@ export function formatWebTableUsage(
   now: Date = new Date(),
   usageCountedSince?: string | null,
   hasUntrackedAgents?: boolean,
-): { text: string; tone: "default" | "muted" | "amber" } {
+): { text: string; title?: string; tone: "default" | "muted" | "amber" } {
   if (count <= 0) {
     if (hasUntrackedAgents) {
-      return { text: "Usage not tracked for some agents", tone: "muted" };
+      return {
+        text: "Not tracked",
+        title: "Usage not tracked for some agents",
+        tone: "muted",
+      };
     }
     if (isNewSkill(createdAt, now)) {
       return { text: "New", tone: "muted" };
