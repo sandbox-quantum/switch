@@ -3,7 +3,7 @@ name: PagerDuty
 category: Observability
 description: Look up and respond to PagerDuty incidents, on-call schedules and services, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: PagerDuty
 links:
   documentation: https://developer.pagerduty.com/docs/mcp-tooling-remote-server
