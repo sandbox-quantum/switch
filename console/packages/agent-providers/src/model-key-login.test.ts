@@ -10,11 +10,19 @@ import {
 } from './model-key-login';
 import { PI_BASE_URL_ENV } from './pi/extension';
 import { PI_LOGIN_MODEL } from './pi/sign-in';
+import { defaultModel } from './providers/default-models';
 import { providerRuntime } from './providers/registry';
+import { CLINE_SUPPORT, GOOSE_SUPPORT, PI_SUPPORT, QWEN_SUPPORT } from './providers/support';
 import { providerLoginSchema } from './sealed-login';
 
 /** A placeholder key: no real one is ever in a fixture. */
 const KEY = 'test-model-key-placeholder';
+/** A placeholder service account key, for a Vertex AI login. */
+const VERTEX_KEY = JSON.stringify({
+  type: 'service_account',
+  client_email: 'vertex-user@example-project.iam.gserviceaccount.com',
+  private_key: '-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n',
+});
 
 function given(provider: string, login: Parameters<typeof modelKeyLoginCredential>[0]) {
   return {
@@ -293,6 +301,60 @@ describe("each CLI's variables for a model provider key", () => {
         given('goose', { provider: 'google', key: KEY, model: 'gemini-3-pro' })
       )
     ).toMatchObject({ GOOSE_PROVIDER: 'google', GOOGLE_API_KEY: KEY });
+  });
+
+  it('Goose on a box: the model provider’s usual model where the login names none', () => {
+    const onBox = (provider: 'anthropic' | 'xai' | 'amazon-bedrock', region?: string) =>
+      GOOSE_SUPPORT.gatewayModelKeyEnvironment!({
+        provider,
+        endpoint: 'http://127.0.0.1:41000',
+        token: 'gateway-token-placeholder',
+        ...(region ? { region } : {}),
+      });
+    expect(onBox('anthropic').GOOSE_MODEL).toBe(defaultModel('anthropic'));
+    expect(onBox('xai').GOOSE_MODEL).toBe(defaultModel('xai'));
+    expect(onBox('amazon-bedrock', 'eu-central-1').GOOSE_MODEL).toBe(
+      defaultModel('amazon-bedrock', 'eu-central-1')
+    );
+    expect(onBox('amazon-bedrock', 'eu-central-1').GOOSE_MODEL).not.toBe('');
+  });
+
+  it('says a model provider a CLI takes nowhere is taken nowhere, not only on a box', () => {
+    const vertex = {
+      provider: 'vertex',
+      key: VERTEX_KEY,
+      project: 'example-project',
+      region: 'europe-west1',
+    };
+    const onBox = (support: typeof GOOSE_SUPPORT) =>
+      support.gatewayModelKeyEnvironment!({
+        provider: 'vertex',
+        endpoint: 'http://127.0.0.1:41000',
+        token: 'gateway-token-placeholder',
+        project: 'example-project',
+        region: 'europe-west1',
+      });
+    expect(() => providerLoginEnvironment('/root', given('goose', vertex))).toThrow(
+      'Goose takes no Vertex AI login, on a Switch Cloud box or elsewhere.'
+    );
+    expect(() => onBox(GOOSE_SUPPORT)).toThrow(
+      'Goose takes no Vertex AI login, on a Switch Cloud box or elsewhere.'
+    );
+    expect(() => onBox(QWEN_SUPPORT)).toThrow(
+      'Qwen Code takes no Vertex AI login, on a Switch Cloud box or elsewhere.'
+    );
+    expect(() => providerLoginEnvironment('/root', given('cline', vertex))).toThrow(
+      'Cline takes no Vertex AI login, on a Switch Cloud box or elsewhere.'
+    );
+    // One a box takes for it: only there.
+    expect(() =>
+      providerLoginEnvironment('/root', given('goose', { provider: 'groq', key: KEY, model: 'm' }))
+    ).toThrow('Goose takes a Groq login only on a Switch Cloud box, through its provider gateway.');
+    expect(() => providerLoginEnvironment('/root', given('pi', vertex))).toThrow(
+      'Pi takes a Vertex AI login only on a Switch Cloud box, through its provider gateway.'
+    );
+    expect(PI_SUPPORT.box?.modelProviders).toContain('vertex');
+    expect(CLINE_SUPPORT.box?.modelProviders).not.toContain('vertex');
   });
 
   it('Qwen Code: the chosen API’s key, endpoint and model, the other’s key blank', () => {

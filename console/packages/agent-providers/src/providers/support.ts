@@ -446,6 +446,22 @@ function cloudOnly(cli: string, provider: ModelProvider): string {
   return `${cli} takes a ${modelProviderLabel(provider)} login only on a Switch Cloud box, through its provider gateway.`;
 }
 
+/** Why `cli` refuses a model provider's login it takes nowhere, a Switch Cloud box included. */
+function noLogin(cli: string, provider: ModelProvider): string {
+  return `${cli} takes no ${modelProviderLabel(provider)} login, on a Switch Cloud box or elsewhere.`;
+}
+
+/**
+ * Why `cli`, with `support`, refuses a model provider's login on a machine of
+ * the person's own: one it takes on a Switch Cloud box (`box.modelProviders`)
+ * only there, any other nowhere.
+ */
+function offTheBox(cli: string, support: ProviderSupport, provider: ModelProvider): string {
+  return support.box?.modelProviders.includes(provider)
+    ? cloudOnly(cli, provider)
+    : noLogin(cli, provider);
+}
+
 /**
  * `login`'s environment as `support`'s own `loginEnvironment` makes it for an
  * Anthropic or OpenAI key at another endpoint: the gateway, as each SDK takes
@@ -542,7 +558,7 @@ export const PI_SUPPORT: ProviderSupport = {
   ]),
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
-    if (login.provider === 'vertex') throw new Error(cloudOnly('Pi', login.provider));
+    if (login.provider === 'vertex') throw new Error(offTheBox('Pi', PI_SUPPORT, login.provider));
     const endpoint =
       login.baseUrl && (login.provider === 'anthropic' || login.provider === 'openai')
         ? { [PI_BASE_URL_ENV[login.provider]]: login.baseUrl }
@@ -628,7 +644,7 @@ export const GOOSE_SUPPORT: ProviderSupport = {
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
     if (login.provider === 'vertex' || login.provider === 'groq')
-      throw new Error(cloudOnly('Goose', login.provider));
+      throw new Error(offTheBox('Goose', GOOSE_SUPPORT, login.provider));
     const endpoint: Record<string, string> = {};
     if (login.baseUrl && login.provider === 'anthropic') endpoint.ANTHROPIC_HOST = login.baseUrl;
     if (login.baseUrl && login.provider === 'openai') {
@@ -651,11 +667,13 @@ export const GOOSE_SUPPORT: ProviderSupport = {
   },
   gatewayModelKeyEnvironment: (login) => {
     const { endpoint, token } = login;
+    // Goose won't start without a model: a login that names none gets the model provider's usual one.
+    const model = login.model ?? defaultModel(login.provider, login.region);
     if (login.provider === 'anthropic' || login.provider === 'openai')
-      return throughLoginEnvironment(GOOSE_SUPPORT, login);
+      return throughLoginEnvironment(GOOSE_SUPPORT, { ...login, model });
     const goose = {
       GOOSE_PROVIDER: GOOSE_PROVIDERS[login.provider] ?? '',
-      GOOSE_MODEL: login.model ?? '',
+      GOOSE_MODEL: model,
       GOOSE_DISABLE_KEYRING: '1',
     };
     switch (login.provider) {
@@ -682,7 +700,7 @@ export const GOOSE_SUPPORT: ProviderSupport = {
           AWS_EC2_METADATA_DISABLED: 'true',
         };
       default:
-        throw new Error(cloudOnly('Goose', login.provider));
+        throw new Error(noLogin('Goose', login.provider));
     }
   },
 };
@@ -769,7 +787,7 @@ export const QWEN_SUPPORT: ProviderSupport = {
         ANTHROPIC_MODEL: mantleModelId(model),
       };
     const path = QWEN_OPENAI_PATHS[login.provider];
-    if (path === undefined) throw new Error(cloudOnly('Qwen Code', login.provider));
+    if (path === undefined) throw new Error(noLogin('Qwen Code', login.provider));
     return {
       ...cleared,
       OPENAI_API_KEY: token,
@@ -897,7 +915,8 @@ export const CLINE_SUPPORT: ProviderSupport = {
     if (given.kind === 'api-key')
       return { CLINE_API_KEY: given.credential, CLINE_PROVIDER: 'cline', CLINE_MODEL: '' };
     const login = modelKeyOf(given);
-    if (login.provider === 'vertex') throw new Error(cloudOnly('Cline', login.provider));
+    if (login.provider === 'vertex')
+      throw new Error(offTheBox('Cline', CLINE_SUPPORT, login.provider));
     return {
       CLINE_API_KEY: login.key,
       CLINE_PROVIDER: CLINE_PROVIDERS[login.provider],
