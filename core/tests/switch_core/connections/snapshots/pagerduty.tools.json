@@ -1,0 +1,30 @@
+{
+  "service": "pagerduty",
+  "measured_at": "2026-12-11",
+  "tools": [
+    { "name": "browse_activity", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_alert_grouping", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_change_events", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_escalation_policies", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_event_orchestrations", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_incidents", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_schedules", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_services", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_status_pages", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_teams", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "browse_users", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "manage_incidents", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "manage_schedules", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "manage_alert_grouping", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "manage_status_pages", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "destructive" },
+    { "name": "manage_services", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "manage_teams", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "manage_event_orchestrations", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "delete_service", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "delete_team", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "delete_user", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "delete_escalation_policy", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "manage_webhook_subscriptions", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" },
+    { "name": "update_user_roles", "readOnlyHint": false, "destructiveHint": true, "expected_tier": "never" }
+  ]
+}

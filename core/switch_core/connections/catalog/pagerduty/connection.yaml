@@ -1,7 +1,95 @@
 slug: pagerduty
 name: PagerDuty
 category: Observability
-description: Look up and respond to PagerDuty incidents, on-call schedules and services.
-enabled: false
+description: Look up and respond to PagerDuty incidents, on-call schedules and services, as you.
+enabled: true
+feature_flag: beta_connectors
+publisher: PagerDuty
+links:
+  documentation: https://developer.pagerduty.com/docs/mcp-tooling-remote-server
+  support: https://support.pagerduty.com/
+  privacy: https://www.pagerduty.com/privacy-policy/
+adapter: oauth
 auth:
   type: oauth
+  # PagerDuty issues rotating refresh tokens alongside 24-hour OAuth tokens.
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-11:
+    # https://mcp.pagerduty.com/.well-known/oauth-protected-resource/mcp points
+    # to https://app.pagerduty.com/global/oauth/anonymous. Its OIDC metadata
+    # (/.well-known/openid-configuration) advertises PKCE S256 and RFC 7009
+    # revocation (https://app.pagerduty.com/global/oauth/revoke), but its
+    # listed registration endpoint (/global/oauth-registration) returns 404 and
+    # CIMD URLs are rejected (`400 Client is invalid or unknown`), so PagerDuty
+    # requires a registered static OAuth client.
+    registration: static
+    client_settings: PAGERDUTY
+    redirect: [core]
+    revocation_discovered: true
+  identity:
+    # Advertised userinfo_endpoint in PagerDuty's OIDC discovery metadata.
+    url: https://app.pagerduty.com/global/oauth/userinfo
+    account_id: sub
+    label: email
+# PagerDuty OAuth tokens live up to 24 hours (86400 seconds).
+token: { kind: pass_through, max_lifetime: 86400 }
+mcp:
+  servers:
+    - { name: pagerduty, url: "https://mcp.pagerduty.com/mcp" }
+# People pick Read only or Read and write before signing in (maximal scopes for
+# the connection); per-agent Read / Write / Destructive grants narrow within it.
+pick_level_at_connect: true
+access:
+  # Minimal granular scopes selected from live PRM scopes_supported.
+  # Explicitly excluded dangerous/admin scopes: users.write, users:sessions.write,
+  # webhook_subscriptions.write, ip_allow_lists.write, oauth_delegations.write,
+  # session_configurations.write, services.write, escalation_policies.write,
+  # teams.write, event_orchestrations.write.
+  read:
+    scopes:
+      - openid
+      - incidents.read
+      - services.read
+      - oncalls.read
+      - schedules.read
+      - escalation_policies.read
+      - teams.read
+      - users.read
+      - change_events.read
+  write:
+    scopes:
+      - openid
+      - incidents.read
+      - incidents.write
+      - services.read
+      - oncalls.read
+      - schedules.read
+      - escalation_policies.read
+      - teams.read
+      - users.read
+      - change_events.read
+      - incident_workflows:instances.write
+tools:
+  # Follow live-verified PagerDuty MCP tool annotations (18 live tools measured
+  # 2026-12-11 from https://mcp.pagerduty.com/mcp) with explicit destructive and
+  # never overrides so incident mutations are gated and infrastructure mutations
+  # are withheld at both OAuth scope and tool layers.
+  mode: classified
+  destructive:
+    - manage_incidents
+    - manage_schedules
+    - manage_alert_grouping
+    - manage_status_pages
+  never:
+    # Account, user, team, service, orchestration, and webhook mutations are
+    # withheld from every grant (defense-in-depth alongside excluded scopes).
+    - manage_services
+    - manage_teams
+    - manage_event_orchestrations
+    - delete_service
+    - delete_team
+    - delete_user
+    - delete_escalation_policy
+    - manage_webhook_subscriptions
+    - update_user_roles
