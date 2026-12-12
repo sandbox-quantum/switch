@@ -156,7 +156,8 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
     expect(await screen.findByRole('button', { name: /View 1 destructive tool/i })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Ask me' })).toBeNull();
     expect(screen.getByText('Hidden and refused.')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    const toggle = screen.getByRole('switch', { name: 'Destructive access for Stripe' });
+    await userEvent.click(toggle);
     expect(onSetDestructive).not.toHaveBeenCalled();
 
     const dialog = await screen.findByRole('alertdialog');

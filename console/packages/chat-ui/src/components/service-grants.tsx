@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import {
-  Ban,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -428,32 +427,28 @@ export function OnOffGrant({
                   <span className="text-sm font-medium">Destructive</span>
                   {toolsLoaded && destructiveTools.length > 0 && (
                     <span className="text-xs text-foreground-muted">
-                      +{destructiveTools.length}
+                      +{destructiveTools.length} {destructiveTools.length === 1 ? 'tool' : 'tools'}
                     </span>
                   )}
                 </div>
-                <SegmentedControl
-                  ariaLabel={`${service.name} destructive setting for ${agentName}`}
-                  value={destructiveMode}
-                  onChange={(next) => {
-                    if (!writeActive || busy || next === destructiveMode) return;
-                    if (next === 'allow') {
-                      setConfirmingAllow(true);
-                      return;
-                    }
-                    setConfirmingAllow(false);
-                    onSetDestructive(next, []);
-                  }}
-                  options={[
-                    { value: 'off', label: 'Off', icon: Ban, disabled: !writeActive },
-                    {
-                      value: 'allow',
-                      label: 'Allow',
-                      icon: TriangleAlert,
-                      disabled: !writeActive,
-                    },
-                  ]}
-                />
+                <div onClick={(event) => event.stopPropagation()}>
+                  <Switch
+                    aria-label={`Destructive access for ${service.name}`}
+                    checked={writeActive && (destructiveMode === 'allow' || confirmingAllow)}
+                    disabled={!writeActive || busy}
+                    onCheckedChange={(enabled) => {
+                      if (!writeActive || busy) return;
+                      if (enabled) {
+                        setConfirmingAllow(true);
+                        return;
+                      }
+                      setConfirmingAllow(false);
+                      if (destructiveMode === 'allow') {
+                        onSetDestructive('off', []);
+                      }
+                    }}
+                  />
+                </div>
               </div>
               <p className="mt-1.5 text-xs text-foreground-muted">
                 {!writeActive
