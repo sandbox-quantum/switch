@@ -44,6 +44,11 @@ from switch_core.template_runs import (
     NewAgentPlan,
     Problem,
 )
+from switch_core.template_skills import (
+    TemplateSkillError,
+    TemplateSkillSpec,
+    parse_agent_skills,
+)
 from switch_core.template_v2 import compile_v2, is_v2, resource_types
 from switch_core.template_yaml import load_template_yaml
 
@@ -886,25 +891,18 @@ class _Planner:
 
         skills_raw = entry.get("skills") or []
         skills: list[dict[str, str]] = []
-        if not isinstance(skills_raw, list):
-            self.problem(slot, "invalid_skills", "skills is not a list.")
-        else:
-            for item in skills_raw:
-                if (
-                    not isinstance(item, dict)
-                    or not isinstance(item.get("name"), str)
-                    or not item["name"].strip()
-                    or not isinstance(item.get("content"), str)
-                ):
-                    self.problem(
-                        slot,
-                        "invalid_skills",
-                        "each skill must be a mapping with string name and content.",
-                    )
-                    break
-                skills.append(
-                    {"name": item["name"].strip(), "content": item["content"]}
-                )
+        library_skills: list[TemplateSkillSpec] = []
+        try:
+            parsed_skills = parse_agent_skills(
+                skills_raw, allow_reserved_inline=True, strict_inline=False
+            )
+            library_skills.extend(parsed_skills)
+            for spec in parsed_skills:
+                if spec.kind == "inline" and spec.content is not None:
+                    wire: dict[str, str] = {"name": spec.name, "content": spec.content}
+                    skills.append(wire)
+        except (TemplateSkillError, ValueError) as exc:
+            self.problem(slot, "invalid_skills", str(exc))
 
         if len(self.problems) > before:
             return None
@@ -934,6 +932,7 @@ class _Planner:
             connections=connections,
             joins=join,
             skills=tuple(skills),
+            library_skills=tuple(library_skills),
         )
 
     def connections(

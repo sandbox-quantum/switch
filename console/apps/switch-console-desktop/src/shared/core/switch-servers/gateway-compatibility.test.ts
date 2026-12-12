@@ -5,6 +5,7 @@ import {
   THIS_CONSOLE,
   gatewayCompatibility,
   serverSupportsSkillImport,
+  serverSupportsSkillSavedBy,
 } from './gateway-compatibility';
 
 const app: ConsoleGatewaySide = { version: '0.41.0', range: { speaks: 3, accepts: 2 } };
@@ -84,5 +85,16 @@ describe('serverSupportsSkillImport', () => {
     expect(serverSupportsSkillImport(declared(17, 2))).toBe(true);
     expect(serverSupportsSkillImport(null)).toBe(false);
     expect(serverSupportsSkillImport({ version: '0.33.0', contracts: {} })).toBe(false);
+  });
+});
+
+describe('serverSupportsSkillSavedBy', () => {
+  it('hides saved-by below revision 17, shows it for 17+, and hides it when undeclared', () => {
+    expect(serverSupportsSkillSavedBy(declared(15, 2))).toBe(false);
+    expect(serverSupportsSkillSavedBy(declared(16, 2))).toBe(false);
+    expect(serverSupportsSkillSavedBy(declared(17, 2))).toBe(true);
+    expect(serverSupportsSkillSavedBy(declared(18, 2))).toBe(true);
+    expect(serverSupportsSkillSavedBy(null)).toBe(false);
+    expect(serverSupportsSkillSavedBy({ version: '0.33.0', contracts: {} })).toBe(false);
   });
 });

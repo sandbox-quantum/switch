@@ -39,6 +39,7 @@ import {
   MAX_SKILL_BYTES,
   MAX_SKILL_TOTAL_BYTES,
   serverSupportsSkillImport,
+  serverSupportsSkillSavedBy,
   skillBundleTotalBytes,
   utf8ByteLength,
 } from "./skillFiles";
@@ -65,6 +66,7 @@ export default function SkillDetailPage() {
   const [reimportDiscardOpen, setReimportDiscardOpen] = useState(false);
   const { session } = useAuth();
   const canImportSkills = serverSupportsSkillImport(session);
+  const canShowSavedBy = serverSupportsSkillSavedBy(session);
 
   const applyDetail = useCallback((data: SkillDetail) => {
     setSkill(data);
@@ -279,23 +281,39 @@ export default function SkillDetailPage() {
         />
         <Typography variant="caption" sx={{ color: "text.secondary" }}>
           Private skill · Updated {formatDateTime(skill.updated_at)}
-          {skill.source_url && (
+          {canShowSavedBy && skill.saved_by_agent_name ? (
             <>
-              {" · Imported from "}
-              <MuiLink
-                href={skill.source_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                underline="hover"
-              >
-                {skill.source_url.replace(/^https?:\/\//, "")}
-              </MuiLink>
-              {" on "}
-              {formatDate(skill.imported_at ?? skill.created_at)}
+              {" · Saved by "}
+              <strong>{skill.saved_by_agent_name}</strong>
             </>
+          ) : (
+            skill.source_url && (
+              <>
+                {" · Imported from "}
+                <MuiLink
+                  href={skill.source_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  underline="hover"
+                >
+                  {skill.source_url.replace(/^https?:\/\//, "")}
+                </MuiLink>
+                {" on "}
+                {formatDate(skill.imported_at ?? skill.created_at)}
+              </>
+            )
           )}
         </Typography>
       </Box>
+
+      {skill.template_update_available && (
+        <Alert severity="warning">
+          <strong>Template update available.</strong>{" "}
+          {skill.edited_since_import
+            ? "The template this skill came from has newer content, and your edited copy was kept."
+            : "The template this skill came from has newer content."}
+        </Alert>
+      )}
 
       {skill.trust_status === "alerted" && (
         <Alert severity="warning">

@@ -3798,8 +3798,12 @@ export async function runTemplateWithAgents(
     yamlText: string | null;
     inputs: Record<string, string | number | boolean>;
     templateName: string;
+    templateId?: string | null;
+    skillResolutions?: Record<string, 'rename' | 'use_existing'>;
   }
 ): Promise<TemplateRunResult> {
+  const hasResolutions =
+    body.skillResolutions !== undefined && Object.keys(body.skillResolutions).length > 0;
   return postTemplateRun(server, '/rooms/from-template', {
     agents: body.agents.map((a) => ({
       slot: a.slot,
@@ -3821,6 +3825,8 @@ export async function runTemplateWithAgents(
     yaml: body.yamlText,
     inputs: body.inputs,
     template_name: body.templateName,
+    ...(body.templateId ? { template_id: body.templateId } : {}),
+    ...(hasResolutions ? { skill_resolutions: body.skillResolutions } : {}),
   });
 }
 
@@ -3830,6 +3836,75 @@ export async function runTemplateWithAgents(
  * document's conditions and references are the server's to resolve), checks
  * everything, and keeps nothing when the run fails.
  */
+export type TemplateSkillPreviewStatus = 'new' | 'clash' | 'reused' | 'built_in' | 'not_found';
+
+export type TemplateSkillPreviewRow = {
+  name: string;
+  kind: 'inline' | 'named';
+  status: TemplateSkillPreviewStatus;
+  suggestedSlug: string | null;
+  existingSkillId: string | null;
+  reusedFromTemplate?: boolean;
+  willUpdate?: boolean;
+};
+
+export type TemplateSkillPreviewPanel = {
+  slot: string;
+  agentName: string;
+  skills: TemplateSkillPreviewRow[];
+};
+
+export type TemplateSkillPreview = {
+  templateId: string;
+  templateName: string;
+  skillPlan: TemplateSkillPreviewPanel[];
+};
+
+/** Preview the Library skills a template would import, reuse, clash on, or miss. */
+export async function previewTemplateSkills(
+  server: SwitchServer,
+  templateId: string
+): Promise<TemplateSkillPreview> {
+  const res = await gatewayFetch(server, `/templates/${encodeURIComponent(templateId)}/preview`, {
+    authenticated: true,
+    method: 'POST',
+  });
+  const json = (await res.json()) as {
+    template_id: string;
+    template_name: string;
+    skill_plan: {
+      slot: string;
+      agent_name: string;
+      skills: {
+        name: string;
+        kind: 'inline' | 'named';
+        status: TemplateSkillPreviewStatus;
+        suggested_slug: string | null;
+        existing_skill_id: string | null;
+        reused_from_template?: boolean;
+        will_update?: boolean;
+      }[];
+    }[];
+  };
+  return {
+    templateId: json.template_id,
+    templateName: json.template_name,
+    skillPlan: (json.skill_plan ?? []).map((panel) => ({
+      slot: panel.slot,
+      agentName: panel.agent_name,
+      skills: (panel.skills ?? []).map((row) => ({
+        name: row.name,
+        kind: row.kind,
+        status: row.status,
+        suggestedSlug: row.suggested_slug ?? null,
+        existingSkillId: row.existing_skill_id ?? null,
+        reusedFromTemplate: row.reused_from_template ?? false,
+        willUpdate: row.will_update ?? false,
+      })),
+    })),
+  };
+}
+
 export async function runTemplateDocument(
   server: SwitchServer,
   body: {
@@ -3844,14 +3919,18 @@ export async function runTemplateDocument(
      * exactly the template's.
      */
     templateId: string | null;
+    skillResolutions?: Record<string, 'rename' | 'use_existing'>;
   }
 ): Promise<TemplateRunResult> {
+  const hasResolutions =
+    body.skillResolutions !== undefined && Object.keys(body.skillResolutions).length > 0;
   return postTemplateRun(server, '/rooms/from-template-document', {
     template: body.template,
     inputs: body.inputs,
     filled: body.filled,
     template_name: body.templateName,
     ...(body.templateId !== null ? { template_id: body.templateId } : {}),
+    ...(hasResolutions ? { skill_resolutions: body.skillResolutions } : {}),
   });
 }
 
@@ -3874,6 +3953,24 @@ async function postTemplateRun(
           problems: parsed.data.problems ?? [],
           leftBehind: parsed.data.left_behind ?? [],
         };
+      }
+    }
+    if (error instanceof GatewayError && error.status === 422 && error.body) {
+      try {
+        const parsed = JSON.parse(error.body) as {
+          detail?: { code?: string; message?: string };
+        };
+        if (parsed.detail && typeof parsed.detail === 'object' && parsed.detail.message) {
+          return {
+            kind: 'refused',
+            code: parsed.detail.code ?? 'invalid',
+            message: parsed.detail.message,
+            problems: [],
+            leftBehind: [],
+          };
+        }
+      } catch {
+        // Fall through to throw the GatewayError as-is.
       }
     }
     throw error;

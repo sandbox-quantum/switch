@@ -53,8 +53,14 @@ from switch_core.db.models import (
     TemplateInstallResource,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_store import SkillStore
+from switch_core.gateway.skills import (
+    notify_agent_skills_changed,
+    nudge_after_commit,
+)
 from switch_core.room_service import FIXED_MEMBERSHIP
 from switch_core.telemetry.buddies import BUDDY_KEY, BUDDY_TEMPLATE_ID, PersonsBuddy
+from switch_core.template_skills import TemplateSkillSpec
 from switch_core.working_directory import check_directory
 
 if TYPE_CHECKING:
@@ -133,6 +139,8 @@ class NewAgentPlan:
     # review), not from the template asking for it.
     bypass_by_default: bool = False
     skills: tuple[dict[str, str], ...] = ()
+    library_skills: tuple[TemplateSkillSpec, ...] = ()
+    attach_skill_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -831,6 +839,26 @@ class TemplateAgents:
                     )
                 )
                 await self._finish(tenant_id, owner_id, result["agent_id"], agent)
+                if plan.attach_skill_ids:
+                    skill_store = SkillStore()
+                    async with tenant_session(
+                        self._protocol.session_factory, tenant_id
+                    ) as skill_session:
+                        any_added = False
+                        for sid in plan.attach_skill_ids:
+                            if await skill_store.attach_to_agent(
+                                skill_session, result["agent_id"], sid
+                            ):
+                                any_added = True
+                        revs = (
+                            await notify_agent_skills_changed(
+                                skill_session, [result["agent_id"]]
+                            )
+                            if any_added
+                            else {}
+                        )
+                        await skill_session.commit()
+                        nudge_after_commit(revs)
                 for room_id in agent.join_room_ids:
                     await self._protocol.room_service.add_agents_to_room(
                         room_id, agent_ids=[result["agent_id"]]

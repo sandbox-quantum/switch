@@ -62,6 +62,7 @@ export function SkillsPanel({
   createNonce,
   importNonce = 0,
   importSupported = true,
+  savedBySupported = true,
   resetNonce = 0,
 }: {
   serverId: string;
@@ -73,6 +74,7 @@ export function SkillsPanel({
   importNonce?: number;
   /** Whether the connected server speaks gateway-api >= 16. */
   importSupported?: boolean;
+  savedBySupported?: boolean;
   /** Incremented when clicking the active Skills tab to return to the list. */
   resetNonce?: number;
 }) {
@@ -155,6 +157,7 @@ export function SkillsPanel({
           workspaceId={workspaceId}
           skillId={skillId}
           importSupported={importSupported}
+          savedBySupported={savedBySupported}
           onBack={() => navigate('library', { serverId, kind: 'skills' })}
           onChanged={invalidateAll}
         />
@@ -290,10 +293,18 @@ export function SkillsPanel({
                 onClick={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
               />
               <div className="pointer-events-none flex flex-1 flex-col gap-2 p-4">
-                <div className="flex items-center gap-2 pr-8">
+                <div className="flex flex-wrap items-center gap-2 pr-8">
                   <Sparkles className="size-4.5 shrink-0 text-foreground-muted" />
                   <h3 className="min-w-0 truncate font-medium text-foreground">{skill.title}</h3>
                   <Badge variant="secondary">Yours</Badge>
+                  {skill.templateUpdateAvailable && (
+                    <Badge
+                      variant="secondary"
+                      className="bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                    >
+                      Template update available
+                    </Badge>
+                  )}
                 </div>
                 <p className="line-clamp-2 text-sm text-foreground-muted">
                   {skill.description || <span className="italic">No description.</span>}
@@ -304,7 +315,11 @@ export function SkillsPanel({
                   <span>Private</span>
                 </p>
                 <div className="mt-auto flex flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
-                  <span className="truncate">Owned by you</span>
+                  <span className="truncate">
+                    {savedBySupported && skill.savedByAgentName
+                      ? `Owned by you · saved by ${skill.savedByAgentName}`
+                      : 'Owned by you'}
+                  </span>
                   <span className="flex items-center gap-1">
                     <Bot className="size-3.5" />
                     {skill.attachedAgentsCount === 0
@@ -360,12 +375,14 @@ function SkillDetailView({
   workspaceId,
   skillId,
   importSupported,
+  savedBySupported,
   onBack,
   onChanged,
 }: {
   workspaceId: string;
   skillId: string;
   importSupported: boolean;
+  savedBySupported: boolean;
   onBack: () => void;
   onChanged: () => Promise<void>;
 }) {
@@ -405,32 +422,52 @@ function SkillDetailView({
 
   const skill = detail.data;
   const importedAt = skill.importedAt ?? skill.createdAt;
-  const importedLine = skill.sourceUrl ? (
-    <>
-      Imported from{' '}
-      <a
-        href={skill.sourceUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="underline hover:text-foreground"
-      >
-        {skill.sourceUrl.replace(/^https?:\/\//, '')}
-      </a>{' '}
-      on {new Date(importedAt).toLocaleDateString()}
-    </>
-  ) : null;
+  const subtitleLine =
+    savedBySupported && skill.savedByAgentName ? (
+      <>
+        Saved by <strong className="font-medium text-foreground">{skill.savedByAgentName}</strong>{' '}
+        {new Date(skill.updatedAt).toLocaleDateString()}
+      </>
+    ) : skill.sourceUrl ? (
+      <>
+        Imported from{' '}
+        <a
+          href={skill.sourceUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline hover:text-foreground"
+        >
+          {skill.sourceUrl.replace(/^https?:\/\//, '')}
+        </a>{' '}
+        on {new Date(importedAt).toLocaleDateString()}
+      </>
+    ) : null;
   const trustBanner =
-    skill.trustStatus === 'alerted' ? (
-      <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
-        <strong>Switch Trust flagged this skill when it was saved.</strong>{' '}
-        {skill.trustNote ? `${skill.trustNote}. ` : ''}
-        It&apos;s saved and agents can use it.
-      </div>
-    ) : skill.trustStatus === 'errored' ? (
-      <div className="bg-muted/40 text-muted-foreground rounded-md border border-border px-3 py-2 text-xs">
-        Switch Trust couldn&apos;t fully check this skill when it was saved.{' '}
-        {skill.trustNote ? `${skill.trustNote} ` : ''}
-        It&apos;s saved as is.
+    skill.templateUpdateAvailable ||
+    skill.trustStatus === 'alerted' ||
+    skill.trustStatus === 'errored' ? (
+      <div className="flex flex-col gap-2">
+        {skill.templateUpdateAvailable && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            <strong>Template update available.</strong>{' '}
+            {skill.editedSinceImport
+              ? 'The template this skill came from has newer content, and your edited copy was kept.'
+              : 'The template this skill came from has newer content.'}
+          </div>
+        )}
+        {skill.trustStatus === 'alerted' ? (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            <strong>Switch Trust flagged this skill when it was saved.</strong>{' '}
+            {skill.trustNote ? `${skill.trustNote}. ` : ''}
+            It&apos;s saved and agents can use it.
+          </div>
+        ) : skill.trustStatus === 'errored' ? (
+          <div className="bg-muted/40 text-muted-foreground rounded-md border border-border px-3 py-2 text-xs">
+            Switch Trust couldn&apos;t fully check this skill when it was saved.{' '}
+            {skill.trustNote ? `${skill.trustNote} ` : ''}
+            It&apos;s saved as is.
+          </div>
+        ) : null}
       </div>
     ) : null;
 
@@ -444,7 +481,7 @@ function SkillDetailView({
       <SkillEditor
         key={`${skill.id}-${reimportNonce}`}
         heading={skill.title}
-        subtitle={importedLine}
+        subtitle={subtitleLine}
         headerAction={
           importSupported ? (
             <Button

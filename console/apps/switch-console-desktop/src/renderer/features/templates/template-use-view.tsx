@@ -42,6 +42,7 @@ import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree
 import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -65,6 +66,7 @@ import {
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
 import { describeRemoteDirRefusal } from '@shared/core/remote-hosts/remote-dir';
+import { serverSupportsSkillSavedBy } from '@shared/core/switch-servers/gateway-compatibility';
 import { CONSOLE_ROOM, NEW } from '@shared/core/switch-servers/room-template-params';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 import { consoleRunPermissions, permissionsOnCreate } from './use/agent-permissions';
@@ -94,6 +96,7 @@ import { ParamField } from './use/param-field';
 import { createRisks, useRiskyCreateConfirm } from './use/risky-create-confirm';
 import { RoomChoiceField } from './use/room-pick-field';
 import { LOCAL_RUN_LOCATION, runLocationLabel, useAllowedHosts } from './use/run-location-select';
+import { TemplateSkillsPreviewSection } from './use/template-skills-section';
 import {
   agentCreateSteps,
   bridgeCandidates,
@@ -358,10 +361,21 @@ type SlotSetup = {
   on: boolean;
 };
 
+type TemplateSkillPanel = Awaited<
+  ReturnType<typeof rpc.workspaces.previewTemplateSkills>
+>['skillPlan'][number];
+
+const EMPTY_SKILL_PANELS: readonly TemplateSkillPanel[] = [];
+
 const TemplateUsePanel = observer(function TemplateUsePanel() {
   const params = useViewParams();
   const { serverId, intoRoomId = null } = params;
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
+  const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
+  const skillPreviewSupported = serverSupportsSkillSavedBy(serverDeclaration);
+  const [skillResolutionOverrides, setSkillResolutionOverrides] = useState<
+    Record<string, 'rename' | 'use_existing'>
+  >({});
   const serverFlags = useFeatureFlags(serverId || null);
   // Without the server's group_chats flag there are no Switch Console rooms.
   const consoleOffered = serverFlags.group_chats;
@@ -444,6 +458,17 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   // In the singular `agent:` form the room refers to the agent as `{agent}`.
   // The page fills that in with the agent's name, so it is not an input.
   const isV2 = loaded?.version === 2;
+  const skillPreviewQuery = useQuery({
+    queryKey: ['template-skill-preview', workspaceId, params.templateId],
+    queryFn: () =>
+      rpc.workspaces.previewTemplateSkills({
+        workspaceId: workspaceId as string,
+        templateId: params.templateId as string,
+      }),
+    enabled: workspaceId !== null && Boolean(params.templateId) && skillPreviewSupported,
+    retry: false,
+  });
+  const skillPanels = skillPreviewQuery.data?.skillPlan ?? EMPTY_SKILL_PANELS;
   // A version 2 room is made only while its `if:` holds.
   const roomsOn = useMemo(
     () => (isV2 ? (parsed?.rooms ?? []).filter((r) => holds(r.condition, values)) : []),
@@ -735,6 +760,39 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     hasRoomPart,
     machines,
   ]);
+  const filledSkillSlots = useMemo(() => {
+    const filled = new Set<string>();
+    if (!loaded) return filled;
+    slots.forEach((slot, i) => {
+      if (setups[i]?.existing !== null && setups[i]?.existing !== undefined) {
+        const key = loaded.singular
+          ? 'agent'
+          : (slot.entry.key ?? slot.entry.name ?? `agent-${i + 1}`);
+        filled.add(key);
+      }
+    });
+    return filled;
+  }, [loaded, slots, setups]);
+  const activeSkillPanels = useMemo(
+    () => skillPanels.filter((panel) => !filledSkillSlots.has(panel.slot)),
+    [skillPanels, filledSkillSlots]
+  );
+  const missingSkill = useMemo(
+    () =>
+      activeSkillPanels.flatMap((panel) => panel.skills).find((row) => row.status === 'not_found'),
+    [activeSkillPanels]
+  );
+  const skillResolutions = useMemo(() => {
+    const resolved: Record<string, 'rename' | 'use_existing'> = {};
+    for (const panel of activeSkillPanels) {
+      for (const row of panel.skills) {
+        if (row.status === 'clash') {
+          resolved[row.name] = skillResolutionOverrides[row.name] ?? 'rename';
+        }
+      }
+    }
+    return resolved;
+  }, [activeSkillPanels, skillResolutionOverrides]);
   // A room template with no agents still makes its room.
   const makesRoom = hasRoomPart && (setups.length === 0 || setups.some((s) => s.makesRoom));
   // The machines new agents run on.
@@ -1005,17 +1063,19 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                   ? 'Checking your machines on this server…'
                   : slotProblems.length > 0
                     ? slotProblems[0]
-                    : newSlots.length > 0 && !hostReachable
-                      ? `${remoteLabel} cannot be reached right now.`
-                      : newSlots.length > 0 && !hostReady
-                        ? hostReadiness.checking
-                          ? `Checking what ${remoteLabel} has installed…`
-                          : `${remoteLabel} is missing setup the agents need.`
-                        : !makesRoom
-                          ? null // no room is made, so nothing below applies
-                          : creatorBlocked
-                            ? 'Link your messaging account first.'
-                            : null;
+                    : missingSkill !== undefined
+                      ? `${missingSkill.name} isn't in your Library.`
+                      : newSlots.length > 0 && !hostReachable
+                        ? `${remoteLabel} cannot be reached right now.`
+                        : newSlots.length > 0 && !hostReady
+                          ? hostReadiness.checking
+                            ? `Checking what ${remoteLabel} has installed…`
+                            : `${remoteLabel} is missing setup the agents need.`
+                          : !makesRoom
+                            ? null // no room is made, so nothing below applies
+                            : creatorBlocked
+                              ? 'Link your messaging account first.'
+                              : null;
   // Existing agents in the room whose addressing policy blocks messages from
   // another member. New agents get the template's addressing at creation.
   const handoffBlocked = useMemo(() => {
@@ -1131,13 +1191,20 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   ): Promise<boolean> => {
     if (!loaded || workspaceId === null) return false;
     const pending = slots
-      .map((slot, i) => ({ slot, i, setup: setups[i] }))
+      .map((slot, i) => ({
+        slot,
+        i,
+        setup: setups[i],
+        slotKey: loaded.singular
+          ? 'agent'
+          : (slot.entry.key ?? slot.entry.name ?? `agent-${i + 1}`),
+      }))
       .filter(({ slot, setup }) => setup.existing === null && slot.status !== 'created');
-    const agentsToCreate = pending.map(({ slot, setup }) => {
+    const agentsToCreate = pending.map(({ slot, setup, slotKey }) => {
       if (setup.machine === null || setup.provider === null)
         throw new Error(`${setup.name} has no machine or provider.`);
       return runAgent({
-        slot: setup.name,
+        slot: slotKey,
         name: setup.name,
         entry: slot.entry,
         values,
@@ -1165,6 +1232,8 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         yamlText: room?.coreYaml ?? null,
         inputs: room?.inputs ?? {},
         templateName: loaded.name,
+        ...(templateId ? { templateId } : {}),
+        ...(Object.keys(skillResolutions).length > 0 ? { skillResolutions } : {}),
         entryPoint: 'template',
       });
     } catch (e) {
@@ -1180,8 +1249,8 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
       const bySlot = new Map<string, string[]>();
       for (const p of result.problems)
         bySlot.set(p.slot, [...(bySlot.get(p.slot) ?? []), p.message]);
-      for (const { i, setup } of pending) {
-        const mine = bySlot.get(setup.name);
+      for (const { i, slotKey } of pending) {
+        const mine = bySlot.get(slotKey);
         setSlot(i, {
           status: mine ? 'failed' : 'idle',
           step: mine ? 'create' : null,
@@ -1206,7 +1275,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
       return false;
     }
     for (const agent of result.createdAgents) {
-      const match = pending.find(({ setup }) => setup.name === agent.slot);
+      const match = pending.find(({ slotKey }) => slotKey === agent.slot);
       if (!match) continue;
       setSlot(match.i, {
         status: 'created',
@@ -1319,6 +1388,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         filled,
         templateName: loaded.name,
         templateId: templateId ?? null,
+        ...(Object.keys(skillResolutions).length > 0 ? { skillResolutions } : {}),
         entryPoint: 'template',
       });
     } catch (e) {
@@ -2251,6 +2321,23 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                         toggle={null}
                       />
                     ))}
+                  {(skillPanels.length > 0 || skillPreviewQuery.isError) && (
+                    <TemplateSkillsPreviewSection
+                      panels={skillPanels}
+                      filledSlots={filledSkillSlots}
+                      templateName={loaded.name}
+                      values={values}
+                      skillResolutions={skillResolutions}
+                      onSelectResolution={(slug, choice) =>
+                        setSkillResolutionOverrides((prev) => ({ ...prev, [slug]: choice }))
+                      }
+                      previewError={
+                        skillPreviewQuery.isError
+                          ? failureText(skillPreviewQuery.error, 'preview request failed.')
+                          : null
+                      }
+                    />
+                  )}
                 </div>
                 <ResolvedDocument
                   yamlText={loaded.yamlText}

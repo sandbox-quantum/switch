@@ -60,7 +60,11 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
       yamlText: string | null;
       inputs: Record<string, string | number | boolean>;
       templateName: string;
+      templateId?: string | null;
+      skillResolutions?: Record<string, 'rename' | 'use_existing'>;
     }): Promise<TemplateRunResult> {
+      const hasResolutions =
+        body.skillResolutions !== undefined && Object.keys(body.skillResolutions).length > 0;
       return postTemplateRun(deps, '/rooms/from-template', {
         agents: body.agents.map((a) => ({
           slot: a.slot,
@@ -82,6 +86,8 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
         yaml: body.yamlText,
         inputs: body.inputs,
         template_name: body.templateName,
+        ...(body.templateId ? { template_id: body.templateId } : {}),
+        ...(hasResolutions ? { skill_resolutions: body.skillResolutions } : {}),
       });
     },
 
@@ -91,13 +97,17 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
       filled: Record<string, string>;
       templateName: string;
       templateId: string | null;
+      skillResolutions?: Record<string, 'rename' | 'use_existing'>;
     }): Promise<TemplateRunResult> {
+      const hasResolutions =
+        body.skillResolutions !== undefined && Object.keys(body.skillResolutions).length > 0;
       return postTemplateRun(deps, '/rooms/from-template-document', {
         template: body.template,
         inputs: body.inputs,
         filled: body.filled,
         template_name: body.templateName,
         ...(body.templateId !== null ? { template_id: body.templateId } : {}),
+        ...(hasResolutions ? { skill_resolutions: body.skillResolutions } : {}),
       });
     },
   };
@@ -110,14 +120,23 @@ async function postTemplateRun(
 ): Promise<TemplateRunResult> {
   const res = await deps.call(path, { method: 'POST', body });
   if (!res.ok) {
-    if (res.status === 409 || res.status === 400) {
+    if (res.status === 409 || res.status === 400 || res.status === 422) {
       const json = (await res.json().catch(() => ({}))) as {
         code?: string;
-        detail?: string;
+        detail?: string | { code?: string; message?: string };
         problems?: TemplateRunProblem[];
         left_behind?: string[];
       };
-      if (json.code && json.detail) {
+      if (json.detail && typeof json.detail === 'object' && json.detail.message) {
+        return {
+          kind: 'refused',
+          code: json.detail.code ?? 'invalid',
+          message: json.detail.message,
+          problems: [],
+          leftBehind: [],
+        };
+      }
+      if (json.code && typeof json.detail === 'string') {
         return {
           kind: 'refused',
           code: json.code,
@@ -126,7 +145,7 @@ async function postTemplateRun(
           leftBehind: json.left_behind ?? [],
         };
       }
-      if (json.detail) {
+      if (typeof json.detail === 'string') {
         throw new Error(json.detail);
       }
     }

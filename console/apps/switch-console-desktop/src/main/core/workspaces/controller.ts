@@ -30,6 +30,7 @@ import {
   beginChatClaim,
   changeTemplateRun,
   createRoomFromTemplate,
+  previewTemplateSkills,
   runTemplateDocument,
   runTemplateWithAgents,
   type TemplateRunAgent,
@@ -1039,6 +1040,8 @@ export const workspacesController = createRPCController({
       yamlText: string | null;
       inputs: Record<string, string | number | boolean>;
       templateName: string;
+      templateId?: string | null;
+      skillResolutions?: Record<string, 'rename' | 'use_existing'>;
       /** Where the run was started, for the agents it makes. */
       entryPoint: UiEntryPoint;
     }
@@ -1053,6 +1056,12 @@ export const workspacesController = createRPCController({
     );
   },
 
+  /** Preview Library skills for a template (gateway-api >= 17). */
+  previewTemplateSkills: (params: { workspaceId: string; templateId: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      previewTemplateSkills(server, params.templateId)
+    ),
+
   /** Run a template from its document: the server works the agents and rooms out of it. */
   runTemplateDocument: (
     workspaceId: string,
@@ -1063,6 +1072,7 @@ export const workspacesController = createRPCController({
       templateName: string;
       /** The template the document is, when it is one; see `runTemplateDocument`. */
       templateId: string | null;
+      skillResolutions?: Record<string, 'rename' | 'use_existing'>;
       /** Where the run was started, for the agents it makes. */
       entryPoint: UiEntryPoint;
     }

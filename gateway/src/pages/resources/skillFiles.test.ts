@@ -4,6 +4,7 @@ import {
   MAX_FOLDER_UPLOAD_BYTES,
   prepareFolderUpload,
   serverSupportsSkillImport,
+  serverSupportsSkillSavedBy,
   validateCompanionFilePath,
 } from "./skillFiles";
 
@@ -99,5 +100,13 @@ describe("serverSupportsSkillImport", () => {
     expect(serverSupportsSkillImport(withRevision(15))).toBe(false);
     expect(serverSupportsSkillImport(withRevision(16))).toBe(true);
     expect(serverSupportsSkillImport(withRevision(17))).toBe(true);
+  });
+
+  it("gates saved-by provenance on revision 17+", () => {
+    expect(serverSupportsSkillSavedBy(null)).toBe(false);
+    expect(serverSupportsSkillSavedBy(withRevision(undefined))).toBe(false);
+    expect(serverSupportsSkillSavedBy(withRevision(16))).toBe(false);
+    expect(serverSupportsSkillSavedBy(withRevision(17))).toBe(true);
+    expect(serverSupportsSkillSavedBy(withRevision(18))).toBe(true);
   });
 });

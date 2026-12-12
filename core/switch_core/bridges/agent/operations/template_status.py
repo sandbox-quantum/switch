@@ -20,6 +20,7 @@ from switch_core.bridges.agent.operations.context import get_agent_id, get_proto
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.db.models import Agent, AgentDefinition, require_tenant_id
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.official_templates import official_template
 from switch_core.template_installs import (
@@ -29,6 +30,10 @@ from switch_core.template_installs import (
     agent_values,
     held_permissions,
     render_plans,
+)
+from switch_core.template_skills import (
+    BUDDY_TEMPLATE_ID,
+    skill_has_template_update,
 )
 
 _STORE = TemplateInstallStore()
@@ -83,6 +88,9 @@ async def get_template_status() -> dict[str, Any]:
             )
         ).scalar_one_or_none()
         await _STORE.set_notice(session, resource.id, None)
+        attached_bundles = (
+            await SkillStore().list_bundles_for_agents(session, [agent_id])
+        ).get(agent_id, [])
         await session.commit()
     if official is None or agent is None:
         # A saved template, or one this server no longer serves: nothing to
@@ -107,14 +115,32 @@ async def get_template_status() -> dict[str, Any]:
         }
     yours = agent_values(agent, row)
     recommended = agent_fields(plan)
+    diff_rows = [
+        asdict(Differs(name, yours[name], recommended[name]))
+        for name in AGENT_FIELDS
+        if name in yours and yours[name] != recommended[name]
+    ]
+    if install.template_id != BUDDY_TEMPLATE_ID and plan.library_skills:
+        latest_specs = {s.name: s for s in plan.library_skills if s.kind == "inline"}
+        for bundle in attached_bundles:
+            if (
+                bundle.skill.template_id == install.template_id
+                and skill_has_template_update(bundle, latest_specs)
+            ):
+                spec = latest_specs[bundle.skill.template_skill_key or ""]
+                diff_rows.append(
+                    asdict(
+                        Differs(
+                            f"skill:{bundle.skill.slug}",
+                            bundle.content,
+                            spec.content or "",
+                        )
+                    )
+                )
     return {
         "template": template,
         "installed_revision": install.revision,
         "current_revision": official.version,
-        "differs": [
-            asdict(Differs(name, yours[name], recommended[name]))
-            for name in AGENT_FIELDS
-            if name in yours and yours[name] != recommended[name]
-        ],
+        "differs": diff_rows,
         "permissions": [asdict(held) for held in held_permissions(plan, agent)],
     }

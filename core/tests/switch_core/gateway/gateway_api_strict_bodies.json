@@ -1,5 +1,5 @@
 {
-  "revision": 16,
+  "revision": 17,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -111,6 +111,7 @@
       "model",
       "name",
       "provider",
+      "skills",
       "slot"
     ],
     "switch_core.gateway.rooms.TemplateConnectionBody": [
@@ -121,6 +122,7 @@
     "switch_core.gateway.rooms.TemplateDocumentRunBody": [
       "filled",
       "inputs",
+      "skill_resolutions",
       "template",
       "template_id",
       "template_name"
@@ -128,6 +130,8 @@
     "switch_core.gateway.rooms.TemplateRunBody": [
       "agents",
       "inputs",
+      "skill_resolutions",
+      "template_id",
       "template_name",
       "yaml"
     ],

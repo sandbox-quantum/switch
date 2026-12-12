@@ -26,6 +26,10 @@ export type LibrarySkillSummary = {
   importedAt: string | null;
   trustStatus: SkillTrustStatus | null;
   trustNote: string | null;
+  savedByAgentId?: string | null;
+  savedByAgentName?: string | null;
+  templateId?: string | null;
+  templateUpdateAvailable?: boolean;
   createdAt: string;
   updatedAt: string;
 };

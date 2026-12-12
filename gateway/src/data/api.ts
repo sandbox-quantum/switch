@@ -3690,6 +3690,10 @@ export interface SkillSummary {
   imported_at?: string | null;
   trust_status?: SkillTrustStatus | null;
   trust_note?: string | null;
+  saved_by_agent_id?: string | null;
+  saved_by_agent_name?: string | null;
+  template_id?: string | null;
+  template_update_available?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -3699,6 +3703,48 @@ export interface SkillDetail extends SkillSummary {
   files: Record<string, string>;
   attached_agents: SkillAttachedAgent[];
   edited_since_import?: boolean;
+  template_id?: string | null;
+  template_update_available?: boolean;
+}
+
+export type TemplateSkillPreviewStatus =
+  | "new"
+  | "clash"
+  | "reused"
+  | "built_in"
+  | "not_found";
+
+export interface TemplateSkillPreviewRow {
+  name: string;
+  kind: "inline" | "named";
+  status: TemplateSkillPreviewStatus;
+  suggested_slug: string | null;
+  existing_skill_id: string | null;
+  reused_from_template?: boolean;
+  will_update?: boolean;
+}
+
+export interface TemplateSkillPreviewPanel {
+  slot: string;
+  agent_name: string;
+  skills: TemplateSkillPreviewRow[];
+}
+
+export interface TemplateSkillPreviewResponse {
+  template_id: string;
+  template_name: string;
+  skill_plan: TemplateSkillPreviewPanel[];
+}
+
+export async function previewTemplateSkills(
+  templateId: string,
+): Promise<TemplateSkillPreviewResponse> {
+  const res = await gatewayFetch(
+    `${BASE}/templates/${encodeURIComponent(templateId)}/preview`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw await failure(res);
+  return res.json();
 }
 
 export interface SkillCreateInput {

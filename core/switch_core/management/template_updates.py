@@ -31,6 +31,7 @@ import logging
 import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace as dc_replace
 from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select, update
@@ -45,10 +46,12 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_definition_store import DefinitionChanged
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.template_install_store import (
     NewInstallResource,
     TemplateInstallStore,
 )
+from switch_core.gateway.skills import notify_agent_skills_changed, nudge_after_commit
 from switch_core.management.schemas import DefinitionV1, stored_definition
 from switch_core.official_templates import (
     OFFICIAL_PREFIX,
@@ -69,6 +72,10 @@ from switch_core.template_installs import (
     render_plans,
 )
 from switch_core.template_runs import NewAgentPlan
+from switch_core.template_skills import (
+    BUDDY_TEMPLATE_ID,
+    update_official_template_library_skills,
+)
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -365,8 +372,34 @@ class TemplateUpdates:
             ).scalar_one_or_none()
         if agent is None:
             return
+        library_copies_attached = False
+        if (
+            template.id != BUDDY_TEMPLATE_ID
+            and plan.library_skills
+            and agent.owner_id is not None
+        ):
+            inline_keys = {
+                spec.name for spec in plan.library_skills if spec.kind == "inline"
+            }
+            if inline_keys:
+                async with tenant_session(self._session_factory, tenant_id) as session:
+                    skill_store = SkillStore()
+                    attached = await skill_store.list_agent_skills(session, agent.id)
+                    attached_template_keys = {
+                        s.template_skill_key
+                        for s in attached
+                        if s.owner_id == str(agent.owner_id)
+                        and s.template_id == template.id
+                        and s.template_skill_key
+                    }
+                    library_copies_attached = inline_keys.issubset(
+                        attached_template_keys
+                    )
+        effective_plan = (
+            dc_replace(plan, skills=()) if library_copies_attached else plan
+        )
         current = agent_values(agent, row)
-        new = agent_fields(plan)
+        new = agent_fields(effective_plan)
         changes: dict[str, str | None] = {}
         differs: list[str] = []
         fingerprints = dict(resource.fingerprints)
@@ -383,6 +416,45 @@ class TemplateUpdates:
             else:
                 differs.append(name)
         await self._apply(tenant_id, agent, row, current, changes)
+        if (
+            template.id != BUDDY_TEMPLATE_ID
+            and plan.library_skills
+            and agent.owner_id is not None
+        ):
+            revisions: dict[str, int] = {}
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                (
+                    updated_skills,
+                    edited_skills,
+                ) = await update_official_template_library_skills(
+                    session,
+                    owner_id=str(agent.owner_id),
+                    template_id=template.id,
+                    specs=list(plan.library_skills),
+                )
+                if updated_skills:
+                    skill_store = SkillStore()
+                    notify_ids: set[str] = set()
+                    for slug in updated_skills:
+                        row_skill = await skill_store.get_by_owner_slug(
+                            session, str(agent.owner_id), slug
+                        )
+                        if row_skill is not None:
+                            for att in await skill_store.list_skill_agents(
+                                session, row_skill.id
+                            ):
+                                notify_ids.add(att.id)
+                    if notify_ids:
+                        revisions = await notify_agent_skills_changed(
+                            session, sorted(notify_ids)
+                        )
+                await session.commit()
+                if revisions:
+                    nudge_after_commit(revisions)
+            if updated_skills and "skills" not in changes:
+                changes["skills"] = ", ".join(updated_skills)
+            if edited_skills and "skills" not in differs:
+                differs.append("skills")
         held = held_permissions(plan, agent)
         notice = (
             notice_text(template, sorted(changes), differs, held)

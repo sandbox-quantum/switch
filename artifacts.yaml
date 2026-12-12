@@ -307,12 +307,16 @@ contracts:
     # `SkillImportJsonRequest`, `SkillsGitHubImportUpdateRequest`, and
     # source/Trust/edited_since_import fields on skill responses.
     #
+    # Revision 17 adds `saved_by_agent_id` and `saved_by_agent_name` provenance
+    # fields on Library skill responses (`SkillSummary`, `SkillDetail`) for
+    # agent-saved skills.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 16, accepts: 2 }
-      switch-console: { speaks: 16, accepts: 1 }
+      switch-core: { speaks: 17, accepts: 2 }
+      switch-console: { speaks: 17, accepts: 1 }
 
   stack-compose:
     description: >-

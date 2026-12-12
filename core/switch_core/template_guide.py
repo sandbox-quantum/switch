@@ -86,6 +86,15 @@ A condition reads one param: "{param}" (true when it has a value) or
   connections:                   # optional; the deployer's connections it gets
     - {service: github, access: read | write, repos: [owner/name]}
     - atlassian                  #   or just the service's name
+  skills:                        # optional; Library skills attached to the agent
+    - release-checklist          #   existing skill short name from the deployer's Library
+    - name: pr-checklist         #   or an inline skill copied into the deployer's Library
+      title: PR Checklist        #   optional
+      description: Review steps  #   optional
+      content: |                 #   SKILL.md content
+        # PR Checklist
+      files:                     #   optional companion text files
+        references/guide.md: "..."
   repo: URL                      # optional; it clones it into its directory
                                  # (a private one needs a github connection)
   join: [existing room name or "{param}"]   # optional; rooms it is added to
