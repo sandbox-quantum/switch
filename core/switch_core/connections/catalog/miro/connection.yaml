@@ -3,7 +3,7 @@ name: Miro
 category: Design
 description: Search, read, and build diagrams, boards, and visual canvases in Miro as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: Miro
 links:
   documentation: https://developers.miro.com/docs/miro-mcp
