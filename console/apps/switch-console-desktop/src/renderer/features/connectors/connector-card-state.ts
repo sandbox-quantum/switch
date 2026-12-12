@@ -275,7 +275,7 @@ export function connectorCardView(
     description: entry.description,
     meta: entry.category,
     comingSoon: state.kind === 'coming_soon',
-    experimental: Boolean(entry.experimental),
+    beta: Boolean(entry.beta),
     blocked: BLOCKED.has(state.kind),
     badge: replaced
       ? { label: 'Legacy', tone: 'muted' }

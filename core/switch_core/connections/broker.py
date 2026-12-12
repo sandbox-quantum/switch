@@ -119,7 +119,7 @@ from switch_core.db.stores.workspace_service_store import (
     ServiceSwitch,
     WorkspaceServiceStore,
 )
-from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS
+from switch_core.feature_flags import BETA_CONNECTORS
 from switch_core.keys import Keyring
 from switch_core.observability.catalogue import (
     SERVICE_GRANT_PLACEMENTS,
@@ -948,12 +948,12 @@ class ServiceBroker:
             return False
         return True
 
-    def is_experimental(self, service: str) -> bool:
-        """Whether `service` is currently active behind `experimental_connectors`."""
+    def is_beta(self, service: str) -> bool:
+        """Whether `service` is currently active behind `beta_connectors`."""
         entry = self._catalog.get(service)
         if entry is None or not self.is_enabled(service):
             return False
-        return entry.definition.feature_flag == EXPERIMENTAL_CONNECTORS
+        return entry.definition.feature_flag == BETA_CONNECTORS
 
     def cimd_definition(self, service: str) -> ConnectionDefinition | None:
         """The definition of `service` if it is enabled, not switched off on

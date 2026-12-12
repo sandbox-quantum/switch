@@ -25,7 +25,7 @@ export function ConnectorTile({
   Icon: ConnectorIcon;
   slug: string;
   name: string;
-  /** Optional inline badge beside the title (e.g. Experimental). */
+  /** Optional inline badge beside the title (e.g. Beta). */
   badge?: ReactNode;
   /** Opening nothing: a service not built yet. Its section and badge say so. */
   inert: boolean;
