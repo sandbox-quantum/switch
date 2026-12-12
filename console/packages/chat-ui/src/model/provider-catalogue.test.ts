@@ -20,7 +20,8 @@ describe('providerLoginKinds', () => {
   it('offers a browser what can be pasted or picked, a sign-in file among them', () => {
     const browser = (provider: string) =>
       providerLoginKinds(s(provider), false).map((kind) => kind.value);
-    expect(browser('claude')).toEqual(['setup-token', 'api-key', 'vertex']);
+    // Amazon Bedrock only where `additional_agent_providers` is on (`supportWithFlag`).
+    expect(browser('claude')).toEqual(['setup-token', 'api-key', 'vertex', 'bedrock']);
     expect(browser('codex')).toEqual(['api-key', 'auth-json']);
     expect(browser('cursor')).toEqual(['api-key']);
     expect(browser('opencode')).toEqual(['api-key', 'auth-json']);
@@ -139,14 +140,15 @@ describe('a flagged provider given only its own API key', () => {
       expect(providerLoginKinds(s('droid'), false, cloud)).toEqual([
         { value: 'api-key', label: 'Factory API key' },
       ]);
-      // Junie's own model provider key is for a device: a box takes only its Junie API key.
-      expect(providerLoginKinds(s('junie'), false, cloud).map((kind) => kind.value)).toEqual(
-        cloud ? ['api-key'] : ['api-key', 'model-key']
-      );
-      // So is Cline's: on a box the gateway can't point it at itself.
-      expect(providerLoginKinds(s('cline'), false, cloud).map((kind) => kind.value)).toEqual(
-        cloud ? ['api-key'] : ['api-key', 'model-key']
-      );
+      // Junie and Cline take a model provider's key on a box too, through its gateway.
+      expect(providerLoginKinds(s('junie'), false, cloud).map((kind) => kind.value)).toEqual([
+        'api-key',
+        'model-key',
+      ]);
+      expect(providerLoginKinds(s('cline'), false, cloud).map((kind) => kind.value)).toEqual([
+        'api-key',
+        'model-key',
+      ]);
       for (const provider of ['droid', 'cline', 'junie'])
         expect(browserSignInKind(s(provider), cloud), provider).toBeNull();
       // Copilot signs in through GitHub's device flow on a machine of your own, not on a box.
@@ -177,19 +179,41 @@ describe('a flagged provider given only its own API key', () => {
 describe('modelKeyOn', () => {
   it('offers a CLI its model providers on a device, and on a box only those the box takes, with no endpoint', () => {
     expect(modelKeyOn(s('goose'), false)).toEqual(s('goose').modelKey);
+    // On a box, the model providers its gateway fronts for each CLI (the verified matrix).
+    const fronted = [
+      'anthropic',
+      'openai',
+      'google',
+      'amazon-bedrock',
+      'xai',
+      'openrouter',
+      'groq',
+    ];
+    const withVertex = [
+      'anthropic',
+      'openai',
+      'google',
+      'vertex',
+      'amazon-bedrock',
+      'xai',
+      'openrouter',
+      'groq',
+    ];
     expect(modelKeyOn(s('goose'), true)).toEqual({
-      providers: ['anthropic', 'openai'],
+      providers: fronted,
       model: 'required',
       baseUrl: false,
     });
-    expect(modelKeyOn(s('qwen'), true)?.providers).toEqual(['openai', 'anthropic']);
+    expect(modelKeyOn(s('qwen'), true)?.providers).toEqual(fronted);
+    expect(modelKeyOn(s('cline'), true)?.providers).toEqual(fronted);
     expect(modelKeyOn(s('pi'), true)).toEqual({
-      providers: ['anthropic', 'openai'],
+      providers: withVertex,
       model: 'optional',
       baseUrl: false,
     });
-    // Junie takes model keys on a device, but not on a box.
-    expect(modelKeyOn(s('junie'), true)).toBeNull();
+    expect(modelKeyOn(s('junie'), true)?.providers).toEqual(withVertex);
+    // Claude Code takes no model key, though it signs in with the box's model logins.
+    expect(modelKeyOn(s('claude'), true)).toBeNull();
     expect(providerLoginKinds(s('goose'), false, true).map((kind) => kind.value)).toEqual([
       'model-key',
     ]);

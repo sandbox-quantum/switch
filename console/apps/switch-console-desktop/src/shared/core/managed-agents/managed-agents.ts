@@ -96,6 +96,11 @@ export type MachineProvider = {
   detail: string | null;
   /** False when signing in with the provider's login command would not make it ready. */
   loginHelps: boolean;
+  /**
+   * The model provider whose box model login it runs on, as the machine
+   * reported (its `box_model_login`), working or not; absent where none.
+   */
+  boxModelLogin?: string;
 };
 
 /**
@@ -147,6 +152,11 @@ export type OwnedMachine = ManagedMachine & {
    * server's `browser_sign_in`); null from a server too old to say.
    */
   browserSignIn: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller takes box model logins (the
+   * server's `model_logins`); null, or absent, from a server too old to say.
+   */
+  modelLogins?: boolean | null;
   /** The owner's Switch Cloud machine, offered as "Switch Cloud" rather than by name. */
   cloud: boolean;
   /**

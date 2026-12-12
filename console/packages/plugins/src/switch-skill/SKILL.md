@@ -1409,6 +1409,13 @@ not woken: `create_agent` is refused with `controller_offline`. A workspace
 that never used a cloud machine has none listed; the person sets one up by
 choosing Switch Cloud in Switch Console's New agent.
 
+On Switch Cloud, a provider whose `auth` is `missing` is signed in from the
+machine's AI providers page. With the experimental providers on, a model login
+(for Anthropic, OpenAI, Gemini, Vertex AI, Amazon Bedrock, xAI, OpenRouter or
+Groq) given there once signs in every provider on the machine that can use it,
+unless the provider has its own login. The key stays with the machine's
+gateway: an agent there never sees it.
+
 **Relay a refusal as it is.** When the machine cannot take the agent, nothing
 is created and the error says why, with a reason code: `controller_offline`
 (the machine has not reported recently), `controller_revoked`,

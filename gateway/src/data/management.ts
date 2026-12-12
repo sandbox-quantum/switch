@@ -6,6 +6,7 @@
 import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
 import type { CloudMachine as CloudMachineContract } from "@switch-console/chat-ui/contracts/switch-servers";
 import { browserSignInState } from "@switch-console/chat-ui/model/browser-sign-in";
+import type { ListedLogin } from "@switch-console/chat-ui/model/box-model-logins";
 import type { MachineAtRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import {
   noProviderSupport,
@@ -88,6 +89,8 @@ export interface ProviderStatus {
   reason?: string | null;
   /** What went wrong signing it in, in the controller's words. */
   auth_problem?: string | null;
+  /** The model provider whose box model login it signs in with, where that is its login. */
+  box_model_login?: string | null;
 }
 
 export interface AgentStatus {
@@ -173,6 +176,11 @@ export interface Controller {
   workspaces_dir?: string | null;
   /** Its controller signs a provider in through a browser: false for one too old to, or that has not said yet. */
   browser_sign_in: boolean;
+  /**
+   * Its controller takes box model logins (`model:<model provider>`): a Switch
+   * Cloud box that says so. Absent from servers older than box model logins.
+   */
+  model_logins?: boolean;
 }
 
 export interface Definition {
@@ -434,12 +442,21 @@ export async function operationOutcome(
   };
 }
 
-/** The providers Switch holds a login for on the device: which ones only, never what the logins hold. */
-export async function fetchGivenLogins(controllerId: string): Promise<string[]> {
-  const listed = await request<{ provider: string }[]>(
+/**
+ * The logins Switch holds for the device (`GET …/provider-logins`): each
+ * provider's own and, on a Switch Cloud box, its box model logins
+ * (`model:<model provider>`), with each one's revision and when it was last
+ * given. Never what they hold.
+ */
+export async function fetchListedLogins(controllerId: string): Promise<ListedLogin[]> {
+  const listed = await request<{ provider: string; revision: number; updated_at?: string | null }[]>(
     `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
   );
-  return listed.map((login) => login.provider);
+  return listed.map((login) => ({
+    provider: login.provider,
+    revision: login.revision,
+    updatedAt: login.updated_at ?? null,
+  }));
 }
 
 /** Takes back the login Switch gave the device for `provider`; the device then checks the provider again. */

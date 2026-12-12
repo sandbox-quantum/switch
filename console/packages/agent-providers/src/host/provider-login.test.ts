@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { bedrockLoginCredential } from '../bedrock-login';
 import { grokBuildKeyVariable } from '../providers/support';
 import { SERVICE_ACCOUNT_KEY_FIXTURE, vertexCredentialFixture } from '../testing/vertex-fixtures';
+import { applyHostedProvider } from './hosted-provider';
 import { hostedCredentialSchema, providerLoginEnvironment } from './provider-login';
 import { readProviderLogin, type SharedHostConfig } from './shared-config';
 
@@ -49,11 +51,15 @@ describe('provider logins handed to an agent host', () => {
       CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat-given',
       ANTHROPIC_API_KEY: '',
       CLAUDE_CODE_USE_VERTEX: '',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
     });
     expect(providerLoginEnvironment('/root', { ...login, kind: 'api-key' })).toEqual({
       ANTHROPIC_API_KEY: 'sk-ant-oat-given',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_VERTEX: '',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
     });
     expect(
       providerLoginEnvironment('/root', { ...login, provider: 'codex', kind: 'auth-json' })
@@ -97,6 +103,8 @@ describe('provider logins handed to an agent host', () => {
       GOOGLE_APPLICATION_CREDENTIALS: join('/root', 'provider-home', 'google-credentials.json'),
       ANTHROPIC_API_KEY: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
     });
     expect(() => providerLoginEnvironment('/root', { ...vertex, provider: 'codex' })).toThrow(
       /Only Claude/
@@ -140,5 +148,63 @@ describe('provider logins handed to an agent host', () => {
         }),
       }).success
     ).toBe(false);
+  });
+});
+
+describe("Claude Code's Amazon Bedrock login on a machine of the person's own", () => {
+  const bedrock = (credential: string, provider = 'claude') => ({
+    status: 'connected' as const,
+    provider,
+    revision: '1',
+    kind: 'bedrock' as const,
+    credential,
+  });
+
+  it('signs Claude Code in with its Bedrock mode, the key as AWS_BEARER_TOKEN_BEDROCK', () => {
+    const credential = bedrockLoginCredential({
+      key: 'ABSK-given',
+      region: 'eu-central-1',
+      model: 'eu.anthropic.claude-sonnet-5',
+    });
+    expect(hostedCredentialSchema.safeParse(bedrock(credential)).success).toBe(true);
+    expect(providerLoginEnvironment('/root', bedrock(credential) as never)).toEqual({
+      ANTHROPIC_API_KEY: '',
+      CLAUDE_CODE_OAUTH_TOKEN: '',
+      CLAUDE_CODE_USE_VERTEX: '',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      AWS_BEARER_TOKEN_BEDROCK: 'ABSK-given',
+      AWS_REGION: 'eu-central-1',
+      ANTHROPIC_MODEL: 'eu.anthropic.claude-sonnet-5',
+    });
+    const env: Record<string, string> = { ANTHROPIC_API_KEY: 'inherited' };
+    applyHostedProvider(env, bedrock(credential) as never, '/root');
+    expect(env).toMatchObject({ CLAUDE_CODE_USE_BEDROCK: '1', AWS_REGION: 'eu-central-1' });
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it('takes Claude Code out of Bedrock mode for any other login', () => {
+    const inherited = { CLAUDE_CODE_USE_BEDROCK: '1', AWS_BEARER_TOKEN_BEDROCK: 'ABSK-host' };
+    const env: Record<string, string> = { ...inherited };
+    applyHostedProvider(env, { ...login, kind: 'api-key' }, '/root');
+    expect(env).toEqual({ ANTHROPIC_API_KEY: 'sk-ant-oat-given' });
+    expect(providerLoginEnvironment('/root', login)).toMatchObject({
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
+    });
+    const vertex = { ...login, kind: 'vertex' as const, credential: vertexCredentialFixture() };
+    expect(providerLoginEnvironment('/root', vertex)).toMatchObject({
+      CLAUDE_CODE_USE_BEDROCK: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
+      CLAUDE_CODE_USE_VERTEX: '1',
+    });
+    const other: Record<string, string> = { ...inherited };
+    applyHostedProvider(other, { ...login, provider: 'codex', kind: 'api-key' }, '/root');
+    expect(other).toMatchObject(inherited);
+  });
+
+  it('takes one only for Claude Code, and only a valid one', () => {
+    const credential = bedrockLoginCredential({ key: 'ABSK-given', region: 'us-east-1' });
+    expect(hostedCredentialSchema.safeParse(bedrock(credential, 'codex')).success).toBe(false);
+    expect(hostedCredentialSchema.safeParse(bedrock('not json')).success).toBe(false);
   });
 });

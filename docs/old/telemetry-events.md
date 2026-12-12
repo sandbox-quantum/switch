@@ -1009,6 +1009,9 @@ whose request it was, unless it says otherwise.
 | `device_removed` | `kind` · `age_days` | a device was removed |
 | `managed_agent_state_changed` | `desired_state`: `running` / `stopped` · `placement` | a person started or stopped a managed agent |
 | `provider_login_given` | `provider`: the provider id (`claude`, `codex`, … as `providers/registry.py` names them; `other` for any other) · `placement` | a person gave a device a login for an AI provider |
+| `box_model_login_given` | `model_provider`: the model provider the login is for, `anthropic` / `openai` / `google` (the Gemini API) / `vertex` / `amazon-bedrock` / `xai` / `openrouter` / `groq` · `replaced` (boolean): it took the place of the box's login for that model provider | a person gave their Switch Cloud box a model login, which every provider on the box that can use that model provider then signs in with. Never anything of the key itself |
+| `box_model_login_removed` | `model_provider` | a person took a model login back from their box |
+| `box_model_login_fetched` | `model_provider` | their box's controller fetched a box model login, which it does when a provider there signs in with it; reported as the person who gave the login |
 
 ### switch-buddy — reported as its owner's
 

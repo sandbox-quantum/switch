@@ -1,6 +1,7 @@
 import { Alert, Box, Button, Card, CircularProgress, Stack, Typography } from "@mui/material";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { MACHINE_REST_BADGE, cloudRest, deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
+import { supportWithFlag } from "@switch-console/chat-ui/model/provider-catalogue";
 import { Link as RouterLink } from "react-router";
 import PageBanner from "../../components/PageBanner";
 import PageHeader from "../../components/PageHeader";
@@ -42,6 +43,7 @@ export default function AIProvidersPage() {
 function AIProviders() {
   const { capabilities } = useAuth();
   const signedInWarnings = capabilities.features[ADDITIONAL_AGENT_PROVIDERS];
+  const additionalProviders = capabilities.features[ADDITIONAL_AGENT_PROVIDERS] === true;
   const devices = useOwnDevices();
   const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "list"], queryFn: fetchProviders });
   const hosted = useQuery({
@@ -54,7 +56,9 @@ function AIProviders() {
   const restLabel = (deviceId: string) =>
     cloudRestLabel(hosted.data?.machines.find((machine) => machine.controller_id === deviceId));
   const label = (provider: string) => providerLabel(providers.data ?? [], provider);
-  const support = (provider: string) => providerSupport(providers.data ?? [], provider);
+  const support = (provider: string) =>
+    supportWithFlag(providerSupport(providers.data ?? [], provider), additionalProviders);
+  const offered = (providers.data ?? []).map((provider) => provider.id);
   const list = devices.data ?? [];
   const cloudToSetUp = hosted.data?.available === true && !list.some((device) => device.kind === "ec2");
   const now = Date.now();
@@ -109,7 +113,14 @@ function AIProviders() {
                   {shown}
                 </Typography>
               </Stack>
-              <DeviceProviders device={device} label={label} support={support} signedInWarnings={signedInWarnings} />
+              <DeviceProviders
+                device={device}
+                label={label}
+                support={support}
+                signedInWarnings={signedInWarnings}
+                additionalProviders={additionalProviders}
+                offered={offered}
+              />
             </Card>
           );
         })}

@@ -643,6 +643,330 @@ describe("AIProvidersPage", () => {
   });
 });
 
+/** `provider` as the server lists it, with the model providers a box takes a login for it set to `modelProviders`. */
+function withCloudModelProviders(id: string, label: string, modelProviders: string[]) {
+  const served = servedProvider(id, label);
+  return {
+    ...served,
+    cloud: {
+      ...(served.cloud ?? { login: "gateway", browser_sign_in: false, login_kinds: [] }),
+      model_providers: modelProviders,
+    },
+  } as typeof served;
+}
+
+describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
+  const BOX_PROVIDERS = {
+    providers: [
+      withCloudModelProviders("claude", "Claude Code", ["anthropic"]),
+      withCloudModelProviders("goose", "Goose", ["anthropic", "amazon-bedrock"]),
+    ],
+  };
+  const LISTED = [
+    { provider: "model:anthropic", revision: 2, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" },
+    { provider: "model:amazon-bedrock", revision: 1, key_id: "k1", updated_at: "2026-12-02T10:00:00Z" },
+  ];
+
+  beforeEach(() => {
+    vi.stubGlobal("isSecureContext", true);
+    signedInAs("member", EXPERIMENTAL_ON);
+  });
+
+  afterEach(() => {
+    cleanup();
+    providersQueryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  // Signed in, as the box reported, with its Anthropic login, unless `reports` says otherwise.
+  async function box(extra: Partial<Controller> = {}, reports?: ProviderStatus[]) {
+    return device(
+      "cloud-1",
+      reports ?? [
+        report("claude", { auth_source: "sealed", box_model_login: "anthropic" }),
+        report("goose", { auth_source: "sealed", box_model_login: "anthropic" }),
+      ],
+      { kind: "ec2", public_key: await sealingKey(), model_logins: true, ...extra },
+    );
+  }
+
+  // The box refused the Anthropic login, so it runs Goose on Bedrock; Claude Code has no other.
+  const REFUSED_ANTHROPIC = [
+    report("claude", {
+      auth: "expired",
+      auth_source: "sealed",
+      box_model_login: "anthropic",
+      auth_problem: "The box's Anthropic login didn't work: invalid x-api-key",
+    }),
+    report("goose", { auth_source: "sealed", box_model_login: "amazon-bedrock" }),
+  ];
+
+  it("says the box login the box reported a provider runs on, past a refused first one", async () => {
+    answer({
+      "GET /management/controllers": [200, [await box({}, REFUSED_ANTHROPIC)]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, LISTED],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("Goose").textContent).toContain("Uses the box's Amazon Bedrock login"));
+    expect(providerRow("Goose").textContent).not.toContain("Anthropic");
+    expect(providerRow("Claude Code").textContent).toContain("Sign-in expired");
+    expect(within(providerRow("Claude Code")).getByTitle(/^The box's Anthropic login didn't work/)).toBeTruthy();
+    expect(providerRow("Claude Code").textContent).not.toContain("Uses the box's");
+  });
+
+  it("names on removal the providers the box reported using that login", async () => {
+    answer({
+      "GET /management/controllers": [200, [await box({}, REFUSED_ANTHROPIC)]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, LISTED],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove the Amazon Bedrock model login from Switch Cloud" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("This signs out Goose on Switch Cloud");
+    expect(dialog.textContent).not.toContain("No provider");
+    expect(dialog.textContent).not.toContain("Claude Code");
+  });
+
+  it("lists the box's model logins, and says on each provider row which one it uses", async () => {
+    answer({
+      "GET /management/controllers": [200, [await box()]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, LISTED],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    const section = await screen.findByRole("region", { name: "Model logins" });
+    await waitFor(() => expect(within(section).getAllByRole("listitem")).toHaveLength(2));
+    const [first, second] = within(section).getAllByRole("listitem");
+    expect(first.textContent).toContain("Anthropic");
+    expect(first.textContent).toContain("Revision 2");
+    expect(second.textContent).toContain("Amazon Bedrock");
+    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Uses the box's Anthropic login"));
+    expect(providerRow("Goose").textContent).toContain("Uses the box's Anthropic login");
+    // Signed in through the box's login, a provider can still be given its own, which comes first.
+    expect(within(providerRow("Goose")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
+  });
+
+  it("says a provider with its own login uses that, not the box's", async () => {
+    answer({
+      "GET /management/controllers": [200, [await box()]],
+      "GET /management/controllers/cloud-1/provider-logins": [
+        200,
+        [...LISTED, { provider: "goose", revision: 1, key_id: "k1", updated_at: "2026-12-03T10:00:00Z" }],
+      ],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Uses the box's Anthropic login"));
+    expect(providerRow("Goose").textContent).toContain("Given through Switch");
+    expect(screen.getByRole("button", { name: "Remove Goose's login from Switch Cloud" })).toBeTruthy();
+  });
+
+  it("adds a model login sealed in the browser for the box, under its model provider", async () => {
+    const calls = answer({
+      "GET /management/controllers": [200, [await box()]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, []],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+      "PUT /management/controllers/cloud-1/provider-logins/model%3Aanthropic": [200, { operation: { id: "op21" } }],
+      "GET /management/operations": [200, [{ id: "op21", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+
+    const section = await screen.findByRole("region", { name: "Model logins" });
+    expect(await within(section).findByText("No model login yet.")).toBeTruthy();
+    fireEvent.click(within(section).getByRole("button", { name: "Add a model login" }));
+    const form = within(section).getByRole("group", { name: "" });
+    expect(within(form).getByRole("combobox", { name: "Model provider" }).textContent).toContain("Anthropic");
+    expect(within(form).queryByLabelText("Endpoint")).toBeNull();
+    fireEvent.change(within(form).getByLabelText("API key", { selector: "input" }), {
+      target: { value: "sk-ant-not-real" },
+    });
+    fireEvent.change(within(form).getByLabelText("Model"), { target: { value: "claude-sonnet-5" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText(/Switch Cloud has the login/)).toBeTruthy();
+    const given = calls.find((call) => call.method === "PUT");
+    expect(given?.path).toBe("/management/controllers/cloud-1/provider-logins/model%3Aanthropic");
+    expect(JSON.stringify(given?.body)).not.toContain("sk-ant-not-real");
+  });
+
+  it("offers no model login form before the server's providers are read, nor without a sealing key", async () => {
+    answer({
+      "GET /management/controllers": [200, [await box()]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, []],
+      "GET /management/providers": [500, { detail: "down" }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+    let section = await screen.findByRole("region", { name: "Model logins" });
+    expect(await within(section).findByText("No model login yet.")).toBeTruthy();
+    expect(within(section).queryByRole("button", { name: "Add a model login" })).toBeNull();
+    cleanup();
+    providersQueryClient.clear();
+
+    answer({
+      "GET /management/controllers": [200, [await box({ public_key: null })]],
+      "GET /management/controllers/cloud-1/provider-logins": [200, []],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+    section = await screen.findByRole("region", { name: "Model logins" });
+    expect(await within(section).findByText("No model login yet.")).toBeTruthy();
+    expect(within(section).queryByRole("button", { name: "Add a model login" })).toBeNull();
+  });
+
+  it("removes a model login once confirmed, naming the providers it signs out", async () => {
+    const calls = answer({
+      "GET /management/controllers": [200, [await box()]],
+      "GET /management/controllers/cloud-1/provider-logins": [[200, LISTED], [200, LISTED.slice(1)]],
+      "DELETE /management/controllers/cloud-1/provider-logins/model%3Aanthropic": [200, { ok: true }],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove the Anthropic model login from Switch Cloud" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Remove Switch Cloud’s Anthropic login?")).toBeTruthy();
+    expect(dialog.textContent).toContain("This signs out Claude Code on Switch Cloud");
+    expect(dialog.textContent).toContain("Goose moves to the box's Amazon Bedrock login.");
+    expect(calls.some((call) => call.method === "DELETE")).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove login" }));
+
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
+        "/management/controllers/cloud-1/provider-logins/model%3Aanthropic",
+      ]),
+    );
+  });
+
+  it("shows no model logins with the flag off, on a box that doesn't take them, or on another device", async () => {
+    const routes = async (controllers: Controller[]) => ({
+      "GET /management/controllers": [200, controllers] as [number, unknown],
+      "GET /management/controllers/cloud-1/provider-logins": [200, LISTED] as [number, unknown],
+      "GET /management/controllers/laptop/provider-logins": [200, LISTED] as [number, unknown],
+      "GET /management/providers": [200, BOX_PROVIDERS] as [number, unknown],
+      "GET /hosted-machines": [200, { available: true, machines: [] }] as [number, unknown],
+    });
+    for (const [features, controllers] of [
+      [ALL_OFF, [await box()]],
+      [EXPERIMENTAL_ON, [await box({ model_logins: false })]],
+      [EXPERIMENTAL_ON, [await box({ model_logins: undefined })]],
+      [EXPERIMENTAL_ON, [{ ...(await box()), id: "laptop", name: "laptop", kind: "daemon" }]],
+    ] as const) {
+      signedInAs("member", features);
+      answer(await routes([...controllers]));
+      renderPage();
+      await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Signed in"));
+      expect(screen.queryByRole("region", { name: "Model logins" })).toBeNull();
+      expect(providerRow("Claude Code").textContent).not.toContain("Uses the box's");
+      cleanup();
+      providersQueryClient.clear();
+    }
+  });
+});
+
+describe("AIProvidersPage: Claude Code's Amazon Bedrock login", () => {
+  const withBedrock = () => {
+    const served = servedProvider("claude", "Claude Code");
+    const kinds = [...served.login_kinds.filter((kind) => kind !== "bedrock"), "bedrock" as const];
+    return {
+      providers: [
+        {
+          ...served,
+          login_kinds: kinds,
+          cloud: served.cloud && {
+            ...served.cloud,
+            login_kinds: [...served.cloud.login_kinds.filter((kind) => kind !== "bedrock"), "bedrock" as const],
+          },
+        },
+      ],
+    };
+  };
+
+  beforeEach(() => vi.stubGlobal("isSecureContext", true));
+
+  afterEach(() => {
+    cleanup();
+    providersQueryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["a device", "laptop", "daemon"],
+    ["Switch Cloud", "cloud-1", "ec2"],
+  ] as const)("gives Claude Code on %s a Bedrock API key and its region, sealed in the browser", async (_where, id, kind) => {
+    signedInAs("member", EXPERIMENTAL_ON);
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device(id, [report("claude", { auth: "missing" })], {
+            kind,
+            public_key: await sealingKey(),
+            browser_sign_in: false,
+          }),
+        ],
+      ],
+      "GET /management/providers": [200, withBedrock()],
+      "GET /hosted-machines": [200, { available: kind === "ec2", machines: [] }],
+      [`PUT /management/controllers/${id}/provider-logins/claude`]: [200, { operation: { id: "op31" } }],
+      "GET /management/operations": [200, [{ id: "op31", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+
+    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })), {
+      timeout: 5000,
+    });
+    const form = screen.getByRole("group", { name: "" });
+    fireEvent.click(within(form).getByLabelText("Amazon Bedrock", { selector: "button" }));
+    expect(within(form).getByText(/signs in to Amazon Bedrock with a Bedrock API key/)).toBeTruthy();
+    fireEvent.change(within(form).getByLabelText("Bedrock API key", { selector: "input" }), {
+      target: { value: "bedrock-key-not-real" },
+    });
+    fireEvent.change(within(form).getByLabelText("AWS region"), { target: { value: "eu-central-1" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText(/Claude Code signs in on/)).toBeTruthy();
+    const given = calls.find((call) => call.method === "PUT");
+    expect(JSON.stringify(given?.body)).not.toContain("bedrock-key-not-real");
+  });
+
+  it("is not offered with the flag off", async () => {
+    signedInAs("member", ALL_OFF);
+    answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("laptop", [report("claude", { auth: "missing" })], {
+            public_key: await sealingKey(),
+            browser_sign_in: false,
+          }),
+        ],
+      ],
+      "GET /management/providers": [200, withBedrock()],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })));
+    const form = screen.getByRole("group", { name: "" });
+    expect(within(form).queryByLabelText("Amazon Bedrock", { selector: "button" })).toBeNull();
+    expect(within(form).getByLabelText("Vertex AI", { selector: "button" })).toBeTruthy();
+  });
+});
+
 describe("cloudRestLabel", () => {
   const asleep = {
     state: "stopped",

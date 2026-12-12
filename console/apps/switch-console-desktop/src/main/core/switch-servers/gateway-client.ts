@@ -5964,6 +5964,11 @@ export type ManagementController = {
    * server's `browser_sign_in`); null from a server too old to say.
    */
   browserSignIn: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller takes box model logins (the
+   * server's `model_logins`); null, or absent, from a server too old to say.
+   */
+  modelLogins?: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -6082,6 +6087,7 @@ type ManagementControllerJson = {
   public_key?: { alg: string; key: string; key_id: string } | null;
   version?: string | null;
   browser_sign_in?: boolean;
+  model_logins?: boolean;
   connection?: {
     connected_at: string;
     disconnected_at: string | null;
@@ -6224,6 +6230,7 @@ export async function fetchManagementControllers(
       : null,
     version: json.version ?? null,
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
+    modelLogins: typeof json.model_logins === 'boolean' ? json.model_logins : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -6278,6 +6285,33 @@ export async function fetchMachineGivenLogins(
   );
   const body = (await res.json()) as { provider: string }[];
   return body.map((login) => login.provider);
+}
+
+/**
+ * The logins Switch holds for a machine (`GET /controllers/{id}/provider-logins`):
+ * each provider's own and, on a Switch Cloud box, its box model logins
+ * (`model:<model provider>`), with each one's revision and when it was last
+ * given; never what they hold.
+ */
+export async function fetchMachineListedLogins(
+  server: SwitchServer,
+  controllerId: string
+): Promise<{ provider: string; revision: number; updatedAt: string | null }[]> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+    { authenticated: true }
+  );
+  const body = (await res.json()) as {
+    provider: string;
+    revision: number;
+    updated_at?: string | null;
+  }[];
+  return body.map((login) => ({
+    provider: login.provider,
+    revision: login.revision,
+    updatedAt: login.updated_at ?? null,
+  }));
 }
 
 /** Takes back the provider login given to a machine. */

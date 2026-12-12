@@ -10,6 +10,10 @@ from them.
 
 An advanced config is a JSON object keyed by field. A field that is not set is
 left out, never sent as null, "" or [].
+
+Beside the provider's fields it may name the box model login the agent uses
+(`MODEL_LOGIN_CONFIG_KEY`): one of the model providers its provider takes a
+login for on a Switch Cloud box.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import math
 from typing import Any
 
 from switch_core.providers.advanced_fields import AdvancedField
+from switch_core.providers.box_model_logins import MODEL_LOGIN_CONFIG_KEY
 from switch_core.providers.registry import agent_provider
 
 MAX_KEYS = 32
@@ -69,6 +74,19 @@ def _value_problem(field: AdvancedField, value: Any) -> str | None:
     return None
 
 
+def _model_login_problem(provider: str, value: Any) -> str | None:
+    """What is wrong with `value` as the box model login an agent of
+    `provider` uses, or None when it is one its provider takes."""
+    cloud = agent_provider(provider).cloud
+    model_providers = cloud.model_providers if cloud is not None else ()
+    if not model_providers:
+        return f"{provider} uses no box model login"
+    if not isinstance(value, str) or value not in model_providers:
+        quoted = ", ".join(f'"{choice}"' for choice in model_providers)
+        return f"{provider} setting {MODEL_LOGIN_CONFIG_KEY!r} must be one of {quoted}"
+    return None
+
+
 def validate_advanced_config(provider: str, config: dict[str, Any]) -> None:
     """Raise ValueError naming every field of `config` that `provider` does
     not take, or takes in another form."""
@@ -77,6 +95,11 @@ def validate_advanced_config(provider: str, config: dict[str, Any]) -> None:
         raise ValueError(f"advanced_config takes at most {MAX_KEYS} fields")
     problems = []
     for key, value in config.items():
+        if key == MODEL_LOGIN_CONFIG_KEY and key not in fields:
+            model_login_problem = _model_login_problem(provider, value)
+            if model_login_problem is not None:
+                problems.append(model_login_problem)
+            continue
         field = fields.get(key)
         if field is None:
             known = (

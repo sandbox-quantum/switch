@@ -3,8 +3,10 @@ import {
   type ModelProvider,
   modelKeyHint,
   modelProviderLabel,
+  regionKind,
   takesBaseUrl,
 } from '../model/model-key-login';
+import { VERTEX_DEFAULT_REGION } from '../model/vertex-login';
 import { Input } from '../primitives/input';
 import {
   Select,
@@ -14,27 +16,57 @@ import {
   SelectValue,
 } from '../primitives/select';
 
-/** What the model provider key form holds besides the key itself. */
+/**
+ * What the model provider key form holds besides the key itself (for Vertex
+ * AI, the service account key's JSON): the region for Bedrock and Vertex AI,
+ * and Vertex AI's project.
+ */
 export type ModelKeyDraft = {
   provider: ModelProvider;
   model: string;
   baseUrl: string;
   region: string;
+  project: string;
 };
+
+/** A draft for `provider`, nothing filled in but Vertex AI's usual region. */
+export function modelKeyDraftFor(provider: ModelProvider): ModelKeyDraft {
+  return {
+    provider,
+    model: '',
+    baseUrl: '',
+    region: provider === 'vertex' ? VERTEX_DEFAULT_REGION : '',
+    project: '',
+  };
+}
 
 /** The form's first state: the first model provider the CLI takes, nothing else filled in. */
 export function modelKeyDraft(support: ModelKeySupport): ModelKeyDraft {
   const provider = support.providers[0];
   if (!provider) throw new Error('A model provider key is offered for a CLI that takes none.');
-  return { provider, model: '', baseUrl: '', region: '' };
+  return modelKeyDraftFor(provider);
 }
 
-/** Whether the draft has what the CLI needs beside the key: a model where it needs one, a Bedrock region. */
+/**
+ * Whether the draft has what the CLI needs beside the key: a model where it
+ * needs one, a region for Bedrock and Vertex AI, and Vertex AI's project.
+ */
 export function modelKeyDraftReady(support: ModelKeySupport, draft: ModelKeyDraft): boolean {
   if (support.model === 'required' && draft.model.trim() === '') return false;
-  if (draft.provider === 'amazon-bedrock' && draft.region.trim() === '') return false;
+  if (regionKind(draft.provider) !== null && draft.region.trim() === '') return false;
+  if (draft.provider === 'vertex' && draft.project.trim() === '') return false;
   return true;
 }
+
+/** Whether the key for `provider` is a service account key's JSON (Vertex AI) rather than one line. */
+export function keyIsServiceAccount(provider: ModelProvider): boolean {
+  return provider === 'vertex';
+}
+
+/** The model field's placeholder, by model provider: the shape of an id there. */
+const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {
+  'amazon-bedrock': 'eu.anthropic.claude-sonnet-5',
+};
 
 /** Which model provider the key is for, and what that provider's key is. */
 export function ModelKeyProvider({
@@ -57,7 +89,7 @@ export function ModelKeyProvider({
           disabled={disabled}
           onValueChange={(value) => {
             if (value !== null)
-              onChange({ ...draft, provider: value as ModelProvider, baseUrl: '', region: '' });
+              onChange({ ...modelKeyDraftFor(value as ModelProvider), model: draft.model });
           }}
         >
           <SelectTrigger size="sm" aria-label="Model provider">
@@ -74,12 +106,14 @@ export function ModelKeyProvider({
           </SelectContent>
         </Select>
       </label>
-      <p className="text-xs text-foreground-muted">{modelKeyHint(draft.provider)}</p>
+      <p className="text-xs text-foreground-muted">
+        {modelKeyHint(draft.provider, support.baseUrl && takesBaseUrl(draft.provider))}
+      </p>
     </div>
   );
 }
 
-/** The model, and the endpoint or region where the model provider takes one. */
+/** The model, and the endpoint, region or project where the model provider takes one. */
 export function ModelKeyDetails({
   support,
   draft,
@@ -92,9 +126,23 @@ export function ModelKeyDetails({
   onChange: (draft: ModelKeyDraft) => void;
 }) {
   const endpoint = support.baseUrl && takesBaseUrl(draft.provider);
-  const bedrock = draft.provider === 'amazon-bedrock';
+  const region = regionKind(draft.provider);
   return (
     <div className="flex flex-wrap gap-2">
+      {draft.provider === 'vertex' && (
+        <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
+          <span>Google Cloud project</span>
+          <Input
+            aria-label="Google Cloud project"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="my-gcp-project"
+            value={draft.project}
+            onChange={(event) => onChange({ ...draft, project: event.target.value })}
+            disabled={disabled}
+          />
+        </label>
+      )}
       {support.model !== 'none' && (
         <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
           <span>{support.model === 'required' ? 'Model' : 'Model (optional)'}</span>
@@ -102,21 +150,21 @@ export function ModelKeyDetails({
             aria-label="Model"
             autoComplete="off"
             spellCheck={false}
-            placeholder={bedrock ? 'eu.anthropic.claude-sonnet-5' : undefined}
+            placeholder={MODEL_PLACEHOLDERS[draft.provider]}
             value={draft.model}
             onChange={(event) => onChange({ ...draft, model: event.target.value })}
             disabled={disabled}
           />
         </label>
       )}
-      {bedrock && (
+      {region !== null && (
         <label className="w-36 space-y-1 text-xs text-foreground-muted">
-          <span>AWS region</span>
+          <span>{region === 'aws' ? 'AWS region' : 'Region'}</span>
           <Input
-            aria-label="AWS region"
+            aria-label={region === 'aws' ? 'AWS region' : 'Region'}
             autoComplete="off"
             spellCheck={false}
-            placeholder="eu-central-1"
+            placeholder={region === 'aws' ? 'eu-central-1' : 'europe-west1'}
             value={draft.region}
             onChange={(event) => onChange({ ...draft, region: event.target.value })}
             disabled={disabled}

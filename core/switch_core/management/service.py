@@ -96,7 +96,10 @@ from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.db.tenant_lookup import tenants_with_login_checks_to_sweep
-from switch_core.feature_flags import CONTROLLER_FEATURE_FLAGS
+from switch_core.feature_flags import (
+    ADDITIONAL_AGENT_PROVIDERS,
+    CONTROLLER_FEATURE_FLAGS,
+)
 from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
     machine_of_controller,
@@ -131,13 +134,21 @@ from switch_core.management.schemas import (
     operation_wire,
     sealed_login_view,
     supports_isolated_skills,
+    takes_model_logins,
     workspaces_dir_of,
 )
 from switch_core.management.sealed_logins import PublicKey, SealedLogin, key_id
 from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLeases, read_leases
+from switch_core.providers.box_model_logins import (
+    BOX_MODEL_PROVIDERS,
+    MODEL_LOGIN_CONFIG_KEY,
+    is_model_login,
+    model_provider_of,
+)
 from switch_core.providers.registry import (
     ProviderNotOffered,
+    agent_provider,
     agent_providers,
     browser_sign_in_offered,
     kept_on_box,
@@ -341,6 +352,77 @@ class ManagementService:
             require_offered_provider(provider, self.settings.feature_flags)
         except ProviderNotOffered as exc:
             raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
+
+    def _model_logins_offered(self) -> bool:
+        """Whether this deployment's flags offer box model logins."""
+        flags = getattr(self.settings, "feature_flags", None) or {}
+        return bool(flags.get(ADDITIONAL_AGENT_PROVIDERS, False))
+
+    def _require_model_logins_offered(self) -> None:
+        if not self._model_logins_offered():
+            raise ManagementError(
+                422,
+                reason_codes.VALIDATION_ERROR,
+                "Box model logins are not offered on this server: they need the "
+                f"{ADDITIONAL_AGENT_PROVIDERS!r} feature flag.",
+            )
+
+    def _require_model_login_config_offered(
+        self, definition: DefinitionV1, existing: dict[str, Any] | None
+    ) -> None:
+        """Refuses a definition that newly names the box model login its agent
+        uses (`MODEL_LOGIN_CONFIG_KEY`) where this deployment's flags don't
+        offer box model logins. One an agent already names is left as it is,
+        so the flag turned off doesn't stop its other settings being changed."""
+        config = definition.advanced_config or {}
+        if MODEL_LOGIN_CONFIG_KEY not in config or self._model_logins_offered():
+            return
+        # A provider's own setting of that name is not a box model login.
+        if any(
+            field.key == MODEL_LOGIN_CONFIG_KEY
+            for field in agent_provider(definition.provider).advanced_fields
+        ):
+            return
+        if (
+            existing is not None
+            and existing.get("provider") == definition.provider
+            and (existing.get("advanced_config") or {}).get(MODEL_LOGIN_CONFIG_KEY)
+            == config[MODEL_LOGIN_CONFIG_KEY]
+        ):
+            return
+        self._require_model_logins_offered()
+
+    async def _require_model_login_box(
+        self, session: AsyncSession, tenant_id: str, controller: AgentController
+    ) -> None:
+        """Refuses a box model login for a machine that isn't a Switch Cloud
+        box: only a box's provider gateway fronts one for its providers."""
+        if not await on_box(session, tenant_id, controller.id):
+            raise ManagementError(
+                422,
+                reason_codes.VALIDATION_ERROR,
+                "Only a Switch Cloud box takes a model login of its own. Give the "
+                "model key to a provider on this device instead.",
+            )
+
+    @staticmethod
+    def _require_model_logins_reported(controller: AgentController) -> None:
+        """Refuses a box model login for a box whose controller hasn't said
+        it takes one: an older one would ignore it."""
+        if takes_model_logins(controller):
+            return
+        if controller.status is None:
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "This machine is still starting. Try again in a moment.",
+            )
+        raise ManagementError(
+            409,
+            reason_codes.VALIDATION_ERROR,
+            "This box's controller is too old to take a model login. Update it, "
+            "then try again.",
+        )
 
     async def leases(self, session: AsyncSession) -> ProcessLeases:
         """Every switch-core process's lease, which a controller's state
@@ -2090,7 +2172,12 @@ class ManagementService:
         controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
-        self._require_offered(provider)
+        if is_model_login(provider):
+            self._require_model_logins_offered()
+            await self._require_model_login_box(session, tenant_id, controller)
+            self._require_model_logins_reported(controller)
+        else:
+            self._require_offered(provider)
         await _refuse_while_migrating(session, tenant_id, controller_id)
         public_key = controller.public_key
         if public_key is None:
@@ -2139,7 +2226,8 @@ class ManagementService:
         # A provider this deployment's flags leave off is refused as one with
         # no browser sign-in, as before Copilot and Kiro had one.
         if (
-            not browser_sign_in_offered(provider, cloud=controller.kind == "ec2")
+            is_model_login(provider)
+            or not browser_sign_in_offered(provider, cloud=controller.kind == "ec2")
             or provider not in self._offered_ids()
         ):
             raise ManagementError(
@@ -2388,10 +2476,17 @@ class ManagementService:
         controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
+        model_login = is_model_login(provider)
+        if model_login:
+            await self._require_model_login_box(session, tenant_id, controller)
         removed = await self.controllers.delete_sealed_logins(
             session, tenant_id, controller_id, provider
         )
-        kept = kept_on_box(provider) and await on_box(session, tenant_id, controller.id)
+        kept = (
+            not model_login
+            and kept_on_box(provider)
+            and await on_box(session, tenant_id, controller.id)
+        )
         if not removed and not kept:
             raise not_found("Sealed login")
         kind = SIGN_OUT_KIND if kept else "provider.recheck"
@@ -2428,7 +2523,15 @@ class ManagementService:
         controller_id: str,
         provider: str,
     ) -> AgentController:
-        if provider not in provider_ids():
+        if is_model_login(provider):
+            if model_provider_of(provider) is None:
+                raise ManagementError(
+                    422,
+                    reason_codes.VALIDATION_ERROR,
+                    f"Unknown model provider in {provider!r}; one of "
+                    f"{', '.join(sorted(BOX_MODEL_PROVIDERS))}.",
+                )
+        elif provider not in provider_ids():
             raise ManagementError(
                 422,
                 reason_codes.VALIDATION_ERROR,
@@ -2454,6 +2557,15 @@ class ManagementService:
                 session, principal.tenant_id, principal.controller_id
             )
         )
+        model_provider = model_provider_of(provider)
+        if model_provider is not None and not self._model_logins_offered():
+            # Missing rather than refused, so the box stops using one it holds.
+            raise ManagementError(
+                404,
+                reason_codes.PROVIDER_LOGIN_MISSING,
+                "Box model logins are not offered on this server: they need the "
+                f"{ADDITIONAL_AGENT_PROVIDERS!r} feature flag.",
+            )
         row = await self.controllers.sealed_login(
             session, principal.tenant_id, principal.controller_id, provider
         )
@@ -2462,6 +2574,18 @@ class ManagementService:
                 404,
                 reason_codes.PROVIDER_LOGIN_MISSING,
                 f"No {provider} login has been given to this device.",
+            )
+        if model_provider is not None:
+            emit_safely_as(
+                self.telemetry,
+                "box_model_login_fetched",
+                # The login's giver's, fetched by their box: not them.
+                Attribution(
+                    source=current_attribution().source,
+                    person=row.sealed_by,
+                    on_behalf=True,
+                ),
+                {"model_provider": model_provider},
             )
         return {
             "provider": row.provider,
@@ -2783,6 +2907,7 @@ class ManagementService:
         anything, raising as it would, with nothing created."""
         await self._refuse_archived(session, tenant_id)
         self._require_offered(request.definition.provider)
+        self._require_model_login_config_offered(request.definition, None)
         await self._check_target(
             session,
             tenant_id,
@@ -2811,6 +2936,7 @@ class ManagementService:
         refusal leaves nothing behind."""
         await self._refuse_archived(session, tenant_id)
         self._require_offered(request.definition.provider)
+        self._require_model_login_config_offered(request.definition, None)
         controller = await self._check_target(
             session,
             tenant_id,
@@ -2932,6 +3058,8 @@ class ManagementService:
         )
         if existing.definition.get("provider") != provider:
             self._require_offered(provider)
+        if definition is not None:
+            self._require_model_login_config_offered(definition, existing.definition)
         await self._check_target(
             session,
             tenant_id,
@@ -3018,6 +3146,9 @@ class ManagementService:
             or existing.definition.get("provider") != definition.provider
         ):
             self._require_offered(definition.provider)
+        self._require_model_login_config_offered(
+            definition, existing.definition if existing is not None else None
+        )
         moved = existing is None or existing.controller_id != target.controller_id
         to_running = target.desired_state == "running" and (
             existing is None or existing.desired_state != "running"

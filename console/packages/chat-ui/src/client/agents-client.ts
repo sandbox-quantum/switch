@@ -33,6 +33,8 @@ export type ProviderStatus = {
   checked_at: string;
   reason?: string | null;
   auth_problem?: string | null;
+  /** The model provider whose box model login it signs in with, where that is its login. */
+  box_model_login?: string | null;
 };
 
 export type StatusReport = {

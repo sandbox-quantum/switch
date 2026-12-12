@@ -123,6 +123,9 @@ jobs:
             hosted_controller:
               - *shared
               - 'deploy/hosted/**'
+              # The gateway's Bedrock and Vertex regions, which
+              # test_egress_lists.py holds the egress lists equal to.
+              - 'console/packages/agent-controller/src/box/cloud-regions.ts'
             console:
               - *shared
               - 'console/**'

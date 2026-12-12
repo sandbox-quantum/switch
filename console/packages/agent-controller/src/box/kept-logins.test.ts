@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { type ModelProvider, modelKeyLoginCredential } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { GivenLogin } from '../sealed-logins';
 import {
@@ -117,6 +118,22 @@ describe('a key kept in the agents’ environment on a box', () => {
     expect(keptGivenLogin(login('cursor'))).toBe(false);
     expect(keptLoginEnvironment('/root', login('cursor'))).toBeNull();
     expect(keptGivenLogin(login('kiro'))).toBe(false);
+  });
+
+  it('is not a model provider’s key Cline or Junie runs on: the gateway fronts that, checks included', () => {
+    for (const provider of ['cline', 'junie'])
+      for (const modelProvider of ['anthropic', 'amazon-bedrock', 'xai', 'groq']) {
+        const given = {
+          ...login(provider, 'model-key'),
+          credential: modelKeyLoginCredential({
+            provider: modelProvider as ModelProvider,
+            key: 'the-model-key',
+            ...(modelProvider === 'amazon-bedrock' ? { region: 'eu-central-1' } : {}),
+          }),
+        } as GivenLogin;
+        expect(keptGivenLogin(given)).toBe(false);
+        expect(keptLoginEnvironment('/root', given)).toBeNull();
+      }
   });
 
   it('crosses into the agents container only in its own provider’s variable', () => {

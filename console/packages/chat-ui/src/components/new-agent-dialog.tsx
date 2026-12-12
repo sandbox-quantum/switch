@@ -9,11 +9,18 @@ import {
 import type { AddressingPolicy } from '../contracts/switch-servers';
 import { newAgentMessage } from '../model/ask-buddy-messages';
 import {
+  type BoxLoginReport,
+  boxLoginCardNote,
+  boxLoginInUse,
+  MODEL_LOGIN_CONFIG_KEY,
+} from '../model/box-model-logins';
+import {
   MACHINE_REST_BADGE,
   type MachineRest,
   machineRestSentence,
 } from '../model/cloud-machine-state';
 import { failureText } from '../model/failures';
+import type { ModelProvider } from '../model/model-key-login';
 import {
   type NewAgentFormDeps,
   type NewAgentFormState,
@@ -39,6 +46,7 @@ import {
   AdvancedConfigSection,
   MachineProviderPicker,
   ManagedDirectoryField,
+  ModelLoginPicker,
   NewAgentFooter,
   NewAgentHeader,
   NewAgentIdentityFields,
@@ -68,10 +76,26 @@ export type NewAgentDevice = {
   workspacesDir: string | null;
   /** It keeps a key a provider login can be sealed to. */
   acceptsLogins: boolean;
-  /** Each provider it reported: ready (installed and signed in), or why not. Empty before it has. */
-  providers: { provider: string; ready: boolean; problem: string | null }[];
+  /**
+   * Each provider it reported: ready (installed and signed in), or why not,
+   * and the model provider whose box model login it runs on
+   * (`boxModelLogin`, the controller's `box_model_login`), where it does.
+   * Empty before it has.
+   */
+  providers: {
+    provider: string;
+    ready: boolean;
+    problem: string | null;
+    boxModelLogin?: string | null;
+  }[];
   /** It has reported every provider it runs (`providerReportSettled`): one missing is not available there. */
   providersSettled: boolean;
+  /**
+   * The box model logins a provider would sign in with here, in the order it
+   * picks them (`fittingBoxLogins`): none where the device takes none, or the
+   * provider has a login of its own. Absent where the app offers none.
+   */
+  modelLoginsFor?: (providerId: string) => readonly ModelProvider[];
 };
 
 /** A field of a provider's advanced configuration, as Switch describes it. */
@@ -306,6 +330,10 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   const [editedDir, setEditedDir] = useState<string | null>(null);
   const [canManageAgents, setCanManageAgents] = useState(false);
   const [advanced, setAdvanced] = useState<Record<string, FormValue>>({});
+  // The box model login picked for the agent, for the device and provider it was picked with.
+  const [pickedLogin, setPickedLogin] = useState<{ for: string; login: ModelProvider } | null>(
+    null
+  );
   const [submitState, setSubmitState] = useState<'idle' | 'creating'>('idle');
   const [failure, setFailure] = useState<string | null>(null);
   /** Created, but its settings could not all be set. */
@@ -340,6 +368,26 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   };
 
   const provider = host.providers?.find((candidate) => candidate.id === providerId) ?? null;
+  // The box model logins the chosen provider would use, and the one it will.
+  const fitting = useMemo(
+    () => (device && providerId ? (device.modelLoginsFor?.(providerId) ?? []) : []),
+    [device, providerId]
+  );
+  // What the device reported of a provider: the box model login it runs on, past one refused.
+  const boxReport = (id: string): BoxLoginReport | null => {
+    const reported = device?.providers.find((entry) => entry.provider === id);
+    return reported
+      ? {
+          signedIn: reported.ready,
+          installed: reported.problem !== 'not installed',
+          boxModelLogin: reported.boxModelLogin,
+        }
+      : null;
+  };
+  // Picked for another provider or device, it isn't this one's: that uses its own default.
+  const pickedFor = `${deviceId ?? ''}/${providerId ?? ''}`;
+  const modelLogin = pickedLogin?.for === pickedFor ? pickedLogin.login : null;
+  const usedLogin = boxLoginInUse(fitting, modelLogin, providerId ? boxReport(providerId) : null);
   const fields = useMemo(() => (provider ? [MODEL_FIELD, ...provider.fields] : []), [provider]);
   useEffect(() => setAdvanced(emptyForm(fields)), [fields]);
 
@@ -435,7 +483,11 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
           directory: dir || null,
           provider: providerId,
           model: String(advanced[MODEL_FIELD.key] ?? '').trim() || null,
-          advancedConfig: advancedConfigOf(provider?.fields ?? [], advanced),
+          advancedConfig: {
+            ...advancedConfigOf(provider?.fields ?? [], advanced),
+            // Named only where it was chosen among several.
+            ...(fitting.length > 1 && usedLogin ? { [MODEL_LOGIN_CONFIG_KEY]: usedLogin } : {}),
+          },
           instructions: form.instructions,
           autoMode: form.autoMode,
           autoApprove: form.autoApprove,
@@ -582,6 +634,23 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             loginOffered={host.loginOffered}
             loginInCard
             giveLogin={(id, onClose) => host.giveLogin(device, id, onClose)}
+            note={(id) => {
+              const report = boxReport(id);
+              const used =
+                id === providerId
+                  ? usedLogin
+                  : boxLoginInUse(device.modelLoginsFor?.(id) ?? [], null, report);
+              return boxLoginCardNote(used, report);
+            }}
+          />
+        )}
+        {device && provider && fitting.length > 1 && usedLogin && (
+          <ModelLoginPicker
+            providerName={provider.name}
+            machineName={device.name}
+            fitting={fitting}
+            value={usedLogin}
+            onChange={(login) => setPickedLogin({ for: pickedFor, login })}
           />
         )}
         {host.providersError !== null && host.providersError !== undefined && (

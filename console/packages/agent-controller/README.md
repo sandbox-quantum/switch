@@ -413,6 +413,16 @@ so a key OpenAI turns down never replaces one that works.
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_QUOTA_PROJECT` (the project),
   `GOOGLE_CLOUD_LOCATION` (the region) and the same
   `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked.
+- Claude can also be given an Amazon Bedrock login, on a server with the
+  `additional_agent_providers` flag on: a Bedrock API key, the AWS region it
+  was made in, and optionally a model (a Bedrock model or inference profile
+  id). The agent's environment gets `CLAUDE_CODE_USE_BEDROCK=1`,
+  `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`, here as on a person's own
+  computer in Console. On a Switch Cloud box the provider gateway holds the
+  key instead (see `src/box/BOX-MODE.md`).
+- On a Switch Cloud box, a model login can also be given to the box once, for
+  every provider there that can use it (box model logins, in
+  `src/box/BOX-MODE.md`).
 - Logins are kept in memory only, and fetched again every ten minutes and on
   each `provider.login` and `provider.recheck`. When Switch cannot be reached,
   the login already held is kept.
