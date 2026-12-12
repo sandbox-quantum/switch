@@ -1,7 +1,84 @@
 slug: intercom
 name: Intercom
 category: Customer support
-description: Read Intercom conversations, contacts and help articles.
-enabled: false
+description: Search and manage Intercom conversations, contacts, companies and help articles, as you.
+enabled: true
+feature_flag: experimental_connectors
+publisher: Intercom
+links:
+  documentation: https://developers.intercom.com/docs/guides/mcp
+  support: https://www.intercom.help/
+  privacy: https://www.intercom.com/legal/privacy
+adapter: oauth
 auth:
   type: oauth
+  # Live-measured 2026-12-12: Intercom MCP issues 1-hour access tokens
+  # alongside a rotating refresh token.
+  refresh: rotating
+  oauth:
+    # Live-probed 2026-12-11:
+    # https://mcp.intercom.com/.well-known/oauth-protected-resource/mcp points
+    # to https://mcp.intercom.com, whose AS metadata advertises RFC 7591
+    # dynamic client registration (https://mcp.intercom.com/register), PKCE
+    # S256, token_endpoint_auth_method=none, and revocation
+    # (https://mcp.intercom.com/token). Live DCR accepts loopback redirect URIs
+    # (201) and /authorize accepts them (200), while rejecting non-allowlisted
+    # HTTPS redirect URIs (400 invalid_redirect_uri). Using loopback +
+    # manual_sign_in gives 1-click sign-in in Switch Console Desktop and
+    # paste-back sign-in on Web with zero static secrets.
+    registration: dynamic
+    redirect: [loopback]
+    manual_sign_in: true
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Live-verified 2026-12-12: AS metadata advertises revocation_endpoint at
+    # https://mcp.intercom.com/token (RFC 7009 revocation succeeds cleanly).
+    # Keep `revocation_ends_tokens` at its fail-safe default (false) so Switch
+    # conservatively warns that already-issued access tokens may stay valid up
+    # to their 1-hour expiry.
+    revocation_discovered: true
+  identity:
+    # Live-verified 2026-12-12: Intercom MCP issues opaque proxy tokens
+    # rejected by REST `https://api.intercom.io/me` (HTTP 401, with or without
+    # Intercom-Version), advertises no `/userinfo` or `/introspect` endpoint
+    # (HTTP 404), omits user/workspace fields from `/token`, and exposes no
+    # caller-identity MCP tool (25 live tools; `list_admins` returns every
+    # teammate). `opaque: true` verifies the token via MCP initialize and
+    # assigns a fresh per-sign-in synthetic account_id so reconnecting always
+    # fails safe and resets existing grants. Leaving `label` empty lets the UI
+    # display "Connected · Read and write" without a synthetic account name.
+    opaque: true
+# Live-measured 2026-12-12: Intercom MCP returns `expires_in: 3600` (1 hour)
+# alongside a rotating `refresh_token`.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    - { name: intercom, url: "https://mcp.intercom.com/mcp" }
+# Intercom does not split read and write OAuth scopes (`mcp` is the single
+# non-operator scope, and Intercom's server always grants `mcp operator` even
+# when only `mcp` is requested), so pick_level_at_connect stays off and
+# per-agent Read / Write / Destructive grants enforce tool tiers at the session
+# host while `tools.never` blocks Fin Operator and external telemetry tools.
+access:
+  # Explicitly excluded: `operator` scope, which unlocks billable Fin Operator
+  # credits and live workspace configuration mutations (e.g. `apply_proposals`).
+  read:
+    scopes:
+      - mcp
+  write:
+    scopes:
+      - mcp
+tools:
+  # Live-captured 2026-12-12 (25 tools: 16 read / 2 write / 3 destructive / 4 never;
+  # snapshot in `core/tests/switch_core/connections/snapshots/intercom.tools.json`).
+  mode: classified
+  destructive:
+    - update_conversation
+    - update_article
+    - reject_proposals
+  never:
+    # Fin Operator config/credit mutations and external telemetry/feedback tools
+    # are permanently withheld from every grant.
+    - apply_proposals
+    - send_operator_message
+    - report_proposal_card_event
+    - submit_mcp_feedback
