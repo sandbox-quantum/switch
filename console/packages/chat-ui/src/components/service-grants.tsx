@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronRight,
   Eye,
-  Hand,
   Lock,
   Pencil,
   Power,
@@ -130,7 +129,6 @@ function accessSummary({
       : 'Read only';
   }
   if (destructiveMode === 'off') return 'Read & Write · Destructive off';
-  if (destructiveMode === 'ask') return 'Read & Write · Destructive asks';
   return `Read, Write & ${allowedDestructiveCount} destructive allowed`;
 }
 
@@ -163,14 +161,14 @@ export function OnOffGrant({
   /** `access` is null to turn it on at the server's default: Read where it has levels. */
   onTurnOn: (access: 'read' | 'write' | null) => void;
   onTurnOff: () => void;
-  /** Saves the destructive setting (`off` | `ask` | `allow` + confirmed tool names). */
+  /** Saves the destructive setting (`off` | `allow` + confirmed tool names). */
   onSetDestructive?: (mode: DestructiveMode, allowedTools: string[]) => void;
 }) {
   const stands = grantStands(grant);
   const block = onOffGrantBlock(service, stands);
   const level = grant?.access ?? 'read';
   const writeActive = stands && level === 'write';
-  const destructiveMode: DestructiveMode = grant?.destructive_mode ?? 'ask';
+  const destructiveMode: DestructiveMode = grant?.destructive_mode ?? 'off';
   const writeBlockedReason =
     service.read_only_reason ??
     (service.consent === 'read'
@@ -448,7 +446,6 @@ export function OnOffGrant({
                   }}
                   options={[
                     { value: 'off', label: 'Off', icon: Ban, disabled: !writeActive },
-                    { value: 'ask', label: 'Ask me', icon: Hand, disabled: !writeActive },
                     {
                       value: 'allow',
                       label: 'Allow',
@@ -462,10 +459,8 @@ export function OnOffGrant({
                 {!writeActive
                   ? 'Requires Write access above.'
                   : destructiveMode === 'off'
-                    ? 'Hidden and refused by the session host.'
-                    : destructiveMode === 'ask'
-                      ? 'Default: asks you before running any destructive tool below.'
-                      : `Confirmed for ${(grant?.allowed_destructive_tools ?? []).length} destructive tool(s); any newly added destructive tool still asks.`}
+                    ? 'Hidden and refused.'
+                    : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. A destructive tool added later stays blocked until you allow it.`}
               </p>
               <TierToolDropdown
                 tierLabel="destructive"
@@ -486,7 +481,7 @@ export function OnOffGrant({
                   className="mt-2.5 flex flex-col gap-2 rounded-md border border-destructive/40 bg-background p-2.5"
                 >
                   <p className="text-xs font-medium text-destructive">
-                    Allow destructive {service.name} tools without asking?
+                    Allow destructive {service.name} tools?
                   </p>
                   {toolsQuery.isPending ? (
                     <p className="text-xs text-foreground-muted">
@@ -506,8 +501,8 @@ export function OnOffGrant({
                   ) : (
                     <>
                       <p className="text-xs text-foreground-muted">
-                        {agentName} will be allowed to run these exact tools without asking. Any
-                        newly added destructive tools will still require confirmation.
+                        {agentName} will be allowed to run these exact tools. A destructive tool
+                        added later stays blocked until you allow it.
                       </p>
                       <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
                         {destructiveTools.map((tool) => (

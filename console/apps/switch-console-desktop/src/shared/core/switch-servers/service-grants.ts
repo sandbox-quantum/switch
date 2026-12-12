@@ -29,8 +29,11 @@ export const serviceGrantSchema = z.object({
   resources: z.record(z.string(), z.unknown()),
   /** What the grant lets the agent do, in a sentence. */
   summary: z.string(),
-  /** Destructive tool policy for write grants (`off` | `ask` | `allow`); absent from older servers. */
-  destructive_mode: z.enum(['off', 'ask', 'allow']).optional(),
+  /** Destructive tool policy for write grants (`off` | `allow`); legacy `ask` maps to `off`. */
+  destructive_mode: z
+    .enum(['off', 'ask', 'allow'])
+    .transform((mode): 'off' | 'allow' => (mode === 'allow' ? 'allow' : 'off'))
+    .optional(),
   /** Destructive tool names explicitly confirmed under `allow`; absent from older servers. */
   allowed_destructive_tools: z.array(z.string()).optional(),
   /**

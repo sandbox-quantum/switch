@@ -4291,7 +4291,7 @@ export interface ServiceGrant {
   access: "read" | "write";
   tool_mode: "allow" | "deny";
   tools: string[];
-  destructive_mode?: "off" | "ask" | "allow";
+  destructive_mode?: "off" | "allow";
   allowed_destructive_tools?: string[];
   effective_tools: string[];
   resources: Record<string, unknown>;
@@ -4351,7 +4351,7 @@ export async function setServiceGrant(
   grant: {
     access: "read" | "write" | null;
     resources: Record<string, unknown>;
-    destructive_mode?: "off" | "ask" | "allow";
+    destructive_mode?: "off" | "allow";
     allowed_destructive_tools?: string[];
   },
 ): Promise<{ grant: ServiceGrant; warning: string | null }> {

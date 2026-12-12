@@ -334,7 +334,7 @@ export async function startVendorServers(input: {
           grant.listed_tools,
           grant.vendor_read_only,
           grant.withheld_tools,
-          grant.destructive_mode ?? 'ask',
+          grant.destructive_mode ?? 'off',
           grant.allowed_destructive_tools ?? [],
           grant.destructive_tools ?? [],
           grant.classified_read_tools ?? [],
@@ -374,8 +374,8 @@ class VendorServer {
     private readonly vendorReadOnly: boolean,
     /** Never offered, whatever the vendor's label says. */
     private readonly withheld: readonly string[],
-    /** Policy for destructive tools on write grants (`off` | `ask` | `allow`). */
-    private readonly destructiveMode: 'off' | 'ask' | 'allow',
+    /** Policy for destructive tools on write grants (`off` | `allow`). */
+    private readonly destructiveMode: 'off' | 'allow',
     /** Specific destructive tools confirmed by the owner under `allow`. */
     private readonly allowedDestructive: readonly string[],
     /** Catalog overrides marking specific tools as destructive. */
@@ -447,8 +447,8 @@ class VendorServer {
         ? 'destructive'
         : this.toolTiers?.get(name);
       const reason =
-        tier === 'destructive' && !this.vendorReadOnly && this.destructiveMode === 'ask'
-          ? `${name} is a destructive ${this.service} tool and requires explicit owner approval before it can run.`
+        tier === 'destructive' && !this.vendorReadOnly
+          ? `${name} is a destructive ${this.service} tool and is not allowed by this agent's grant. Its owner can allow it in Switch Console.`
           : `${name} is not one of the ${this.service} tools this agent's grant offers. Its owner can change the grant in Switch Console.`;
       return {
         isError: true,

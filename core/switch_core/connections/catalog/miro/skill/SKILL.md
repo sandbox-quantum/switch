@@ -23,7 +23,7 @@ so there is nothing for you to configure.
   only receive read-only inspection and search tools. Destructive actions (such
   as sharing a board, changing board or space roles, moving a board to another
   team, or updating a canvas from SVG) follow your owner's destructive policy
-  (`Off`, `Ask me`, or explicitly confirmed `Allow`).
+  (`Off` or explicitly confirmed `Allow`).
 - **Quotas and Free plan board limits.** Miro enforces daily MCP tool call
   quotas, and Miro Free plans cap teams at 3 editable boards. Avoid polling or
   unnecessary micro-calls, and avoid creating extra boards when an existing

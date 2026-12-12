@@ -23,7 +23,7 @@ fresh, so there is nothing for you to configure.
 - **Read, Read and write, and Destructive tiers.** With a Read grant you only
   receive read-only CRM lookup and search tools. Destructive actions (deleting
   or merging CRM objects, removing associations or engagements) follow your
-  grant's destructive policy (`Off`, `Ask me`, or explicitly confirmed `Allow`).
+  grant's destructive policy (`Off` or explicitly confirmed `Allow`).
 - Switch permanently withholds CRM schema rename/activation/deletion and user
   administration tools.
 - If a call is refused, report what failed clearly. Only your owner can update

@@ -17,7 +17,7 @@ fresh, so there is nothing for you to configure.
   receive read-only tools. With Read and write, reversible write tools are
   available, while destructive tools (such as rollbacks, cancelling or deleting
   deployments, and deleting environment variables) follow your owner's
-  destructive policy (`Off`, `Ask me`, or explicitly confirmed `Allow`).
+  destructive policy (`Off` or explicitly confirmed `Allow`).
 - Switch permanently withholds domain purchase/deletion and project deletion
   tools (`buy_domain`, `buy_single_domain`, `delete_domain`,
   `remove_project_domain`, `delete_project`). Never attempt to work around

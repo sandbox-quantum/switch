@@ -6410,7 +6410,7 @@ class ServiceGrant(TenantScoped, Base):
     tool_mode: Mapped[str] = mapped_column(Text, nullable=False)
     tools: Mapped[list] = mapped_column(JSONB, nullable=False)
     destructive_mode: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default="ask", default="ask"
+        Text, nullable=False, server_default="off", default="off"
     )
     allowed_destructive_tools: Mapped[list] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list

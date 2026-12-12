@@ -4,7 +4,7 @@
  * over, so the page reads the same on both.
  */
 
-export type DestructiveMode = 'off' | 'ask' | 'allow';
+export type DestructiveMode = 'off' | 'allow';
 
 /** A grant giving an agent access to its owner's connection to a service. */
 export type ServiceGrant = {
@@ -14,7 +14,7 @@ export type ServiceGrant = {
   resources: Record<string, unknown>;
   /** What the grant lets the agent do, in a sentence. */
   summary: string;
-  /** Destructive tool policy for write grants (`off` | `ask` | `allow`); absent from older servers. */
+  /** Destructive tool policy for write grants (`off` | `allow`); absent from older servers. */
   destructive_mode?: DestructiveMode;
   /** Destructive tool names explicitly confirmed under `allow`; absent from older servers. */
   allowed_destructive_tools?: string[];

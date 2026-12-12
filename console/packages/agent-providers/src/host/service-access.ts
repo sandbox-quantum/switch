@@ -94,8 +94,11 @@ export const serviceGrantSchema = z.object({
   vendor_read_only: z.boolean().default(false),
   /** Tools of the vendor's MCP servers no grant is offered, whatever their label. */
   withheld_tools: z.array(z.string()).default([]),
-  /** Destructive tool policy for write grants (`off` | `ask` | `allow`); absent from older servers. */
-  destructive_mode: z.enum(['off', 'ask', 'allow']).optional(),
+  /** Destructive tool policy for write grants (`off` | `allow`); legacy `ask` maps to `off`. */
+  destructive_mode: z
+    .enum(['off', 'ask', 'allow'])
+    .transform((mode): 'off' | 'allow' => (mode === 'allow' ? 'allow' : 'off'))
+    .optional(),
   /** Specific destructive tools explicitly confirmed under `destructive_mode: 'allow'`. */
   allowed_destructive_tools: z.array(z.string()).optional(),
   /** Catalog overrides marking specific tools as destructive. */

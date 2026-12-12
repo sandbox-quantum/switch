@@ -23,8 +23,7 @@ keeps the sign-in fresh, so there is nothing for you to configure.
   only receive read-only inspection tools (enforced server-side as well as in
   Switch). Destructive actions (such as toggling flags, updating targeting or
   rollouts, or deleting flags, segments, experiments, or AI configs) follow
-  your owner's destructive policy (`Off`, `Ask me`, or explicitly confirmed
-  `Allow`).
+  your owner's destructive policy (`Off` or explicitly confirmed `Allow`).
 - If a call is refused, report what failed clearly. Only your owner can change
   the grant or reconnect in Switch. Never inspect, print, log, or leak SDK
   keys, client secrets, or other credentials.

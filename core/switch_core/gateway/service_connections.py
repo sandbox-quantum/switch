@@ -121,7 +121,7 @@ async def _grant_view(
         "access": grant.access,
         "tool_mode": grant.tool_mode,
         "tools": list(grant.tools),
-        "destructive_mode": grant.destructive_mode,
+        "destructive_mode": "allow" if grant.destructive_mode == "allow" else "off",
         "allowed_destructive_tools": list(grant.allowed_destructive_tools),
         "effective_tools": (
             []
@@ -901,7 +901,7 @@ class GrantBody(BaseModel):
     access: Literal["read", "write"] | None = None
     tool_mode: Literal["allow", "deny"] | None = None
     tools: list[str] | None = None
-    destructive_mode: Literal["off", "ask", "allow"] | None = None
+    destructive_mode: Literal["off", "allow"] | None = None
     allowed_destructive_tools: (
         list[Annotated[str, Field(min_length=1, max_length=256)]] | None
     ) = Field(default=None, max_length=256)

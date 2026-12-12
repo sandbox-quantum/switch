@@ -68,7 +68,7 @@ class CatalogError(RuntimeError):
 
 AccessLevel = Literal["read", "write"]
 ToolClass = Literal["read", "write", "destructive"]
-DestructiveMode = Literal["off", "ask", "allow"]
+DestructiveMode = Literal["off", "allow"]
 # How a person connected a service: signed in (`oauth`), or pasted a token
 # (`token`) or keys (`keys`).
 ConnectionMethod = Literal["oauth", "token", "keys"]

@@ -2274,7 +2274,9 @@ class ServiceBroker:
                         and mcp is not None
                         else []
                     ),
-                    "destructive_mode": grant.destructive_mode,
+                    "destructive_mode": (
+                        "allow" if grant.destructive_mode == "allow" else "off"
+                    ),
                     "allowed_destructive_tools": list(grant.allowed_destructive_tools),
                     "destructive_tools": (
                         list(entry.definition.tools.destructive or [])
@@ -3130,7 +3132,7 @@ class ServiceBroker:
             terms.tools,
         )
         definition = self._entry(service).definition
-        effective_destructive_mode: DestructiveMode = destructive_mode or "ask"
+        effective_destructive_mode: DestructiveMode = destructive_mode or "off"
         raw_allowed = [t.strip() for t in (allowed_destructive_tools or ())]
         if any(not t for t in raw_allowed):
             raise ServiceError(

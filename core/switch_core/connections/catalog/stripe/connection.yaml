@@ -1,7 +1,7 @@
 slug: stripe
 name: Stripe
 category: Payments
-description: Look up and manage Stripe customers, payments and subscriptions, as you. Connect one account, and try it in a sandbox first. Pick Write on Stripe's page to let agents make changes.
+description: Look up and manage Stripe customers, payments and subscriptions, as you. Try a sandbox first; making changes takes Write on Stripe's page plus allowing stripe_api_write.
 enabled: true
 feature_flag: beta_connectors
 publisher: Stripe
@@ -78,7 +78,9 @@ access:
 tools:
   # Stripe annotates each tool on its MCP server, and the levels follow those
   # annotations: a read grant is offered the tools marked readOnlyHint, a
-  # write grant every tool. A sandbox's tools/list on 2026-12-08 had 13: nine
+  # write grant adds non-destructive write tools, and tools marked destructive
+  # (including stripe_api_write) stay blocked until the owner sets Destructive
+  # to Allow and confirms them. A sandbox's tools/list on 2026-12-08 had 13: nine
   # read-only (stripe_api_read, stripe_api_search, stripe_api_details,
   # stripe_search, stripe_analytics, get_balance_summary,
   # search_stripe_documentation, list_available_accounts_or_orgs,

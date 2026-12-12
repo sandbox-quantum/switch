@@ -142,7 +142,7 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
       <QueryClientProvider client={client}>
         <OnOffGrant
           service={STRIPE}
-          grant={{ ...READ, access: 'write', destructive_mode: 'ask' }}
+          grant={{ ...READ, access: 'write', destructive_mode: 'off' }}
           agentName="helper"
           busy={false}
           onTurnOn={() => {}}
@@ -154,6 +154,8 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
     );
 
     expect(await screen.findByRole('button', { name: /View 1 destructive tool/i })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Ask me' })).toBeNull();
+    expect(screen.getByText('Hidden and refused.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
     expect(onSetDestructive).not.toHaveBeenCalled();
 

@@ -26,7 +26,7 @@ def upgrade() -> None:
             "destructive_mode",
             sa.Text(),
             nullable=False,
-            server_default="ask",
+            server_default="off",
         ),
     )
     op.add_column(

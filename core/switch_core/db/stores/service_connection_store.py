@@ -385,7 +385,7 @@ class ServiceConnectionStore:
         chosen_resources: dict[str, Any],
         account_id: str,
         created_by: str,
-        destructive_mode: str = "ask",
+        destructive_mode: str = "off",
         allowed_destructive_tools: list[str] | None = None,
     ) -> ServiceGrant:
         """Create the agent's grant for the service, or replace it in place."""

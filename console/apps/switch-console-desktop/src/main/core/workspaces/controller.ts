@@ -1988,7 +1988,7 @@ export const workspacesController = createRPCController({
     service: string;
     access: 'read' | 'write' | null;
     resources: Record<string, unknown>;
-    destructive_mode?: 'off' | 'ask' | 'allow';
+    destructive_mode?: 'off' | 'allow';
     allowed_destructive_tools?: string[];
   }): Promise<string | null> =>
     withWorkspaceSession(params.workspaceId, (server) =>

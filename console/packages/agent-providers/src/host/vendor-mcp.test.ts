@@ -50,7 +50,7 @@ function grant(
     listed_tools: null,
     vendor_read_only: false,
     withheld_tools: [],
-    destructive_mode: 'ask',
+    destructive_mode: 'off',
     allowed_destructive_tools: [],
     destructive_tools: [],
     classified_read_tools: [],
@@ -792,7 +792,20 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
     return { server, calls };
   }
 
-  it('hides and refuses destructive tools under destructive_mode: off and ask, and allows only confirmed tools under allow', async () => {
+  it('maps legacy destructive_mode: ask from older servers to off', () => {
+    const parsed = serviceGrantSchema.parse({
+      service: 'vercel',
+      access: 'write',
+      tool_mode: 'deny',
+      tools: [],
+      resources: {},
+      skill: null,
+      destructive_mode: 'ask',
+    });
+    expect(parsed.destructive_mode).toBe('off');
+  });
+
+  it('hides and refuses destructive tools under destructive_mode: off, and allows only confirmed tools under allow', async () => {
     const { server, calls } = await destructiveVendor();
     const seen: string[] = [];
     const tokenAnswer: ServiceTokenAnswer = {
@@ -801,13 +814,13 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     };
 
-    const askGrant: ServiceGrant = {
+    const offGrant: ServiceGrant = {
       ...grant('vercel', [{ name: 'vercel', url: VENDOR_URL }]),
-      destructive_mode: 'ask',
+      destructive_mode: 'off',
       withheld_tools: ['delete_team'],
     };
-    const vendorsAsk = await startVendorServers({
-      grants: [askGrant],
+    const vendorsOff = await startVendorServers({
+      grants: [offGrant],
       ask: async () => tokenAnswer,
       redactions: new Redactions(),
       notices: new ServiceNotices(),
@@ -816,14 +829,15 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
       fetch: routedTo(server.url, seen),
       describe: (tools) => tools,
     });
-    servers.push(vendorsAsk);
-    const askClient = await client(vendorsAsk.specs.vercel!);
-    const listedAsk = (await askClient.listTools()).tools.map((t) => t.name);
-    expect(listedAsk).toEqual(['list_projects', 'create_preview']);
+    servers.push(vendorsOff);
+    const offClient = await client(vendorsOff.specs.vercel!);
+    const listedOff = (await offClient.listTools()).tools.map((t) => t.name);
+    expect(listedOff).toEqual(['list_projects', 'create_preview']);
 
-    const refused = await askClient.callTool({ name: 'delete_project', arguments: {} });
+    const refused = await offClient.callTool({ name: 'delete_project', arguments: {} });
     expect(refused.isError).toBe(true);
-    expect(JSON.stringify(refused.content)).toContain('requires explicit owner approval');
+    expect(JSON.stringify(refused.content)).toContain('is a destructive vercel tool');
+    expect(JSON.stringify(refused.content)).toContain('owner can allow it in Switch Console');
     expect(calls).toEqual([]);
 
     const allowGrant: ServiceGrant = {
@@ -1056,35 +1070,14 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
         if (!blocked) continue;
         const res = await writeOffClient.callTool({ name: blocked, arguments: {} });
         expect(res.isError).toBe(true);
+        if (blocked === expectedDestructive[0]) {
+          expect(JSON.stringify(res.content)).toContain('is a destructive');
+          expect(JSON.stringify(res.content)).toContain('owner can allow it in Switch Console');
+        }
       }
       expect(vendorCalls).toEqual([]);
 
-      // 3. Write + destructive_mode: ask: destructive fails closed with approval message; never blocked.
-      const writeAskClient = await startProxy({
-        access: 'write',
-        vendor_read_only: false,
-        destructive_mode: 'ask',
-      });
-      expect((await writeAskClient.listTools()).tools.map((t) => t.name)).toEqual([
-        ...expectedRead,
-        ...expectedWrite,
-      ]);
-      vendorCalls.length = 0;
-      if (expectedDestructive[0]) {
-        const res = await writeAskClient.callTool({
-          name: expectedDestructive[0],
-          arguments: {},
-        });
-        expect(res.isError).toBe(true);
-        expect(JSON.stringify(res.content)).toContain('requires explicit owner approval');
-      }
-      if (expectedNever[0]) {
-        const res = await writeAskClient.callTool({ name: expectedNever[0], arguments: {} });
-        expect(res.isError).toBe(true);
-      }
-      expect(vendorCalls).toEqual([]);
-
-      // 4. Write + destructive_mode: allow pinned to ONE destructive tool:
+      // 3. Write + destructive_mode: allow pinned to ONE destructive tool:
       //    only that pinned tool runs; other destructive tools, newly-added destructive tools,
       //    and `never` tools (even if forged into allowed_destructive_tools) are refused.
       if (expectedDestructive[0]) {

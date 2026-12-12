@@ -22,7 +22,7 @@ sign-in fresh, so there is nothing for you to configure.
   your agent grant narrows what you can call within it. With a Read grant you
   only receive read-only inspection and query tools. Destructive actions (such
   as deleting alert rules, annotations, snapshots, or notebooks) follow your
-  owner's destructive policy (`Off`, `Ask me`, or explicitly confirmed `Allow`).
+  owner's destructive policy (`Off` or explicitly confirmed `Allow`).
 - If a call is refused, report what failed clearly. Only your owner can change
   the grant or reconnect in Switch. Never print, log, or store credentials.
 
