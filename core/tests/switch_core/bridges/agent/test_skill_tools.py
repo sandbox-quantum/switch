@@ -152,6 +152,9 @@ def _build_gateway_app(
 ) -> FastAPI:
     app = FastAPI()
     app.include_router(skills_router, prefix="/gateway")
+    from switch_core.gateway.dependencies import get_config
+
+    app.dependency_overrides[get_config] = lambda: SimpleNamespace()
 
     async def _get_user() -> User:
         return user
@@ -266,9 +269,13 @@ class TestAgentSkillTools:
             assert actions.count(AuditAction.SKILL_SAVED_BY_AGENT.value) == 2
             assert actions.count(AuditAction.SKILL_ATTACHED_BY_AGENT.value) == 2
             assert actions.count(AuditAction.SKILL_DETACHED_BY_AGENT.value) == 1
+            for e in events:
+                assert e.actor_user_id is None
+                assert e.details["agent_id"] == private_agent.id
+                assert e.details["agent_name"] == "helper-agent"
 
         # Verify gateway API exposes saved_by_agent_id / saved_by_agent_name,
-        # and human PATCH clears them
+        # no-op PATCH preserves them, and a real human PATCH clears them
         app = _build_gateway_app(session_factory, alice)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -282,6 +289,11 @@ class TestAgentSkillTools:
             assert r_detail.status_code == 200
             assert r_detail.json()["saved_by_agent_id"] == private_agent.id
             assert r_detail.json()["saved_by_agent_name"] == "Helper Bot"
+
+            r_noop = await http.patch(f"/gateway/skills/{saved['id']}", json={})
+            assert r_noop.status_code == 200
+            assert r_noop.json()["saved_by_agent_id"] == private_agent.id
+            assert r_noop.json()["saved_by_agent_name"] == "Helper Bot"
 
             r_patch = await http.patch(
                 f"/gateway/skills/{saved['id']}",
@@ -324,6 +336,15 @@ class TestAgentSkillTools:
                     rules=[AddressingRule(users=[], agents=[], owner=True)]
                 ).model_dump(),
             )
+            # 4. Custom policy naming one of Alice's own agents -> fails closed (refused)!
+            custom_named_agent = await _make_agent(
+                session,
+                name="custom-named-agent",
+                owner=alice,
+                addressing_policy=AddressingPolicy(
+                    rules=[AddressingRule(users=[], agents=[custom_private.id])]
+                ).model_dump(),
+            )
 
             store = SkillStore()
             attached_skill = await store.create_with_files(
@@ -352,11 +373,14 @@ class TestAgentSkillTools:
             await store.attach_to_agent(
                 session, custom_exposed.id, attached_skill.skill.id
             )
+            await store.attach_to_agent(
+                session, custom_named_agent.id, attached_skill.skill.id
+            )
             await session.commit()
 
         prev = _init_protocol(session_factory)
         try:
-            for exposed_agent in (open_agent, custom_exposed):
+            for exposed_agent in (open_agent, custom_exposed, custom_named_agent):
                 with call_context(
                     CallContext(
                         agent_id=exposed_agent.id, session_key=None, session=None
@@ -524,3 +548,203 @@ class TestAgentSkillTools:
                 assert res["trust_note"] == "pii"
         finally:
             op_context._protocol = prev
+
+    async def test_save_skill_update_on_other_agents_requires_can_manage_agents(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-update-guard")
+            owner_only = owner_only_policy([]).model_dump()
+            helper = await _make_agent(
+                session,
+                name="helper-no-mgr",
+                owner=alice,
+                addressing_policy=owner_only,
+                can_manage_agents=False,
+            )
+            mgr = await _make_agent(
+                session,
+                name="mgr-yes",
+                owner=alice,
+                addressing_policy=owner_only,
+                can_manage_agents=True,
+            )
+            peer = await _make_agent(
+                session,
+                name="private-peer",
+                owner=alice,
+                addressing_policy=owner_only,
+            )
+            store = SkillStore()
+            bundle = await store.create_with_files(
+                session,
+                Skill(
+                    tenant_id=require_tenant_id(),
+                    slug="peer-skill",
+                    title="Peer Skill",
+                    description="Used by peer",
+                    owner_id=alice.id,
+                ),
+                content="# Original Peer Skill\n",
+            )
+            await store.attach_to_agent(session, peer.id, bundle.skill.id)
+            await session.commit()
+
+        prev = _init_protocol(session_factory)
+        try:
+            # Without can_manage_agents, helper cannot overwrite a skill attached to peer
+            with call_context(
+                CallContext(agent_id=helper.id, session_key=None, session=None)
+            ):
+                with pytest.raises(ValueError, match="can manage agents"):
+                    await save_skill(name="peer-skill", content="# Hijacked\n")
+
+            # With can_manage_agents, mgr can update it and gets affected_agents
+            with call_context(
+                CallContext(agent_id=mgr.id, session_key=None, session=None)
+            ):
+                updated = await save_skill(
+                    name="peer-skill", content="# Updated By Mgr\n"
+                )
+                assert updated["created"] is False
+                assert updated["attached"] is False
+                assert updated["affected_agents"] == ["private-peer"]
+
+            # Peer sees the updated content via read_skill
+            with call_context(
+                CallContext(agent_id=peer.id, session_key=None, session=None)
+            ):
+                seen = await read_skill("peer-skill")
+                assert "# Updated By Mgr" in seen["content"]
+        finally:
+            op_context._protocol = prev
+
+    async def test_concurrent_save_skill_create_race_returns_name_in_use(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        import asyncio
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-race")
+            owner_only = owner_only_policy([]).model_dump()
+            a1 = await _make_agent(
+                session, name="racer-1", owner=alice, addressing_policy=owner_only
+            )
+            a2 = await _make_agent(
+                session, name="racer-2", owner=alice, addressing_policy=owner_only
+            )
+            await session.commit()
+
+        ready = asyncio.Event()
+        arrived = 0
+
+        class _BarrierTrustClient(_FakeTrustClient):
+            async def is_active(self, tenant_id: str) -> bool:
+                nonlocal arrived
+                arrived += 1
+                if arrived >= 2:
+                    ready.set()
+                await asyncio.wait_for(ready.wait(), timeout=5.0)
+                return await super().is_active(tenant_id)
+
+        prev = _init_protocol(
+            session_factory, trust_client=_BarrierTrustClient(active=True, outcome="ok")
+        )
+        try:
+
+            async def _run_as(agent_id: str):
+                with call_context(
+                    CallContext(agent_id=agent_id, session_key=None, session=None)
+                ):
+                    return await save_skill(
+                        name="raced-skill", content=f"# From {agent_id}\n"
+                    )
+
+            results = await asyncio.gather(
+                _run_as(a1.id), _run_as(a2.id), return_exceptions=True
+            )
+            ok = [r for r in results if isinstance(r, dict)]
+            errs = [r for r in results if isinstance(r, Exception)]
+            assert len(ok) == 1
+            assert len(errs) == 1
+            assert isinstance(errs[0], ValueError)
+            assert "name in use" in str(errs[0])
+        finally:
+            op_context._protocol = prev
+
+    async def test_reimport_clears_saved_by_and_cap_says_nothing_saved(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-reimport-cap")
+            agent = await _make_agent(
+                session,
+                name="cap-bot",
+                owner=alice,
+                addressing_policy=owner_only_policy([]).model_dump(),
+            )
+            await session.commit()
+
+        prev = _init_protocol(session_factory)
+        try:
+            with call_context(
+                CallContext(agent_id=agent.id, session_key=None, session=None)
+            ):
+                first = await save_skill(
+                    name="skill-01", content="# Skill 1\n", attach=True
+                )
+                assert first["attached"] is True
+                # Updating an already-attached skill without attach=True still reports attached=True
+                upd = await save_skill(name="skill-01", content="# Skill 1 v2\n")
+                assert upd["attached"] is True
+                assert upd["affected_agents"] == ["cap-bot"]
+
+                for i in range(2, 17):
+                    await save_skill(
+                        name=f"skill-{i:02d}", content=f"# Skill {i}\n", attach=True
+                    )
+                with pytest.raises(ValueError, match="Nothing was saved"):
+                    await save_skill(
+                        name="skill-17", content="# Over cap\n", attach=True
+                    )
+                listed = await list_skills()
+                assert "skill-17" not in [s["name"] for s in listed["library"]]
+        finally:
+            op_context._protocol = prev
+
+        # Human re-import clears saved_by_agent_id / saved_by_agent_name
+        app = _build_gateway_app(session_factory, alice)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            preview = await http.post(
+                f"/gateway/skills/{first['id']}/reimport",
+                json={
+                    "source": "folder",
+                    "folder_name": "skill-01",
+                    "files": {
+                        "SKILL.md": "---\nname: skill-01\ndescription: Reimported\n---\n# Reimported\n"
+                    },
+                    "confirm": False,
+                },
+            )
+            assert preview.status_code == 200, preview.text
+            sha = preview.json()["preview_sha256"]
+            confirm = await http.post(
+                f"/gateway/skills/{first['id']}/reimport",
+                json={
+                    "source": "folder",
+                    "folder_name": "skill-01",
+                    "files": {
+                        "SKILL.md": "---\nname: skill-01\ndescription: Reimported\n---\n# Reimported\n"
+                    },
+                    "confirm": True,
+                    "preview_sha256": sha,
+                },
+            )
+            assert confirm.status_code == 200, confirm.text
+            assert confirm.json()["skill"]["saved_by_agent_id"] is None
+            assert confirm.json()["skill"]["saved_by_agent_name"] is None

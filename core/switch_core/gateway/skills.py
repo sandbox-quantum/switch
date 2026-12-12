@@ -1324,6 +1324,13 @@ async def update_skill(
         files=next_files,
     )
     effective_title = next_title if next_title is not None else skill.title
+    anything_changed = (
+        next_slug != skill.slug
+        or effective_title != skill.title
+        or next_desc != skill.description
+        or next_content != bundle.content
+        or next_files != bundle.files
+    )
     update_trust_sha = (
         skill_trust_content_sha256(
             slug=next_slug,
@@ -1346,7 +1353,7 @@ async def update_skill(
             trust_status=verdict.status,
             trust_note=verdict.note,
             trust_checked_sha256=update_trust_sha,
-            saved_by_agent_id=None,
+            saved_by_agent_id=None if anything_changed else skill.saved_by_agent_id,
         )
         agents = await store.list_skill_agents(session, updated.skill.id)
         revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
@@ -1361,8 +1368,17 @@ async def update_skill(
         raise
     _nudge_after_commit(revisions)
     support = await _controller_skill_support(session, [a.id for a in agents])
+    saved_by_names = await store.saved_by_agent_names(session, [updated.skill])
     return _to_detail(
-        updated, owner_name=user.name, attached_agents=agents, skill_support=support
+        updated,
+        owner_name=user.name,
+        attached_agents=agents,
+        skill_support=support,
+        saved_by_agent_name=(
+            saved_by_names.get(updated.skill.saved_by_agent_id)
+            if updated.skill.saved_by_agent_id
+            else None
+        ),
     )
 
 

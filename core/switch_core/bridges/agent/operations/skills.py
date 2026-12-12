@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.agent_exposure import others_can_address
@@ -17,6 +18,7 @@ from switch_core.db.models import Agent, AgentDefinition, Skill, require_tenant_
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
 from switch_core.gateway.skills import (
+    _is_duplicate_slug_error,
     _notify_agent_skills_changed,
     _nudge_after_commit,
 )
@@ -63,9 +65,10 @@ async def _require_private_library_access(session: AsyncSession, agent: Agent) -
         )
     if await others_can_address(session, agent):
         raise ValueError(
-            "Refused: people or agents outside your owner's own agents can address you, "
-            "so you cannot create, edit, attach, or detach Library skills. Ask your owner "
-            "to make the change or narrow your addressing policy."
+            "Refused: your addressing policy allows others to address you (or uses a "
+            "custom rule that names specific agents), so you cannot create, edit, "
+            "attach, or detach Library skills. Ask your owner to make the change or "
+            "narrow your addressing policy to only your owner and your owner's agents."
         )
     return agent.owner_id
 
@@ -118,26 +121,28 @@ async def _attach_checked(
     caller: Agent,
     target: Agent,
     skill: Skill,
+    nothing_saved: bool = False,
 ) -> bool:
     """Validate built-in clash + MAX_SKILLS and attach `skill` to `target`."""
+    suffix = " Nothing was saved." if nothing_saved else ""
     existing = await _SKILL_STORE.list_agent_skills(session, target.id)
     already = any(s.id == skill.id for s in existing)
     if not already:
         system_names = await _built_in_skill_names(session, target.id)
         if skill.slug in system_names:
             raise ValueError(
-                f"Agent {target.name!r} already has a built-in skill named {skill.slug!r}."
+                f"Agent {target.name!r} already has a built-in skill named {skill.slug!r}.{suffix}"
             )
         combined = system_names | {s.slug for s in existing} | {skill.slug}
         if len(combined) > MAX_SKILLS:
             raise ValueError(
-                f"An agent can have at most {MAX_SKILLS} skills total (including built-in template skills)."
+                f"An agent can have at most {MAX_SKILLS} skills total (including built-in template skills).{suffix}"
             )
     added = await _SKILL_STORE.attach_to_agent(session, target.id, skill.id)
     await record_audit_event(
         session,
         tenant_id=require_tenant_id(),
-        actor_user_id=caller.owner_id,
+        actor_user_id=None,
         action=AuditAction.SKILL_ATTACHED_BY_AGENT,
         target_type="skill",
         target_id=skill.id,
@@ -174,7 +179,8 @@ async def list_skills() -> dict[str, Any]:
         - `attached`: list of `{name, title, description, source, files}` (plus
           `id` for Library skills).
         - `library`: list of `{id, name, title, description, attached,
-          file_count, saved_by_agent_id}` when accessible, else `[]`.
+          file_count}` (plus which agent last saved it, if any) when
+          accessible, else `[]`.
         - `library_accessible`: whether this agent may view and manage its
           owner's Library skills.
 
@@ -377,42 +383,51 @@ async def save_skill(
     """Create or update a skill in your owner's Switch Library.
 
     Saves `SKILL.md` (`content`) and optional text companion files (`files`)
-    under your owner's Library, tagged as saved by you (`saved_by_agent_id`)
-    and recorded in the workspace audit log. Never deletes skills.
+    under your owner's Library, tagged as saved by you and recorded in the
+    workspace audit log. Never deletes skills.
 
     When to use:
     - Call when your owner asks you to create or update a reusable skill in
       their Library. Pass `attach=True` to also attach the skill to yourself
       in the same call, or call `attach_skill` afterwards.
     - If a Library skill with `name` already exists for your owner, this
-      updates it in place (omitting `files` keeps its existing companion files;
-      passing `files` replaces the companion-file map).
+      updates it in place. Passing `files` replaces every companion file on
+      that skill; leaving `files` out keeps its existing companion files.
 
     Access & safety rules:
     - Refused if anyone outside your owner and your owner's own agents can
-      address you (`others_can_address`).
+      address you (or if your addressing policy uses a custom rule naming
+      specific agents).
+    - If an existing skill with `name` is attached to any agent other than
+      you, updating it requires `"can manage agents"` permission.
     - All text is checked by Switch Trust when active for the workspace; if
       Trust blocks or redacts any chunk, the save fails and nothing is written.
-    - Companion files must be allowed text/data formats (e.g. `.md`, `.txt`,
-      `.json`, `.yaml`, `.csv`, `.sql`) — scripts and binaries are refused.
-      At most 20 companion files and 256 KB total per skill.
+    - `SKILL.md` is capped at 64 KB. Companion files must be allowed text/data
+      formats (e.g. `.md`, `.txt`, `.json`, `.yaml`, `.csv`, `.sql`) — scripts
+      and binaries are refused. At most 20 companion files and 256 KB total per
+      skill.
 
     Args:
-        name: Short slug (`a-z`, `0-9`, `-`, `_`, max 64 chars; `switch` is
+        name: Short slug starting with a letter or digit (`a-z`, `0-9`),
+            followed by `a-z`, `0-9`, `-`, or `_` (max 64 chars; `switch` is
             reserved), e.g. `release-checklist`.
-        content: Markdown body for `SKILL.md` (with or without YAML
+        content: Markdown body for `SKILL.md` (max 64 KB; with or without YAML
             frontmatter; frontmatter `name` is normalized to `name`).
         title: Optional human-readable display title (defaults to `name` on
             create, or keeps existing title on update).
         description: Optional short summary (max 1024 chars; falls back to
             frontmatter `description` if omitted).
         files: Optional map of relative path -> UTF-8 text content for
-            companion files (e.g. `{"references/guide.md": "..."}`).
+            companion files (e.g. `{"references/guide.md": "..."}`). Passing
+            this on an update replaces all existing companion files; omitting
+            it preserves them.
         attach: If `True`, attach the saved skill to this agent immediately.
 
     Returns:
-        `{id, name, title, description, created, attached, file_count, files,
-        trust_status, trust_note, saved_by_agent_id}`.
+        `{id, name, title, description, created, attached, affected_agents,
+        file_count, files, trust_status, trust_note}` (where `attached` is
+        whether the skill is attached to this agent after the call, and
+        `affected_agents` lists the names of agents currently attached to it).
 
     """
     slug = validate_skill_name(name)
@@ -428,7 +443,18 @@ async def save_skill(
 
         existing = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
         is_new = existing is None
+        existing_attached_agents: list[Agent] = []
         if existing is not None:
+            existing_attached_agents = await _SKILL_STORE.list_skill_agents(
+                session, existing.id
+            )
+            other_agents = [a for a in existing_attached_agents if a.id != agent.id]
+            if other_agents and not agent.can_manage_agents:
+                names = ", ".join(sorted(a.name for a in other_agents))
+                raise ValueError(
+                    f"Refused: skill {slug!r} is attached to another agent ({names}), "
+                    "so you need 'can manage agents' permission to update it."
+                )
             existing_bundle = await _SKILL_STORE.get_bundle(session, existing.id)
             if existing_bundle is None:
                 raise ValueError(f"Skill {slug!r} disappeared during save.")
@@ -519,12 +545,21 @@ async def save_skill(
                 trust_checked_sha256=trust_checked_sha,
                 saved_by_agent_id=agent.id,
             )
-            saved = await _SKILL_STORE.create_with_files(
-                session,
-                skill_row,
-                content=canonical_content,
-                files=next_files,
-            )
+            try:
+                saved = await _SKILL_STORE.create_with_files(
+                    session,
+                    skill_row,
+                    content=canonical_content,
+                    files=next_files,
+                )
+            except IntegrityError as exc:
+                await session.rollback()
+                if _is_duplicate_slug_error(exc):
+                    raise ValueError(
+                        f"A Library skill named {slug!r} already exists (name in use). "
+                        "Retry to update it or pick another name."
+                    ) from exc
+                raise
         else:
             saved = await _SKILL_STORE.update_fields(
                 session,
@@ -542,7 +577,7 @@ async def save_skill(
         await record_audit_event(
             session,
             tenant_id=tenant_id,
-            actor_user_id=owner_id,
+            actor_user_id=None,
             action=AuditAction.SKILL_SAVED_BY_AGENT,
             target_type="skill",
             target_id=saved.skill.id,
@@ -556,22 +591,28 @@ async def save_skill(
             },
         )
 
-        attached_now = False
-        affected_agent_ids: list[str] = []
+        affected_agents_by_id: dict[str, str] = {}
         if not is_new:
             attached_agents = await _SKILL_STORE.list_skill_agents(
                 session, saved.skill.id
             )
-            affected_agent_ids.extend(a.id for a in attached_agents)
+            for a in attached_agents:
+                affected_agents_by_id[a.id] = a.name
+        is_attached_to_caller = agent.id in affected_agents_by_id
         if attach:
-            added = await _attach_checked(
-                session, caller=agent, target=agent, skill=saved.skill
+            await _attach_checked(
+                session,
+                caller=agent,
+                target=agent,
+                skill=saved.skill,
+                nothing_saved=True,
             )
-            attached_now = True
-            if added and agent.id not in affected_agent_ids:
-                affected_agent_ids.append(agent.id)
+            is_attached_to_caller = True
+            affected_agents_by_id[agent.id] = agent.name
 
-        revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
+        revisions = await _notify_agent_skills_changed(
+            session, list(affected_agents_by_id.keys())
+        )
         await session.commit()
         _nudge_after_commit(revisions)
 
@@ -581,7 +622,8 @@ async def save_skill(
             "title": saved.skill.title,
             "description": saved.skill.description,
             "created": is_new,
-            "attached": attached_now,
+            "attached": is_attached_to_caller,
+            "affected_agents": sorted(affected_agents_by_id.values()),
             "file_count": saved.file_count,
             "files": sorted(saved.files.keys()),
             "trust_status": verdict.status,
@@ -603,7 +645,8 @@ async def attach_skill(
 
     Access rules:
     - Refused if anyone outside your owner and your owner's own agents can
-      address you (`others_can_address`).
+      address you (or if your addressing policy uses a custom rule naming
+      specific agents).
     - Omit `agent_name` (or pass your own name) to attach to yourself.
     - Pass another agent's `agent_name` only if you have `"can manage agents"`
       permission and the target agent belongs to your owner.
@@ -665,7 +708,8 @@ async def detach_skill(
 
     Access rules:
     - Refused if anyone outside your owner and your owner's own agents can
-      address you (`others_can_address`).
+      address you (or if your addressing policy uses a custom rule naming
+      specific agents).
     - Omit `agent_name` (or pass your own name) to detach from yourself.
     - Pass another agent's `agent_name` only if you have `"can manage agents"`
       permission and the target agent belongs to your owner.
@@ -697,7 +741,7 @@ async def detach_skill(
         await record_audit_event(
             session,
             tenant_id=tenant_id,
-            actor_user_id=owner_id,
+            actor_user_id=None,
             action=AuditAction.SKILL_DETACHED_BY_AGENT,
             target_type="skill",
             target_id=skill.id,

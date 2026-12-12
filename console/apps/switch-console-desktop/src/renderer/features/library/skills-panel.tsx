@@ -580,7 +580,6 @@ function SkillEditor({
   topBanner,
   submitLabel,
   importSupported = true,
-  savedBySupported = true,
   initial,
   onBack,
   onSubmit,
@@ -592,7 +591,6 @@ function SkillEditor({
   topBanner?: React.ReactNode;
   submitLabel: string;
   importSupported?: boolean;
-  savedBySupported?: boolean;
   initial?: {
     slug: string;
     title: string;
