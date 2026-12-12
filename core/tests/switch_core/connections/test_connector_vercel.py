@@ -132,7 +132,7 @@ async def test_vercel_oauth_discovery_pkce_refresh_and_revocation() -> None:
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         client = CimdClient(
-            service="vercel", name="Vercel", client_id=expected_client_id
+            service="vercel", name="Vercel", metadata_url=expected_client_id
         )
         adapter = OAuthAdapter(defn, client, http)
 
@@ -184,7 +184,7 @@ async def test_vercel_discovery_refuses_redirects() -> None:
         client = CimdClient(
             service="vercel",
             name="Vercel",
-            client_id=cimd_client_id("https://switch.example.test", "vercel"),
+            metadata_url=cimd_client_id("https://switch.example.test", "vercel"),
         )
         adapter = OAuthAdapter(defn, client, http)
         with pytest.raises(ServiceAdapterError):

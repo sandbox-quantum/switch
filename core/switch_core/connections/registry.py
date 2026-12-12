@@ -180,7 +180,7 @@ def build_adapter(
                 CimdClient(
                     service=slug,
                     name=definition.name,
-                    client_id=cimd_client_id(registration.public_url, slug),
+                    metadata_url=cimd_client_id(registration.public_url, slug),
                 ),
                 http,
             )

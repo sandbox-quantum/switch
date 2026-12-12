@@ -235,7 +235,10 @@ export function ConnectorsCatalog({
                     <span className="flex w-full items-center justify-between gap-3">
                       <span className="inline-flex items-center gap-2">
                         <Check
-                          className={cn('size-3.5', release === 'all' ? 'opacity-100' : 'opacity-0')}
+                          className={cn(
+                            'size-3.5',
+                            release === 'all' ? 'opacity-100' : 'opacity-0'
+                          )}
                           aria-hidden
                         />
                         Stable &amp; Beta
@@ -514,18 +517,19 @@ function ConnectorGrid({
       {orderedBuilt.length > 0 && (
         <div role="group" aria-label="Connectors" className={GRID}>
           {orderedBuilt.map(renderCard)}
-          {comingSoon.length === 0 && more && (
-            // Inside the grid, where the eye already is: the tabs alone did not
-            // tell people that Yours is not the whole catalog.
-            <button
-              type="button"
-              onClick={onBrowse}
-              className="focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-border p-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-background-tertiary-2 focus-visible:ring-2 focus-visible:outline-none"
-            >
-              <Compass className="size-5 shrink-0 text-foreground-muted" />
-              {toDiscoverText(query)}
-            </button>
-          )}
+          {comingSoon.length === 0 &&
+            more && (
+              // Inside the grid, where the eye already is: the tabs alone did not
+              // tell people that Yours is not the whole catalog.
+              <button
+                type="button"
+                onClick={onBrowse}
+                className="focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-border p-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-background-tertiary-2 focus-visible:ring-2 focus-visible:outline-none"
+              >
+                <Compass className="size-5 shrink-0 text-foreground-muted" />
+                {toDiscoverText(query)}
+              </button>
+            )}
         </div>
       )}
       {comingSoon.length > 0 ? (
@@ -534,7 +538,11 @@ function ConnectorGrid({
           className="flex flex-col gap-3 border-t border-border pt-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <SectionTitle id="connectors-coming-soon" title="Coming soon" count={comingSoon.length} />
+            <SectionTitle
+              id="connectors-coming-soon"
+              title="Coming soon"
+              count={comingSoon.length}
+            />
             {tab === 'discover' && <RequestConnector onRequest={host.requestConnector} />}
           </div>
           <div role="group" aria-label="Coming soon connectors" className="flex flex-wrap gap-2">
@@ -667,10 +675,7 @@ function ConnectorCard({
         ) : null
       }
     >
-      <span
-        className="mt-1 block truncate text-sm text-foreground-muted"
-        title={card.description}
-      >
+      <span className="mt-1 block truncate text-sm text-foreground-muted" title={card.description}>
         {card.description}
       </span>
       <span className="mt-2.5 flex flex-wrap items-center gap-1.5">

@@ -207,7 +207,7 @@ async def test_cimd_client_requires_advertised_support() -> None:
     client = CimdClient(
         service="acme",
         name="Acme",
-        client_id=cimd_client_id("https://switch.example.com", "acme"),
+        metadata_url=cimd_client_id("https://switch.example.com", "acme"),
     )
     unsupported = AuthorizationEndpoints(
         authorization="https://auth.acme.test/authorize",

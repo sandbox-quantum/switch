@@ -1523,11 +1523,7 @@ class ConnectionDefinition(BaseModel):
         if self.auth.type != "oauth":
             raise ValueError("the oauth adapter signs in with OAuth")
         identity = self.auth.identity
-        if (
-            identity is not None
-            and identity.mcp_tool is not None
-            and self.mcp is None
-        ):
+        if identity is not None and identity.mcp_tool is not None and self.mcp is None:
             raise ValueError("an MCP identity needs an MCP server")
         if identity is not None and identity.opaque and self.mcp is None:
             raise ValueError("an opaque identity needs an MCP server")

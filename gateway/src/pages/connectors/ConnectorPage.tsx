@@ -753,7 +753,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         }
         note={
           connection.slug === "hubspot"
-            ? "Permissions approved at HubSpot set the maximum access for this connection (View-only to read, or All / specific permissions to write). You can narrow each agent to Read, Write, or Destructive afterward."
+            ? "Permissions approved at HubSpot set the maximum access for this connector (View-only to read, or All / specific permissions to write). You can narrow each agent to Read, Write, or Destructive afterward."
             : null
         }
         more={

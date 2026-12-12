@@ -138,6 +138,7 @@ _AFTER_SEVENTEENTH = (
     "63672a65f361",  # session-activity posts on platforms that cannot edit
     "9d4e7f12b801",  # skills MVP tables
     "bd4f29bd588b",  # Google products take Google Workspace's settings
+    "d9e4f1a2b3c4",  # service_grants.destructive_mode and allowed_destructive_tools
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

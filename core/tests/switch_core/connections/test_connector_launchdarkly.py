@@ -408,8 +408,7 @@ async def test_launchdarkly_discovery_dcr_pkce_identity_refresh_and_disconnect()
         # Identity probe against `/api/v2/caller-identity`
         identity = await adapter.identify_sign_in(sign_in, {})
         assert (
-            identity.account_id
-            == "000000000000000000000001:000000000000000000000002"
+            identity.account_id == "000000000000000000000001:000000000000000000000002"
         )
         assert identity.label == "000000000000000000000002"
 

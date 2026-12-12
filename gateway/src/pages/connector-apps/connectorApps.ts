@@ -771,7 +771,7 @@ export function setupInstructions(
     return [
       {
         title: "Create a User app in Box",
-        text: "In the Box Developer Console, click Create a New App, name it Switch, and choose App Type: User (not Server). If your Box enterprise blocks unpublished apps, ask a Box admin to allow it under Admin Console → Integrations → MCP.",
+        text: "In the Box Developer Console, click Create a New App, name it Switch, and choose App Type: User. If your Box enterprise blocks unpublished apps, ask a Box admin to allow it under Admin Console → Integrations → MCP.",
         copy: [],
         link: { label: "Open Box Developer Console", href: "https://app.box.com/developers/console" },
         items: [],

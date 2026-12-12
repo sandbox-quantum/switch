@@ -82,6 +82,7 @@ def _broker(
         workspace_gate=False,
         public_url=None,
         allow_non_expiring_keys=allow_non_expiring_keys,
+        feature_flags={"beta_connectors": True},
     )
 
 

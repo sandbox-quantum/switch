@@ -112,10 +112,10 @@ class CimdClient:
 
     service: str
     name: str
-    client_id: str
+    metadata_url: str
 
     def known_client_id(self, choice: str) -> str | None:
-        return self.client_id
+        return self.metadata_url
 
     async def credentials(
         self, endpoints: AuthorizationEndpoints, choice: str
@@ -127,7 +127,7 @@ class CimdClient:
                 "(client_id_metadata_document_supported)."
             )
         return OAuthClientCredentials(
-            client_id=self.client_id,
+            client_id=self.metadata_url,
             client_secret=None,
             authentication=None,
             pinned_choices={},

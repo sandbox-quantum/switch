@@ -356,9 +356,7 @@ class TestHostCapabilityEnforcement:
             )
 
         # Host with both capabilities succeeds
-        broker.require_level_enforcement(
-            slug, enforces=True, enforces_destructive=True
-        )
+        broker.require_level_enforcement(slug, enforces=True, enforces_destructive=True)
 
     def test_replace_adapter_refuses_flag_gated_service_when_flag_off(self) -> None:
         definition = _minimal_oauth_definition(
