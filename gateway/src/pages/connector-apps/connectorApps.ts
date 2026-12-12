@@ -75,6 +75,7 @@ const ASANA = "asana";
 const SNOWFLAKE = "snowflake";
 const HUBSPOT = "hubspot";
 const PAGERDUTY = "pagerduty";
+const BOX = "box";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
@@ -745,6 +746,30 @@ export function setupInstructions(
         after: "Click Register App and copy the Client ID and Client Secret (the secret is shown only once).",
       },
     ];
+  if (app.slug === BOX)
+    return [
+      {
+        title: "Create a User app in Box",
+        text: "In the Box Developer Console, click Create a New App, name it Switch, and choose App Type: User (not Server). If your Box enterprise blocks unpublished apps, ask a Box admin to allow it under Admin Console → Integrations → MCP.",
+        copy: [],
+        link: { label: "Open Box Developer Console", href: "https://app.box.com/developers/console" },
+        items: [],
+        fields: [],
+      },
+      redirectStep(
+        "Under Configuration → OAuth 2.0 Redirect URI, add this exact address:",
+        app.redirect_uris,
+      ),
+      {
+        title: "Select Application Scopes and copy credentials",
+        text: "Minimal scopes required — adding extra scopes is optional and up to you. Under Application Scopes, tick Read all files and folders stored in Box (root_readonly) and Write all files and folders stored in Box (root_readwrite):",
+        copy: [],
+        link: null,
+        items: app.scopes,
+        fields: [],
+        after: "Click Save Changes, then copy the Client ID and Client Secret from Configuration.",
+      },
+    ];
   const steps = [
     redirectStep(
       `Register an OAuth client for Switch at ${app.name}, with ${app.redirect_uris.length > 1 ? "these redirect URIs" : "this redirect URI"}:`,
@@ -899,6 +924,7 @@ const HELM_VALUES: Record<string, string> = {
   [ASANA]: "switchCore.asanaClientSecret",
   [HUBSPOT]: "switchCore.hubspotClientSecret",
   [PAGERDUTY]: "switchCore.pagerdutyClientSecret",
+  [BOX]: "switchCore.boxClientSecret",
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */
