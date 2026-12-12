@@ -75,6 +75,7 @@ const ASANA = "asana";
 const SNOWFLAKE = "snowflake";
 const HUBSPOT = "hubspot";
 const PAGERDUTY = "pagerduty";
+const ZOOM = "zoom";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
@@ -745,6 +746,50 @@ export function setupInstructions(
         after: "Click Register App and copy the Client ID and Client Secret (the secret is shown only once).",
       },
     ];
+  if (app.slug === ZOOM) {
+    const redirect = app.redirect_uris[0] ?? app.redirect_uri;
+    const manifestJson = JSON.stringify(
+      {
+        oauth_information: {
+          usage: "USER_OPERATION",
+          development_redirect_uri: redirect,
+          production_redirect_uri: redirect,
+          oauth_allow_list: app.redirect_uris,
+          strict_mode: true,
+          scopes: app.scopes.map((scope) => ({ scope, optional: false })),
+        },
+      },
+      null,
+      2,
+    );
+    return [
+      {
+        title: "Create a User-managed General App in Zoom",
+        text: "In the Zoom App Marketplace, open Develop → Build App, choose General App, and select User-managed (not Admin-managed). Stay on the Development tab (works immediately for your Zoom account with no Marketplace review; use Production only when publishing publicly).",
+        copy: [],
+        link: { label: "Open Zoom App Marketplace", href: "https://marketplace.zoom.us/develop/create" },
+        items: [],
+        fields: [],
+      },
+      {
+        title: "Paste the OAuth manifest (fastest) or add URLs & scopes manually",
+        text: "Click Manage manifest and replace the oauth_information block with this JSON to pre-fill User-managed mode, both redirect URL fields, and minimal scopes in one step (adding extra scopes is optional and up to you):",
+        copy: [manifestJson],
+        link: null,
+        items: [],
+        fields: [],
+        after: "Save the manifest, then copy the Development Client ID and Client Secret from the left sidebar (or Production credentials if publishing publicly).",
+      },
+      {
+        title: "Or configure Redirect URL and Scopes manually",
+        text: "Minimal scopes required — adding extra scopes is optional and up to you. Under Basic Information, paste the Redirect URL into both Redirect URL for OAuth and OAuth Allow List, then add these under Scopes → Add Scopes:",
+        copy: app.redirect_uris,
+        link: null,
+        items: app.scopes,
+        fields: [],
+      },
+    ];
+  }
   const steps = [
     redirectStep(
       `Register an OAuth client for Switch at ${app.name}, with ${app.redirect_uris.length > 1 ? "these redirect URIs" : "this redirect URI"}:`,
@@ -899,6 +944,7 @@ const HELM_VALUES: Record<string, string> = {
   [ASANA]: "switchCore.asanaClientSecret",
   [HUBSPOT]: "switchCore.hubspotClientSecret",
   [PAGERDUTY]: "switchCore.pagerdutyClientSecret",
+  [ZOOM]: "switchCore.zoomClientSecret",
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */

@@ -46,7 +46,6 @@ PLACEHOLDERS = {
     "shopify",
     "vercel",
     "zendesk",
-    "zoom",
 }
 
 
@@ -80,6 +79,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "stripe",
         "supabase",
         "trello",
+        "zoom",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
@@ -109,6 +109,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "stripe",
         "supabase",
         "trello",
+        "zoom",
     ]
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
     assert "SKILL.md" in CATALOG["github"].skill_files
@@ -132,6 +133,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["stripe"].skill_files
     assert "SKILL.md" in CATALOG["supabase"].skill_files
     assert "SKILL.md" in CATALOG["trello"].skill_files
+    assert "SKILL.md" in CATALOG["zoom"].skill_files
 
 
 def test_every_shipped_entry_that_can_be_connected_names_its_publisher_and_pages():
@@ -3651,6 +3653,7 @@ def test_only_the_google_products_ask_the_level_before_signing_in():
     # Every other entry is signed in to at its highest level, as before.
     assert connect_levels(CATALOG["linear"].definition) == ["write"]
     assert connect_levels(CATALOG["google-docs"].definition) == ["read", "write"]
+    assert connect_levels(CATALOG["zoom"].definition) == ["write"]
 
 
 def test_google_workspace_is_replaced_by_the_products():
