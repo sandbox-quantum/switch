@@ -418,6 +418,7 @@ describe('the given-login check of a model provider key', () => {
   // Recorded refusals: what each model provider answers a key it doesn't take.
   it.each<[string, KeyAnswer, string, Record<string, string>?]>([
     ['xai', { status: 400, reason: null }, 'unreachable'],
+    ['xai', { status: 400, reason: 'invalid-argument' }, 'rejected'],
     ['xai', { status: 401, reason: null }, 'rejected'],
     ['groq', { status: 401, reason: 'invalid_api_key' }, 'rejected'],
     ['openrouter', { status: 401, reason: null }, 'rejected'],
@@ -482,6 +483,13 @@ describe('the given-login check of a model provider key', () => {
     expect(
       answerReason(JSON.stringify({ error: { message: `Incorrect API key ${KEY}` } }), undefined)
     ).toBeNull();
+    // xAI's refusal of a key (HTTP 400): its code at the top level, its message never read.
+    expect(
+      answerReason(
+        JSON.stringify({ code: 'invalid-argument', error: `Incorrect API key provided: ${KEY}` }),
+        undefined
+      )
+    ).toBe('invalid-argument');
     expect(answerReason('not json', undefined)).toBeNull();
   });
 

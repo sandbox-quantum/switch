@@ -232,7 +232,7 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null
 
 /**
  * The verdict on a model provider's key from what it answered `ask`: refused
- * (401, 403; Gemini's 400 naming the key invalid; Bedrock's or Mantle's 400
+ * (401, 403; Gemini's 400 naming the key invalid; xAI's 400 `invalid-argument`; Bedrock's or Mantle's 400
  * or 404, which say the login's model can't be called with it), or nothing
  * known about the key (a passing fault, a slow-down, no answer, anything
  * else). A null `ask` has nothing to try: ok, as the CLI's own check stands.
@@ -257,6 +257,9 @@ export async function modelKeyVerdict(
   if (modelProvider === 'amazon-bedrock' && (status === 400 || status === 404)) return 'rejected';
   if (modelProvider === 'google' && status === 400 && reason === 'API_KEY_INVALID')
     return 'rejected';
+  // xAI answers a key it doesn't take with 400 `invalid-argument` ("Incorrect API key provided"):
+  // the model list it was asked for takes no other argument.
+  if (modelProvider === 'xai' && status === 400 && reason === 'invalid-argument') return 'rejected';
   return 'unreachable';
 }
 
@@ -294,7 +297,8 @@ export function answerReason(body: string, errorType: string | undefined): strin
     word(error.code) ??
     word(error.status) ??
     word(value.__type) ??
-    word(value.type)
+    word(value.type) ??
+    word(value.code)
   );
 }
 
