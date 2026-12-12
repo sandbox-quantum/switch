@@ -2,13 +2,16 @@ import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar
 import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, X } from 'lucide-react';
+import { Plus, TrendingUp, X } from 'lucide-react';
 import { useState } from 'react';
+import { formatAgentSkillUsage } from '@renderer/features/library/skill-usage-format';
 import { skillsListKey } from '@renderer/features/library/skills-panel';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { isCloudMachine, type ManagedMachine } from '@shared/core/managed-agents/managed-agents';
+import { serverSupportsSkillsRev18 } from '@shared/core/switch-servers/gateway-compatibility';
 
 function outdatedControllerNotice(
   machine: ManagedMachine | null | undefined,
@@ -97,6 +100,9 @@ export function AgentSkillsTab({
   const attachedList = attached.data ?? [];
   const attachedIds = new Set(attachedList.map((s) => s.id));
   const available = (library.data ?? []).filter((s) => !attachedIds.has(s.id));
+  const usageSupported = serverSupportsSkillsRev18(
+    switchServersStore.statusFor(serverId)?.user?.server
+  );
 
   return (
     <ServerPage
@@ -210,6 +216,27 @@ export function AgentSkillsTab({
                   {skill.description && (
                     <p className="text-muted-foreground mt-0.5 text-xs">{skill.description}</p>
                   )}
+                  {usageSupported &&
+                    (() => {
+                      const usage = formatAgentSkillUsage(
+                        skill.usage30dCount ?? 0,
+                        skill.lastUsedAt,
+                        skill.createdAt,
+                        agentName
+                      );
+                      return (
+                        <p
+                          className={`mt-1 flex items-center gap-1 text-xs ${
+                            usage.tone === 'amber'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-muted-foreground'
+                          }`}
+                        >
+                          <TrendingUp className="size-3 shrink-0" />
+                          <span>{usage.text}</span>
+                        </p>
+                      );
+                    })()}
                 </div>
                 <Button
                   variant="ghost"

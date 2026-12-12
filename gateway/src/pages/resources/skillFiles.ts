@@ -33,6 +33,13 @@ export function serverSupportsSkillsRev17(session: Session | null | undefined): 
   return serverSpeaksGatewayRevision(session, SKILLS_SAVED_BY_MIN_GATEWAY_REVISION);
 }
 
+export const SKILLS_USAGE_MIN_GATEWAY_REVISION = 18;
+
+/** Whether the connected Switch server speaks gateway-api >= 18 (30-day skill load usage analytics). */
+export function serverSupportsSkillsRev18(session: Session | null | undefined): boolean {
+  return serverSpeaksGatewayRevision(session, SKILLS_USAGE_MIN_GATEWAY_REVISION);
+}
+
 export const MAX_SKILL_BYTES = 64 * 1024;
 export const MAX_SKILL_EXTRA_FILES = 20;
 export const MAX_SKILL_TOTAL_BYTES = 256 * 1024;

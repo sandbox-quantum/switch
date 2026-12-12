@@ -38,8 +38,9 @@ import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import {
   serverSupportsSkillImport,
-  serverSupportsSkillsRev17,
   serverSupportsSkills,
+  serverSupportsSkillsRev17,
+  serverSupportsSkillsRev18,
 } from '@shared/core/switch-servers/gateway-compatibility';
 import type { LibraryItem, LibraryKind } from '@shared/core/switch-servers/library';
 import { LibraryCard } from './library-card';
@@ -97,6 +98,7 @@ const LibraryPanel = observer(function LibraryPanel() {
   const skillsSupported = serverSupportsSkills(serverDeclaration);
   const skillImportSupported = serverSupportsSkillImport(serverDeclaration);
   const skillSavedBySupported = serverSupportsSkillsRev17(serverDeclaration);
+  const skillUsageSupported = serverSupportsSkillsRev18(serverDeclaration);
   const offeredKinds = skillsSupported ? KINDS : KINDS.filter((k) => k.value !== 'skills');
   const [tab, setTab] = useState<LibraryTab>(
     initialKind === 'skills' && !skillsSupported ? 'references' : (initialKind ?? 'references')
@@ -273,6 +275,7 @@ const LibraryPanel = observer(function LibraryPanel() {
               importNonce={skillImportNonce}
               importSupported={skillImportSupported}
               savedBySupported={skillSavedBySupported}
+              usageSupported={skillUsageSupported}
               resetNonce={skillResetNonce}
             />
           ) : onTypes ? (

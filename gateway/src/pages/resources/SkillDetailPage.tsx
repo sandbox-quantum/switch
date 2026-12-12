@@ -40,9 +40,11 @@ import {
   MAX_SKILL_TOTAL_BYTES,
   serverSupportsSkillImport,
   serverSupportsSkillsRev17,
+  serverSupportsSkillsRev18,
   skillBundleTotalBytes,
   utf8ByteLength,
 } from "./skillFiles";
+import { formatAgentChipUses, formatSkillDetailUsage } from "./skillUsageFormat";
 
 export default function SkillDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -67,6 +69,7 @@ export default function SkillDetailPage() {
   const { session } = useAuth();
   const canImportSkills = serverSupportsSkillImport(session);
   const canShowSavedBy = serverSupportsSkillsRev17(session);
+  const canShowUsage = serverSupportsSkillsRev18(session);
 
   const applyDetail = useCallback((data: SkillDetail) => {
     setSkill(data);
@@ -304,6 +307,25 @@ export default function SkillDetailPage() {
             )
           )}
         </Typography>
+        {canShowUsage &&
+          (() => {
+            const usage = formatSkillDetailUsage(
+              skill.usage_30d_count ?? 0,
+              skill.last_used_at,
+              skill.created_at,
+            );
+            return (
+              <Typography
+                variant="caption"
+                sx={{
+                  display: "block",
+                  color: usage.tone === "amber" ? "warning.main" : "text.secondary",
+                }}
+              >
+                {usage.text}
+              </Typography>
+            );
+          })()}
       </Box>
 
       {skill.trust_status === "alerted" && (
@@ -417,9 +439,13 @@ export default function SkillDetailPage() {
                 to={agentPath(agent.id)}
                 clickable
                 label={
-                  agent.controller_supports_skills === false
-                    ? `${agent.display_name || agent.name} · not active yet`
-                    : agent.display_name || agent.name
+                  [
+                    agent.display_name || agent.name,
+                    canShowUsage ? formatAgentChipUses(agent.usage_30d_count ?? 0) : null,
+                    agent.controller_supports_skills === false ? "not active yet" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
                 }
                 color={agent.controller_supports_skills === false ? "warning" : "default"}
                 variant="outlined"

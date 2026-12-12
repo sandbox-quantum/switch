@@ -6,6 +6,7 @@ import {
   gatewayCompatibility,
   serverSupportsSkillImport,
   serverSupportsSkillsRev17,
+  serverSupportsSkillsRev18,
 } from './gateway-compatibility';
 
 const app: ConsoleGatewaySide = { version: '0.41.0', range: { speaks: 3, accepts: 2 } };
@@ -96,5 +97,15 @@ describe('serverSupportsSkillsRev17', () => {
     expect(serverSupportsSkillsRev17(declared(18, 2))).toBe(true);
     expect(serverSupportsSkillsRev17(null)).toBe(false);
     expect(serverSupportsSkillsRev17({ version: '0.33.0', contracts: {} })).toBe(false);
+  });
+});
+
+describe('serverSupportsSkillsRev18', () => {
+  it('requires gateway-api revision 18 or higher', () => {
+    expect(serverSupportsSkillsRev18(declared(16, 2))).toBe(false);
+    expect(serverSupportsSkillsRev18(declared(17, 2))).toBe(false);
+    expect(serverSupportsSkillsRev18(declared(18, 2))).toBe(true);
+    expect(serverSupportsSkillsRev18(declared(19, 2))).toBe(true);
+    expect(serverSupportsSkillsRev18(null)).toBe(false);
   });
 });

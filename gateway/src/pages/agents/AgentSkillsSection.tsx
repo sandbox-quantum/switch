@@ -15,6 +15,7 @@ import {
 } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router";
+import { useAuth } from "../../data/AuthContext";
 import {
   type SkillSummary,
   attachAgentSkill,
@@ -23,6 +24,8 @@ import {
   loadSkills,
 } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
+import { serverSupportsSkillsRev18 } from "../resources/skillFiles";
+import { formatAgentSkillUsage } from "../resources/skillUsageFormat";
 
 interface ManagedAgentSkillsInfo {
   controller_id?: string | null;
@@ -34,6 +37,7 @@ interface ManagedAgentSkillsInfo {
 
 interface Props {
   agentId: string;
+  agentName?: string;
   managedAgent?: ManagedAgentSkillsInfo | null;
 }
 
@@ -59,7 +63,9 @@ function outdatedControllerNotice(
  * attached to this agent and lets the owner attach or detach their own skills.
  * System skills are intentionally omitted.
  */
-export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
+export default function AgentSkillsSection({ agentId, agentName, managedAgent }: Props) {
+  const { session } = useAuth();
+  const canShowUsage = serverSupportsSkillsRev18(session);
   const [attached, setAttached] = useState<SkillSummary[] | null>(null);
   const [library, setLibrary] = useState<SkillSummary[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -245,6 +251,27 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
                         {skill.description}
                       </Typography>
                     )}
+                    {canShowUsage &&
+                      (() => {
+                        const usage = formatAgentSkillUsage(
+                          skill.usage_30d_count ?? 0,
+                          skill.last_used_at,
+                          skill.created_at,
+                          agentName || "this agent",
+                        );
+                        return (
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              display: "block",
+                              mt: 0.25,
+                              color: usage.tone === "amber" ? "warning.main" : "text.secondary",
+                            }}
+                          >
+                            {usage.text}
+                          </Typography>
+                        );
+                      })()}
                   </MuiLink>
                   <IconButton
                     size="small"

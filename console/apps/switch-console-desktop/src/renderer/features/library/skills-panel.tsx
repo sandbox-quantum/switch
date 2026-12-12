@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  TrendingUp,
   Upload,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -46,6 +47,11 @@ import {
   makeEditableFiles,
 } from './skill-files-section';
 import { SkillImportDialog } from './skill-import-dialog';
+import {
+  formatAgentChipUses,
+  formatSkillCardUsage,
+  formatSkillDetailUsage,
+} from './skill-usage-format';
 
 export const skillsListKey = (workspaceId: string) => ['library-skills', workspaceId] as const;
 export const skillDetailKey = (workspaceId: string, skillId: string) =>
@@ -63,6 +69,7 @@ export function SkillsPanel({
   importNonce = 0,
   importSupported = true,
   savedBySupported = true,
+  usageSupported = true,
   resetNonce = 0,
 }: {
   serverId: string;
@@ -75,6 +82,8 @@ export function SkillsPanel({
   /** Whether the connected server speaks gateway-api >= 16. */
   importSupported?: boolean;
   savedBySupported?: boolean;
+  /** Whether the connected server speaks gateway-api >= 18 (30-day usage analytics). */
+  usageSupported?: boolean;
   /** Incremented when clicking the active Skills tab to return to the list. */
   resetNonce?: number;
 }) {
@@ -158,6 +167,7 @@ export function SkillsPanel({
           skillId={skillId}
           importSupported={importSupported}
           savedBySupported={savedBySupported}
+          usageSupported={usageSupported}
           onBack={() => navigate('library', { serverId, kind: 'skills' })}
           onChanged={invalidateAll}
         />
@@ -320,6 +330,24 @@ export function SkillsPanel({
                         ? 'In 1 agent'
                         : `In ${skill.attachedAgentsCount} agents`}
                   </span>
+                  {usageSupported &&
+                    (() => {
+                      const usage = formatSkillCardUsage(
+                        skill.usage30dCount ?? 0,
+                        skill.lastUsedAt,
+                        skill.createdAt
+                      );
+                      return (
+                        <span
+                          className={`flex items-center gap-1 ${
+                            usage.tone === 'amber' ? 'text-amber-700 dark:text-amber-400' : ''
+                          }`}
+                        >
+                          <TrendingUp className="size-3.5 shrink-0" />
+                          <span className="truncate">{usage.text}</span>
+                        </span>
+                      );
+                    })()}
                 </div>
               </div>
               <div className="absolute top-2.5 right-2.5">
@@ -368,6 +396,7 @@ function SkillDetailView({
   skillId,
   importSupported,
   savedBySupported,
+  usageSupported,
   onBack,
   onChanged,
 }: {
@@ -375,6 +404,7 @@ function SkillDetailView({
   skillId: string;
   importSupported: boolean;
   savedBySupported: boolean;
+  usageSupported: boolean;
   onBack: () => void;
   onChanged: () => Promise<void>;
 }) {
@@ -434,6 +464,24 @@ function SkillDetailView({
         on {new Date(importedAt).toLocaleDateString()}
       </>
     ) : null;
+  const usageLine = usageSupported
+    ? formatSkillDetailUsage(skill.usage30dCount ?? 0, skill.lastUsedAt, skill.createdAt)
+    : null;
+  const combinedSubtitle =
+    subtitleLine || usageLine ? (
+      <span className="flex flex-col gap-0.5">
+        {subtitleLine && <span>{subtitleLine}</span>}
+        {usageLine && (
+          <span
+            className={
+              usageLine.tone === 'amber' ? 'text-amber-700 dark:text-amber-400' : undefined
+            }
+          >
+            {usageLine.text}
+          </span>
+        )}
+      </span>
+    ) : null;
   const trustBanner =
     skill.trustStatus === 'alerted' || skill.trustStatus === 'errored' ? (
       <div className="flex flex-col gap-2">
@@ -463,7 +511,7 @@ function SkillDetailView({
       <SkillEditor
         key={`${skill.id}-${reimportNonce}`}
         heading={skill.title}
-        subtitle={subtitleLine}
+        subtitle={combinedSubtitle}
         headerAction={
           importSupported ? (
             <Button
@@ -551,6 +599,11 @@ function SkillDetailView({
               >
                 <Bot className="text-muted-foreground size-3.5" />
                 {agent.displayName || agent.name}
+                {usageSupported && (
+                  <span className="text-muted-foreground">
+                    · {formatAgentChipUses(agent.usage30dCount ?? 0)}
+                  </span>
+                )}
                 {agent.controllerSupportsSkills === false && (
                   <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:text-amber-200">
                     not active yet

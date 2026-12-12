@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest';
+import {
+  formatAgentChipUses,
+  formatAgentSkillUsage,
+  formatRelativeUsedAt,
+  formatSkillCardUsage,
+  formatSkillDetailUsage,
+  formatUsageCount,
+} from './skill-usage-format';
+
+describe('skill-usage-format', () => {
+  const now = new Date(2026, 11, 12, 15, 30, 0); // 12 Dec 2026, 15:30 local
+  const oldCreated = new Date(2026, 11, 1, 10, 0, 0).toISOString();
+  const newCreated = new Date(2026, 11, 12, 12, 0, 0).toISOString();
+  const todayAt0912 = new Date(2026, 11, 12, 9, 12, 0).toISOString();
+  const yesterday = new Date(2026, 11, 11, 18, 0, 0).toISOString();
+  const dec4 = new Date(2026, 11, 4, 8, 0, 0).toISOString();
+
+  it('formats counts with rounding for large numbers', () => {
+    expect(formatUsageCount(0)).toBe('0');
+    expect(formatUsageCount(14)).toBe('14');
+    expect(formatUsageCount(1000)).toBe('1k');
+    expect(formatUsageCount(1240)).toBe('1.2k');
+  });
+
+  it('formats relative dates for today, yesterday, and earlier', () => {
+    expect(formatRelativeUsedAt(todayAt0912, now)).toBe('today at 09:12');
+    expect(formatRelativeUsedAt(yesterday, now)).toBe('yesterday');
+    expect(formatRelativeUsedAt(dec4, now)).toBe('4 Dec');
+  });
+
+  it('formats skill card and detail usage lines per design', () => {
+    expect(formatSkillCardUsage(0, null, newCreated, now)).toEqual({ text: 'New', tone: 'muted' });
+    expect(formatSkillCardUsage(0, null, oldCreated, now)).toEqual({
+      text: 'Never used in 30 days',
+      tone: 'amber',
+    });
+    expect(formatSkillCardUsage(1, todayAt0912, oldCreated, now)).toEqual({
+      text: 'Used once in 30 days · last used today at 09:12',
+      tone: 'muted',
+    });
+    expect(formatSkillCardUsage(1200, yesterday, oldCreated, now)).toEqual({
+      text: 'Used 1.2k times in 30 days · last used yesterday',
+      tone: 'muted',
+    });
+    expect(formatSkillDetailUsage(5, dec4, oldCreated, now)).toEqual({
+      text: 'Used 5 times in 30 days, last used 4 Dec',
+      tone: 'muted',
+    });
+  });
+
+  it('formats attached chip uses and per-agent usage lines', () => {
+    expect(formatAgentChipUses(0)).toBe('0 uses');
+    expect(formatAgentChipUses(1)).toBe('1 use');
+    expect(formatAgentChipUses(14)).toBe('14 uses');
+    expect(formatAgentSkillUsage(0, null, oldCreated, 'reviewer', now)).toEqual({
+      text: 'Never used by reviewer in 30 days',
+      tone: 'amber',
+    });
+    expect(formatAgentSkillUsage(3, yesterday, oldCreated, 'reviewer', now)).toEqual({
+      text: 'Used 3 times by reviewer in 30 days · last yesterday',
+      tone: 'muted',
+    });
+  });
+});

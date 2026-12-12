@@ -8,6 +8,8 @@ export type LibrarySkillAttachedAgent = {
   name: string;
   displayName: string | null;
   controllerSupportsSkills?: boolean | null;
+  usage30dCount?: number;
+  lastUsedAt?: string | null;
 };
 
 export type SkillTrustStatus = 'clean' | 'alerted' | 'errored';
@@ -30,6 +32,8 @@ export type LibrarySkillSummary = {
   savedByAgentName?: string | null;
   templateId?: string | null;
   templateUpdateAvailable?: boolean;
+  usage30dCount?: number;
+  lastUsedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };

@@ -1,11 +1,14 @@
 import { Box, Link as MuiLink, Typography } from "@mui/material";
 import { useMemo } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
+import { useAuth } from "../../data/AuthContext";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
 import { type SkillSummary, loadSkills } from "../../data/api";
 import { MONO_SX, formatDateTime } from "../../theme/format";
 import { useLoad } from "../workspace/useLoad";
 import { ListBody, countColumn, descriptionColumn, useRefetchOnRefresh } from "./resourceList";
+import { serverSupportsSkillsRev18 } from "./skillFiles";
+import { formatWebTableUsage } from "./skillUsageFormat";
 
 interface Props {
   refreshKey: number;
@@ -22,6 +25,8 @@ const SEARCH = {
 
 export default function SkillsTab({ refreshKey }: Props) {
   const navigate = useNavigate();
+  const { session } = useAuth();
+  const canShowUsage = serverSupportsSkillsRev18(session);
   const { data, error, loading, refetch } = useLoad(loadSkills);
   useRefetchOnRefresh(refreshKey, refetch);
   const rows = useMemo(() => data ?? [], [data]);
@@ -53,6 +58,39 @@ export default function SkillsTab({ refreshKey }: Props) {
       },
       descriptionColumn(),
       countColumn("attached_agents_count", "Agents", 90),
+      ...(canShowUsage
+        ? [
+            {
+              field: "usage_30d_count",
+              headerName: "Used, 30 days",
+              width: 170,
+              type: "number" as const,
+              valueGetter: (_value: unknown, row: SkillSummary) => row.usage_30d_count ?? 0,
+              renderCell: ({ row }: { row: SkillSummary }) => {
+                const usage = formatWebTableUsage(
+                  row.usage_30d_count ?? 0,
+                  row.last_used_at,
+                  row.created_at,
+                );
+                return (
+                  <Typography
+                    variant="body2"
+                    sx={{
+                      color:
+                        usage.tone === "amber"
+                          ? "warning.main"
+                          : usage.tone === "muted"
+                            ? "text.secondary"
+                            : "text.primary",
+                    }}
+                  >
+                    {usage.text}
+                  </Typography>
+                );
+              },
+            },
+          ]
+        : []),
       {
         field: "updated_at",
         headerName: "Updated",
@@ -62,7 +100,7 @@ export default function SkillsTab({ refreshKey }: Props) {
         valueFormatter: (value) => formatDateTime(value as Date | null),
       },
     ],
-    [],
+    [canShowUsage],
   );
 
   return (
