@@ -39,6 +39,8 @@ export type ConnectorCardView = {
   description: string;
   /** The muted line beside its badge: its category, or more. */
   meta: string;
+  /** Raw catalog category used for grouping/filtering (falls back to `meta` when absent). */
+  category?: string;
   /** Not built yet: listed in a section of its own, and opening nothing. */
   comingSoon: boolean;
   /** Active behind `beta_connectors`: shows a subtle Beta badge. */

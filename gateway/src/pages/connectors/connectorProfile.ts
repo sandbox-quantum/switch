@@ -433,6 +433,7 @@ export function connectorCardView(
     name: connection.name,
     description: connection.description,
     meta,
+    category: connection.category,
     comingSoon: !connection.enabled,
     beta: Boolean(connection.beta),
     blocked: !connection.workspace_enabled || !connection.connectable,

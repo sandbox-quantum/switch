@@ -117,12 +117,16 @@ describe("the Connectors catalogue", () => {
 
     expect(await screen.findByRole("img", { name: "Atlassian connected" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
-    const shown = screen.getAllByText(/^(Google Workspace|Atlassian|Datadog|Asana)$/).map((node) => node.textContent);
-    expect(shown).toEqual(["Atlassian", "Datadog", "Google Workspace", "Asana"]);
+    expect(screen.getByRole("heading", { name: /^Connected/ })).toBeTruthy();
     expect(screen.getByRole("heading", { name: /^Supported/ })).toBeTruthy();
     const soon = screen.getByRole("region", { name: /^Coming soon/ });
+    // Coming soon starts collapsed on Discover until opened or searched.
+    expect(within(soon).queryByText("Asana")).toBeNull();
+    fireEvent.click(within(soon).getByRole("button", { name: /Coming soon/ }));
     expect(within(soon).getByText("Asana")).toBeTruthy();
     expect(within(soon).queryByText("Datadog")).toBeNull();
+    const shown = screen.getAllByText(/^(Google Workspace|Atlassian|Datadog|Asana)$/).map((node) => node.textContent);
+    expect(shown).toEqual(["Atlassian", "Datadog", "Google Workspace", "Asana"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Yours" }));
     expect(screen.getByText("Atlassian")).toBeTruthy();
@@ -439,6 +443,7 @@ describe("the Connectors catalogue", () => {
     renderPage();
 
     expect(await screen.findByText("Off in this workspace")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("region", { name: /^Coming soon/ })).getByRole("button", { name: /Coming soon/ }));
     const shown = screen.getAllByText(/^(Google Workspace|Atlassian|Datadog|Asana)$/).map((node) => node.textContent);
     expect(shown).toEqual(["Datadog", "Google Workspace", "Atlassian", "Asana"]);
   });
@@ -680,6 +685,49 @@ describe("the Connectors catalogue", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Atlassian/ }));
     expect(screen.getByTestId("where").textContent).toBe("/connectors/atlassian");
+  });
+
+  it("filters connectors by consolidated category pills and All / Stable / Beta release tier", async () => {
+    signedIn();
+    const stripe = serviceConnection({
+      slug: "stripe",
+      name: "Stripe",
+      category: "Payments",
+      beta: true,
+    });
+    const zoom = serviceConnection({
+      slug: "zoom",
+      name: "Zoom",
+      category: "Meetings",
+      beta: true,
+    });
+    answer({ "GET /service-connections": { connections: [google, datadog, stripe, zoom, asana] } });
+    renderPage();
+
+    expect(await screen.findByText("Stripe")).toBeTruthy();
+    const categories = screen.getByRole("group", { name: "Connector categories" });
+    expect(within(categories).getByRole("button", { name: /^Code & DevOps/ })).toBeTruthy();
+    expect(within(categories).getByRole("button", { name: /^CRM, Support & Commerce/ })).toBeTruthy();
+
+    // Filter to Stable (non-beta only)
+    const tier = screen.getByRole("group", { name: "Release tier" });
+    fireEvent.click(within(tier).getByRole("button", { name: "Stable" }));
+    expect(screen.getByText("Google Workspace")).toBeTruthy();
+    expect(screen.getByText("Datadog")).toBeTruthy();
+    expect(screen.queryByText("Stripe")).toBeNull();
+    expect(screen.queryByText("Zoom")).toBeNull();
+
+    // Filter to Beta only
+    fireEvent.click(within(tier).getByRole("button", { name: "Beta" }));
+    expect(screen.getByText("Stripe")).toBeTruthy();
+    expect(screen.getByText("Zoom")).toBeTruthy();
+    expect(screen.queryByText("Google Workspace")).toBeNull();
+    expect(screen.queryByRole("region", { name: /^Coming soon/ })).toBeNull();
+
+    // Combine Beta with category pill
+    fireEvent.click(within(categories).getByRole("button", { name: /^Meetings/ }));
+    expect(screen.getByText("Zoom")).toBeTruthy();
+    expect(screen.queryByText("Stripe")).toBeNull();
   });
 });
 
