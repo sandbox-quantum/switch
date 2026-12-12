@@ -65,7 +65,8 @@ describe("Cline's provider settings for the provider gateway", () => {
       lastUsedProvider: 'groq',
       providers: { groq: { settings, tokenSource: 'manual' } },
     });
-    expect((await stat(join(dir, 'providers.json'))).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32')
+      expect((await stat(join(dir, 'providers.json'))).mode & 0o777).toBe(0o600);
     expect(await writeClineGatewaySettings(dir, {})).toEqual({});
     expect(clineProviderSettingsFile(settings)).toContain('"lastUsedProvider":"groq"');
   });

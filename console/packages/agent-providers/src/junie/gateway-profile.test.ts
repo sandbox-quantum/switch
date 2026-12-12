@@ -85,7 +85,7 @@ describe("Junie's model profile at the provider gateway", () => {
       region: 'eu-central-1',
       root: '/agents/a1',
     });
-    expect(env.JUNIE_HOME).toBe('/agents/a1/junie-home');
+    expect(env.JUNIE_HOME).toBe(join('/agents/a1', 'junie-home'));
     expect(JSON.parse(env[JUNIE_GATEWAY_PROXY]!)).toEqual({
       name: 'switch-bedrock',
       kind: 'Bedrock',
@@ -120,7 +120,7 @@ describe("Junie's model profile at the provider gateway", () => {
     });
     const profile = join(dir, 'models', 'switch.json');
     expect(JSON.parse(await readFile(profile, 'utf8')).id).toBe('grok-4');
-    expect((await stat(profile)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await stat(profile)).mode & 0o777).toBe(0o600);
   });
 
   it('switches the home to the Bedrock proxy, and back', async () => {
