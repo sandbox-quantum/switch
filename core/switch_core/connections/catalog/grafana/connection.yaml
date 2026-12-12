@@ -3,7 +3,7 @@ name: Grafana
 category: Observability
 description: Query Grafana Cloud dashboards, metrics, logs, traces and alerts, and manage dashboards and alert rules, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: Grafana Labs
 links:
   documentation: https://grafana.com/docs/grafana-cloud/ai-tools/mcp-servers/cloud-mcp/
