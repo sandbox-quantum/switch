@@ -182,6 +182,60 @@ describe('giving a machine a provider login', () => {
     expect(mocks.giveMachineLogin).toHaveBeenCalledOnce();
   });
 
+  it('holds a model provider key on a Switch Cloud box to the model providers the box offers', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      { ...machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }), kind: 'ec2' },
+      {
+        ...machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),
+        id: 'controller-2',
+      },
+    ]);
+    const give = (machineId: string, provider: string, key: Record<string, string>) =>
+      managedAgentsController.giveMachineLogin({
+        serverId: 'server-1',
+        machineId,
+        provider,
+        login: {
+          source: 'model-key',
+          key: 'model-key-placeholder',
+          model: '',
+          baseUrl: '',
+          region: '',
+          project: '',
+          ...key,
+        } as never,
+        fingerprint: FINGERPRINT,
+      });
+    // Through the box's gateway: xAI and Groq for Pi, Bedrock for Junie.
+    await give('controller-1', 'pi', { provider: 'xai' });
+    await give('controller-1', 'pi', { provider: 'groq' });
+    await give('controller-1', 'junie', { provider: 'amazon-bedrock', region: 'eu-central-1' });
+    expect(mocks.giveMachineLogin).toHaveBeenCalledTimes(3);
+    const [, , provider, sealed] = mocks.giveMachineLogin.mock.calls[0]!;
+    expect(
+      JSON.parse(
+        openProviderLogin({ keys, controllerId: 'controller-1', provider, sealed }).credential
+      )
+    ).toMatchObject({ provider: 'xai' });
+    // Not one the box doesn't offer the provider, nor an endpoint of one's own there.
+    await expect(
+      give('controller-1', 'cline', {
+        provider: 'vertex',
+        key: JSON.stringify(SERVICE_ACCOUNT_KEY_FIXTURE),
+        project: 'example-project',
+        region: 'europe-west1',
+      })
+    ).rejects.toThrow('cannot use a Vertex AI key');
+    await expect(
+      give('controller-1', 'pi', { provider: 'openai', baseUrl: 'https://llm.example.test/v1' })
+    ).rejects.toThrow('cannot be pointed at another OpenAI endpoint');
+    // A machine of one's own takes only what the CLI takes there.
+    await expect(give('controller-2', 'pi', { provider: 'xai' })).rejects.toThrow(
+      'cannot use a xAI key'
+    );
+    expect(mocks.giveMachineLogin).toHaveBeenCalledTimes(3);
+  });
+
   it("sends this computer's own sign-in, for a provider that has one", async () => {
     mocks.fetchManagementControllers.mockResolvedValue([
       machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }),

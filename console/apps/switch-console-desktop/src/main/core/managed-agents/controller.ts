@@ -21,6 +21,7 @@ import {
 } from '@switch-console/chat-ui/model/box-model-logins';
 import { browserSignInState } from '@switch-console/chat-ui/model/browser-sign-in';
 import type { ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
+import { modelKeyOn } from '@switch-console/chat-ui/model/provider-catalogue';
 import { agentMigrationService } from '@main/core/agent-migration/agent-migration';
 import { embeddedControllerService } from '@main/core/embedded-controller/embedded-controllers';
 import { hostControllerService } from '@main/core/host-controllers/host-controllers';
@@ -65,16 +66,17 @@ import { withReachableServerWorkspaceSession } from '@main/core/workspaces/works
 import { requireWorkspaceForServer } from '@main/core/workspaces/workspaces-store';
 import { log } from '@main/lib/logger';
 import type { MachineEnrollment } from '@shared/core/managed-agents/machine-enrollment';
-import type {
-  AdvancedConfigField,
-  ManagedAgentChanges,
-  ManagedAgentView,
-  MachineDetail,
-  MachineLoginOutcome,
-  MachineSealingKey,
-  ManagedMachine,
-  OwnedMachine,
-  ThisComputerReport,
+import {
+  type AdvancedConfigField,
+  isCloudMachine,
+  type MachineDetail,
+  type MachineLoginOutcome,
+  type MachineSealingKey,
+  type ManagedAgentChanges,
+  type ManagedAgentView,
+  type ManagedMachine,
+  type OwnedMachine,
+  type ThisComputerReport,
 } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
@@ -350,7 +352,7 @@ export const managedAgentsController = createRPCController({
     withReachableServerWorkspaceSession(params.serverId, async (server) => {
       const { controller, key } = await sealingKeyFor(server, params.machineId);
       const publicKey = keyToSealTo(controller.name, key, params.fingerprint);
-      const login = await loginToGive(params.provider, params.login);
+      const login = await loginToGive(params.provider, params.login, isCloudMachine(controller));
       if (key.state === 'first-use') await sealingKeyPins.set(server.id, controller.id, publicKey);
       const { operationId } = await giveMachineLogin(
         server,
@@ -654,10 +656,16 @@ function definitionBody(changes: ManagedAgentChanges['definition']): Record<stri
   return body;
 }
 
-/** The login a machine is given, from what was typed or this computer's own sign-in. */
+/**
+ * The login a machine is given, from what was typed or this computer's own
+ * sign-in. A model provider key is held to the model providers the provider
+ * takes there: on a Switch Cloud box (`cloud`), the box's own list, which the
+ * provider gateway fronts (`modelKeyOn`).
+ */
 async function loginToGive(
   provider: AgentProviderId,
-  input: MachineLoginInput
+  input: MachineLoginInput,
+  cloud: boolean
 ): Promise<ProviderLogin> {
   if (input.source === 'vertex') {
     if (!signsInThroughVertex(provider)) throw new Error(VERTEX_PROVIDERS_ONLY);
@@ -678,7 +686,7 @@ async function loginToGive(
     const credential = modelKeyLoginCredential(input);
     const refusal = modelKeyRefusal(
       providerDisplayName(provider) ?? provider,
-      providerSupport(provider).modelKey,
+      modelKeyOn(providerSupport(provider), cloud),
       parseModelKeyLogin(credential)
     );
     if (refusal) throw new Error(refusal);
