@@ -34,7 +34,10 @@ vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {}, emit: () => {} },
 }));
 
-import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
+import {
+  providerLoginKinds,
+  supportWithFlag,
+} from '@switch-console/chat-ui/model/provider-catalogue';
 import { GiveMachineLogin } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import { providerSupport } from '@shared/core/providers/agent-provider-registry';
@@ -143,10 +146,17 @@ async function chooseVertex(el: HTMLElement): Promise<void> {
 
 describe('giving a machine a Claude login through Vertex AI', () => {
   it('offers Vertex AI as a third Claude login', () => {
+    // Amazon Bedrock follows only where the server's additional_agent_providers is on.
+    expect(
+      providerLoginKinds(supportWithFlag(providerSupport('claude'), false), true).map(
+        (kind) => kind.label
+      )
+    ).toEqual(['Setup token', 'API key', 'Vertex AI']);
     expect(providerLoginKinds(providerSupport('claude'), true).map((kind) => kind.label)).toEqual([
       'Setup token',
       'API key',
       'Vertex AI',
+      'Amazon Bedrock',
     ]);
     expect(
       providerLoginKinds(providerSupport('codex'), true).map((kind) => kind.value)
