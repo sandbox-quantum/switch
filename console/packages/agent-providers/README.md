@@ -443,8 +443,8 @@ running after a single prompt. On Windows Cline
 starts a stdio server through the shell, so a command or argument with a space
 is quoted. A login Switch gives it is `CLINE_API_KEY`: a Cline API key, or a
 model provider's key (`model-key`) with `CLINE_PROVIDER` naming the provider
-in Cline's words (`anthropic`, `openai-native`, `gemini`, `vertex`,
-`bedrock`, `xai`, `openrouter`, `groq`), `CLINE_MODEL` the model and, for
+in Cline's words (`anthropic`, `openai-native`, `gemini`, `bedrock`,
+`xai`, `openrouter`, `groq`; never Vertex AI), `CLINE_MODEL` the model and, for
 Bedrock, `AWS_REGION`. On Switch Cloud `CLINE_API_KEY` holds the agent's
 gateway token, and the gateway's address goes in a provider settings file
 (`CLINE_PROVIDER_SETTINGS_PATH`), since Cline reads no endpoint from its

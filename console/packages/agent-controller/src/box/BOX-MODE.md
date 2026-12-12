@@ -65,14 +65,16 @@ Each item below is gated on box mode, with a test for box on and one showing box
   | Goose | yes | yes | yes | | | yes | yes | yes | yes |
   | Pi | yes | yes | yes | | yes | yes | yes | yes | yes |
   | Qwen Code | yes | yes | yes | | | Mantle regions only | yes | yes | yes |
-  | Cline | yes | yes | yes | | yes | yes | yes | yes | yes |
+  | Cline | yes | yes | yes | | | yes | yes | yes | yes |
   | Junie | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 
   - Claude Code's Anthropic and Vertex AI logins are offered on every server; the rest of the table only with the
     flag on.
   - Goose has no Vertex AI host setting and mints its own Google token, so it gets no Vertex AI.
-  - Qwen Code and Cline take a Vertex AI token only from a token exchange, which the gateway doesn't serve: so Qwen
-    Code gets no Vertex AI, and Cline no Claude on Vertex AI. Pi's and Qwen Code's Vertex AI clients speak only Gemini.
+  - Qwen Code takes a Vertex AI token only from a token exchange, which the gateway doesn't serve, so it gets no
+    Vertex AI. Neither does Cline: its Claude on Vertex AI needs that exchange too, and though its Gemini there could
+    reach the gateway with a key, a Vertex AI login doesn't say which of the two it is for, so Cline is offered no
+    Vertex AI at all (`CLINE_SUPPORT` in `support.ts`). Pi's Vertex AI client speaks only Gemini.
   - Qwen Code has no Bedrock client: it reaches Bedrock as Anthropic, through Bedrock's Mantle API, which runs in
     fewer regions than Bedrock (`MANTLE_REGIONS` in `cloud-regions.ts`).
   - Mistral, DeepSeek and DashScope are not offered as model providers on a box, nor is a person's own endpoint.
