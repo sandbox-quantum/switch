@@ -1040,6 +1040,8 @@ export const workspacesController = createRPCController({
       yamlText: string | null;
       inputs: Record<string, string | number | boolean>;
       templateName: string;
+      templateId?: string | null;
+      skillResolutions?: Record<string, 'rename' | 'use_existing'>;
       /** Where the run was started, for the agents it makes. */
       entryPoint: UiEntryPoint;
     }

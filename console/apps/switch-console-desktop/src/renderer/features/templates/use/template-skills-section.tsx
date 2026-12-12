@@ -74,7 +74,9 @@ export function TemplateSkillsPreviewSection({
                       : row.status === 'clash'
                         ? 'Name in use'
                         : row.status === 'reused'
-                          ? 'Reused'
+                          ? row.willUpdate
+                            ? 'Updated'
+                            : 'Reused'
                           : row.status === 'built_in'
                             ? 'Built in'
                             : 'Not found'}
@@ -87,9 +89,11 @@ export function TemplateSkillsPreviewSection({
                     : row.status === 'clash'
                       ? 'You already have a different skill with this name.'
                       : row.status === 'reused'
-                        ? row.reusedFromTemplate
-                          ? 'Your copy from the last time you used this template.'
-                          : 'From your Library.'
+                        ? row.willUpdate
+                          ? 'Updated in your Library from this template.'
+                          : row.reusedFromTemplate
+                            ? 'Your copy from the last time you used this template.'
+                            : 'From your Library.'
                         : row.status === 'built_in'
                           ? "Switch's own skill."
                           : `This template needs a skill called ${row.name} that you don't have.`}

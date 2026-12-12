@@ -3798,8 +3798,12 @@ export async function runTemplateWithAgents(
     yamlText: string | null;
     inputs: Record<string, string | number | boolean>;
     templateName: string;
+    templateId?: string | null;
+    skillResolutions?: Record<string, 'rename' | 'use_existing'>;
   }
 ): Promise<TemplateRunResult> {
+  const hasResolutions =
+    body.skillResolutions !== undefined && Object.keys(body.skillResolutions).length > 0;
   return postTemplateRun(server, '/rooms/from-template', {
     agents: body.agents.map((a) => ({
       slot: a.slot,
@@ -3821,6 +3825,8 @@ export async function runTemplateWithAgents(
     yaml: body.yamlText,
     inputs: body.inputs,
     template_name: body.templateName,
+    ...(body.templateId ? { template_id: body.templateId } : {}),
+    ...(hasResolutions ? { skill_resolutions: body.skillResolutions } : {}),
   });
 }
 
@@ -3839,6 +3845,7 @@ export type TemplateSkillPreviewRow = {
   suggestedSlug: string | null;
   existingSkillId: string | null;
   reusedFromTemplate?: boolean;
+  willUpdate?: boolean;
 };
 
 export type TemplateSkillPreviewPanel = {
@@ -3875,6 +3882,7 @@ export async function previewTemplateSkills(
         suggested_slug: string | null;
         existing_skill_id: string | null;
         reused_from_template?: boolean;
+        will_update?: boolean;
       }[];
     }[];
   };
@@ -3891,6 +3899,7 @@ export async function previewTemplateSkills(
         suggestedSlug: row.suggested_slug ?? null,
         existingSkillId: row.existing_skill_id ?? null,
         reusedFromTemplate: row.reused_from_template ?? false,
+        willUpdate: row.will_update ?? false,
       })),
     })),
   };

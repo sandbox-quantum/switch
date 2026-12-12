@@ -465,11 +465,10 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         workspaceId: workspaceId as string,
         templateId: params.templateId as string,
       }),
-    enabled: isV2 && workspaceId !== null && Boolean(params.templateId) && skillPreviewSupported,
+    enabled: workspaceId !== null && Boolean(params.templateId) && skillPreviewSupported,
+    retry: false,
   });
-  const skillPanels = isV2
-    ? (skillPreviewQuery.data?.skillPlan ?? EMPTY_SKILL_PANELS)
-    : EMPTY_SKILL_PANELS;
+  const skillPanels = skillPreviewQuery.data?.skillPlan ?? EMPTY_SKILL_PANELS;
   const missingSkill = useMemo(
     () => skillPanels.flatMap((panel) => panel.skills).find((row) => row.status === 'not_found'),
     [skillPanels]
@@ -1208,6 +1207,8 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         yamlText: room?.coreYaml ?? null,
         inputs: room?.inputs ?? {},
         templateName: loaded.name,
+        ...(templateId ? { templateId } : {}),
+        ...(Object.keys(skillResolutions).length > 0 ? { skillResolutions } : {}),
         entryPoint: 'template',
       });
     } catch (e) {
@@ -2295,7 +2296,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                         toggle={null}
                       />
                     ))}
-                  {isV2 && (
+                  {(skillPanels.length > 0 || skillPreviewQuery.isError) && (
                     <TemplateSkillsPreviewSection
                       panels={skillPanels}
                       templateName={loaded.name}

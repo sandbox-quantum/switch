@@ -119,10 +119,26 @@ describe('TemplateSkillsPreviewSection', () => {
     expect(onSubmit).toHaveBeenCalledWith({ 'pr-review': 'use_existing' });
   });
 
-  it('shows a visible alert when preview fails', async () => {
+  it('shows a visible alert when preview fails and shows Updated for willUpdate rows', async () => {
     await render(
       <TemplateSkillsPreviewSection
-        panels={[]}
+        panels={[
+          {
+            slot: 'helper',
+            agentName: 'Helper',
+            skills: [
+              {
+                name: 'auto-sync',
+                kind: 'inline',
+                status: 'reused',
+                suggestedSlug: null,
+                existingSkillId: 'sk-auto',
+                reusedFromTemplate: false,
+                willUpdate: true,
+              },
+            ],
+          },
+        ]}
         templateName="broken-kit"
         values={{}}
         skillResolutions={{}}
@@ -133,6 +149,11 @@ describe('TemplateSkillsPreviewSection', () => {
     const alert = container!.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain(
       'Could not preview skills for this template: Invalid skill name'
+    );
+    expect(container!.textContent).toContain('Updated');
+    expect(container!.textContent).toContain('Updated in your Library from this template.');
+    expect(container!.textContent).not.toContain(
+      'Your copy from the last time you used this template.'
     );
   });
 });

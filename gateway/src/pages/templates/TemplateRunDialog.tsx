@@ -147,8 +147,7 @@ export default function TemplateRunDialog({
         setTemplateContent(content);
         const parsedParams = parseTemplateParams(content);
         setParams(parsedParams);
-        const isV2 = /^version:\s*2(?:\s|#|$)/m.test(content);
-        if (isV2 && canPreviewSkills) {
+        if (canPreviewSkills) {
           try {
             const preview = await previewTemplateSkills(templateId);
             if (!active) return;
@@ -343,7 +342,9 @@ export default function TemplateRunDialog({
                                 : row.status === "clash"
                                   ? "Name in use"
                                   : row.status === "reused"
-                                    ? "Reused"
+                                    ? row.will_update
+                                      ? "Updated"
+                                      : "Reused"
                                     : row.status === "built_in"
                                       ? "Built in"
                                       : "Not found"
@@ -370,9 +371,11 @@ export default function TemplateRunDialog({
                             : row.status === "clash"
                               ? "You already have a different skill with this name."
                               : row.status === "reused"
-                                ? row.reused_from_template
-                                  ? "Your copy from the last time you used this template."
-                                  : "From your Library."
+                                ? row.will_update
+                                  ? "Updated in your Library from this template."
+                                  : row.reused_from_template
+                                    ? "Your copy from the last time you used this template."
+                                    : "From your Library."
                                 : row.status === "built_in"
                                   ? "Switch's own skill."
                                   : `This template needs a skill called ${row.name} that you don't have.`}

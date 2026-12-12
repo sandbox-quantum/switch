@@ -449,8 +449,10 @@ function SkillDetailView({
       <div className="flex flex-col gap-2">
         {skill.templateUpdateAvailable && (
           <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
-            <strong>Template update available.</strong> The template this skill came from has newer
-            content, and your edited copy was kept.
+            <strong>Template update available.</strong>{' '}
+            {skill.editedSinceImport
+              ? 'The template this skill came from has newer content, and your edited copy was kept.'
+              : 'The template this skill came from has newer content.'}
           </div>
         )}
         {skill.trustStatus === 'alerted' ? (

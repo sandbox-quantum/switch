@@ -308,8 +308,10 @@ export default function SkillDetailPage() {
 
       {skill.template_update_available && (
         <Alert severity="warning">
-          <strong>Template update available.</strong> The template this skill came from has newer
-          content, and your edited copy was kept.
+          <strong>Template update available.</strong>{" "}
+          {skill.edited_since_import
+            ? "The template this skill came from has newer content, and your edited copy was kept."
+            : "The template this skill came from has newer content."}
         </Alert>
       )}
 

@@ -3721,6 +3721,7 @@ export interface TemplateSkillPreviewRow {
   suggested_slug: string | null;
   existing_skill_id: string | null;
   reused_from_template?: boolean;
+  will_update?: boolean;
 }
 
 export interface TemplateSkillPreviewPanel {
