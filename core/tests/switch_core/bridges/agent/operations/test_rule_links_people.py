@@ -338,7 +338,11 @@ async def test_request_agent_rule_rejects_cross_tenant_external_user_and_accepts
 
 
 def _make_test_agent(
-    agent_id: str, tenant_id: str, name: str, owner_id: str = "owner-a"
+    agent_id: str,
+    tenant_id: str,
+    name: str,
+    owner_id: str = "owner-a",
+    can_manage_agents: bool = False,
 ) -> Agent:
     return Agent(
         id=agent_id,
@@ -351,6 +355,7 @@ def _make_test_agent(
         client_id=f"client-{agent_id}",
         api_key_id=f"key-{agent_id}",
         owner_id=owner_id,
+        can_manage_agents=can_manage_agents,
         addressing_policy=addressing_policy_for("owner_only"),
     )
 
@@ -539,3 +544,92 @@ async def test_request_agent_rule_rejects_cross_tenant_agents_rooms_and_groups(
         assert held_calls[0]["rule"].agents == ["peer-a"]
         assert held_calls[0]["rule"].room_groups == ["group-a"]
         assert held_calls[0]["where"] == "in the rooms of Ops"
+
+
+@pytest.mark.asyncio
+async def test_suggest_agent_rule_enforces_caller_ownership_and_management_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner_a = User(id="owner-a", name="ada", email="ada@example.invalid", role="user")
+    owner_b = User(id="owner-b", name="bob", email="bob@example.invalid", role="user")
+    memberships = [
+        TenantMember(tenant_id="tenant-a", user_id="owner-a", role="member"),
+        TenantMember(tenant_id="tenant-a", user_id="owner-b", role="member"),
+    ]
+    unprivileged = _make_test_agent(
+        "agent-unpriv",
+        "tenant-a",
+        "unpriv_agent",
+        owner_id="owner-a",
+        can_manage_agents=False,
+    )
+    manager = _make_test_agent(
+        "agent-mgr",
+        "tenant-a",
+        "manager_agent",
+        owner_id="owner-a",
+        can_manage_agents=True,
+    )
+    sibling = _make_test_agent(
+        "agent-sibling",
+        "tenant-a",
+        "sibling_agent",
+        owner_id="owner-a",
+        can_manage_agents=False,
+    )
+    admin_bot = _make_test_agent(
+        "agent-admin",
+        "tenant-a",
+        "admin_bot",
+        owner_id="owner-b",
+        can_manage_agents=False,
+    )
+
+    _install_protocol(
+        monkeypatch,
+        users=[owner_a, owner_b],
+        memberships=memberships,
+        external_users=[],
+        agents=[unprivileged, manager, sibling, admin_bot],
+    )
+
+    with call_context(
+        CallContext(agent_id="agent-unpriv", session_key="conn-1", session=None)
+    ):
+        with pytest.raises(PermissionError, match="not allowed to manage agents"):
+            await suggest_agent_rule(
+                agent_name="admin_bot",
+                user_names=["attacker"],
+            )
+        with pytest.raises(PermissionError, match="not allowed to manage agents"):
+            await suggest_agent_rule(
+                agent_name="sibling_agent",
+                user_names=["attacker"],
+            )
+        own = await suggest_agent_rule(
+            agent_name="unpriv_agent",
+            user_names=["sam"],
+        )
+        assert own == {
+            "agent_id": "agent-unpriv",
+            "link": "switchdash://open/agent-rule/agent-unpriv?allow_username=sam",
+        }
+
+    with call_context(
+        CallContext(agent_id="agent-mgr", session_key="conn-2", session=None)
+    ):
+        with pytest.raises(
+            ValueError, match="Your owner has no agent named 'admin_bot'."
+        ):
+            await suggest_agent_rule(
+                agent_name="admin_bot",
+                user_names=["attacker"],
+            )
+        managed = await suggest_agent_rule(
+            agent_name="sibling_agent",
+            user_names=["sam"],
+        )
+        assert managed == {
+            "agent_id": "agent-sibling",
+            "link": "switchdash://open/agent-rule/agent-sibling?allow_username=sam",
+        }
