@@ -16,6 +16,7 @@ or an account that has had its allowance of prompts for the hour.
 """
 
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -42,7 +43,7 @@ from switch_core.db.models import (
     ExternalUserLinkRequest,
 )
 from switch_core.db.session_scope import tenant_session
-from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.external_user_store import ExternalUserStore, NoSuchLink
 from switch_core.db.stores.user_store import UserStore
 from switch_core.telemetry.service import TelemetryService
 
@@ -395,13 +396,14 @@ async def _cancel(
     user_id = request.user_id
     claim = await external_user_store.get_claim(session, account.id, user_id)
     older = claim is not None and claim.verified_at is None
+    await session.delete(request)
     if declined and older:
-        await external_user_store.release(session, account, user_id)
+        with suppress(NoSuchLink):
+            await external_user_store.release(session, account, user_id)
         linked = await user_store.get(session, user_id)
         action, reason = AuditAction.BRIDGE_IDENTITY_RELEASED, "declined"
         outcome = declined_older(linked.name if linked is not None else "someone")
     else:
-        await session.delete(request)
         action = AuditAction.BRIDGE_IDENTITY_LINK_CANCELLED
         reason = "declined" if declined else "wrong_number"
         outcome = DECLINED if declined else WRONG_NUMBER
