@@ -363,7 +363,9 @@ async def list_service_connections(
                 "reconnect_reason": None if reconnect is None else reconnect[1],
                 "consent": None if connection is None else connection.consent,
                 "external_identity": (
-                    None if connection is None else connection.external_identity
+                    None
+                    if connection is None or not connection.external_identity
+                    else connection.external_identity
                 ),
                 # Whether the caller may disconnect it: their own connection,
                 # the only one listed here, while they have one.

@@ -37,6 +37,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -989,17 +990,29 @@ class OAuthAdapter:
         self, signed_in: SignIn, choices: Mapping[str, str]
     ) -> Identity:
         """The account a sign-in just made acts as: named in its token
-        response, for an entry that reads it there, or asked of the vendor."""
+        response, for an entry that reads it there, verified via MCP for an
+        opaque-identity server, or asked of the vendor."""
+        checked = self._checked(choices)
+        if self._identity.opaque:
+            assert self._mcp_url is not None
+            await self._verify_mcp_token(
+                signed_in.secret.access_token or "", render(self._mcp_url, checked)
+            )
+            return self._in_tenant(
+                Identity(
+                    f"{self._definition.slug}:{secrets.token_urlsafe(16)}",
+                    self._identity.label,
+                ),
+                checked,
+            )
         if not self._identity.token_response:
             return await self.identify(signed_in.secret.access_token or "", choices)
-        return self._in_tenant(
-            self._identity_of(signed_in.answer), self._checked(choices)
-        )
+        return self._in_tenant(self._identity_of(signed_in.answer), checked)
 
     async def identify(self, access_token: str, choices: Mapping[str, str]) -> Identity:
         """The account the token acts as, as the catalog says to read it."""
         checked = self._checked(choices)
-        if self._identity.token_response:
+        if self._identity.token_response or self._identity.opaque:
             raise ServiceAdapterError(
                 f"{self._name} names its user only when a sign-in is made, so "
                 "Switch cannot ask whose this token is."
@@ -1128,6 +1141,49 @@ class OAuthAdapter:
             f"{self._name}'s authorization server offers no token "
             "introspection, so Switch cannot tell whose sign-in this is."
         )
+
+    async def _verify_mcp_token(self, access_token: str, mcp_url: str) -> None:
+        """Confirm a freshly issued token completes an MCP initialize handshake
+        for a vendor that offers no caller-identity endpoint."""
+        http = self._http
+        if not isinstance(http, GuardedAsyncClient):
+            raise ServiceAdapterError(
+                f"{self._name} was not checked: Core's HTTP client is not held "
+                "to its outbound policy."
+            )
+        deadline = asyncio.timeout(MCP_IDENTITY_SECONDS)
+        budget = _McpBudget(MCP_RESPONSE_BYTES, MCP_IDENTITY_BYTES, deadline)
+        failure: ServiceAdapterError | None = None
+        diagnostics = MCP_IDENTITY_DIAGNOSTICS.set(True)
+        try:
+            async with deadline:
+                transport = StreamableHttpTransport(
+                    mcp_url,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    httpx_client_factory=functools.partial(
+                        _mcp_http_client,
+                        budget=budget,
+                        policy=http.policy,
+                        verify=http.verify,
+                    ),
+                )
+                async with Client(
+                    transport,
+                    timeout=MCP_IDENTITY_SECONDS,
+                    init_timeout=MCP_IDENTITY_SECONDS,
+                    log_handler=_drop_vendor_log,
+                ):
+                    pass
+        except Exception as error:
+            failure = self._mcp_failure(error, budget)
+        except BaseExceptionGroup as group:
+            if not (budget.tripped or deadline.expired()):
+                raise
+            failure = self._mcp_failure(group, budget)
+        finally:
+            MCP_IDENTITY_DIAGNOSTICS.reset(diagnostics)
+        if failure is not None:
+            raise failure
 
     async def _mcp_identity(self, access_token: str, mcp_url: str) -> dict[str, Any]:
         if self._identity.mcp_tool is None:
