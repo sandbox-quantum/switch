@@ -294,7 +294,7 @@ export function SkillsPanel({
               role="listitem"
               key={skill.id}
               data-skill-card={skill.id}
-              className="group relative flex h-full min-h-[150px] flex-col rounded-[11px] border border-border bg-background transition-colors hover:border-border-1"
+              className="group relative flex h-full min-h-[150px] min-w-0 flex-col rounded-[11px] border border-border bg-background transition-colors hover:border-border-1"
             >
               <button
                 type="button"
@@ -302,7 +302,7 @@ export function SkillsPanel({
                 className="focus-visible:ring-ring absolute inset-0 cursor-pointer rounded-[11px] focus-visible:ring-2 focus-visible:outline-none"
                 onClick={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
               />
-              <div className="pointer-events-none flex flex-1 flex-col gap-2 p-4">
+              <div className="pointer-events-none flex min-w-0 flex-1 flex-col gap-2 p-4">
                 <div className="flex flex-wrap items-center gap-2 pr-8">
                   <Sparkles className="size-4.5 shrink-0 text-foreground-muted" />
                   <h3 className="min-w-0 truncate font-medium text-foreground">{skill.title}</h3>
@@ -316,7 +316,7 @@ export function SkillsPanel({
                   <span aria-hidden>·</span>
                   <span>Private</span>
                 </p>
-                <div className="mt-auto flex flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
+                <div className="mt-auto flex min-w-0 flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
                   <span className="truncate">
                     {savedBySupported && skill.savedByAgentName
                       ? `Owned by you · saved by ${skill.savedByAgentName}`
@@ -339,12 +339,16 @@ export function SkillsPanel({
                       );
                       return (
                         <span
-                          className={`flex items-center gap-1 ${
+                          title={usage.text}
+                          onClick={() =>
+                            navigate('library', { serverId, kind: 'skills', skillId: skill.id })
+                          }
+                          className={`pointer-events-auto relative z-10 flex min-w-0 cursor-pointer items-center gap-1 ${
                             usage.tone === 'amber' ? 'text-amber-700 dark:text-amber-400' : ''
                           }`}
                         >
                           <TrendingUp className="size-3.5 shrink-0" />
-                          <span className="truncate">{usage.text}</span>
+                          <span className="min-w-0 flex-1 truncate">{usage.text}</span>
                         </span>
                       );
                     })()}
