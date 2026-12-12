@@ -10,7 +10,7 @@ name: ClickUp
 category: Project management
 description: Read and update ClickUp tasks, lists, spaces, comments and docs, as you.
 enabled: true
-feature_flag: experimental_connectors
+feature_flag: beta_connectors
 publisher: ClickUp
 links:
   documentation: https://developer.clickup.com/docs/mcp

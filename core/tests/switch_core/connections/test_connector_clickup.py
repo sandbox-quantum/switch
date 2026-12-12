@@ -30,7 +30,7 @@ from switch_core.connections.oauth_clients import (
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
-from switch_core.feature_flags import EXPERIMENTAL_CONNECTORS
+from switch_core.feature_flags import BETA_CONNECTORS
 from switch_core.keys import Keyring, MasterKey
 from switch_core.outbound import OutboundPolicy, OutboundURLRefused
 
@@ -56,7 +56,7 @@ def _broker(flag_on: bool) -> ServiceBroker:
         workspace_gate=False,
         public_url="https://switch.example.test",
         allow_non_expiring_keys=False,
-        feature_flags={EXPERIMENTAL_CONNECTORS: flag_on},
+        feature_flags={BETA_CONNECTORS: flag_on},
     )
 
 
@@ -65,7 +65,7 @@ def test_clickup_catalog_schema_gating_scopes_and_tiers() -> None:
     defn = entry.definition
 
     assert defn.enabled is True
-    assert defn.feature_flag == EXPERIMENTAL_CONNECTORS
+    assert defn.feature_flag == BETA_CONNECTORS
     assert defn.adapter == "oauth"
     assert defn.auth.type == "oauth"
     assert defn.auth.refresh == "rotating"
@@ -130,7 +130,7 @@ def test_clickup_catalog_schema_gating_scopes_and_tiers() -> None:
 
     broker_on = _broker(True)
     assert broker_on.is_enabled("clickup") is True
-    assert broker_on.is_experimental("clickup") is True
+    assert broker_on.is_beta("clickup") is True
 
 
 def test_clickup_adapter_registers_loopback_and_core_redirects() -> None:
@@ -148,7 +148,7 @@ def test_clickup_adapter_registers_loopback_and_core_redirects() -> None:
         oauth_clients={},
         http=http,
         registration=reg,
-        feature_flags={EXPERIMENTAL_CONNECTORS: False},
+        feature_flags={BETA_CONNECTORS: False},
     )
     assert "clickup" not in adapters_off
 
@@ -158,7 +158,7 @@ def test_clickup_adapter_registers_loopback_and_core_redirects() -> None:
         oauth_clients={},
         http=http,
         registration=reg,
-        feature_flags={EXPERIMENTAL_CONNECTORS: True},
+        feature_flags={BETA_CONNECTORS: True},
     )
     adapter = adapters_on["clickup"]
     assert isinstance(adapter, OAuthAdapter)
