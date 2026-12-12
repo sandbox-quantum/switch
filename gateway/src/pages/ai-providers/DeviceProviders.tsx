@@ -90,6 +90,9 @@ function signIn(
   // shown only where the experimental providers that say one are on (`signedInWarnings`), so a GA
   // provider's row reads as before without them.
   if (report.auth === "ok") return { tone: "ok", label: "Signed in", detail: signedInWarnings ? detail : null };
+  // A login Switch gave the device that its provider turned down.
+  if (report.auth === "missing" && report.auth_source === "sealed")
+    return { tone: "warning", label: "Login not accepted", detail };
   if (report.auth === "missing") return { tone: "warning", label: "Not signed in", detail };
   if (report.auth === "expired") return { tone: "warning", label: "Sign-in expired", detail };
   if (report.auth === "unconfirmed") return { tone: "warning", label: "Sign-in not confirmed", detail };
@@ -151,7 +154,8 @@ export function providerRows(
         Boolean(device.public_key) &&
         (browserSignInOffer(can, cloud, device.browser_sign_in).kind !== null ||
           providerLoginKinds(can, false, cloud).length > 0),
-      canRecheck: report.installed,
+      // Not installed too: a CLI installed since is found at once rather than at the next check.
+      canRecheck: true,
       canRemove: given.includes(report.provider) || (report.installed && keptOnDevice),
     };
   });
@@ -257,6 +261,7 @@ export function DeviceLoginForm({
           failed: `${name} could not sign in with that login.`,
         })
       }
+      withdraw={() => removeGivenLogin(device.id, provider)}
       failureText={failureText}
       sealing={null}
       onClose={onClose}

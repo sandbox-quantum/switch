@@ -15,6 +15,7 @@
     "current": false
   },
   "browser_sign_in": true,
+  "can_restart": false,
   "state": "online",
   "last_seen_at": "2026-10-07T09:00:05Z",
   "connection": {
@@ -31,7 +32,7 @@
       "assignment_revision": 3,
       "updated_by": "self",
       "started_at": "2026-01-01T11:00:00Z",
-      "features": ["provider.login.browser"]
+      "features": ["provider.login.browser", "controller.unsupervised"]
     },
     "machine": {
       "platform": {

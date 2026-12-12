@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { signedInAs } from "../../test/signedIn";
 import { providersQueryClient } from "../ai-providers/DeviceProviders";
 import DevicePage from "./DevicePage";
-import { THEIRS, cloud, device, managed, serve } from "./testFixtures";
+import { THEIRS, cloud, controller, device, managed, serve } from "./testFixtures";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -59,18 +59,73 @@ describe("DevicePage", () => {
     expect(await screen.findByText("At /chats/agents/helper")).toBeTruthy();
   });
 
-  it("asks your own device to restart its controller", async () => {
+  it("asks your own device to restart its controller, and says so once the device confirms", async () => {
     signedInAs("member");
-    const calls = serve([device("laptop")]);
+    const calls = serve([device("laptop")], [], [], [], {
+      "GET /management/operations": [
+        [200, [{ id: "op1", state: "pending", result: null }]],
+        [200, [{ id: "op1", state: "succeeded", result: { outcome: "succeeded" } }]],
+      ],
+    });
     renderAt("laptop");
 
     fireEvent.click(await screen.findByRole("button", { name: /Restart controller/ }));
 
-    expect(await screen.findByText("Asked laptop to restart. Its agents come back with it.")).toBeTruthy();
+    // Not before the device answers.
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "GET" && call.path === "/management/operations")).toBe(true),
+    );
+    expect(screen.queryByText(/is restarting/)).toBeNull();
+    expect(
+      await screen.findByText("laptop is restarting. Its agents come back with it.", undefined, { timeout: 4_000 }),
+    ).toBeTruthy();
     const asked = calls.filter((call) => call.method === "POST" && call.path === "/management/operations");
     expect(asked.map((call) => call.body)).toEqual([
       { controller_id: "laptop", agent_id: null, kind: "controller.restart", params: {} },
     ]);
+  });
+
+  it("shows the device's own reason when it refuses to restart, not a success", async () => {
+    signedInAs("member");
+    const reason =
+      "This controller runs outside a service, so ending it would only stop it. Restart it on the machine instead.";
+    serve([device("laptop")], [], [], [], {
+      "GET /management/operations": [
+        200,
+        [{ id: "op1", state: "failed", result: { outcome: "failed", error: { code: "not_supervised", message: reason } } }],
+      ],
+    });
+    renderAt("laptop");
+
+    fireEvent.click(await screen.findByRole("button", { name: /Restart controller/ }));
+
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(screen.queryByText(/is restarting/)).toBeNull();
+  });
+
+  it("hides Restart only where the device says it runs by hand", async () => {
+    signedInAs("member");
+    const laptop = device("laptop");
+    const withRestart = (can_restart: boolean | null | undefined) =>
+      serve([laptop], [], [], [], {
+        "GET /management/controllers": [200, [controller(laptop, can_restart === undefined ? {} : { can_restart })]],
+      });
+
+    withRestart(false);
+    renderAt("laptop");
+    expect(await screen.findByRole("button", { name: /Rename/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Restart controller/ })).toBeNull();
+
+    // true: it restarts itself. null: today's and older releases, which list
+    // neither restart feature (a browser sign-in alone is no answer). undefined:
+    // an older server.
+    for (const can_restart of [true, null, undefined]) {
+      cleanup();
+      providersQueryClient.clear();
+      withRestart(can_restart);
+      renderAt("laptop");
+      expect(await screen.findByRole("button", { name: /Restart controller/ })).toBeTruthy();
+    }
   });
 
   it("says an offline device went when Switch restarted, and holds Restart until it is back", async () => {

@@ -139,6 +139,29 @@ describe("AIProvidersPage", () => {
     expect(screen.getByText(/Switch can't install a provider on laptop/)).toBeTruthy();
   });
 
+  it("says a login Switch gave that its provider turned down was not accepted, not expired", async () => {
+    const reason = "The copilot login given to this machine was not accepted: GitHub Copilot didn't accept this token.";
+    answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("laptop", [
+            report("copilot", { auth: "missing", auth_source: "sealed", auth_problem: reason }),
+            report("codex", { auth: "expired", auth_source: "sealed" }),
+          ]),
+        ],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("copilot").textContent).toContain("Login not accepted"));
+    expect(within(providerRow("copilot")).getByTitle(reason)).toBeTruthy();
+    expect(providerRow("copilot").textContent).not.toContain("expired");
+    expect(providerRow("Codex").textContent).toContain("Sign-in expired");
+  });
+
   it("says a sign-in it could not confirm is not confirmed, with the device's reason, never signed in", async () => {
     const reason =
       "Copilot CLI is signed in to https://github.com as octocat, with its token in the system keychain, which this check can't read. Recheck tries it with one request.";
@@ -225,6 +248,27 @@ describe("AIProvidersPage", () => {
     await waitFor(() => expect(providerRow("Codex").textContent).toContain("Just now"));
     expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([
       { controller_id: "laptop", agent_id: null, kind: "provider.recheck", params: { provider: "codex" } },
+    ]);
+  });
+
+  it("rechecks a provider the device reported not installed, and shows it installed once found", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        [200, [device("laptop", [report("kiro", { installed: false, version: null })])]],
+        [200, [device("laptop", [report("kiro", { version: "1.4.0" })])]],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+      "POST /management/operations": [201, { id: "op1" }],
+      "GET /management/operations": [200, [{ id: "op1", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Recheck kiro on laptop" }));
+
+    await waitFor(() => expect(providerRow("kiro").textContent).toContain("Installed · v1.4.0"));
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([
+      { controller_id: "laptop", agent_id: null, kind: "provider.recheck", params: { provider: "kiro" } },
     ]);
   });
 

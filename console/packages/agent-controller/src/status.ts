@@ -26,6 +26,8 @@ import {
   type Assignment,
   CONTROLLER_FEATURES,
   type Platform,
+  RESTART_FEATURE,
+  UNSUPERVISED_FEATURE,
   type ProcessState,
   isProvider,
   PROTOCOL_VERSION,
@@ -40,6 +42,18 @@ import type { GivenLogin, LoginProblem, SealedLogins } from './sealed-logins';
 import type { AgentRow, ControllerStore } from './store';
 
 export const PROVIDER_TTL_MS = 10 * 60 * 1000;
+/**
+ * How long a check that found no CLI stands: looking again is only PATH
+ * lookups, so a CLI installed while the controller runs is found within about
+ * a minute rather than at the next ten-minute check.
+ */
+export const MISSING_PROVIDER_TTL_MS = 60 * 1000;
+/**
+ * A check this close to its expiry counts as expired, so a sweep that runs a
+ * little early (a timer firing on the TTL itself) does not leave it a whole
+ * further period.
+ */
+export const STALE_SLACK_MS = 5_000;
 // A first run may unpack the CLI's own runtime (OpenCode's Bun) before printing.
 const VERSION_TIMEOUT_MS = 30_000;
 const DETAIL_LIMIT = 1000;
@@ -324,7 +338,23 @@ type ProviderEntry = {
     | null;
   /** Which check this is, in the order they started. */
   sequence: number;
+  /**
+   * The sign-in check of a given login did not run: checked again before the
+   * login is next used, but swept no sooner than any other check.
+   */
+  unchecked: boolean;
 };
+
+/** Whether a check has outlived its TTL (shorter for a CLI not found), less the slack. */
+function expired(entry: Pick<ProviderEntry, 'status' | 'at'>, now: number): boolean {
+  const ttl = entry.status.installed ? PROVIDER_TTL_MS : MISSING_PROVIDER_TTL_MS;
+  return now - entry.at >= ttl - STALE_SLACK_MS;
+}
+
+/** Whether a check is to be made again before what it found is used. */
+function due(entry: ProviderEntry | undefined, now: number): boolean {
+  return !entry || entry.unchecked || expired(entry, now);
+}
 
 /**
  * Why a given login can't be used on this machine, and what to give instead, in
@@ -353,6 +383,20 @@ export function loginRejected(provider: Provider, verdict: 'rejected' | 'unsubsc
     : "Google didn't accept this key.";
 }
 
+/**
+ * `status` for a given login its provider turned down before it ever signed in
+ * here: not signed in, saying why, rather than expired.
+ */
+function notAccepted(status: ProviderStatus, message: string): ProviderStatus {
+  return {
+    ...status,
+    auth: 'missing',
+    auth_source: 'sealed',
+    reason: 'provider_login_missing',
+    auth_problem: message.slice(0, 300),
+  };
+}
+
 function loginNotChecked(provider: Provider): string {
   if (provider === 'opencode')
     return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
@@ -366,7 +410,7 @@ export const REFUSAL_RECHECK_GAP_MS = 5 * 60 * 1000;
 
 /**
  * Each provider's installation and login, checked at most every ten minutes
- * unless a recheck is forced. A check that finds something different calls
+ * (a CLI not found, every minute) unless a recheck is forced. A check that finds something different calls
  * `onChange`, so the next status report carries it.
  *
  * The machine's own login comes first: an agent uses a login Switch gave the
@@ -386,6 +430,8 @@ export class ProviderStatuses {
     Provider,
     { revision: string; verdict: Exclude<LoginVerdict, 'unreachable'> }
   >();
+  /** The revision of each provider's given login once it has signed in here. */
+  private readonly accepted = new Map<Provider, string>();
   private givenDisabled = false;
   private checks = 0;
   /** The last refusal each agent reported (`signInRefused`), so each is acted on once. */
@@ -465,7 +511,7 @@ export class ProviderStatuses {
       const own = status.auth === 'ok' && status.auth_source === 'local';
       if (!own && status.installed) continue;
       const at = Date.parse(status.checked_at);
-      if (!Number.isFinite(at) || this.deps.now() - at >= PROVIDER_TTL_MS) continue;
+      if (!Number.isFinite(at) || expired({ status, at }, this.deps.now())) continue;
       this.entries.set(status.provider, {
         status,
         path,
@@ -474,6 +520,7 @@ export class ProviderStatuses {
         login: null,
         problem: null,
         sequence: 0,
+        unchecked: false,
       });
       changed = true;
     }
@@ -512,6 +559,7 @@ export class ProviderStatuses {
       login: null,
       problem: null,
       sequence: ++this.checks,
+      unchecked: false,
     });
     if (fingerprintProvider(previous.status) !== fingerprintProvider(status)) this.deps.onChange();
     return status;
@@ -614,17 +662,23 @@ export class ProviderStatuses {
             // Nothing is known about the key: handled as a check that didn't run.
             signedIn = { status: 'unknown', message: '', models: [] };
         }
+        // Expired only once it has worked here: a login that never signed in
+        // was not accepted, which the person who gave it is told as such.
+        const workedBefore = this.accepted.get(provider) === given.login.revision;
         if (verdict === 'rejected' || verdict === 'unsubscribed') {
           problem = { code: 'login_rejected', message: loginRejected(provider, verdict) };
-          status = {
-            ...status,
-            auth: 'expired',
-            auth_source: 'sealed',
-            reason: 'provider_login_expired',
-            auth_problem: loginRejected(provider, verdict),
-          };
+          status = workedBefore
+            ? {
+                ...status,
+                auth: 'expired',
+                auth_source: 'sealed',
+                reason: 'provider_login_expired',
+                auth_problem: loginRejected(provider, verdict),
+              }
+            : notAccepted(status, problem.message);
         } else if (signedIn?.status === 'authenticated') {
           login = given.login;
+          this.accepted.set(provider, given.login.revision);
           // What the machine's own check said is not about the login agents
           // use now; what the check with that login warns of is (a login kept
           // on the machine that wins over the given key, say).
@@ -673,6 +727,12 @@ export class ProviderStatuses {
                     ? loginNotChecked(provider)
                     : `The sign-in check of the ${provider} login given to this machine did not run.`,
               };
+        } else if (signedIn?.status === 'unauthenticated' && !workedBefore) {
+          problem = {
+            code: 'login_rejected',
+            message: `The ${provider} login given to this machine was not accepted${signedIn.message ? `: ${signedIn.message}` : '.'}`,
+          };
+          status = notAccepted(status, problem.message);
         } else {
           problem = {
             code: 'provider_login_expired',
@@ -732,12 +792,12 @@ export class ProviderStatuses {
     this.entries.set(provider, {
       status,
       path: located?.path ?? null,
-      // A check that couldn't try the given login is stale at once.
-      at: unchecked ? at - PROVIDER_TTL_MS : at,
+      at,
       tested,
       login,
       problem,
       sequence,
+      unchecked,
     });
     if (
       !previous ||
@@ -754,8 +814,7 @@ export class ProviderStatuses {
    * Checks first when the provider never was, or the check is stale.
    */
   async givenLogin(provider: Provider): Promise<GivenLogin | null> {
-    const entry = this.entries.get(provider);
-    if (!entry || this.deps.now() - entry.at >= PROVIDER_TTL_MS) await this.check(provider);
+    if (due(this.entries.get(provider), this.deps.now())) await this.check(provider);
     return this.entries.get(provider)?.login ?? null;
   }
 
@@ -960,13 +1019,17 @@ export class ProviderStatuses {
     await Promise.all(this.offered().map((provider) => this.check(provider, options)));
   }
 
-  /** Checks every provider whose last check is older than the TTL, all at once. */
+  /**
+   * Checks every provider never checked or whose last check has expired
+   * (`expired`), all at once, unless a sweep is already running. Cheap enough
+   * to call every few seconds: most sweeps find nothing to check.
+   */
   async refreshStale(): Promise<void> {
     this.refreshing ??= Promise.all(
       this.offered()
         .filter((provider) => {
           const entry = this.entries.get(provider);
-          return !entry || this.deps.now() - entry.at >= PROVIDER_TTL_MS;
+          return !entry || expired(entry, this.deps.now());
         })
         .map((provider) => this.check(provider))
     )
@@ -988,7 +1051,7 @@ export class ProviderStatuses {
   /** The provider's CLI as last located, checking first when it never was or the check is stale. */
   async binaryPath(provider: Provider): Promise<string | null> {
     const entry = this.entries.get(provider);
-    if (entry && this.deps.now() - entry.at < PROVIDER_TTL_MS && entry.path) return entry.path;
+    if (!due(entry, this.deps.now()) && entry?.path) return entry.path;
     const located = await this.deps.locator.locate(provider);
     return located?.path ?? null;
   }
@@ -1185,6 +1248,8 @@ export class StatusCollector {
       deviceId: string | null;
       version: string;
       updatedBy: UpdatedBy;
+      /** Whether something starts this controller again once it ends (`RESTART_FEATURE`, else `UNSUPERVISED_FEATURE`). */
+      supervised: boolean;
       now: () => number;
       /** Told each agent's awake count from its health, for the box valve's floor. */
       onAgentAwake?: (agentId: string, awake: number) => void;
@@ -1329,7 +1394,10 @@ export class StatusCollector {
         assignment_revision: assignment?.revision ?? 0,
         updated_by: this.deps.updatedBy,
         started_at: this.startedAt,
-        features: [...CONTROLLER_FEATURES],
+        features: [
+          ...CONTROLLER_FEATURES,
+          this.deps.supervised ? RESTART_FEATURE : UNSUPERVISED_FEATURE,
+        ],
       },
       machine: {
         platform: contractPlatform(),

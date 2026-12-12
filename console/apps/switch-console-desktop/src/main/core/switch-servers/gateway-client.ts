@@ -6082,6 +6082,12 @@ type ManagementControllerJson = {
   public_key?: { alg: string; key: string; key_id: string } | null;
   version?: string | null;
   browser_sign_in?: boolean;
+  /**
+   * Whether its controller restarts itself when asked: true from one listing
+   * `controller.restart`, false from one listing `controller.unsupervised`,
+   * null from one listing neither (older). Console doesn't ask, so unread.
+   */
+  can_restart?: boolean | null;
   connection?: {
     connected_at: string;
     disconnected_at: string | null;

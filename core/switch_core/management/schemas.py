@@ -91,6 +91,12 @@ _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
+# It runs a `controller.restart`: something restarts it once it ends (Switch
+# Console, or a service), which a controller run by hand lacks.
+RESTART_FEATURE = "controller.restart"
+# It refuses a `controller.restart` (`not_supervised`): it runs by hand, so
+# ending it would only stop it. Today's and older releases say neither.
+UNSUPERVISED_FEATURE = "controller.unsupervised"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -995,6 +1001,7 @@ def controller_view(
         "version": controller.version,
         "release": release_view(controller, release),
         "browser_sign_in": can_sign_in_through_a_browser(controller),
+        "can_restart": can_restart(controller),
         "state": state,
         "last_seen_at": wire_time_or_none(controller.last_seen_at),
         "connection": connection_view(controller, leases),
@@ -1012,6 +1019,19 @@ def can_sign_in_through_a_browser(controller: AgentController) -> bool:
     status. Which providers it signs in that way is the client's list, as
     before."""
     return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
+
+
+def can_restart(controller: AgentController) -> bool | None:
+    """Whether the controller restarts itself when asked: true from one that
+    lists `controller.restart`, false from one that lists
+    `controller.unsupervised`, null from one that lists neither (releases
+    older than both, whose owner may still ask)."""
+    features = controller.features or []
+    if RESTART_FEATURE in features:
+        return True
+    if UNSUPERVISED_FEATURE in features:
+        return False
+    return None
 
 
 def supports_isolated_skills(controller: AgentController | None) -> bool:

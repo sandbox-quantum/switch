@@ -121,7 +121,8 @@ export function vibeBesideAcp(binaryPath: string): string {
 export function parseVibeTestReply(
   answered: boolean,
   stdout: string,
-  stderr: string
+  stderr: string,
+  givenKey: boolean
 ): ProviderReadiness {
   const said = lastLine(stderr) || lastLine(stdout);
   if (answered) {
@@ -140,7 +141,9 @@ export function parseVibeTestReply(
   if (KEY_REFUSED.test(said))
     return readiness(
       'unauthenticated',
-      `Mistral Vibe could not answer a test prompt (${said.replace(/^Error:\s*/u, '').slice(0, 200)}). ${VIBE_SIGN_IN}`
+      givenKey
+        ? "Mistral didn't accept the API key it was given. Give it a valid Mistral API key."
+        : `Mistral Vibe could not answer a test prompt (${said.replace(/^Error:\s*/u, '').slice(0, 200)}). ${VIBE_SIGN_IN}`
     );
   return readiness(
     'unknown',
@@ -177,7 +180,7 @@ export async function verifyVibeSignIn(input: SignInCheckInput): Promise<Provide
       answered = false;
       ({ stdout, stderr } = commandOutputs(error));
     }
-    return parseVibeTestReply(answered, stdout, stderr);
+    return parseVibeTestReply(answered, stdout, stderr, Boolean(input.env.MISTRAL_API_KEY?.trim()));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

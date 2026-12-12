@@ -370,10 +370,13 @@ it (`Login key:`), and `status` shows it, so it can be checked on the machine.
 
 Switch then queues a `provider.login` operation. The controller fetches the
 login, opens it, checks the provider signs in with it, and reports the result.
-Console shows that result: the operation fails with `provider_login_expired`
-when the provider does not sign in with the login, and `provider_login_missing`
-when there is none. From then on the provider is reported ready with
-`auth_source: "sealed"`.
+Console shows that result: the operation fails with `login_rejected` when the
+provider turns the login down before it ever signed in here (the provider is
+then reported `auth: "missing"`, saying the login was not accepted, and the
+give form in Console and on the web takes it back), `provider_login_expired`
+when a login that signed in no longer does or its check cannot confirm it, and
+`provider_login_missing` when there is none. From then on the provider is
+reported ready with `auth_source: "sealed"`.
 
 On a box, a login can also be checked before it is given: Switch queues a
 `provider.check_login` operation carrying the sealed login, and the controller

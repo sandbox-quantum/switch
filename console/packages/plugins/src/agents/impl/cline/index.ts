@@ -29,7 +29,10 @@ export const plugin = definePlugin(
       id: 'cline',
       package: 'cline',
       version: CLINE_VERSION,
-      versionEnv: { CLINE_NO_AUTO_UPDATE: '1' },
+      // `cline --version` also sends Cline's telemetry and waits for it, which
+      // takes 10 s per DNS lookup that gets no answer, as on Switch Cloud,
+      // where the probe timed out. With telemetry off it answers at once.
+      versionEnv: { CLINE_NO_AUTO_UPDATE: '1', CLINE_TELEMETRY_DISABLED: '1' },
       linuxUserPrefix: true,
     }),
     mcp: {
