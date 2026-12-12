@@ -61,7 +61,7 @@ function TierToolDropdown({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((was) => !was)}
-        className="hover:border-border-hover flex w-full items-center justify-between rounded-md border border-border bg-background-1 px-2.5 py-1.5 text-left text-xs font-medium text-foreground-muted transition-colors hover:text-foreground"
+        className="hover:border-border-1 flex w-full items-center justify-between rounded-md border border-border bg-background-1 px-2.5 py-1.5 text-left text-xs font-medium text-foreground-muted transition-colors hover:text-foreground"
       >
         <span>
           {open ? 'Hide' : 'View'} {tools.length} {tierLabel} {noun}
@@ -81,7 +81,7 @@ function TierToolDropdown({
               onChange={(event) => setQuery(event.target.value)}
               placeholder={`Filter ${tools.length} ${tierLabel} tools…`}
               aria-label={`Filter ${tierLabel} tools`}
-              className="focus:border-border-hover w-full rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground placeholder:text-foreground-muted focus:outline-none"
+              className="focus:border-border-1 w-full rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground placeholder:text-foreground-muted focus:outline-none"
             />
           )}
           {visible.length === 0 ? (

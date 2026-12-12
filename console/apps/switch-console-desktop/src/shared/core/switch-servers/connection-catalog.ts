@@ -122,7 +122,7 @@ export const connectionCatalogEntrySchema = z.object({
   /** The vendor's documentation, support and privacy pages; null when the catalog has none. */
   links: connectionLinksSchema.nullable(),
   enabled: z.boolean(),
-  experimental: z.boolean().optional(),
+  beta: z.boolean().optional(),
   auth_type: z.enum(['oauth', 'api_key']),
   /** Whether it can be connected on this server: there is something to connect it to. */
   connectable: z.boolean(),
@@ -333,7 +333,7 @@ export const serviceConnectionsSchema = z.object({
       category: z.string(),
       description: z.string(),
       enabled: z.boolean(),
-      experimental: z.boolean().default(false),
+      beta: z.boolean().default(false),
       auth_type: z.enum(['oauth', 'api_key']),
       connectable: z.boolean(),
       unavailable_reason: z.string().nullable(),

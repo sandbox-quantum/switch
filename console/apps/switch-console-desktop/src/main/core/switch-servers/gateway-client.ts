@@ -5205,7 +5205,7 @@ export async function getConnectionCatalog(
     publisher: entry.publisher,
     links: entry.links,
     enabled: entry.enabled,
-    experimental: entry.experimental,
+    beta: entry.beta,
     auth_type: entry.auth_type,
     connectable: entry.connectable,
     status: !entry.enabled ? 'coming_soon' : entry.status === 'active' ? 'connected' : entry.status,
