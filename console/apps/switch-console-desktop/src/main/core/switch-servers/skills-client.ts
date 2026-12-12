@@ -30,6 +30,8 @@ type SkillSummaryJson = {
   imported_at?: string | null;
   trust_status?: SkillTrustStatus | null;
   trust_note?: string | null;
+  saved_by_agent_id?: string | null;
+  saved_by_agent_name?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -98,6 +100,8 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     importedAt: r.imported_at ?? null,
     trustStatus: r.trust_status ?? null,
     trustNote: r.trust_note ?? null,
+    savedByAgentId: r.saved_by_agent_id ?? null,
+    savedByAgentName: r.saved_by_agent_name ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };

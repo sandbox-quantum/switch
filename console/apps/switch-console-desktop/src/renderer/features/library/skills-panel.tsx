@@ -62,6 +62,7 @@ export function SkillsPanel({
   createNonce,
   importNonce = 0,
   importSupported = true,
+  savedBySupported = true,
   resetNonce = 0,
 }: {
   serverId: string;
@@ -73,6 +74,7 @@ export function SkillsPanel({
   importNonce?: number;
   /** Whether the connected server speaks gateway-api >= 16. */
   importSupported?: boolean;
+  savedBySupported?: boolean;
   /** Incremented when clicking the active Skills tab to return to the list. */
   resetNonce?: number;
 }) {
@@ -155,6 +157,7 @@ export function SkillsPanel({
           workspaceId={workspaceId}
           skillId={skillId}
           importSupported={importSupported}
+          savedBySupported={savedBySupported}
           onBack={() => navigate('library', { serverId, kind: 'skills' })}
           onChanged={invalidateAll}
         />
@@ -304,7 +307,11 @@ export function SkillsPanel({
                   <span>Private</span>
                 </p>
                 <div className="mt-auto flex flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
-                  <span className="truncate">Owned by you</span>
+                  <span className="truncate">
+                    {savedBySupported && skill.savedByAgentName
+                      ? `Owned by you · saved by ${skill.savedByAgentName}`
+                      : 'Owned by you'}
+                  </span>
                   <span className="flex items-center gap-1">
                     <Bot className="size-3.5" />
                     {skill.attachedAgentsCount === 0
@@ -360,12 +367,14 @@ function SkillDetailView({
   workspaceId,
   skillId,
   importSupported,
+  savedBySupported,
   onBack,
   onChanged,
 }: {
   workspaceId: string;
   skillId: string;
   importSupported: boolean;
+  savedBySupported: boolean;
   onBack: () => void;
   onChanged: () => Promise<void>;
 }) {
@@ -405,20 +414,26 @@ function SkillDetailView({
 
   const skill = detail.data;
   const importedAt = skill.importedAt ?? skill.createdAt;
-  const importedLine = skill.sourceUrl ? (
-    <>
-      Imported from{' '}
-      <a
-        href={skill.sourceUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="underline hover:text-foreground"
-      >
-        {skill.sourceUrl.replace(/^https?:\/\//, '')}
-      </a>{' '}
-      on {new Date(importedAt).toLocaleDateString()}
-    </>
-  ) : null;
+  const subtitleLine =
+    savedBySupported && skill.savedByAgentName ? (
+      <>
+        Saved by <strong className="font-medium text-foreground">{skill.savedByAgentName}</strong>{' '}
+        {new Date(skill.updatedAt).toLocaleDateString()}
+      </>
+    ) : skill.sourceUrl ? (
+      <>
+        Imported from{' '}
+        <a
+          href={skill.sourceUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline hover:text-foreground"
+        >
+          {skill.sourceUrl.replace(/^https?:\/\//, '')}
+        </a>{' '}
+        on {new Date(importedAt).toLocaleDateString()}
+      </>
+    ) : null;
   const trustBanner =
     skill.trustStatus === 'alerted' ? (
       <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
@@ -444,7 +459,7 @@ function SkillDetailView({
       <SkillEditor
         key={`${skill.id}-${reimportNonce}`}
         heading={skill.title}
-        subtitle={importedLine}
+        subtitle={subtitleLine}
         headerAction={
           importSupported ? (
             <Button
@@ -565,6 +580,7 @@ function SkillEditor({
   topBanner,
   submitLabel,
   importSupported = true,
+  savedBySupported = true,
   initial,
   onBack,
   onSubmit,
@@ -576,6 +592,7 @@ function SkillEditor({
   topBanner?: React.ReactNode;
   submitLabel: string;
   importSupported?: boolean;
+  savedBySupported?: boolean;
   initial?: {
     slug: string;
     title: string;

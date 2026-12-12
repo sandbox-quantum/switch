@@ -3690,6 +3690,8 @@ export interface SkillSummary {
   imported_at?: string | null;
   trust_status?: SkillTrustStatus | null;
   trust_note?: string | null;
+  saved_by_agent_id?: string | null;
+  saved_by_agent_name?: string | null;
   created_at: string;
   updated_at: string;
 }

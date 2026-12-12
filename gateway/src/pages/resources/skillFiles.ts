@@ -1,9 +1,12 @@
 import type { Session, SkippedImportFile } from "../../data/api";
 
 export const SKILLS_IMPORT_MIN_GATEWAY_REVISION = 16;
+export const SKILLS_SAVED_BY_MIN_GATEWAY_REVISION = 17;
 
-/** Whether the connected Switch server speaks gateway-api >= 16 (skill import/re-import/Trust). */
-export function serverSupportsSkillImport(session: Session | null | undefined): boolean {
+function serverSpeaksGatewayRevision(
+  session: Session | null | undefined,
+  minRevision: number,
+): boolean {
   const gw = session?.server?.contracts?.["gateway-api"];
   if (!gw || typeof gw !== "object") return false;
   const { speaks, accepts } = gw;
@@ -17,7 +20,17 @@ export function serverSupportsSkillImport(session: Session | null | undefined): 
   ) {
     return false;
   }
-  return speaks >= SKILLS_IMPORT_MIN_GATEWAY_REVISION;
+  return speaks >= minRevision;
+}
+
+/** Whether the connected Switch server speaks gateway-api >= 16 (skill import/re-import/Trust). */
+export function serverSupportsSkillImport(session: Session | null | undefined): boolean {
+  return serverSpeaksGatewayRevision(session, SKILLS_IMPORT_MIN_GATEWAY_REVISION);
+}
+
+/** Whether the connected Switch server speaks gateway-api >= 17 (agent-saved skill provenance). */
+export function serverSupportsSkillSavedBy(session: Session | null | undefined): boolean {
+  return serverSpeaksGatewayRevision(session, SKILLS_SAVED_BY_MIN_GATEWAY_REVISION);
 }
 
 export const MAX_SKILL_BYTES = 64 * 1024;
