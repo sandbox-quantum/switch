@@ -75,6 +75,7 @@ from switch_core.gateway.dependencies import (
     get_session,
     get_session_factory,
     get_template_store,
+    get_trust_client,
     get_user_store,
 )
 from switch_core.gateway.paging import (
@@ -179,7 +180,7 @@ from switch_core.template_skills import (
     materialize_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
-from switch_core.trust.client import NullTrustClient
+from switch_core.trust.client import NullTrustClient, TrustClient
 
 logger = logging.getLogger(__name__)
 
@@ -929,6 +930,7 @@ async def run_template_document(
     session: Annotated[AsyncSession, Depends(get_session)],
     template_store: Annotated[TemplateStore, Depends(get_template_store)],
     config: Annotated[SwitchConfig, Depends(get_config)],
+    trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> dict[str, Any] | JSONResponse:
@@ -998,44 +1000,12 @@ async def run_template_document(
         raise HTTPException(status_code=400, detail=str(e)) from e
     template_id = None if source is None else source.template_id
     effective_plans = list(plan.new_agents)
-    agent_skills_by_slot = {
-        p.slot: list(p.library_skills) for p in effective_plans if p.library_skills
-    }
-    if template_id != BUDDY_TEMPLATE_ID and agent_skills_by_slot:
-        is_official = bool(
-            template_id is not None and template_id.startswith("official:")
-        )
-        trust_client = getattr(protocol, "trust_client", NullTrustClient())
-        try:
-            attached_by_slot = await materialize_template_skills(
-                session,
-                protocol.session_factory,
-                trust_client,
-                tenant_id=require_tenant_id(),
-                owner_id=user.id,
-                template_id=template_id,
-                template_slug=body.template_name,
-                is_official=is_official,
-                agent_skills_by_slot=agent_skills_by_slot,
-                skill_resolutions=body.skill_resolutions,
-            )
-            await session.commit()
-        except TemplateSkillError as exc:
-            await session.rollback()
-            raise HTTPException(
-                status_code=422,
-                detail={"code": exc.code, "message": exc.message, "slug": exc.slug},
-            ) from exc
-        effective_plans = [
-            dc_replace(
-                p,
-                skills=(),
-                attach_skill_ids=tuple(attached_by_slot.get(p.slot, ())),
-            )
-            if p.library_skills
-            else p
-            for p in effective_plans
-        ]
+    recorded_plans = [
+        dc_replace(p, skills=())
+        if template_id != BUDDY_TEMPLATE_ID and p.library_skills
+        else p
+        for p in effective_plans
+    ]
     try:
         async with one_buddy_per_person(
             protocol.session_factory,
@@ -1055,6 +1025,10 @@ async def run_template_document(
                     inputs=plan.inputs or None,
                     template_name=body.template_name,
                     room_addressing=plan.room_addressing,
+                    session=session,
+                    trust_client=trust_client,
+                    template_id=template_id,
+                    skill_resolutions=body.skill_resolutions,
                 )
             if source is not None and isinstance(result, dict):
                 await record_install(
@@ -1065,7 +1039,7 @@ async def run_template_document(
                     document=body.template,
                     inputs=inputs,
                     builtins=builtins,
-                    plans=effective_plans,
+                    plans=recorded_plans,
                     created=result["created_agents"],
                     telemetry=protocol.telemetry,
                     created_by_kind="user",
@@ -1110,6 +1084,10 @@ async def _run_as_person(
     inputs: dict[str, Any] | None,
     template_name: str,
     room_addressing: dict[str, list[str]],
+    session: AsyncSession | None = None,
+    trust_client: TrustClient | None = None,
+    template_id: str | None = None,
+    skill_resolutions: dict[str, SkillResolutionChoice] | None = None,
 ) -> dict[str, Any] | JSONResponse:
     """Check everything, create the agents, then the rooms, as `user`; undo
     the agents when the rooms fail."""
@@ -1141,6 +1119,56 @@ async def _run_as_person(
         checked = await creator.check(tenant_id, user.id, plans)
         if parsed is not None:
             await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
+        agent_skills_by_slot = {
+            c.plan.slot: list(c.plan.library_skills)
+            for c in checked
+            if c.plan.library_skills
+        }
+        if (
+            session is not None
+            and template_id != BUDDY_TEMPLATE_ID
+            and agent_skills_by_slot
+        ):
+            is_official = bool(
+                template_id is not None and template_id.startswith("official:")
+            )
+            try:
+                attached_by_slot = await materialize_template_skills(
+                    session,
+                    protocol.session_factory,
+                    trust_client or NullTrustClient(),
+                    tenant_id=tenant_id,
+                    owner_id=user.id,
+                    template_id=template_id,
+                    template_slug=template_name,
+                    is_official=is_official,
+                    agent_skills_by_slot=agent_skills_by_slot,
+                    skill_resolutions=skill_resolutions,
+                )
+                await session.commit()
+            except TemplateSkillError as exc:
+                await session.rollback()
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": exc.code,
+                        "message": exc.message,
+                        "slug": exc.slug,
+                    },
+                ) from exc
+            checked = [
+                dc_replace(
+                    c,
+                    plan=dc_replace(
+                        c.plan,
+                        skills=(),
+                        attach_skill_ids=tuple(attached_by_slot.get(c.plan.slot, ())),
+                    ),
+                )
+                if c.plan.library_skills
+                else c
+                for c in checked
+            ]
         created = await creator.create(tenant_id, user.id, checked)
         room: ProvisionResult | GroupProvisionResult | None = None
         room_made = opening_rooms_as_made(creator, tenant_id, created, room_addressing)
