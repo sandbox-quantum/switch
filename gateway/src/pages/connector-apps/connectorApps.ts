@@ -36,6 +36,25 @@ export type MenuAction = "update_secret" | "switch_app" | "remove";
 
 export type Audience = "internal" | "external";
 
+export interface InstructionDownload {
+  filename: string;
+  label: string;
+  content: string;
+  /** Short reassurance shown beneath the download button. */
+  note?: string;
+}
+
+export interface ManualSetupFallback {
+  title: string;
+  meta: string;
+  redirectHeading: string;
+  redirectText: string;
+  redirectUris: string[];
+  scopesHeading: string;
+  scopesText: string;
+  scopes: string[];
+}
+
 export interface Instruction {
   text: string;
   /** Values to paste at the vendor, each offered with a copy button. */
@@ -48,6 +67,10 @@ export interface Instruction {
   fields: SetupField[];
   /** The step as an action, shown above its text; absent where the text says it all. */
   title?: string;
+  /** Optional short badge shown beside the step title. */
+  tag?: string;
+  /** Optional locally generated file download (e.g. a vendor app manifest JSON). */
+  download?: InstructionDownload;
   /** Said after the step's link and values: what to do once they are in, or a limit to know. */
   after?: string;
 }
@@ -750,6 +773,10 @@ export function setupInstructions(
     const redirect = app.redirect_uris[0] ?? app.redirect_uri;
     const manifestJson = JSON.stringify(
       {
+        display_information: {
+          display_name: "Switch",
+          description: "Connect Zoom meetings, recordings, notes, and docs to Switch.",
+        },
         oauth_information: {
           usage: "USER_OPERATION",
           development_redirect_uri: redirect,
@@ -762,31 +789,32 @@ export function setupInstructions(
       null,
       2,
     );
+    const scopePhrase =
+      app.scopes.length > 0 ? `the ${app.scopes.length} minimal scopes` : "the required scopes";
     return [
       {
-        title: "Create a User-managed General App in Zoom",
-        text: "In the Zoom App Marketplace, open Develop → Build App, choose General App, and select User-managed (not Admin-managed). Stay on the Development tab (works immediately for your Zoom account with no Marketplace review; use Production only when publishing publicly).",
+        title: "Download the Zoom app manifest",
+        tag: "Fastest · zero editing",
+        text: `Pre-fills User-managed mode, your Switch redirect URL, and ${scopePhrase} automatically.`,
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+        download: {
+          filename: "switch-zoom-manifest.json",
+          label: "Download switch-zoom-manifest.json",
+          content: manifestJson,
+          note: "Generated locally in your browser. Contains no secrets or account data.",
+        },
+      },
+      {
+        title: "Upload in Zoom App Marketplace & copy credentials",
+        text: "Open Zoom, choose Develop → Build from an app manifest, upload switch-zoom-manifest.json, and click Create. Stay on the Development tab (works immediately for your Zoom account with no review; use Production only when publishing publicly).",
         copy: [],
         link: { label: "Open Zoom App Marketplace", href: "https://marketplace.zoom.us/develop/create" },
         items: [],
         fields: [],
-      },
-      {
-        title: "Paste the OAuth manifest (fastest) or add URLs & scopes manually",
-        text: "Click Manage manifest and replace the oauth_information block with this JSON to pre-fill User-managed mode, both redirect URL fields, and minimal scopes in one step (adding extra scopes is optional and up to you):",
-        copy: [manifestJson],
-        link: null,
-        items: [],
-        fields: [],
-        after: "Save the manifest, then copy the Development Client ID and Client Secret from the left sidebar (or Production credentials if publishing publicly).",
-      },
-      {
-        title: "Or configure Redirect URL and Scopes manually",
-        text: "Minimal scopes required — adding extra scopes is optional and up to you. Under Basic Information, paste the Redirect URL into both Redirect URL for OAuth and OAuth Allow List, then add these under Scopes → Add Scopes:",
-        copy: app.redirect_uris,
-        link: null,
-        items: app.scopes,
-        fields: [],
+        after: "Copy the Client ID and Client Secret from the left sidebar, then continue.",
       },
     ];
   }
@@ -800,6 +828,21 @@ export function setupInstructions(
   if (app.scopes.length > 0)
     steps.push({ text: "Give it exactly these scopes:", copy: [], link: null, items: app.scopes, fields: [] });
   return steps;
+}
+
+/** Optional collapsible manual fallback shown beneath manifest-based setup steps. */
+export function manualSetupFallback(app: ConnectorApp): ManualSetupFallback | null {
+  if (app.slug !== ZOOM) return null;
+  return {
+    title: "Prefer to configure manually instead?",
+    meta: app.scopes.length > 0 ? `Redirect URL & ${app.scopes.length} scopes` : "Redirect URL",
+    redirectHeading: "1. Redirect URL (paste into both Redirect URL for OAuth & OAuth Allow List)",
+    redirectText: "In Zoom Marketplace, open Develop → Build App → General App → User-managed (Development tab).",
+    redirectUris: app.redirect_uris,
+    scopesHeading: `2. Granular Scopes (${app.scopes.length})`,
+    scopesText: "Minimal scopes required — adding extra scopes is optional and up to you.",
+    scopes: app.scopes,
+  };
 }
 
 export const UPDATE_SECRET_NOTE = "Nobody is disconnected.";

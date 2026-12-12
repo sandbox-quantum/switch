@@ -595,4 +595,44 @@ describe("ConnectorAppsPage", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/waiting for restart/)).toBeNull();
   });
+
+  it("offers Zoom's local manifest download, JSON preview, and collapsible manual setup", async () => {
+    const zoomCallback = "https://switch.example.test/gateway/service-connections/zoom/flows/callback";
+    const zoom = {
+      ...NONE_GOOGLE,
+      slug: "zoom",
+      name: "Zoom",
+      redirect_uri: zoomCallback,
+      redirect_uris: [zoomCallback],
+      scopes: ["user:read:user", "meeting:read:search", "meeting:write:meeting"],
+    };
+    const createObjectURL = vi.fn(() => "blob:zoom-manifest");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL }));
+
+    serve(listOf(zoom));
+    render(<ConnectorAppsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Set up Zoom" }));
+
+    const downloadBtn = screen.getByRole("button", { name: "Download switch-zoom-manifest.json" });
+    expect(screen.getByText(/Generated locally in your browser/)).toBeTruthy();
+    fireEvent.click(downloadBtn);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:zoom-manifest");
+
+    expect(screen.queryByRole("button", { name: "Copy full manifest JSON" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Preview / Copy JSON" }));
+    expect(screen.getByRole("button", { name: "Copy full manifest JSON" })).toBeTruthy();
+    expect(screen.getByText(/"display_information"/)).toBeTruthy();
+
+    expect(screen.queryByText("user:read:user")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Prefer to configure manually instead\?/ }));
+    expect(screen.getByText(zoomCallback)).toBeTruthy();
+    expect(screen.getByText("user:read:user")).toBeTruthy();
+    expect(screen.getByText("meeting:write:meeting")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Filter scopes"), { target: { value: "meeting:write" } });
+    expect(screen.queryByText("user:read:user")).toBeNull();
+    expect(screen.getByText("meeting:write:meeting")).toBeTruthy();
+  });
 });
