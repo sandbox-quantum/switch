@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace as dc_replace
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -171,7 +172,14 @@ from switch_core.template_runs import (
     opening_rooms_as_made,
     room_ids_of,
 )
+from switch_core.template_skills import (
+    BUDDY_TEMPLATE_ID,
+    SkillResolutionChoice,
+    TemplateSkillError,
+    materialize_template_skills,
+)
 from switch_core.template_v2 import is_v2_text
+from switch_core.trust.client import NullTrustClient
 
 logger = logging.getLogger(__name__)
 
@@ -909,6 +917,8 @@ class TemplateDocumentRunBody(BaseModel):
     # the template's; a Switch Console that does not send it still has a run
     # of an official template recognised by its document.
     template_id: str | None = None
+    # Per-skill clash resolution choices: {raw_skill_slug: "rename" | "use_existing"}.
+    skill_resolutions: dict[str, SkillResolutionChoice] = Field(default_factory=dict)
 
 
 @router.post("/from-template-document", status_code=201, response_model=None)
@@ -987,13 +997,52 @@ async def run_template_document(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     template_id = None if source is None else source.template_id
+    effective_plans = list(plan.new_agents)
+    agent_skills_by_slot = {
+        p.slot: list(p.library_skills) for p in effective_plans if p.library_skills
+    }
+    if template_id != BUDDY_TEMPLATE_ID and agent_skills_by_slot:
+        is_official = bool(
+            template_id is not None and template_id.startswith("official:")
+        )
+        trust_client = getattr(protocol, "trust_client", NullTrustClient())
+        try:
+            attached_by_slot = await materialize_template_skills(
+                session,
+                protocol.session_factory,
+                trust_client,
+                tenant_id=require_tenant_id(),
+                owner_id=user.id,
+                template_id=template_id,
+                template_slug=body.template_name,
+                is_official=is_official,
+                agent_skills_by_slot=agent_skills_by_slot,
+                skill_resolutions=body.skill_resolutions,
+            )
+            await session.commit()
+        except TemplateSkillError as exc:
+            await session.rollback()
+            raise HTTPException(
+                status_code=422,
+                detail={"code": exc.code, "message": exc.message, "slug": exc.slug},
+            ) from exc
+        effective_plans = [
+            dc_replace(
+                p,
+                skills=(),
+                attach_skill_ids=tuple(attached_by_slot.get(p.slot, ())),
+            )
+            if p.library_skills
+            else p
+            for p in effective_plans
+        ]
     try:
         async with one_buddy_per_person(
             protocol.session_factory,
             require_tenant_id(),
             user.id,
             template_id,
-            plan.new_agents,
+            effective_plans,
         ):
             with making_from_template(template_id):
                 result = await _run_as_person(
@@ -1001,7 +1050,7 @@ async def run_template_document(
                     protocol,
                     user,
                     is_admin,
-                    plans=plan.new_agents,
+                    plans=effective_plans,
                     document=plan.document,
                     inputs=plan.inputs or None,
                     template_name=body.template_name,
@@ -1016,7 +1065,7 @@ async def run_template_document(
                     document=body.template,
                     inputs=inputs,
                     builtins=builtins,
-                    plans=plan.new_agents,
+                    plans=effective_plans,
                     created=result["created_agents"],
                     telemetry=protocol.telemetry,
                     created_by_kind="user",

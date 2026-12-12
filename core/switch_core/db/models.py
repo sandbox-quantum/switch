@@ -1641,6 +1641,15 @@ class Skill(TenantScoped, Base):
             "slug",
             name="uq_user_skills_tenant_owner_slug",
         ),
+        Index(
+            "uq_user_skills_tenant_owner_template_key",
+            "tenant_id",
+            "owner_id",
+            "template_id",
+            "template_skill_key",
+            unique=True,
+            postgresql_where=text("template_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
@@ -1660,6 +1669,9 @@ class Skill(TenantScoped, Base):
     saved_by_agent_id: Mapped[str | None] = mapped_column(
         Text, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True
     )
+    template_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    template_skill_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    template_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

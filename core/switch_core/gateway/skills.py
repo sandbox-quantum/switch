@@ -155,6 +155,8 @@ class SkillDetail(SkillSummary):
     files: dict[str, str] = Field(default_factory=dict)
     attached_agents: list[SkillAttachedAgent] = Field(default_factory=list)
     edited_since_import: bool = False
+    template_id: str | None = None
+    template_update_available: bool = False
 
 
 class SkippedImportFileOut(BaseModel):
@@ -382,6 +384,7 @@ def _to_detail(
     attached_agents: list[Agent],
     skill_support: dict[str, bool] | None = None,
     saved_by_agent_name: str | None = None,
+    template_update_available: bool = False,
 ) -> SkillDetail:
     skill = bundle.skill
     support = skill_support or {}
@@ -419,6 +422,8 @@ def _to_detail(
             for a in attached_agents
         ],
         edited_since_import=_is_edited_since_import(bundle),
+        template_id=skill.template_id,
+        template_update_available=template_update_available,
     )
 
 

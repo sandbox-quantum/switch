@@ -17,7 +17,7 @@ import logging
 from collections import OrderedDict
 from collections.abc import Sequence
 from functools import lru_cache
-from typing import Annotated, NamedTuple
+from typing import Annotated, Any, NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -79,6 +79,12 @@ from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.snapshot import normalise_template_kind
 from switch_core.telemetry.templates import template_of_run
 from switch_core.template_lint import lint_template
+from switch_core.template_skills import (
+    BUDDY_TEMPLATE_ID,
+    TemplateSkillError,
+    extract_template_agent_skills,
+    preview_template_skills,
+)
 
 router = APIRouter()
 
@@ -579,6 +585,39 @@ async def get_template_content(
             "Content-Security-Policy": UNTRUSTED_FILE_CSP,
         },
     )
+
+
+@router.post("/templates/{template_id}/preview")
+async def preview_template(
+    template_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    template_store: Annotated[TemplateStore, Depends(get_template_store)],
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+) -> dict[str, Any]:
+    """Preview the Library skills a template would import, reuse, clash on, or miss."""
+    template = await readable_template(
+        template_id, session, template_store, user, is_admin
+    )
+    try:
+        agent_skills = extract_template_agent_skills(
+            template.content,
+            allow_reserved_inline=(template_id == BUDDY_TEMPLATE_ID),
+        )
+    except (TemplateSkillError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    panels = await preview_template_skills(
+        session,
+        owner_id=user.id,
+        template_id=template_id,
+        template_slug=template.name,
+        agent_skills=agent_skills,
+    )
+    return {
+        "template_id": template_id,
+        "template_name": template.name,
+        "skill_plan": panels,
+    }
 
 
 @router.post("/templates/{template_id}/runs", status_code=201)

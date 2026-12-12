@@ -1,0 +1,584 @@
+"""Library skill resolution, preview, import, Trust checking, and updates for templates."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.db.models import Skill
+from switch_core.db.stores.skill_store import SkillBundle, SkillStore
+from switch_core.skill_validation import (
+    RESERVED_SKILL_NAMES,
+    SKILL_NAME_RE,
+    extract_frontmatter_description,
+    render_skill_markdown,
+    skill_bundle_sha256,
+    skill_trust_content_sha256,
+    validate_skill_content,
+    validate_skill_description,
+    validate_skill_files,
+    validate_skill_name,
+    validate_skill_total_bytes,
+)
+from switch_core.template_yaml import load_template_yaml
+from switch_core.trust.client import NullTrustClient, TrustClient
+from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
+
+BUDDY_TEMPLATE_ID = "official:switch-buddy"
+SYSTEM_SKILL_NAMES: frozenset[str] = frozenset({"switch"})
+
+SkillResolutionChoice = Literal["rename", "use_existing"]
+SkillPreviewStatus = Literal["new", "clash", "reused", "built_in", "not_found"]
+
+
+class TemplateSkillError(ValueError):
+    """Raised when a template's skill cannot be validated, found, or passed by Trust."""
+
+    def __init__(self, code: str, message: str, *, slug: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.slug = slug
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateSkillSpec:
+    """One skill declared on an agent in a template: either a short name or an inline bundle."""
+
+    kind: Literal["named", "inline"]
+    name: str
+    content: str | None = None
+    title: str | None = None
+    description: str | None = None
+    files: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def files_dict(self) -> dict[str, str]:
+        return dict(self.files)
+
+
+def _slugify_template(value: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", (value or "template").lower()).strip("-")
+    return cleaned[:24] or "template"
+
+
+def _suggest_clash_slug(
+    base_slug: str, template_slug: str, taken_slugs: set[str]
+) -> str:
+    suffix = f"-{_slugify_template(template_slug)}"
+    trimmed = base_slug[: max(1, 64 - len(suffix))].rstrip("-_") or "skill"
+    candidate = f"{trimmed}{suffix}"
+    if candidate not in taken_slugs and SKILL_NAME_RE.match(candidate):
+        return candidate
+    for idx in range(2, 1000):
+        num_suffix = f"{suffix}-{idx}"
+        trimmed = base_slug[: max(1, 64 - len(num_suffix))].rstrip("-_") or "skill"
+        candidate = f"{trimmed}{num_suffix}"
+        if candidate not in taken_slugs and SKILL_NAME_RE.match(candidate):
+            return candidate
+    raise TemplateSkillError(
+        "skill_clash_exhausted",
+        f"Could not find a free name for skill '{base_slug}'.",
+        slug=base_slug,
+    )
+
+
+def _validate_named_skill(raw: str) -> str:
+    slug = raw.strip()
+    if slug in SYSTEM_SKILL_NAMES:
+        return slug
+    return validate_skill_name(slug)
+
+
+def parse_agent_skills(
+    raw_skills: Any, *, allow_reserved_inline: bool = False
+) -> list[TemplateSkillSpec]:
+    """Parse an agent's `skills:` list into `TemplateSkillSpec` items.
+
+    Accepts short-name strings (`"release-checklist"`) and inline objects
+    (`{ name, content, title?, description?, files? }`). Validates inline
+    skills against strict allowlist, path, frontmatter, and size rules.
+    """
+    if raw_skills is None:
+        return []
+    if not isinstance(raw_skills, list):
+        raise TemplateSkillError("invalid_skills", "skills must be a list.")
+    specs: list[TemplateSkillSpec] = []
+    seen: set[str] = set()
+    for item in raw_skills:
+        if isinstance(item, str):
+            slug = _validate_named_skill(item)
+            if slug in seen:
+                continue
+            seen.add(slug)
+            specs.append(TemplateSkillSpec(kind="named", name=slug))
+            continue
+        if not isinstance(item, dict):
+            raise TemplateSkillError(
+                "invalid_skills",
+                "each skill must be a skill name string or a mapping with name and content.",
+            )
+        raw_name = item.get("name")
+        raw_content = item.get("content")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise TemplateSkillError(
+                "invalid_skills", "each inline skill must have a string name."
+            )
+        if not isinstance(raw_content, str):
+            raise TemplateSkillError(
+                "invalid_skills",
+                f"inline skill {raw_name!r} must have string content.",
+            )
+        slug = raw_name.strip()
+        if allow_reserved_inline and slug in RESERVED_SKILL_NAMES:
+            pass
+        else:
+            slug = validate_skill_name(slug)
+        if slug in seen:
+            continue
+        seen.add(slug)
+        raw_title = item.get("title")
+        if raw_title is not None and not isinstance(raw_title, str):
+            raise TemplateSkillError(
+                "invalid_skills", f"skill {slug!r} title must be a string."
+            )
+        raw_desc = item.get("description")
+        if raw_desc is not None and not isinstance(raw_desc, str):
+            raise TemplateSkillError(
+                "invalid_skills", f"skill {slug!r} description must be a string."
+            )
+        raw_files = item.get("files")
+        if raw_files is not None and (
+            not isinstance(raw_files, dict)
+            or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in raw_files.items()
+            )
+        ):
+            raise TemplateSkillError(
+                "invalid_skills",
+                f"skill {slug!r} files must be a mapping of relative path to text content.",
+            )
+        desc = validate_skill_description(
+            raw_desc
+            if raw_desc is not None
+            else extract_frontmatter_description(raw_content)
+        )
+        validate_skill_content(raw_content)
+        canonical = render_skill_markdown(
+            slug,
+            desc,
+            raw_content,
+            fallback_to_frontmatter=(raw_desc is None),
+        )
+        validate_skill_content(canonical)
+        validated_files = (
+            validate_skill_files(raw_files, strict=True) or {}
+            if raw_files is not None
+            else {}
+        )
+        validate_skill_total_bytes(canonical, validated_files)
+        title = (raw_title.strip() or slug) if raw_title is not None else slug
+        specs.append(
+            TemplateSkillSpec(
+                kind="inline",
+                name=slug,
+                content=canonical,
+                title=title,
+                description=desc,
+                files=tuple(sorted(validated_files.items())),
+            )
+        )
+    return specs
+
+
+def extract_template_agent_skills(
+    document: str, *, allow_reserved_inline: bool = False
+) -> list[tuple[str, str, list[TemplateSkillSpec]]]:
+    """Extract `(slot, display_name, specs)` for every agent declaring `skills:` in YAML."""
+    data = load_template_yaml(document)
+    if not isinstance(data, dict):
+        return []
+    agents: list[tuple[str, dict[str, Any]]] = []
+    resources = data.get("resources")
+    if isinstance(resources, dict):
+        for key, spec in resources.items():
+            if isinstance(spec, dict) and spec.get("type") == "agent":
+                agents.append((str(key), spec))
+    elif isinstance(data.get("agent"), dict):
+        agents.append(("agent", data["agent"]))
+    elif isinstance(data.get("agents"), list):
+        for idx, spec in enumerate(data["agents"]):
+            if isinstance(spec, dict):
+                slot = str(spec.get("name") or f"agent-{idx + 1}")
+                agents.append((slot, spec))
+    out: list[tuple[str, str, list[TemplateSkillSpec]]] = []
+    for slot, spec in agents:
+        raw_skills = spec.get("skills")
+        if not raw_skills:
+            continue
+        parsed = parse_agent_skills(
+            raw_skills, allow_reserved_inline=allow_reserved_inline
+        )
+        if parsed:
+            label = str(spec.get("display_name") or spec.get("name") or slot)
+            out.append((slot, label, parsed))
+    return out
+
+
+async def preview_template_skills(
+    session: AsyncSession,
+    *,
+    owner_id: str,
+    template_id: str | None,
+    template_slug: str,
+    agent_skills: list[tuple[str, str, list[TemplateSkillSpec]]],
+    store: SkillStore | None = None,
+) -> list[dict[str, Any]]:
+    """Compute the per-agent skill preview plan (new / clash / reused / built_in / not_found)."""
+    skill_store = store or SkillStore()
+    owner_skills = await skill_store.list_for_user(session, owner_id)
+    by_slug = {s.slug: s for s in owner_skills}
+    by_template_key: dict[str, Skill] = (
+        {
+            s.template_skill_key: s
+            for s in owner_skills
+            if s.template_id == template_id and s.template_skill_key
+        }
+        if template_id
+        else {}
+    )
+    taken_slugs = set(by_slug.keys())
+    planned_inline_slugs: dict[
+        str, tuple[SkillPreviewStatus, str | None, str | None]
+    ] = {}
+
+    panels: list[dict[str, Any]] = []
+    for slot, agent_name, specs in agent_skills:
+        rows: list[dict[str, Any]] = []
+        for spec in specs:
+            if template_id == BUDDY_TEMPLATE_ID:
+                rows.append(
+                    {
+                        "name": spec.name,
+                        "kind": spec.kind,
+                        "status": "built_in",
+                        "suggested_slug": None,
+                        "existing_skill_id": None,
+                    }
+                )
+                continue
+
+            if spec.kind == "named":
+                if spec.name in SYSTEM_SKILL_NAMES:
+                    rows.append(
+                        {
+                            "name": spec.name,
+                            "kind": "named",
+                            "status": "built_in",
+                            "suggested_slug": None,
+                            "existing_skill_id": None,
+                        }
+                    )
+                elif spec.name in by_slug:
+                    rows.append(
+                        {
+                            "name": spec.name,
+                            "kind": "named",
+                            "status": "reused",
+                            "suggested_slug": None,
+                            "existing_skill_id": by_slug[spec.name].id,
+                        }
+                    )
+                else:
+                    rows.append(
+                        {
+                            "name": spec.name,
+                            "kind": "named",
+                            "status": "not_found",
+                            "suggested_slug": None,
+                            "existing_skill_id": None,
+                        }
+                    )
+                continue
+
+            # Inline skill
+            if spec.name in planned_inline_slugs:
+                status, suggested, existing_id = planned_inline_slugs[spec.name]
+            elif spec.name in by_template_key:
+                existing = by_template_key[spec.name]
+                status, suggested, existing_id = "reused", None, existing.id
+            elif spec.name in by_slug:
+                existing = by_slug[spec.name]
+                suggested_slug = _suggest_clash_slug(
+                    spec.name, template_slug, taken_slugs
+                )
+                taken_slugs.add(suggested_slug)
+                status, suggested, existing_id = "clash", suggested_slug, existing.id
+            else:
+                taken_slugs.add(spec.name)
+                status, suggested, existing_id = "new", None, None
+
+            planned_inline_slugs[spec.name] = (status, suggested, existing_id)
+            rows.append(
+                {
+                    "name": spec.name,
+                    "kind": "inline",
+                    "status": status,
+                    "suggested_slug": suggested,
+                    "existing_skill_id": existing_id,
+                }
+            )
+        if rows:
+            panels.append({"slot": slot, "agent_name": agent_name, "skills": rows})
+    return panels
+
+
+async def materialize_template_skills(
+    session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    trust_client: TrustClient,
+    *,
+    tenant_id: str,
+    owner_id: str,
+    template_id: str | None,
+    template_slug: str,
+    is_official: bool,
+    agent_skills_by_slot: dict[str, list[TemplateSkillSpec]],
+    skill_resolutions: dict[str, SkillResolutionChoice] | None = None,
+    store: SkillStore | None = None,
+) -> dict[str, list[str]]:
+    """Validate, Trust-check, import/reuse Library skills for a template run.
+
+    Runs BEFORE any agents or rooms are created. Returns `{slot: [skill_id, ...]}`
+    of Library skills to attach to each created agent.
+    """
+    if template_id == BUDDY_TEMPLATE_ID or not agent_skills_by_slot:
+        return {}
+
+    resolutions = skill_resolutions or {}
+    skill_store = store or SkillStore()
+    owner_skills = await skill_store.list_for_user(session, owner_id)
+    by_slug = {s.slug: s for s in owner_skills}
+    by_template_key: dict[str, Skill] = (
+        {
+            s.template_skill_key: s
+            for s in owner_skills
+            if s.template_id == template_id and s.template_skill_key
+        }
+        if template_id
+        else {}
+    )
+    taken_slugs = set(by_slug.keys())
+
+    # 1. Pre-check all named skills and collect unique inline skills to import.
+    inline_to_import: dict[str, tuple[TemplateSkillSpec, str]] = {}
+    for specs in agent_skills_by_slot.values():
+        for spec in specs:
+            if spec.kind == "named":
+                if spec.name in SYSTEM_SKILL_NAMES:
+                    continue
+                if spec.name not in by_slug:
+                    raise TemplateSkillError(
+                        "skill_not_found",
+                        f"{spec.name} isn't in your Library.",
+                        slug=spec.name,
+                    )
+                continue
+            # Inline skill
+            if spec.name in by_template_key or spec.name in inline_to_import:
+                continue
+            if spec.name in by_slug:
+                choice = resolutions.get(spec.name, "rename")
+                if choice == "use_existing":
+                    continue
+                final_slug = _suggest_clash_slug(spec.name, template_slug, taken_slugs)
+                taken_slugs.add(final_slug)
+                inline_to_import[spec.name] = (spec, final_slug)
+            else:
+                taken_slugs.add(spec.name)
+                inline_to_import[spec.name] = (spec, spec.name)
+
+    # 2. Run chunked Switch Trust on every inline skill from non-official templates BEFORE writing anything.
+    verdicts: dict[str, tuple[str, SkillTrustVerdict]] = {}
+    for raw_key, (spec, final_slug) in inline_to_import.items():
+        new_id = str(uuid.uuid4())
+        canonical_content = spec.content or ""
+        if final_slug != spec.name:
+            canonical_content = render_skill_markdown(
+                final_slug,
+                spec.description or "",
+                canonical_content,
+                fallback_to_frontmatter=False,
+            )
+        if is_official or isinstance(trust_client, NullTrustClient):
+            verdict = SkillTrustVerdict(status=None, note=None, blocked=False)
+        else:
+            verdict = await check_skill_trust(
+                trust_client,
+                session_factory,
+                tenant_id=tenant_id,
+                target_id=new_id,
+                slug=final_slug,
+                title=spec.title or final_slug,
+                description=spec.description or "",
+                content=canonical_content,
+                files=spec.files_dict,
+            )
+            if verdict.blocked:
+                raise TemplateSkillError(
+                    "trust_blocked",
+                    f"Switch Trust stopped the skill {spec.name} in this template, so nothing was created.",
+                    slug=spec.name,
+                )
+        verdicts[raw_key] = (new_id, verdict)
+
+    # 3. Create the new Library skills and map each agent slot to its skill IDs.
+    imported_by_key: dict[str, Skill] = {}
+    for raw_key, (spec, final_slug) in inline_to_import.items():
+        new_id, verdict = verdicts[raw_key]
+        canonical_content = spec.content or ""
+        if final_slug != spec.name:
+            canonical_content = render_skill_markdown(
+                final_slug,
+                spec.description or "",
+                canonical_content,
+                fallback_to_frontmatter=False,
+            )
+        files_map = spec.files_dict
+        bundle_sha = skill_bundle_sha256(canonical_content, files_map)
+        trust_checked_sha = (
+            skill_trust_content_sha256(
+                slug=final_slug,
+                title=spec.title or final_slug,
+                description=spec.description or "",
+                bundle_sha256=bundle_sha,
+            )
+            if verdict.status is not None
+            else None
+        )
+        skill_row = Skill(
+            id=new_id,
+            tenant_id=tenant_id,
+            slug=final_slug,
+            title=spec.title or final_slug,
+            description=spec.description or "",
+            owner_id=owner_id,
+            source_kind="template",
+            imported_content_sha256=bundle_sha,
+            trust_status=verdict.status,
+            trust_note=verdict.note,
+            trust_checked_sha256=trust_checked_sha,
+            template_id=template_id,
+            template_skill_key=spec.name if template_id else None,
+            template_content_sha256=bundle_sha if template_id else None,
+        )
+        created = await skill_store.create_with_files(
+            session, skill_row, content=canonical_content, files=files_map
+        )
+        imported_by_key[raw_key] = created.skill
+
+    attached_by_slot: dict[str, list[str]] = {}
+    for slot, specs in agent_skills_by_slot.items():
+        skill_ids: list[str] = []
+        for spec in specs:
+            if spec.kind == "named":
+                if spec.name in SYSTEM_SKILL_NAMES:
+                    continue
+                skill_ids.append(by_slug[spec.name].id)
+            else:
+                if spec.name in by_template_key:
+                    skill_ids.append(by_template_key[spec.name].id)
+                elif spec.name in imported_by_key:
+                    skill_ids.append(imported_by_key[spec.name].id)
+                elif spec.name in by_slug:
+                    skill_ids.append(by_slug[spec.name].id)
+        if skill_ids:
+            attached_by_slot[slot] = skill_ids
+    return attached_by_slot
+
+
+async def update_official_template_library_skills(
+    session: AsyncSession,
+    *,
+    owner_id: str,
+    template_id: str,
+    specs: list[TemplateSkillSpec],
+    store: SkillStore | None = None,
+) -> tuple[list[str], list[str]]:
+    """Update unedited Library skills imported from an official template (exempt from Trust).
+
+    Returns `(updated_slugs, owner_edited_slugs)`. Owner-edited skills are never
+    overwritten; they are surfaced as having an update available.
+    """
+    skill_store = store or SkillStore()
+    updated: list[str] = []
+    owner_edited: list[str] = []
+    for spec in specs:
+        if spec.kind != "inline":
+            continue
+        existing = await skill_store.get_by_owner_template_key(
+            session, owner_id, template_id, spec.name
+        )
+        if existing is None:
+            continue
+        bundle = await skill_store.get_bundle(session, existing.id)
+        if bundle is None:
+            continue
+        next_content = render_skill_markdown(
+            existing.slug,
+            spec.description or "",
+            spec.content or "",
+            fallback_to_frontmatter=False,
+        )
+        next_files = spec.files_dict
+        new_sha = skill_bundle_sha256(next_content, next_files)
+        current_sha = skill_bundle_sha256(bundle.content, bundle.files)
+        if current_sha == new_sha:
+            if existing.template_content_sha256 != new_sha:
+                await skill_store.update_fields(
+                    session, existing.id, template_content_sha256=new_sha
+                )
+            continue
+        if (
+            existing.template_content_sha256 is not None
+            and current_sha != existing.template_content_sha256
+        ):
+            owner_edited.append(existing.slug)
+            continue
+        await skill_store.update_fields(
+            session,
+            existing.id,
+            title=spec.title or existing.title,
+            description=spec.description or "",
+            content=next_content,
+            files=next_files,
+            imported_content_sha256=new_sha,
+            template_content_sha256=new_sha,
+        )
+        updated.append(existing.slug)
+    return updated, owner_edited
+
+
+def skill_has_template_update(
+    bundle: SkillBundle, latest_template_specs: dict[str, TemplateSkillSpec]
+) -> bool:
+    """True when an official template has newer skill content for an owner-edited skill."""
+    skill = bundle.skill
+    if not skill.template_id or not skill.template_skill_key:
+        return False
+    spec = latest_template_specs.get(skill.template_skill_key)
+    if spec is None or spec.kind != "inline":
+        return False
+    next_content = render_skill_markdown(
+        skill.slug,
+        spec.description or "",
+        spec.content or "",
+        fallback_to_frontmatter=False,
+    )
+    latest_sha = skill_bundle_sha256(next_content, spec.files_dict)
+    current_sha = skill_bundle_sha256(bundle.content, bundle.files)
+    return current_sha != latest_sha and skill.template_content_sha256 != latest_sha

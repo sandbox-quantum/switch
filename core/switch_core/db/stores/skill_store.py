@@ -184,6 +184,24 @@ class SkillStore:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_owner_template_key(
+        self,
+        session: AsyncSession,
+        owner_id: str,
+        template_id: str,
+        template_skill_key: str,
+    ) -> Skill | None:
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(Skill).where(
+                Skill.tenant_id == tenant_id,
+                Skill.owner_id == owner_id,
+                Skill.template_id == template_id,
+                Skill.template_skill_key == template_skill_key,
+            )
+        )
+        return result.scalar_one_or_none()
+
     async def list_for_user(self, session: AsyncSession, user_id: str) -> list[Skill]:
         """List a user's private skills, ordered by slug."""
         tenant_id = require_tenant_id()
@@ -212,6 +230,9 @@ class SkillStore:
         trust_note: str | None | object = _UNSET,
         trust_checked_sha256: str | None | object = _UNSET,
         saved_by_agent_id: str | None | object = _UNSET,
+        template_id: str | None | object = _UNSET,
+        template_skill_key: str | None | object = _UNSET,
+        template_content_sha256: str | None | object = _UNSET,
     ) -> SkillBundle:
         tenant_id = require_tenant_id()
         bundle = await self.get_bundle(session, skill_id)
@@ -240,6 +261,12 @@ class SkillStore:
             skill.trust_checked_sha256 = trust_checked_sha256  # type: ignore[assignment]
         if saved_by_agent_id is not _UNSET:
             skill.saved_by_agent_id = saved_by_agent_id  # type: ignore[assignment]
+        if template_id is not _UNSET:
+            skill.template_id = template_id  # type: ignore[assignment]
+        if template_skill_key is not _UNSET:
+            skill.template_skill_key = template_skill_key  # type: ignore[assignment]
+        if template_content_sha256 is not _UNSET:
+            skill.template_content_sha256 = template_content_sha256  # type: ignore[assignment]
 
         next_content = content if content is not None else bundle.content
         next_files = dict(files) if files is not None else dict(bundle.files)

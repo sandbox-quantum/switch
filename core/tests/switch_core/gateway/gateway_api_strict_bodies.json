@@ -121,6 +121,7 @@
     "switch_core.gateway.rooms.TemplateDocumentRunBody": [
       "filled",
       "inputs",
+      "skill_resolutions",
       "template",
       "template_id",
       "template_name"

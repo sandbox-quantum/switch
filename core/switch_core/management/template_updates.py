@@ -69,6 +69,10 @@ from switch_core.template_installs import (
     render_plans,
 )
 from switch_core.template_runs import NewAgentPlan
+from switch_core.template_skills import (
+    BUDDY_TEMPLATE_ID,
+    update_official_template_library_skills,
+)
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -383,6 +387,26 @@ class TemplateUpdates:
             else:
                 differs.append(name)
         await self._apply(tenant_id, agent, row, current, changes)
+        if (
+            template.id != BUDDY_TEMPLATE_ID
+            and plan.library_skills
+            and agent.owner_id is not None
+        ):
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                (
+                    updated_skills,
+                    edited_skills,
+                ) = await update_official_template_library_skills(
+                    session,
+                    owner_id=str(agent.owner_id),
+                    template_id=template.id,
+                    specs=list(plan.library_skills),
+                )
+                await session.commit()
+            if updated_skills and "skills" not in changes:
+                changes["skills"] = ", ".join(updated_skills)
+            if edited_skills and "skills" not in differs:
+                differs.append("skills")
         held = held_permissions(plan, agent)
         notice = (
             notice_text(template, sorted(changes), differs, held)
