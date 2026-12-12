@@ -372,10 +372,31 @@ class TemplateUpdates:
             ).scalar_one_or_none()
         if agent is None:
             return
+        library_copies_attached = False
+        if (
+            template.id != BUDDY_TEMPLATE_ID
+            and plan.library_skills
+            and agent.owner_id is not None
+        ):
+            inline_keys = {
+                spec.name for spec in plan.library_skills if spec.kind == "inline"
+            }
+            if inline_keys:
+                async with tenant_session(self._session_factory, tenant_id) as session:
+                    skill_store = SkillStore()
+                    attached = await skill_store.list_agent_skills(session, agent.id)
+                    attached_template_keys = {
+                        s.template_skill_key
+                        for s in attached
+                        if s.owner_id == str(agent.owner_id)
+                        and s.template_id == template.id
+                        and s.template_skill_key
+                    }
+                    library_copies_attached = inline_keys.issubset(
+                        attached_template_keys
+                    )
         effective_plan = (
-            dc_replace(plan, skills=())
-            if template.id != BUDDY_TEMPLATE_ID and plan.library_skills
-            else plan
+            dc_replace(plan, skills=()) if library_copies_attached else plan
         )
         current = agent_values(agent, row)
         new = agent_fields(effective_plan)
@@ -428,8 +449,8 @@ class TemplateUpdates:
                             session, sorted(notify_ids)
                         )
                 await session.commit()
-            if revisions:
-                nudge_after_commit(revisions)
+                if revisions:
+                    nudge_after_commit(revisions)
             if updated_skills and "skills" not in changes:
                 changes["skills"] = ", ".join(updated_skills)
             if edited_skills and "skills" not in differs:

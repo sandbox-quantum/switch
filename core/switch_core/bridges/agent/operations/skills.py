@@ -19,8 +19,8 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
 from switch_core.gateway.skills import (
     _is_duplicate_slug_error,
-    _notify_agent_skills_changed,
-    _nudge_after_commit,
+    notify_agent_skills_changed,
+    nudge_after_commit,
 )
 from switch_core.skill_validation import (
     MAX_SKILLS,
@@ -610,11 +610,11 @@ async def save_skill(
             is_attached_to_caller = True
             affected_agents_by_id[agent.id] = agent.name
 
-        revisions = await _notify_agent_skills_changed(
+        revisions = await notify_agent_skills_changed(
             session, list(affected_agents_by_id.keys())
         )
         await session.commit()
-        _nudge_after_commit(revisions)
+        nudge_after_commit(revisions)
 
         return {
             "id": saved.skill.id,
@@ -680,10 +680,10 @@ async def attach_skill(
             session, caller=caller, target=target, skill=skill
         )
         revisions = (
-            await _notify_agent_skills_changed(session, [target.id]) if added else {}
+            await notify_agent_skills_changed(session, [target.id]) if added else {}
         )
         await session.commit()
-        _nudge_after_commit(revisions)
+        nudge_after_commit(revisions)
 
         return {
             "skill_id": skill.id,
@@ -755,10 +755,10 @@ async def detach_skill(
             },
         )
         revisions = (
-            await _notify_agent_skills_changed(session, [target.id]) if removed else {}
+            await notify_agent_skills_changed(session, [target.id]) if removed else {}
         )
         await session.commit()
-        _nudge_after_commit(revisions)
+        nudge_after_commit(revisions)
 
         return {
             "skill_id": skill.id,

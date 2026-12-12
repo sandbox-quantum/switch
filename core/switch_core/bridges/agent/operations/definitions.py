@@ -72,7 +72,12 @@ from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
 from switch_core.db.session_scope import shared_tenant_session, tenant_session
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.template_store import TemplateStore
+from switch_core.gateway.skills import (
+    notify_agent_skills_changed,
+    nudge_after_commit,
+)
 from switch_core.names import refuse_hidden_characters
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
@@ -99,10 +104,12 @@ from switch_core.template_runs import (
 from switch_core.template_skills import (
     BUDDY_TEMPLATE_ID,
     TemplateSkillError,
+    UpdatedSkillSnapshot,
     materialize_template_skills,
     undo_materialized_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
+from switch_core.template_yaml import load_template_yaml
 from switch_core.text_limits import (
     DESCRIPTION_MAX_CHARS,
     INSTRUCTIONS_MAX_CHARS,
@@ -2037,13 +2044,25 @@ async def create_room_from_yaml(
         rooms: [...], errors: [...]}``.
     """
     async with _refusals_reported("create_room_from_yaml"):
-        if is_v2_text(yaml):
+        if is_v2_text(yaml) or _document_declares_agents(yaml):
             return await _run_document(
                 yaml, inputs, {}, template_name=None, source=None
             )
         return await _provision_as_agent(
             yaml, inputs, template_name=None, new_agents=[], room_addressing={}
         )
+
+
+def _document_declares_agents(document: str) -> bool:
+    """Return True if a YAML template declares top-level `agent:` or `agents:`."""
+    try:
+        parsed = load_template_yaml(document)
+    except Exception:
+        return False
+    return isinstance(parsed, dict) and (
+        isinstance(parsed.get("agent"), dict)
+        or (isinstance(parsed.get("agents"), list) and bool(parsed["agents"]))
+    )
 
 
 async def _acting_for() -> ActingFor:
@@ -2093,7 +2112,6 @@ async def _provision_as_agent(
     new_agents: Sequence[NewAgentPlan],
     room_addressing: dict[str, list[str]],
     template_id: str | None = None,
-    is_v2: bool = False,
 ) -> dict[str, Any]:
     """Create the agents and rooms a document describes, as the calling
     agent: the one path for a document an agent writes and a template it
@@ -2138,14 +2156,14 @@ async def _provision_as_agent(
 
     async def _materialize_skills_for_checked(
         checked_agents: list[CheckedAgent],
-    ) -> tuple[list[CheckedAgent], tuple[str, ...]]:
+    ) -> tuple[list[CheckedAgent], tuple[str, ...], tuple[UpdatedSkillSnapshot, ...]]:
         agent_skills_by_slot = {
             c.plan.slot: list(c.plan.library_skills)
             for c in checked_agents
             if c.plan.library_skills
         }
-        if not is_v2 or template_id == BUDDY_TEMPLATE_ID or not agent_skills_by_slot:
-            return checked_agents, ()
+        if template_id == BUDDY_TEMPLATE_ID or not agent_skills_by_slot:
+            return checked_agents, (), ()
         is_official = bool(
             template_id is not None and template_id.startswith("official:")
         )
@@ -2163,7 +2181,22 @@ async def _provision_as_agent(
                     agent_skills_by_slot=agent_skills_by_slot,
                     skill_resolutions={},
                 )
+                updated_revisions: dict[str, int] = {}
+                if materialized.updated_skill_ids:
+                    skill_store = SkillStore()
+                    notify_ids: set[str] = set()
+                    for sid in materialized.updated_skill_ids:
+                        for att in await skill_store.list_skill_agents(
+                            skill_session, sid
+                        ):
+                            notify_ids.add(att.id)
+                    if notify_ids:
+                        updated_revisions = await notify_agent_skills_changed(
+                            skill_session, sorted(notify_ids)
+                        )
                 await skill_session.commit()
+                if updated_revisions:
+                    nudge_after_commit(updated_revisions)
             except TemplateSkillError as exc:
                 await skill_session.rollback()
                 raise ValueError(exc.message) from exc
@@ -2182,18 +2215,25 @@ async def _provision_as_agent(
             else c
             for c in checked_agents
         ]
-        return updated, materialized.created_skill_ids
+        return updated, materialized.created_skill_ids, materialized.updated_snapshots
 
     if yaml is None:
         if creator is None:
             raise ValueError("The template describes no agent and no room")
-        checked, created_skill_ids = await _materialize_skills_for_checked(checked)
+        (
+            checked,
+            created_skill_ids,
+            updated_snapshots,
+        ) = await _materialize_skills_for_checked(checked)
         try:
             created = await creator.create(tenant_id, owner.id, checked)
         except Exception:
-            if created_skill_ids:
+            if created_skill_ids or updated_snapshots:
                 await undo_materialized_template_skills(
-                    protocol.session_factory, tenant_id, created_skill_ids
+                    protocol.session_factory,
+                    tenant_id,
+                    created_skill_ids,
+                    updated_snapshots=updated_snapshots,
                 )
             raise
         return {"created_agents": _created_view(created)}
@@ -2234,7 +2274,11 @@ async def _provision_as_agent(
         kickoffs=kickoffs,
         pending=pending_addressing(new_agents, owner.id, room_addressing),
     ) as origin:
-        checked, created_skill_ids = await _materialize_skills_for_checked(checked)
+        (
+            checked,
+            created_skill_ids,
+            updated_snapshots,
+        ) = await _materialize_skills_for_checked(checked)
         try:
             created = (
                 []
@@ -2281,9 +2325,12 @@ async def _provision_as_agent(
                     created, f"the rooms could not be created: {error}"
                 ) from error
         except Exception:
-            if created_skill_ids:
+            if created_skill_ids or updated_snapshots:
                 await undo_materialized_template_skills(
-                    protocol.session_factory, tenant_id, created_skill_ids
+                    protocol.session_factory,
+                    tenant_id,
+                    created_skill_ids,
+                    updated_snapshots=updated_snapshots,
                 )
             raise
     if new_agents:
@@ -2543,10 +2590,9 @@ async def _run_document(
         providers=offered_provider_ids(protocol.config.feature_flags),
     )
     template_id = None if source is None else source.template_id
-    is_v2 = is_v2_text(content)
     recorded_plans = [
         dc_replace(p, skills=())
-        if (is_v2 and template_id != BUDDY_TEMPLATE_ID and p.library_skills)
+        if (template_id != BUDDY_TEMPLATE_ID and p.library_skills)
         else p
         for p in plan.new_agents
     ]
@@ -2565,7 +2611,6 @@ async def _run_document(
                 new_agents=plan.new_agents,
                 room_addressing=plan.room_addressing,
                 template_id=template_id,
-                is_v2=is_v2,
             )
         if source is not None:
             await record_install(

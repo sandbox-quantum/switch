@@ -36,6 +36,7 @@ from switch_core.db.stores.collaboration_bridge_store import CollaborationBridge
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_store import LINKED_CHANNEL_NAME_KEY, RoomStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.decision.room import (
@@ -115,6 +116,10 @@ from switch_core.gateway.schemas import (
     RoomUsersRemoved,
     RoomUsersRequest,
 )
+from switch_core.gateway.skills import (
+    notify_agent_skills_changed,
+    nudge_after_commit,
+)
 from switch_core.gateway.templates import readable_template
 from switch_core.private_channel_rooms import notice_poster
 from switch_core.providers.registry import (
@@ -177,7 +182,10 @@ from switch_core.template_skills import (
     BUDDY_TEMPLATE_ID,
     SkillResolutionChoice,
     TemplateSkillError,
+    UpdatedSkillSnapshot,
+    extract_template_agent_skills,
     materialize_template_skills,
+    parse_agent_skills,
     undo_materialized_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
@@ -816,6 +824,7 @@ class TemplateAgentBody(BaseModel):
     # Older Consoles do not send it.
     can_manage_agents: bool = False
     connections: list[TemplateConnectionBody]
+    skills: list[Any] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -823,6 +832,17 @@ class TemplateAgentBody(BaseModel):
         return with_new_agent_auto_mode(data)
 
     def plan(self) -> NewAgentPlan:
+        parsed_skills = (
+            tuple(
+                parse_agent_skills(
+                    self.skills,
+                    allow_reserved_inline=False,
+                    strict_inline=False,
+                )
+            )
+            if self.skills
+            else ()
+        )
         return NewAgentPlan(
             slot=self.slot,
             name=self.name,
@@ -844,6 +864,7 @@ class TemplateAgentBody(BaseModel):
                 ConnectionPlan(c.service, c.access, list(c.repos))
                 for c in self.connections
             ],
+            library_skills=parsed_skills,
         )
 
 
@@ -856,6 +877,8 @@ class TemplateRunBody(BaseModel):
     yaml: str | None
     inputs: dict[str, Any] | None = None
     template_name: str
+    template_id: str | None = None
+    skill_resolutions: dict[str, SkillResolutionChoice] = Field(default_factory=dict)
 
 
 def _refused_run(error: AgentsNotCreated | RunUndone) -> JSONResponse:
@@ -873,6 +896,7 @@ async def run_template_with_agents(
     rooms_yaml: Annotated[RoomYamlService, Depends(get_room_yaml_service)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    template_store: Annotated[TemplateStore, Depends(get_template_store)],
     trust_client: Annotated[TrustClient, Depends(get_trust_client)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
@@ -893,18 +917,56 @@ async def run_template_with_agents(
     half. ``listening`` is false for an agent that was not taking events
     before the rooms were made: the kickoff may not have reached it.
     """
+    loaded = (
+        await readable_template(
+            body.template_id, session, template_store, user, is_admin
+        )
+        if body.template_id is not None
+        else None
+    )
+    any_client_skills = any(bool(agent.skills) for agent in body.agents)
+    try:
+        plans = [agent.plan() for agent in body.agents]
+        if loaded is not None and any(not p.library_skills for p in plans):
+            template_skills = {
+                slot: tuple(specs)
+                for slot, _, specs in extract_template_agent_skills(
+                    loaded.content,
+                    allow_reserved_inline=(
+                        loaded.id == BUDDY_TEMPLATE_ID and not any_client_skills
+                    ),
+                )
+            }
+            plans = [
+                dc_replace(p, library_skills=template_skills[p.slot])
+                if not p.library_skills and p.slot in template_skills
+                else p
+                for p in plans
+            ]
+    except (TemplateSkillError, ValueError) as exc:
+        code = exc.code if isinstance(exc, TemplateSkillError) else "invalid_skills"
+        slug = exc.slug if isinstance(exc, TemplateSkillError) else None
+        raise HTTPException(
+            status_code=422,
+            detail={"code": code, "message": str(exc), "slug": slug},
+        ) from exc
+    resolved_template_id = (
+        loaded.id if loaded is not None and not any_client_skills else None
+    )
     return await _run_as_person(
         rooms_yaml,
         protocol,
         user,
         is_admin,
-        plans=[agent.plan() for agent in body.agents],
+        plans=plans,
         document=body.yaml,
         inputs=body.inputs,
         template_name=body.template_name,
         room_addressing={},
         session=session,
         trust_client=trust_client,
+        template_id=resolved_template_id,
+        skill_resolutions=body.skill_resolutions,
     )
 
 
@@ -1004,11 +1066,10 @@ async def run_template_document(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     template_id = None if source is None else source.template_id
-    is_v2 = is_v2_text(body.template)
     is_buddy = template_id == BUDDY_TEMPLATE_ID
     effective_plans = list(plan.new_agents)
     recorded_plans = [
-        dc_replace(p, skills=()) if (is_v2 and not is_buddy and p.library_skills) else p
+        dc_replace(p, skills=()) if (not is_buddy and p.library_skills) else p
         for p in effective_plans
     ]
     try:
@@ -1034,7 +1095,6 @@ async def run_template_document(
                     trust_client=trust_client,
                     template_id=template_id,
                     skill_resolutions=body.skill_resolutions,
-                    is_v2=is_v2,
                 )
             if source is not None and isinstance(result, dict):
                 await record_install(
@@ -1094,7 +1154,6 @@ async def _run_as_person(
     trust_client: TrustClient,
     template_id: str | None = None,
     skill_resolutions: dict[str, SkillResolutionChoice] | None = None,
-    is_v2: bool = False,
 ) -> dict[str, Any] | JSONResponse:
     """Check everything, create the agents, then the rooms, as `user`; undo
     the agents when the rooms fail."""
@@ -1127,12 +1186,13 @@ async def _run_as_person(
         if parsed is not None:
             await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
         created_skill_ids: tuple[str, ...] = ()
+        updated_snapshots: tuple[UpdatedSkillSnapshot, ...] = ()
         agent_skills_by_slot = {
             c.plan.slot: list(c.plan.library_skills)
             for c in checked
             if c.plan.library_skills
         }
-        if is_v2 and template_id != BUDDY_TEMPLATE_ID and agent_skills_by_slot:
+        if template_id != BUDDY_TEMPLATE_ID and agent_skills_by_slot:
             is_official = bool(
                 template_id is not None and template_id.startswith("official:")
             )
@@ -1151,12 +1211,6 @@ async def _run_as_person(
                 )
                 updated_revisions: dict[str, int] = {}
                 if materialized.updated_skill_ids:
-                    from switch_core.db.stores.skill_store import SkillStore
-                    from switch_core.gateway.skills import (
-                        notify_agent_skills_changed,
-                        nudge_after_commit,
-                    )
-
                     skill_store = SkillStore()
                     notify_ids: set[str] = set()
                     for sid in materialized.updated_skill_ids:
@@ -1170,6 +1224,7 @@ async def _run_as_person(
                 if updated_revisions:
                     nudge_after_commit(updated_revisions)
                 created_skill_ids = materialized.created_skill_ids
+                updated_snapshots = materialized.updated_snapshots
             except TemplateSkillError as exc:
                 await session.rollback()
                 raise HTTPException(
@@ -1238,9 +1293,12 @@ async def _run_as_person(
                         created, f"the rooms could not be created: {error}"
                     ) from error
         except Exception:
-            if created_skill_ids:
+            if created_skill_ids or updated_snapshots:
                 await undo_materialized_template_skills(
-                    protocol.session_factory, tenant_id, created_skill_ids
+                    protocol.session_factory,
+                    tenant_id,
+                    created_skill_ids,
+                    updated_snapshots=updated_snapshots,
                 )
             raise
     except (AgentsNotCreated, RunUndone) as error:

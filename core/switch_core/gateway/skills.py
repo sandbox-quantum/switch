@@ -74,6 +74,7 @@ from switch_core.skill_validation import (
     validate_skill_name,
     validate_skill_total_bytes,
 )
+from switch_core.template_skills import skill_template_update_flags
 from switch_core.trust.client import NullTrustClient, TrustClient
 from switch_core.trust.skills import SkillTrustVerdict, check_skill_trust
 
@@ -118,10 +119,6 @@ async def notify_agent_skills_changed(
 def nudge_after_commit(revisions: dict[str, int]) -> None:
     if _skills_change_notifier is not None and revisions:
         _skills_change_notifier.nudge_controllers(require_tenant_id(), revisions)
-
-
-_notify_agent_skills_changed = notify_agent_skills_changed
-_nudge_after_commit = nudge_after_commit
 
 
 _ISOLATED_SKILLS_FEATURE = "skills.isolated"
@@ -479,8 +476,6 @@ async def list_skills(
     file_counts = await store.file_counts(session, ids)
     bundle_hashes = await store.bundle_hashes(session, ids)
     agent_names = await store.saved_by_agent_names(session, skills)
-    from switch_core.template_skills import skill_template_update_flags
-
     update_flags = await skill_template_update_flags(session, skills, store=store)
     return [
         _to_summary(
@@ -1192,9 +1187,9 @@ async def reimport_skill(
         saved_by_agent_id=None,
     )
     agents = await store.list_skill_agents(session, updated.skill.id)
-    revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
+    revisions = await notify_agent_skills_changed(session, [a.id for a in agents])
     await session.commit()
-    _nudge_after_commit(revisions)
+    nudge_after_commit(revisions)
     support = await _controller_skill_support(session, [a.id for a in agents])
     detail = _to_detail(
         updated, owner_name=user.name, attached_agents=agents, skill_support=support
@@ -1226,8 +1221,6 @@ async def get_skill(
     agents = await store.list_skill_agents(session, bundle.skill.id)
     support = await _controller_skill_support(session, [a.id for a in agents])
     agent_names = await store.saved_by_agent_names(session, [bundle.skill])
-    from switch_core.template_skills import skill_template_update_flags
-
     update_flags = await skill_template_update_flags(
         session, [bundle.skill], store=store
     )
@@ -1375,7 +1368,7 @@ async def update_skill(
             saved_by_agent_id=None if anything_changed else skill.saved_by_agent_id,
         )
         agents = await store.list_skill_agents(session, updated.skill.id)
-        revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
+        revisions = await notify_agent_skills_changed(session, [a.id for a in agents])
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
@@ -1385,11 +1378,9 @@ async def update_skill(
                 detail=f"You already have a skill named '{next_slug}'",
             ) from exc
         raise
-    _nudge_after_commit(revisions)
+    nudge_after_commit(revisions)
     support = await _controller_skill_support(session, [a.id for a in agents])
     saved_by_names = await store.saved_by_agent_names(session, [updated.skill])
-    from switch_core.template_skills import skill_template_update_flags
-
     update_flags = await skill_template_update_flags(
         session, [updated.skill], store=store
     )
@@ -1416,9 +1407,9 @@ async def delete_skill(
 ) -> Response:
     skill = await _require_owned_skill(session, store, skill_id, user)
     affected_agent_ids = await store.delete(session, skill.id)
-    revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
+    revisions = await notify_agent_skills_changed(session, affected_agent_ids)
     await session.commit()
-    _nudge_after_commit(revisions)
+    nudge_after_commit(revisions)
     return Response(status_code=204)
 
 
@@ -1437,6 +1428,7 @@ async def list_agent_skills(
     file_counts = await store.file_counts(session, ids)
     bundle_hashes = await store.bundle_hashes(session, ids)
     agent_names = await store.saved_by_agent_names(session, skills)
+    update_flags = await skill_template_update_flags(session, skills, store=store)
     return [
         _to_summary(
             s,
@@ -1449,6 +1441,7 @@ async def list_agent_skills(
                 if s.saved_by_agent_id is not None
                 else None
             ),
+            template_update_available=update_flags.get(s.id, False),
         )
         for s in skills
     ]
@@ -1496,13 +1489,14 @@ async def attach_skill_to_agent(
                 detail=f"An agent can have at most {MAX_SKILLS} skills total (including built-in template skills)",
             )
     added = await store.attach_to_agent(session, agent_id, skill.id)
-    revisions = await _notify_agent_skills_changed(session, [agent_id]) if added else {}
+    revisions = await notify_agent_skills_changed(session, [agent_id]) if added else {}
     await session.commit()
-    _nudge_after_commit(revisions)
+    nudge_after_commit(revisions)
     counts = await store.attached_agent_counts(session, [skill.id])
     file_counts = await store.file_counts(session, [skill.id])
     bundle_hashes = await store.bundle_hashes(session, [skill.id])
     agent_names = await store.saved_by_agent_names(session, [skill])
+    update_flags = await skill_template_update_flags(session, [skill], store=store)
     return _to_summary(
         skill,
         owner_name=user.name,
@@ -1514,6 +1508,7 @@ async def attach_skill_to_agent(
             if skill.saved_by_agent_id is not None
             else None
         ),
+        template_update_available=update_flags.get(skill.id, False),
     )
 
 
@@ -1529,8 +1524,8 @@ async def detach_skill_from_agent(
     await _require_owned_agent(session, agent_store, agent_id, user)
     removed = await store.detach_from_agent(session, agent_id, skill_id)
     revisions = (
-        await _notify_agent_skills_changed(session, [agent_id]) if removed else {}
+        await notify_agent_skills_changed(session, [agent_id]) if removed else {}
     )
     await session.commit()
-    _nudge_after_commit(revisions)
+    nudge_after_commit(revisions)
     return Response(status_code=204)

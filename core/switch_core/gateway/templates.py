@@ -86,7 +86,6 @@ from switch_core.template_skills import (
     preview_template_skills,
     validate_template_skills_for_save,
 )
-from switch_core.template_v2 import is_v2_text
 
 router = APIRouter()
 
@@ -344,11 +343,10 @@ def _require_storable(content: str) -> None:
             status_code=422,
             detail="; ".join(f.message for f in result.errors if f.blocking),
         )
-    if is_v2_text(content):
-        try:
-            validate_template_skills_for_save(content)
-        except (TemplateSkillError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        validate_template_skills_for_save(content)
+    except (TemplateSkillError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _require_within_size_limit(content: str, config: SwitchConfig) -> None:
@@ -606,12 +604,6 @@ async def preview_template(
     template = await readable_template(
         template_id, session, template_store, user, is_admin
     )
-    if not is_v2_text(template.content):
-        return {
-            "template_id": template_id,
-            "template_name": template.name,
-            "skill_plan": [],
-        }
     try:
         agent_skills = extract_template_agent_skills(
             template.content,

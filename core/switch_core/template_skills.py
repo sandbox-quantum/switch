@@ -10,9 +10,10 @@ from typing import Any, Literal
 import yaml
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Skill
+from switch_core.db.models import Skill, Template
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SkillBundle, SkillStore
+from switch_core.official_templates import is_official, official_template
 from switch_core.skill_validation import (
     MAX_SKILLS,
     RESERVED_SKILL_NAMES,
@@ -91,28 +92,61 @@ def _suggest_clash_slug(
 
 
 @dataclass(frozen=True)
+class UpdatedSkillSnapshot:
+    """Pre-update snapshot of a Library skill updated in place during a template run."""
+
+    skill_id: str
+    title: str
+    description: str
+    content: str
+    files: tuple[tuple[str, str], ...]
+    imported_content_sha256: str | None
+    template_content_sha256: str | None
+    trust_status: str | None
+    trust_note: str | None
+    trust_checked_sha256: str | None
+
+
+@dataclass(frozen=True)
 class MaterializedTemplateSkills:
     """Result of materializing Library skills for a template run."""
 
     attached_by_slot: dict[str, list[str]]
     created_skill_ids: tuple[str, ...] = ()
     updated_skill_ids: tuple[str, ...] = ()
+    updated_snapshots: tuple[UpdatedSkillSnapshot, ...] = ()
 
 
 async def undo_materialized_template_skills(
     session_factory: async_sessionmaker[AsyncSession],
     tenant_id: str,
     created_skill_ids: tuple[str, ...] | list[str],
+    updated_snapshots: tuple[UpdatedSkillSnapshot, ...]
+    | list[UpdatedSkillSnapshot] = (),
     *,
     store: SkillStore | None = None,
 ) -> None:
-    """Delete Library skills newly imported by a template run that was undone."""
-    if not created_skill_ids:
+    """Delete Library skills newly imported by an undone run and revert any in-place updates."""
+    if not created_skill_ids and not updated_snapshots:
         return
     skill_store = store or SkillStore()
     async with tenant_session(session_factory, tenant_id) as session:
         for skill_id in created_skill_ids:
             await skill_store.delete(session, skill_id)
+        for snap in updated_snapshots:
+            await skill_store.update_fields(
+                session,
+                snap.skill_id,
+                title=snap.title,
+                description=snap.description,
+                content=snap.content,
+                files=dict(snap.files),
+                imported_content_sha256=snap.imported_content_sha256,
+                template_content_sha256=snap.template_content_sha256,
+                trust_status=snap.trust_status,
+                trust_note=snap.trust_note,
+                trust_checked_sha256=snap.trust_checked_sha256,
+            )
         await session.commit()
 
 
@@ -360,6 +394,37 @@ def extract_template_agent_skills(
     return out
 
 
+async def _find_identical_renamed_copy(
+    session: AsyncSession,
+    skill_store: SkillStore,
+    owner_skills: list[Skill],
+    spec: TemplateSkillSpec,
+) -> Skill | None:
+    """Find an earlier template-renamed copy (e.g. `<slug>-<tpl>`) with identical content."""
+    prefix = f"{spec.name}-"
+    for candidate in owner_skills:
+        if candidate.slug == spec.name:
+            continue
+        if candidate.template_skill_key != spec.name and not candidate.slug.startswith(
+            prefix
+        ):
+            continue
+        candidate_bundle = await skill_store.get_bundle(session, candidate.id)
+        if candidate_bundle is None:
+            continue
+        expected_content = render_skill_markdown(
+            candidate.slug,
+            spec.description or "",
+            spec.content or "",
+            fallback_to_frontmatter=False,
+        )
+        if skill_bundle_sha256(
+            candidate_bundle.content, candidate_bundle.files
+        ) == skill_bundle_sha256(expected_content, spec.files_dict):
+            return candidate
+    return None
+
+
 async def preview_template_skills(
     session: AsyncSession,
     *,
@@ -384,7 +449,7 @@ async def preview_template_skills(
     )
     taken_slugs = set(by_slug.keys())
     planned_inline_slugs: dict[
-        str, tuple[SkillPreviewStatus, str | None, str | None, bool]
+        str, tuple[SkillPreviewStatus, str | None, str | None, bool, bool]
     ] = {}
 
     panels: list[dict[str, Any]] = []
@@ -447,17 +512,39 @@ async def preview_template_skills(
             spec = _strict_validate_inline_spec(spec)
             # Inline skill
             reused_from_tpl = False
+            will_update = False
             if spec.name in planned_inline_slugs:
-                status, suggested, existing_id, reused_from_tpl = planned_inline_slugs[
-                    spec.name
-                ]
+                status, suggested, existing_id, reused_from_tpl, will_update = (
+                    planned_inline_slugs[spec.name]
+                )
             elif spec.name in by_template_key:
                 existing = by_template_key[spec.name]
+                existing_bundle = await skill_store.get_bundle(session, existing.id)
+                if existing_bundle is not None:
+                    next_content = render_skill_markdown(
+                        existing.slug,
+                        spec.description or "",
+                        spec.content or "",
+                        fallback_to_frontmatter=False,
+                    )
+                    new_sha = skill_bundle_sha256(next_content, spec.files_dict)
+                    current_sha = skill_bundle_sha256(
+                        existing_bundle.content, existing_bundle.files
+                    )
+                    if (
+                        existing.template_content_sha256 != new_sha
+                        and current_sha != new_sha
+                        and (
+                            existing.template_content_sha256 is None
+                            or current_sha == existing.template_content_sha256
+                        )
+                    ):
+                        will_update = True
                 status, suggested, existing_id, reused_from_tpl = (
                     "reused",
                     None,
                     existing.id,
-                    True,
+                    not will_update,
                 )
             elif spec.name in by_slug:
                 existing = by_slug[spec.name]
@@ -479,16 +566,29 @@ async def preview_template_skills(
                         ),
                     )
                 else:
-                    suggested_slug = _suggest_clash_slug(
-                        spec.name, template_slug, taken_slugs
+                    # Check if an earlier template-renamed copy (e.g. `<slug>-<tpl>`)
+                    # already exists with identical content.
+                    identical_copy = await _find_identical_renamed_copy(
+                        session, skill_store, owner_skills, spec
                     )
-                    taken_slugs.add(suggested_slug)
-                    status, suggested, existing_id, reused_from_tpl = (
-                        "clash",
-                        suggested_slug,
-                        existing.id,
-                        False,
-                    )
+                    if identical_copy is not None:
+                        status, suggested, existing_id, reused_from_tpl = (
+                            "reused",
+                            None,
+                            identical_copy.id,
+                            False,
+                        )
+                    else:
+                        suggested_slug = _suggest_clash_slug(
+                            spec.name, template_slug, taken_slugs
+                        )
+                        taken_slugs.add(suggested_slug)
+                        status, suggested, existing_id, reused_from_tpl = (
+                            "clash",
+                            suggested_slug,
+                            existing.id,
+                            False,
+                        )
             else:
                 taken_slugs.add(spec.name)
                 status, suggested, existing_id, reused_from_tpl = (
@@ -503,6 +603,7 @@ async def preview_template_skills(
                 suggested,
                 existing_id,
                 reused_from_tpl,
+                will_update,
             )
             rows.append(
                 {
@@ -512,6 +613,7 @@ async def preview_template_skills(
                     "suggested_slug": suggested,
                     "existing_skill_id": existing_id,
                     "reused_from_template": reused_from_tpl,
+                    "will_update": will_update,
                 }
             )
         if rows:
@@ -624,6 +726,16 @@ async def materialize_template_skills(
                     reused_identical_by_key[spec.name] = existing
                     slot_library_slugs.add(existing.slug)
                     continue
+                identical_copy = await _find_identical_renamed_copy(
+                    session, skill_store, owner_skills, spec
+                )
+                if (
+                    identical_copy is not None
+                    and resolutions.get(spec.name) != "use_existing"
+                ):
+                    reused_identical_by_key[spec.name] = identical_copy
+                    slot_library_slugs.add(identical_copy.slug)
+                    continue
                 choice = resolutions.get(spec.name, "rename")
                 if choice == "use_existing":
                     slot_library_slugs.add(existing.slug)
@@ -637,14 +749,6 @@ async def materialize_template_skills(
                 inline_to_import[spec.name] = (spec, spec.name)
                 slot_library_slugs.add(spec.name)
 
-        clashing = built_in_names & slot_library_slugs
-        if clashing:
-            clash_slug = sorted(clashing)[0]
-            raise TemplateSkillError(
-                "builtin_skill_clash",
-                f"Agent {slot!r} already has a built-in skill named {clash_slug!r}.",
-                slug=clash_slug,
-            )
         if len(built_in_names | slot_library_slugs) > MAX_SKILLS:
             raise TemplateSkillError(
                 "too_many_skills",
@@ -719,8 +823,25 @@ async def materialize_template_skills(
     imported_by_key: dict[str, Skill] = {}
     created_skill_ids: list[str] = []
     updated_skill_ids: list[str] = []
+    updated_snapshots: list[UpdatedSkillSnapshot] = []
     for raw_key, (existing, spec) in inline_to_update.items():
         verdict = update_verdicts[raw_key]
+        prev_bundle = await skill_store.get_bundle(session, existing.id)
+        if prev_bundle is not None:
+            updated_snapshots.append(
+                UpdatedSkillSnapshot(
+                    skill_id=existing.id,
+                    title=existing.title,
+                    description=existing.description,
+                    content=prev_bundle.content,
+                    files=tuple(sorted(prev_bundle.files.items())),
+                    imported_content_sha256=existing.imported_content_sha256,
+                    template_content_sha256=existing.template_content_sha256,
+                    trust_status=existing.trust_status,
+                    trust_note=existing.trust_note,
+                    trust_checked_sha256=existing.trust_checked_sha256,
+                )
+            )
         next_content = render_skill_markdown(
             existing.slug,
             spec.description or "",
@@ -808,6 +929,8 @@ async def materialize_template_skills(
             else:
                 if spec.name in by_template_key:
                     skill_ids.append(by_template_key[spec.name].id)
+                elif spec.name in reused_identical_by_key:
+                    skill_ids.append(reused_identical_by_key[spec.name].id)
                 elif spec.name in imported_by_key:
                     skill_ids.append(imported_by_key[spec.name].id)
                 elif spec.name in by_slug:
@@ -818,6 +941,7 @@ async def materialize_template_skills(
         attached_by_slot=attached_by_slot,
         created_skill_ids=tuple(created_skill_ids),
         updated_skill_ids=tuple(updated_skill_ids),
+        updated_snapshots=tuple(updated_snapshots),
     )
 
 
@@ -912,9 +1036,6 @@ async def skill_template_update_flags(
     store: SkillStore | None = None,
 ) -> dict[str, bool]:
     """Compute `{skill_id: template_update_available}` for template-sourced skills."""
-    from switch_core.db.models import Template
-    from switch_core.official_templates import is_official, official_template
-
     candidates = [s for s in skills if s.template_id and s.template_skill_key]
     if not candidates:
         return {}

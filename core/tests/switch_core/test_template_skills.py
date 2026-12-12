@@ -2,12 +2,49 @@
 
 from __future__ import annotations
 
+import inspect
+import uuid
+from unittest.mock import patch
+
+import httpx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Skill, require_tenant_id
+from switch_core.addressing import owner_only_policy
+from switch_core.bridges.agent.operations import context as op_context
+from switch_core.bridges.agent.operations.callctx import CallContext, call_context
+from switch_core.bridges.agent.operations.definitions import (
+    create_room_from_yaml,
+    run_template,
+)
+from switch_core.db.models import (
+    Agent,
+    AgentDefinition,
+    ApiKey,
+    Client,
+    Skill,
+    Template,
+    require_tenant_id,
+)
 from switch_core.db.stores.skill_store import SkillStore
-from switch_core.official_templates import official_template
+from switch_core.db.stores.template_install_store import (
+    NewInstallResource,
+    TemplateInstallStore,
+)
+from switch_core.gateway import dependencies as gw_deps
+from switch_core.gateway.rooms import _run_as_person
+from switch_core.gateway.rooms import router as rooms_router
+from switch_core.gateway.skills import (
+    router as skills_router,
+)
+from switch_core.gateway.skills import (
+    set_skills_change_notifier,
+)
+from switch_core.gateway.templates import router as templates_router
+from switch_core.management.template_updates import TemplateUpdates
+from switch_core.official_templates import OfficialTemplate, official_template
+from switch_core.template_runs import RunUndone
 from switch_core.template_skills import (
     BUDDY_TEMPLATE_ID,
     TemplateSkillError,
@@ -16,8 +53,12 @@ from switch_core.template_skills import (
     parse_agent_skills,
     preview_template_skills,
     skill_has_template_update,
+    skill_template_update_flags,
+    undo_materialized_template_skills,
     update_official_template_library_skills,
+    validate_template_skills_for_save,
 )
+from switch_core.tenant_context import no_tenant
 from switch_core.trust.client import (
     NullTrustClient,
     Role,
@@ -27,6 +68,15 @@ from switch_core.trust.client import (
     TrustOutcome,
 )
 from tests.switch_core.gateway.agent_route_harness import add_user
+from tests.switch_core.management.harness import (
+    add_member,
+    build_harness,
+    connect,
+    cookies_for,
+    enroll_console,
+    provider,
+    report_status,
+)
 
 
 class _FakeTrustClient(TrustClient):
@@ -463,13 +513,6 @@ resources:
         self,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        from switch_core.db.models import Template
-        from switch_core.template_skills import (
-            skill_template_update_flags,
-            undo_materialized_template_skills,
-            validate_template_skills_for_save,
-        )
-
         # #12: invalid inline skill name or missing description fails at save time
         bad_doc = """version: 2
 resources:
@@ -651,28 +694,6 @@ resources:
         """Real HTTP route tests for Blocking #1 (Buddy id spoof still hits Trust),
         #2 (agent-run template refuses missing named skill and runs Trust), and
         #6 (run_undone cleans up Library skills created by the failed run)."""
-        import inspect
-        import uuid
-
-        import httpx
-
-        from switch_core.gateway import dependencies as gw_deps
-        from switch_core.gateway.rooms import (
-            _run_as_person,
-        )
-        from switch_core.gateway.rooms import (
-            router as rooms_router,
-        )
-        from tests.switch_core.management.harness import (
-            add_member,
-            build_harness,
-            connect,
-            cookies_for,
-            enroll_console,
-            provider,
-            report_status,
-        )
-
         # Verify #13: _run_as_person requires session and trust_client
         sig = inspect.signature(_run_as_person)
         assert sig.parameters["session"].default is inspect.Parameter.empty
@@ -690,6 +711,7 @@ resources:
             "additional_agent_providers": True,
             "grok_build": False,
         }
+        harness.protocol.config.template_max_bytes = 256 * 1024
         harness.gateway_app.include_router(rooms_router, prefix="/rooms")
         fake_rooms_yaml = _FakeRoomYaml()
         harness.gateway_app.dependency_overrides[gw_deps.get_room_yaml_service] = (
@@ -763,10 +785,6 @@ resources:
             harness.gateway_app.dependency_overrides[gw_deps.get_trust_client] = (
                 lambda: NullTrustClient()
             )
-            from unittest.mock import patch
-
-            from switch_core.template_runs import RunUndone
-
             with patch(
                 "switch_core.template_runs.TemplateAgents.create",
                 side_effect=RunUndone("simulated agent failure", []),
@@ -788,17 +806,6 @@ resources:
 
             # #2: Agent-run create_room_from_yaml refuses a missing named skill
             # instead of silently dropping it.
-            from switch_core.addressing import owner_only_policy
-            from switch_core.bridges.agent.operations import context as op_context
-            from switch_core.bridges.agent.operations.callctx import (
-                CallContext,
-                call_context,
-            )
-            from switch_core.bridges.agent.operations.definitions import (
-                create_room_from_yaml,
-            )
-            from switch_core.db.models import Agent, ApiKey, Client
-
             async with session_factory() as session:
                 suffix = uuid.uuid4().hex[:8]
                 key = ApiKey(
@@ -854,3 +861,722 @@ resources:
                         await create_room_from_yaml(missing_named_doc)
             finally:
                 op_context._protocol = prev
+
+    async def test_v1_template_skills_across_all_routes_and_preview(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """v1 templates run skill preview, Trust, Library import, and missing-skill
+        refusal across both person routes, run_template, and create_room_from_yaml."""
+
+        class _FakeRoomYaml:
+            async def resolve_defaults(self, _text, inputs, **_kw):
+                return dict(inputs or {})
+
+            async def builtins_for(self, *, user_id, name, email, **_kw):
+                return {"$creator": name or email or user_id}
+
+        harness = build_harness(session_factory)
+        harness.protocol.config.feature_flags = {
+            "additional_agent_providers": True,
+            "grok_build": False,
+        }
+        harness.protocol.config.template_max_bytes = 256 * 1024
+        harness.gateway_app.include_router(rooms_router, prefix="/rooms")
+        harness.gateway_app.include_router(templates_router)
+        harness.gateway_app.include_router(skills_router)
+        fake_rooms_yaml = _FakeRoomYaml()
+        harness.gateway_app.dependency_overrides[gw_deps.get_room_yaml_service] = (
+            lambda: fake_rooms_yaml
+        )
+        harness.protocol.room_yaml_service = lambda: fake_rooms_yaml  # type: ignore[method-assign, assignment]
+        owner = await add_member(session_factory, "v1-route-owner")
+
+        v1_inline_doc = """agent:
+  name: v1-helper
+  provider: claude
+  machine: v1-box
+  directory: "/tmp/v1-helper"
+  instructions: "Be helpful."
+  skills:
+    - name: v1-inline-skill
+      description: Inline v1 skill
+      content: "# V1 Inline Skill\\n"
+"""
+        v1_missing_doc = """agent:
+  name: v1-missing
+  provider: claude
+  machine: v1-box
+  directory: "/tmp/v1-missing"
+  instructions: "Be helpful."
+  skills:
+    - nonexistent-v1-skill
+"""
+        async with session_factory() as session:
+            tpl_inline = Template(
+                tenant_id=require_tenant_id(),
+                owner_id=owner.id,
+                name="v1-inline-tpl",
+                description="v1 inline",
+                kind="agent",
+                content=v1_inline_doc,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            tpl_missing = Template(
+                tenant_id=require_tenant_id(),
+                owner_id=owner.id,
+                name="v1-missing-tpl",
+                description="v1 missing",
+                kind="agent",
+                content=v1_missing_doc,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            suffix = uuid.uuid4().hex[:8]
+            key = ApiKey(
+                user_id=owner.id,
+                key_hash=f"hash-v1-runner-{suffix}",
+                encrypted_key="enc",
+                label="v1-runner",
+                type="agent",
+            )
+            cl = Client(
+                transport_user_id=f"@v1-runner-{suffix}:test.local",
+                display_name="V1 Runner",
+                type="agent",
+            )
+            session.add_all([tpl_inline, tpl_missing, key, cl])
+            await session.flush()
+            runner = Agent(
+                name="v1-runner",
+                description="Runner",
+                agent_type="always_on",
+                connector_type="claude_code",
+                integration_profile="mcp",
+                owner_id=owner.id,
+                client_id=cl.id,
+                api_key_id=key.id,
+                addressing_policy=owner_only_policy([]).model_dump(),
+                can_manage_agents=True,
+            )
+            session.add(runner)
+            await session.commit()
+
+        blocked_trust = _FakeTrustClient(
+            active=True,
+            outcome="blocked",
+            findings=(
+                TrustFinding(
+                    category="prompt_injection",
+                    detector_name="guard",
+                    severity="high",
+                ),
+            ),
+        )
+        harness.protocol.trust_client = blocked_trust  # type: ignore[assignment]
+        harness.gateway_app.dependency_overrides[gw_deps.get_trust_client] = lambda: (
+            blocked_trust
+        )
+
+        transport = httpx.ASGITransport(app=harness.app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            controller = await enroll_console(harness, client, owner, name="v1-box")
+            await connect(client, controller)
+            r_st = await report_status(
+                client, controller, 1, providers=[provider("claude")]
+            )
+            assert r_st.status_code == 200, r_st.text
+
+            # Preview returns skill_plan for v1 too
+            prev_resp = await client.post(
+                f"/gateway/templates/{tpl_inline.id}/preview",
+                cookies=cookies_for(owner),
+            )
+            assert prev_resp.status_code == 200, prev_resp.text
+            assert len(prev_resp.json()["skill_plan"]) == 1
+            assert prev_resp.json()["skill_plan"][0]["skills"][0]["status"] == "new"
+
+            # Route 1: POST /rooms/from-template-document (v1 inline -> Trust blocked)
+            r1 = await client.post(
+                "/gateway/rooms/from-template-document",
+                cookies=cookies_for(owner),
+                json={
+                    "template": v1_inline_doc,
+                    "inputs": {},
+                    "filled": {},
+                    "template_name": "v1-inline-tpl",
+                },
+            )
+            assert r1.status_code == 422, r1.text
+            assert r1.json()["detail"]["code"] == "trust_blocked"
+
+            # Route 1b: POST /rooms/from-template-document (v1 missing named -> 422)
+            r1m = await client.post(
+                "/gateway/rooms/from-template-document",
+                cookies=cookies_for(owner),
+                json={
+                    "template": v1_missing_doc,
+                    "inputs": {},
+                    "filled": {},
+                    "template_name": "v1-missing-tpl",
+                },
+            )
+            assert r1m.status_code == 422, r1m.text
+            assert r1m.json()["detail"]["code"] == "skill_not_found"
+
+            # Route 2: POST /rooms/from-template (v1 inline -> Trust blocked)
+            agent_payload = {
+                "slot": "agent",
+                "name": "v1-helper",
+                "description": "Helper",
+                "display_name": None,
+                "instructions": "Be helpful.",
+                "provider": "claude",
+                "machine": "v1-box",
+                "model": None,
+                "advanced_config": {},
+                "isolation": "shared",
+                "auto_mode": False,
+                "auto_approve": False,
+                "directory": "/tmp/v1-helper",
+                "addressing": "owner",
+                "can_manage_agents": False,
+                "connections": [],
+            }
+            r2 = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [agent_payload],
+                    "yaml": None,
+                    "inputs": {},
+                    "template_name": "v1-inline-tpl",
+                    "template_id": tpl_inline.id,
+                },
+            )
+            assert r2.status_code == 422, r2.text
+            assert r2.json()["detail"]["code"] == "trust_blocked"
+
+            # Route 2b: POST /rooms/from-template (v1 missing named -> 422)
+            r2m = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [agent_payload],
+                    "yaml": None,
+                    "inputs": {},
+                    "template_name": "v1-missing-tpl",
+                    "template_id": tpl_missing.id,
+                },
+            )
+            assert r2m.status_code == 422, r2m.text
+            assert r2m.json()["detail"]["code"] == "skill_not_found"
+
+            # Routes 3 & 4: run_template & create_room_from_yaml
+            prev_proto = op_context._protocol
+            op_context.init_operations_protocol(harness.protocol)
+            try:
+                with call_context(
+                    CallContext(agent_id=runner.id, session_key=None, session=None)
+                ):
+                    with pytest.raises(ValueError, match="Switch Trust stopped"):
+                        await run_template(tpl_inline.id)
+                    with pytest.raises(
+                        ValueError, match="nonexistent-v1-skill isn't in your Library"
+                    ):
+                        await run_template(tpl_missing.id)
+                    with pytest.raises(ValueError, match="Switch Trust stopped"):
+                        await create_room_from_yaml(v1_inline_doc)
+                    with pytest.raises(
+                        ValueError, match="nonexistent-v1-skill isn't in your Library"
+                    ):
+                        await create_room_from_yaml(v1_missing_doc)
+            finally:
+                op_context._protocol = prev_proto
+
+            async with session_factory() as session:
+                assert await SkillStore().list_for_user(session, owner.id) == []
+
+    async def test_unsaved_clash_reuses_renamed_copy_and_undo_reverts_inplace_update(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Should-fix #6 (unsaved doc reuses `-solo` copy without creating `-solo-2`)
+        and Should-fix #5 (`run_undone` reverts in-place updates)."""
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-reuse-undo")
+            store = SkillStore()
+            await store.create_with_files(
+                session,
+                Skill(
+                    tenant_id=require_tenant_id(),
+                    slug="deploy-notes",
+                    title="My Own Deploy Notes",
+                    description="Personal",
+                    owner_id=alice.id,
+                ),
+                content="---\nname: deploy-notes\ndescription: Personal\n---\n\n# Personal\n",
+            )
+            await session.commit()
+
+            unsaved_doc = """version: 2
+resources:
+  helper:
+    type: agent
+    name: helper
+    skills:
+      - name: deploy-notes
+        description: Shared deploy notes
+        content: "# Shared Deploy Notes\\n"
+"""
+            specs = extract_template_agent_skills(unsaved_doc)[0][2]
+            # First run: clashes with personal copy -> creates deploy-notes-solo
+            m1 = await materialize_template_skills(
+                session,
+                session_factory,
+                NullTrustClient(),
+                tenant_id=require_tenant_id(),
+                owner_id=alice.id,
+                template_id=None,
+                template_slug="solo",
+                is_official=False,
+                agent_skills_by_slot={"helper": specs},
+                skill_resolutions={"deploy-notes": "rename"},
+            )
+            await session.commit()
+            assert len(m1.created_skill_ids) == 1
+            renamed = await store.get(session, m1.created_skill_ids[0])
+            assert renamed is not None and renamed.slug == "deploy-notes-solo"
+
+            # Second run of the same unsaved doc: preview & materialize reuse deploy-notes-solo!
+            plan2 = await preview_template_skills(
+                session,
+                owner_id=alice.id,
+                template_id=None,
+                template_slug="solo",
+                agent_skills=extract_template_agent_skills(unsaved_doc),
+            )
+            assert plan2[0]["skills"][0]["status"] == "reused"
+            assert plan2[0]["skills"][0]["existing_skill_id"] == renamed.id
+
+            m2 = await materialize_template_skills(
+                session,
+                session_factory,
+                NullTrustClient(),
+                tenant_id=require_tenant_id(),
+                owner_id=alice.id,
+                template_id=None,
+                template_slug="solo",
+                is_official=False,
+                agent_skills_by_slot={"helper": specs},
+            )
+            await session.commit()
+            assert m2.created_skill_ids == ()
+            assert m2.attached_by_slot["helper"] == [renamed.id]
+            all_slugs = sorted(
+                s.slug for s in await store.list_for_user(session, alice.id)
+            )
+            assert all_slugs == ["deploy-notes", "deploy-notes-solo"]
+
+            # Should-fix #5: undo_materialized_template_skills reverts an in-place update
+            tpl = Template(
+                tenant_id=require_tenant_id(),
+                owner_id=alice.id,
+                name="revert-kit",
+                description="Revert test",
+                kind="agent",
+                content="""version: 2
+resources:
+  helper:
+    type: agent
+    name: helper
+    skills:
+      - name: rev-skill
+        description: Version 1
+        content: "# Version 1\\n"
+""",
+                read_visibility="private",
+                write_visibility="private",
+            )
+            session.add(tpl)
+            await session.flush()
+            m_v1 = await materialize_template_skills(
+                session,
+                session_factory,
+                NullTrustClient(),
+                tenant_id=require_tenant_id(),
+                owner_id=alice.id,
+                template_id=tpl.id,
+                template_slug=tpl.name,
+                is_official=False,
+                agent_skills_by_slot={
+                    "helper": extract_template_agent_skills(tpl.content)[0][2]
+                },
+            )
+            await session.commit()
+            rev_id = m_v1.created_skill_ids[0]
+            before = await store.get_bundle(session, rev_id)
+            assert before is not None and "# Version 1" in before.content
+            before_sha = before.skill.template_content_sha256
+
+            tpl.content = tpl.content.replace("Version 1", "Version 2")
+            await session.commit()
+            m_v2 = await materialize_template_skills(
+                session,
+                session_factory,
+                NullTrustClient(),
+                tenant_id=require_tenant_id(),
+                owner_id=alice.id,
+                template_id=tpl.id,
+                template_slug=tpl.name,
+                is_official=False,
+                agent_skills_by_slot={
+                    "helper": extract_template_agent_skills(tpl.content)[0][2]
+                },
+            )
+            await session.commit()
+            assert rev_id in m_v2.updated_skill_ids
+            assert len(m_v2.updated_snapshots) == 1
+
+            await undo_materialized_template_skills(
+                session_factory,
+                require_tenant_id(),
+                m_v2.created_skill_ids,
+                updated_snapshots=m_v2.updated_snapshots,
+            )
+            session.expire_all()
+            restored = await store.get_bundle(session, rev_id)
+            assert restored is not None
+            assert "# Version 1" in restored.content
+            assert restored.skill.description == "Version 1"
+            assert restored.skill.template_content_sha256 == before_sha
+
+    async def test_official_update_keeps_inline_until_attached_and_nudges_under_no_tenant_and_agent_skills_flag(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Should-fix #2 (non-Buddy official template keeps inline skills until Library
+        copies are attached), #3 (nudge_after_commit works under no_tenant()), #4
+        (agent-route update notifies attached agents), and #7 (GET /agents/{id}/skills
+        returns template_update_available)."""
+        tenant_id = require_tenant_id()
+        harness = build_harness(session_factory)
+        harness.gateway_app.include_router(skills_router)
+        harness.gateway_app.dependency_overrides[gw_deps.get_agent_store] = lambda: (
+            harness.protocol.agent_store
+        )
+        owner = await add_member(session_factory, "official-upd-owner")
+
+        fake_tpl_v1 = OfficialTemplate(
+            id="official:fake-kit",
+            name="Fake Kit",
+            description="Fake non-Buddy official template",
+            kind="agent",
+            use_case="personal",
+            version=1,
+            run_blocked_reason=None,
+            content="""version: 2
+resources:
+  helper:
+    type: agent
+    name: fake-helper
+    provider: claude
+    machine: fake-box
+    directory: "/tmp/fake-helper"
+    instructions: "Help."
+    skills:
+      - name: fake-skill
+        description: Official fake skill v1
+        content: "# Fake V1\\n"
+""",
+        )
+        fake_tpl_v2 = OfficialTemplate(
+            id="official:fake-kit",
+            name="Fake Kit",
+            description="Fake non-Buddy official template",
+            kind="agent",
+            use_case="personal",
+            version=2,
+            run_blocked_reason=None,
+            content=fake_tpl_v1.content.replace("Fake V1", "Fake V2").replace(
+                "v1", "v2"
+            ),
+        )
+
+        # Create an agent with inline skills and an install at version 1
+        async with session_factory() as session:
+            suffix = uuid.uuid4().hex[:8]
+            key = ApiKey(
+                user_id=owner.id,
+                key_hash=f"hash-off-{suffix}",
+                encrypted_key="enc",
+                label="fake-helper",
+                type="agent",
+            )
+            cl = Client(
+                transport_user_id=f"@fake-helper-{suffix}:test.local",
+                display_name="Fake Helper",
+                type="agent",
+            )
+            session.add_all([key, cl])
+            await session.flush()
+            agent = Agent(
+                name="fake-helper",
+                description="",
+                agent_type="always_on",
+                connector_type="claude_code",
+                integration_profile="mcp",
+                owner_id=owner.id,
+                client_id=cl.id,
+                api_key_id=key.id,
+                addressing_policy=owner_only_policy([]).model_dump(),
+            )
+            session.add(agent)
+            await session.flush()
+            defn = AgentDefinition(
+                tenant_id=tenant_id,
+                agent_id=agent.id,
+                owner_id=owner.id,
+                desired_state="running",
+                definition={
+                    "provider": "claude",
+                    "instructions": "Help.",
+                    "skills": [{"name": "fake-skill", "content": "# Fake V1\n"}],
+                },
+                revision=1,
+            )
+            session.add(defn)
+            install = await TemplateInstallStore().create(
+                session,
+                owner_id=owner.id,
+                source="official",
+                template_id=fake_tpl_v1.id,
+                template_name=fake_tpl_v1.name,
+                revision=1,
+                inputs={},
+                builtins={},
+                resources=[
+                    NewInstallResource(
+                        key="helper",
+                        agent_id=agent.id,
+                        room_id=None,
+                        fingerprints={},
+                    )
+                ],
+            )
+            await session.commit()
+
+        nudged: list[tuple[str, dict[str, int]]] = []
+
+        class _RecordingNotifier:
+            async def agent_skills_changed(
+                self, session: AsyncSession, tid: str, agent_ids: list[str]
+            ) -> dict[str, int]:
+                return {aid: 42 for aid in agent_ids}
+
+            def nudge_controllers(self, tid: str, revisions: dict[str, int]) -> None:
+                nudged.append((tid, dict(revisions)))
+
+        set_skills_change_notifier(_RecordingNotifier())
+        try:
+            updater = TemplateUpdates(
+                engine=session_factory.kw["bind"],
+                session_factory=session_factory,
+                management=harness.management,
+                protocol=harness.protocol,
+            )
+            # Case A (#2): No Library copy attached yet -> inline skills MUST NOT be cleared!
+            with no_tenant():
+                await updater.update_install(tenant_id, fake_tpl_v2, install)
+            async with session_factory() as session:
+                def_after_a = (
+                    await session.execute(
+                        select(AgentDefinition).where(
+                            AgentDefinition.agent_id == agent.id
+                        )
+                    )
+                ).scalar_one()
+                assert def_after_a.definition.get("skills"), (
+                    "inline skills were cleared before Library copies were attached"
+                )
+
+            # Case B (#3): Now attach the Library copy and run update_install under no_tenant().
+            # Inline skills can now be cleared AND nudge_controllers fires without missing-tenant error!
+            async with session_factory() as session:
+                store = SkillStore()
+                m = await materialize_template_skills(
+                    session,
+                    session_factory,
+                    NullTrustClient(),
+                    tenant_id=tenant_id,
+                    owner_id=owner.id,
+                    template_id=fake_tpl_v1.id,
+                    template_slug="fake-kit",
+                    is_official=True,
+                    agent_skills_by_slot={
+                        "helper": extract_template_agent_skills(fake_tpl_v1.content)[0][
+                            2
+                        ]
+                    },
+                )
+                lib_id = m.created_skill_ids[0]
+                await store.attach_to_agent(session, agent.id, lib_id)
+                await session.commit()
+
+            with no_tenant():
+                await updater.update_install(tenant_id, fake_tpl_v2, install)
+            assert any(tid == tenant_id and agent.id in revs for tid, revs in nudged), (
+                f"expected nudge_controllers under no_tenant(), got {nudged}"
+            )
+
+            # Should-fix #7: GET /gateway/agents/{id}/skills returns template_update_available
+            async with session_factory() as session:
+                tpl_saved = Template(
+                    tenant_id=tenant_id,
+                    owner_id=owner.id,
+                    name="agent-flag-kit",
+                    description="Flag test",
+                    kind="agent",
+                    content="""version: 2
+resources:
+  helper:
+    type: agent
+    name: helper
+    skills:
+      - name: flag-skill
+        description: Flag v1
+        content: "# Flag V1\\n"
+""",
+                    read_visibility="private",
+                    write_visibility="private",
+                )
+                session.add(tpl_saved)
+                await session.flush()
+                m_flag = await materialize_template_skills(
+                    session,
+                    session_factory,
+                    NullTrustClient(),
+                    tenant_id=tenant_id,
+                    owner_id=owner.id,
+                    template_id=tpl_saved.id,
+                    template_slug=tpl_saved.name,
+                    is_official=False,
+                    agent_skills_by_slot={
+                        "helper": extract_template_agent_skills(tpl_saved.content)[0][2]
+                    },
+                )
+                flag_skill_id = m_flag.created_skill_ids[0]
+                await SkillStore().attach_to_agent(session, agent.id, flag_skill_id)
+                tpl_saved.content = tpl_saved.content.replace("Flag V1", "Flag V2")
+                await session.commit()
+
+            transport = httpx.ASGITransport(app=harness.app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as client:
+                resp = await client.get(
+                    f"/gateway/agents/{agent.id}/skills",
+                    cookies=cookies_for(owner),
+                )
+                assert resp.status_code == 200, resp.text
+                rows = {r["id"]: r for r in resp.json()}
+                assert rows[flag_skill_id]["template_update_available"] is True
+
+            # Should-fix #4: agent-route run_template updating a Library copy in place
+            # notifies attached agents via agent_skills_changed + nudge_controllers.
+            nudged.clear()
+
+            class _FakeRoomYaml:
+                async def resolve_defaults(self, _text, inputs, **_kw):
+                    return dict(inputs or {})
+
+                async def builtins_for(self, *, user_id, name, email, **_kw):
+                    return {"$creator": name or email or user_id}
+
+            harness.protocol.config.feature_flags = {
+                "additional_agent_providers": True,
+                "grok_build": False,
+            }
+            harness.protocol.config.template_max_bytes = 256 * 1024
+            harness.protocol.room_yaml_service = lambda: _FakeRoomYaml()  # type: ignore[method-assign, assignment]
+            harness.protocol.trust_client = NullTrustClient()  # type: ignore[assignment]
+            async with session_factory() as session:
+                suffix4 = uuid.uuid4().hex[:8]
+                key4 = ApiKey(
+                    user_id=owner.id,
+                    key_hash=f"hash-upd-runner-{suffix4}",
+                    encrypted_key="enc",
+                    label="upd-runner",
+                    type="agent",
+                )
+                cl4 = Client(
+                    transport_user_id=f"@upd-runner-{suffix4}:test.local",
+                    display_name="Upd Runner",
+                    type="agent",
+                )
+                session.add_all([key4, cl4])
+                await session.flush()
+                runner4 = Agent(
+                    name="upd-runner",
+                    description="Runner",
+                    agent_type="always_on",
+                    connector_type="claude_code",
+                    integration_profile="mcp",
+                    owner_id=owner.id,
+                    client_id=cl4.id,
+                    api_key_id=key4.id,
+                    addressing_policy=owner_only_policy([]).model_dump(),
+                    can_manage_agents=True,
+                )
+                session.add(runner4)
+                tpl_saved_row = await session.get(Template, tpl_saved.id)
+                assert tpl_saved_row is not None
+                tpl_saved_row.content = """version: 2
+resources:
+  helper:
+    type: agent
+    name: flag-helper-2
+    provider: claude
+    machine: upd-box
+    directory: "/tmp/flag-helper-2"
+    instructions: "Help."
+    skills:
+      - name: flag-skill
+        description: Flag v2
+        content: "# Flag V2\\n"
+"""
+                await session.commit()
+
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as client:
+                ctrl4 = await enroll_console(harness, client, owner, name="upd-box")
+                await connect(client, ctrl4)
+                r_st4 = await report_status(
+                    client, ctrl4, 1, providers=[provider("claude")]
+                )
+                assert r_st4.status_code == 200, r_st4.text
+
+            prev_proto4 = op_context._protocol
+            op_context.init_operations_protocol(harness.protocol)
+            try:
+                with (
+                    call_context(
+                        CallContext(agent_id=runner4.id, session_key=None, session=None)
+                    ),
+                    patch(
+                        "switch_core.template_runs.TemplateAgents.create",
+                        return_value=[],
+                    ),
+                ):
+                    await run_template(tpl_saved.id)
+            finally:
+                op_context._protocol = prev_proto4
+            assert any(tid == tenant_id and agent.id in revs for tid, revs in nudged), (
+                f"expected agent-route run_template to nudge attached agents, got {nudged}"
+            )
+        finally:
+            set_skills_change_notifier(None)
