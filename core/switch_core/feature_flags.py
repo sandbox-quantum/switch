@@ -113,12 +113,12 @@ ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 # can name one; an agent already defined on one keeps running.
 ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 
-# Experimental service connectors: new connectors incubating in the catalog
-# (`feature_flag: experimental_connectors` in `connection.yaml`). With it off
+# Beta service connectors: connectors rolling out in beta in the catalog
+# (`feature_flag: beta_connectors` in `connection.yaml`). With it off
 # (default in prod), those entries appear as Coming soon and cannot be
 # connected or granted. With it on (dev/staging), they become connectable with
-# an Experimental badge while still respecting org/workspace switches.
-EXPERIMENTAL_CONNECTORS = "experimental_connectors"
+# a Beta badge while still respecting org/workspace switches.
+BETA_CONNECTORS = "beta_connectors"
 
 # Grok Build, which Cursor became: the `cursor` provider (its id and its
 # agents unchanged) is labelled Grok Build, names `grok login` as its sign-in,
@@ -201,7 +201,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
-        EXPERIMENTAL_CONNECTORS,
+        BETA_CONNECTORS,
         GROK_BUILD,
     }
 )
