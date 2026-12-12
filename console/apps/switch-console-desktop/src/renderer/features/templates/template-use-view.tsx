@@ -1173,13 +1173,20 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   ): Promise<boolean> => {
     if (!loaded || workspaceId === null) return false;
     const pending = slots
-      .map((slot, i) => ({ slot, i, setup: setups[i] }))
+      .map((slot, i) => ({
+        slot,
+        i,
+        setup: setups[i],
+        slotKey: loaded.singular
+          ? 'agent'
+          : (slot.entry.key ?? slot.entry.name ?? `agent-${i + 1}`),
+      }))
       .filter(({ slot, setup }) => setup.existing === null && slot.status !== 'created');
-    const agentsToCreate = pending.map(({ slot, setup }) => {
+    const agentsToCreate = pending.map(({ slot, setup, slotKey }) => {
       if (setup.machine === null || setup.provider === null)
         throw new Error(`${setup.name} has no machine or provider.`);
       return runAgent({
-        slot: setup.name,
+        slot: slotKey,
         name: setup.name,
         entry: slot.entry,
         values,
@@ -1224,8 +1231,8 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
       const bySlot = new Map<string, string[]>();
       for (const p of result.problems)
         bySlot.set(p.slot, [...(bySlot.get(p.slot) ?? []), p.message]);
-      for (const { i, setup } of pending) {
-        const mine = bySlot.get(setup.name);
+      for (const { i, slotKey } of pending) {
+        const mine = bySlot.get(slotKey);
         setSlot(i, {
           status: mine ? 'failed' : 'idle',
           step: mine ? 'create' : null,
@@ -1250,7 +1257,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
       return false;
     }
     for (const agent of result.createdAgents) {
-      const match = pending.find(({ setup }) => setup.name === agent.slot);
+      const match = pending.find(({ slotKey }) => slotKey === agent.slot);
       if (!match) continue;
       setSlot(match.i, {
         status: 'created',

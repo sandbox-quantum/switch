@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import time
 import uuid
 from unittest.mock import patch
 
@@ -1937,3 +1938,346 @@ resources:
                 )
             finally:
                 set_skills_change_notifier(None)
+
+    async def test_slot_matching_probes_out_of_order_allow_existing_and_timing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """Blocking #1-#5 and Should-fix #6:
+        - No regex / timing test with 12 placeholders + 200-char slot comes back quickly
+        - slot > 200 chars refused 422
+        - Console-shaped payload where A (allow_existing) is filled and only B is sent:
+          B never gets A's skills (neither with exact slot key nor older-Console name)
+        - Out-of-order plans matched by exact slot key without swapping
+        - Ambiguous older-Console literal match refused 422 (never guesses)
+        - Fixed-name allow_existing agent skipped when unclaimed; non-allow_existing refused
+        """
+
+        class _FakeRoomYaml:
+            async def resolve_defaults(self, _text, inputs, **_kw):
+                return dict(inputs or {})
+
+            async def builtins_for(self, *, user_id, name, email, **_kw):
+                return {"$creator": name or email or user_id}
+
+        tenant_id = require_tenant_id()
+        harness = build_harness(session_factory)
+        harness.protocol.config.feature_flags = {
+            "additional_agent_providers": True,
+            "grok_build": False,
+        }
+        harness.gateway_app.include_router(rooms_router, prefix="/rooms")
+        harness.gateway_app.include_router(templates_router)
+        harness.gateway_app.dependency_overrides[gw_deps.get_room_yaml_service] = (
+            lambda: _FakeRoomYaml()
+        )
+        harness.gateway_app.dependency_overrides[gw_deps.get_trust_client] = lambda: (
+            NullTrustClient()
+        )
+        owner = await add_member(session_factory, "slot-probes-owner")
+
+        async with session_factory() as session:
+            store = SkillStore()
+            skill_a = await store.create_with_files(
+                session,
+                Skill(
+                    tenant_id=tenant_id,
+                    slug="skill-a",
+                    title="Skill A",
+                    description="Skill for A",
+                    owner_id=owner.id,
+                ),
+                content="---\nname: skill-a\ndescription: Skill for A\n---\n\n# A\n",
+            )
+            skill_b = await store.create_with_files(
+                session,
+                Skill(
+                    tenant_id=tenant_id,
+                    slug="skill-b",
+                    title="Skill B",
+                    description="Skill for B",
+                    owner_id=owner.id,
+                ),
+                content="---\nname: skill-b\ndescription: Skill for B\n---\n\n# B\n",
+            )
+            standin_doc = """agents:
+  - name: "{a_name}"
+    allow_existing: true
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/a"
+    instructions: "A."
+    skills:
+      - skill-a
+  - name: "{b_name}"
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/b"
+    instructions: "B."
+"""
+            two_skilled_doc = """agents:
+  - name: "{a_name}"
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/a"
+    instructions: "A."
+    skills:
+      - skill-a
+  - name: "{b_name}"
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/b"
+    instructions: "B."
+    skills:
+      - skill-b
+"""
+            ambiguous_doc = """agents:
+  - name: "{a}-bot"
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/a"
+    instructions: "A."
+    skills:
+      - skill-a
+  - name: "{b}-bot"
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/b"
+    instructions: "B."
+    skills:
+      - skill-b
+"""
+            fixed_allow_existing_doc = """agents:
+  - name: writer
+    allow_existing: true
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/writer"
+    instructions: "Write."
+    skills:
+      - skill-a
+  - name: reviewer
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/reviewer"
+    instructions: "Review."
+"""
+            tpl_standin = Template(
+                tenant_id=tenant_id,
+                owner_id=owner.id,
+                name="standin-kit",
+                description="standin",
+                kind="agent",
+                content=standin_doc,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            tpl_two = Template(
+                tenant_id=tenant_id,
+                owner_id=owner.id,
+                name="two-skilled-kit",
+                description="two",
+                kind="agent",
+                content=two_skilled_doc,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            tpl_ambig = Template(
+                tenant_id=tenant_id,
+                owner_id=owner.id,
+                name="ambig-kit",
+                description="ambig",
+                kind="agent",
+                content=ambiguous_doc,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            tpl_fixed = Template(
+                tenant_id=tenant_id,
+                owner_id=owner.id,
+                name="fixed-allow-kit",
+                description="fixed",
+                kind="agent",
+                content=fixed_allow_existing_doc,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            session.add_all([tpl_standin, tpl_two, tpl_ambig, tpl_fixed])
+            await session.commit()
+
+        captured: list[tuple[str, str, tuple[str, ...]]] = []
+
+        async def _fake_create(_self, _tid, _uid, checked):
+            for c in checked:
+                captured.append((c.plan.slot, c.plan.name, c.plan.attach_skill_ids))
+            return []
+
+        def _agent(slot: str, name: str) -> dict[str, object]:
+            return {
+                "slot": slot,
+                "name": name,
+                "description": "Helper",
+                "display_name": None,
+                "instructions": "Help.",
+                "provider": "claude",
+                "machine": "probe-slot-box",
+                "model": None,
+                "advanced_config": {},
+                "isolation": "shared",
+                "auto_mode": False,
+                "auto_approve": False,
+                "directory": f"/tmp/{name}",
+                "addressing": "owner",
+                "can_manage_agents": False,
+                "connections": [],
+            }
+
+        transport = httpx.ASGITransport(app=harness.app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            ctrl = await enroll_console(harness, client, owner, name="probe-slot-box")
+            await connect(client, ctrl)
+            assert (
+                await report_status(client, ctrl, 1, providers=[provider("claude")])
+            ).status_code == 200
+
+            # 1. slot > 200 chars refused with 422
+            resp_long = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [_agent("s" * 201, "short-name")],
+                    "yaml": None,
+                    "inputs": {},
+                    "template_name": "too-long",
+                },
+            )
+            assert resp_long.status_code == 422, resp_long.text
+
+            # 2. Timing probe: 12 placeholders + 200-char slot finishes fast (< 0.5s)
+            twelve_ph_doc = """agents:
+  - name: "{p1}-{p2}-{p3}-{p4}-{p5}-{p6}-{p7}-{p8}-{p9}-{p10}-{p11}-{p12}-end"
+    provider: claude
+    machine: probe-slot-box
+    directory: "/tmp/fast"
+    instructions: "Fast."
+    skills:
+      - skill-a
+"""
+            t0 = time.monotonic()
+            resp_timing = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [_agent("a" * 200, "fast-bot")],
+                    "yaml": twelve_ph_doc,
+                    "inputs": {},
+                    "template_name": "timing-probe",
+                },
+            )
+            elapsed = time.monotonic() - t0
+            assert resp_timing.status_code == 422, resp_timing.text
+            assert elapsed < 0.5, f"12-placeholder match took {elapsed:.3f}s"
+
+            # 3. Console-shaped payload: A (allow_existing) filled by existing agent,
+            # only B sent with slot="{b_name}" -> 201, B gets NO skills (never A's!).
+            captured.clear()
+            with patch(
+                "switch_core.template_runs.TemplateAgents.create", new=_fake_create
+            ):
+                resp_standin = await client.post(
+                    "/gateway/rooms/from-template",
+                    cookies=cookies_for(owner),
+                    json={
+                        "agents": [_agent("{b_name}", "bob-bot")],
+                        "yaml": None,
+                        "inputs": {},
+                        "template_name": "standin-kit",
+                        "template_id": tpl_standin.id,
+                    },
+                )
+            assert resp_standin.status_code == 201, resp_standin.text
+            assert captured == [("{b_name}", "bob-bot", ())]
+
+            # 3b. Older-Console payload (slot="bob-bot", no inputs) for same stand-in
+            # template -> B STILL never gets A's skills!
+            captured.clear()
+            with patch(
+                "switch_core.template_runs.TemplateAgents.create", new=_fake_create
+            ):
+                resp_standin_old = await client.post(
+                    "/gateway/rooms/from-template",
+                    cookies=cookies_for(owner),
+                    json={
+                        "agents": [_agent("bob-bot", "bob-bot")],
+                        "yaml": None,
+                        "inputs": {},
+                        "template_name": "standin-kit",
+                        "template_id": tpl_standin.id,
+                    },
+                )
+            assert resp_standin_old.status_code == 201, resp_standin_old.text
+            assert captured == [("bob-bot", "bob-bot", ())]
+
+            # 4. Plans sent OUT OF ORDER ([B, A]) with exact slot keys -> no swap!
+            captured.clear()
+            with patch(
+                "switch_core.template_runs.TemplateAgents.create", new=_fake_create
+            ):
+                resp_ooo = await client.post(
+                    "/gateway/rooms/from-template",
+                    cookies=cookies_for(owner),
+                    json={
+                        "agents": [
+                            _agent("{b_name}", "bob-bot"),
+                            _agent("{a_name}", "alice-bot"),
+                        ],
+                        "yaml": None,
+                        "inputs": {},
+                        "template_name": "two-skilled-kit",
+                        "template_id": tpl_two.id,
+                    },
+                )
+            assert resp_ooo.status_code == 201, resp_ooo.text
+            assert captured == [
+                ("{b_name}", "bob-bot", (skill_b.skill.id,)),
+                ("{a_name}", "alice-bot", (skill_a.skill.id,)),
+            ]
+
+            # 5. Ambiguous older-Console literal match -> 422 ambiguous_template_skills
+            resp_ambig = await client.post(
+                "/gateway/rooms/from-template",
+                cookies=cookies_for(owner),
+                json={
+                    "agents": [
+                        _agent("x-bot", "x-bot"),
+                        _agent("y-bot", "y-bot"),
+                    ],
+                    "yaml": None,
+                    "inputs": {},
+                    "template_name": "ambig-kit",
+                    "template_id": tpl_ambig.id,
+                },
+            )
+            assert resp_ambig.status_code == 422, resp_ambig.text
+            assert resp_ambig.json()["detail"]["code"] == "ambiguous_template_skills"
+
+            # 6. Fixed-name allow_existing agent skipped when unclaimed -> 201
+            captured.clear()
+            with patch(
+                "switch_core.template_runs.TemplateAgents.create", new=_fake_create
+            ):
+                resp_fixed = await client.post(
+                    "/gateway/rooms/from-template",
+                    cookies=cookies_for(owner),
+                    json={
+                        "agents": [_agent("reviewer", "reviewer")],
+                        "yaml": None,
+                        "inputs": {},
+                        "template_name": "fixed-allow-kit",
+                        "template_id": tpl_fixed.id,
+                    },
+                )
+            assert resp_fixed.status_code == 201, resp_fixed.text
+            assert captured == [("reviewer", "reviewer", ())]

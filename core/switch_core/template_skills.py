@@ -221,6 +221,7 @@ def _normalize_legacy_frontmatter(raw_content: str) -> str:
 _LIST_PREFIX_RE = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+)")
 _HR_RE = re.compile(r"^(?:---+|\*\*\*+|___+)$")
 _PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
+_PLACEHOLDER_SPLIT_RE = re.compile(r"\{[^{}]+\}")
 
 
 def _derive_legacy_description(content: str, fallback_name: str) -> str:
@@ -451,17 +452,49 @@ def _render_name_placeholders(raw_name: str, inputs: dict[str, Any] | None) -> s
     return _PLACEHOLDER_RE.sub(_replace, raw_name)
 
 
-def _placeholder_name_regex(rendered_name: str) -> re.Pattern[str] | None:
+def _matches_literal_segments(rendered_name: str, candidate: str) -> bool:
+    """Linear, non-backtracking match on the literal text either side of each
+    `{placeholder}` in `rendered_name`.
+
+    Requires at least one non-empty literal segment (a bare `{param}` with no
+    surrounding literals never matches here, so the server never guesses).
+    """
     if "{" not in rendered_name or "}" not in rendered_name:
-        return None
-    parts: list[str] = []
-    pos = 0
-    for match in _PLACEHOLDER_RE.finditer(rendered_name):
-        parts.append(re.escape(rendered_name[pos : match.start()]))
-        parts.append(r".+")
-        pos = match.end()
-    parts.append(re.escape(rendered_name[pos:]))
-    return re.compile(r"\A" + "".join(parts) + r"\Z")
+        return False
+    literals = _PLACEHOLDER_SPLIT_RE.split(rendered_name)
+    if len(literals) < 2 or not any(literals):
+        return False
+    first, last = literals[0], literals[-1]
+    if first and not candidate.startswith(first):
+        return False
+    if last and not candidate.endswith(last):
+        return False
+    pos = len(first)
+    end = len(candidate) - len(last) if last else len(candidate)
+    if end < pos:
+        return False
+    for middle in literals[1:-1]:
+        # Each placeholder before a middle segment must match at least 1 char.
+        pos += 1
+        if pos > end:
+            return False
+        if middle:
+            found = candidate.find(middle, pos, end)
+            if found == -1:
+                return False
+            pos = found + len(middle)
+    # Final placeholder before `last` must match at least 1 char.
+    return pos + 1 <= end
+
+
+@dataclass(frozen=True, slots=True)
+class _TemplateAgentSlotEntry:
+    raw_slot: str
+    raw_name: str
+    rendered_name: str
+    is_singular: bool
+    allow_existing: bool
+    specs: tuple[TemplateSkillSpec, ...]
 
 
 def match_template_skills_to_plans(
@@ -473,103 +506,188 @@ def match_template_skills_to_plans(
 ) -> list[NewAgentPlan]:
     """Attach template-declared skills to resolved `POST /rooms/from-template` plans.
 
-    - Single `agent:` form: when there is one plan, it takes the agent's skills
-      regardless of what `slot` name the client sent.
-    - `agents:` list or v2 `resources:`: matches each template agent after
-      rendering `{param}` placeholders (and falling back to placeholder regex
-      matching when a Console-only param is absent from `inputs`).
-    - Never silently skips skills: if a template declares skills that no plan
-      claimed, raises `TemplateSkillError("unmatched_template_skills", ...)`.
+    1. Matches on the template's exact slot key (`skill_plan[].slot`) or rendered
+       agent name — independent of plan order or `inputs`.
+    2. For older Consoles that send the resolved agent name instead of the slot
+       key, falls back to a linear non-backtracking match on the literal text
+       either side of each placeholder, refusing with 422 if more than one plan
+       or more than one template agent fits.
+    3. Skips unclaimed `allow_existing` agents (filled by an existing agent);
+       refuses any other unclaimed template agent that declares `skills:`.
     """
     data = load_template_yaml(document)
     if not isinstance(data, dict):
         return list(plans)
 
-    entries: list[tuple[str, str, bool, tuple[TemplateSkillSpec, ...]]] = []
+    entries: list[_TemplateAgentSlotEntry] = []
     resources = data.get("resources")
     if isinstance(resources, dict):
         for key, spec in resources.items():
-            if isinstance(spec, dict) and spec.get("type") == "agent":
-                raw_skills = spec.get("skills")
-                if not raw_skills:
-                    continue
-                parsed = parse_agent_skills(
+            if not (isinstance(spec, dict) and spec.get("type") == "agent"):
+                continue
+            raw_skills = spec.get("skills")
+            parsed = (
+                parse_agent_skills(
                     raw_skills,
                     allow_reserved_inline=allow_reserved_inline,
                     strict_inline=not allow_reserved_inline,
                 )
-                if parsed:
-                    raw_name = str(spec.get("name") or key)
-                    entries.append((str(key), raw_name, False, tuple(parsed)))
+                if raw_skills
+                else []
+            )
+            raw_name = str(spec.get("name") or key)
+            entries.append(
+                _TemplateAgentSlotEntry(
+                    raw_slot=str(key),
+                    raw_name=raw_name,
+                    rendered_name=_render_name_placeholders(raw_name, inputs),
+                    is_singular=False,
+                    allow_existing=bool(spec.get("allow_existing")),
+                    specs=tuple(parsed),
+                )
+            )
     elif isinstance(data.get("agent"), dict):
         spec = data["agent"]
         raw_skills = spec.get("skills")
-        if raw_skills:
-            parsed = parse_agent_skills(
+        parsed = (
+            parse_agent_skills(
                 raw_skills,
                 allow_reserved_inline=allow_reserved_inline,
                 strict_inline=not allow_reserved_inline,
             )
-            if parsed:
-                raw_name = str(spec.get("name") or "agent")
-                entries.append(("agent", raw_name, True, tuple(parsed)))
+            if raw_skills
+            else []
+        )
+        raw_name = str(spec.get("name") or "agent")
+        entries.append(
+            _TemplateAgentSlotEntry(
+                raw_slot="agent",
+                raw_name=raw_name,
+                rendered_name=_render_name_placeholders(raw_name, inputs),
+                is_singular=True,
+                allow_existing=bool(spec.get("allow_existing")),
+                specs=tuple(parsed),
+            )
+        )
     elif isinstance(data.get("agents"), list):
         for idx, spec in enumerate(data["agents"]):
             if not isinstance(spec, dict):
                 continue
             raw_skills = spec.get("skills")
-            if not raw_skills:
-                continue
-            parsed = parse_agent_skills(
-                raw_skills,
-                allow_reserved_inline=allow_reserved_inline,
-                strict_inline=not allow_reserved_inline,
+            parsed = (
+                parse_agent_skills(
+                    raw_skills,
+                    allow_reserved_inline=allow_reserved_inline,
+                    strict_inline=not allow_reserved_inline,
+                )
+                if raw_skills
+                else []
             )
-            if parsed:
-                raw_name = str(spec.get("name") or f"agent-{idx + 1}")
-                entries.append((raw_name, raw_name, False, tuple(parsed)))
+            raw_name = str(spec.get("name") or f"agent-{idx + 1}")
+            entries.append(
+                _TemplateAgentSlotEntry(
+                    raw_slot=raw_name,
+                    raw_name=raw_name,
+                    rendered_name=_render_name_placeholders(raw_name, inputs),
+                    is_singular=False,
+                    allow_existing=bool(spec.get("allow_existing")),
+                    specs=tuple(parsed),
+                )
+            )
 
-    if not entries:
+    if not any(entry.specs for entry in entries):
         return list(plans)
 
-    claimed: set[int] = set()
-    matched_by_index: dict[int, tuple[TemplateSkillSpec, ...]] = {}
-    for raw_slot, raw_name, is_singular, specs in entries:
-        rendered = _render_name_placeholders(raw_name, inputs)
-        chosen: int | None = None
-        if is_singular and len(plans) == 1 and 0 not in claimed:
-            chosen = 0
-        if chosen is None:
-            for idx, plan in enumerate(plans):
-                if idx in claimed:
-                    continue
+    matched_entry_to_plan: dict[int, int] = {}
+    matched_plan_to_entry: dict[int, int] = {}
+
+    # Pass 1: Exact match on template slot key (or rendered name, or singular `agent:`).
+    if len(entries) == 1 and entries[0].is_singular and len(plans) == 1:
+        matched_entry_to_plan[0] = 0
+        matched_plan_to_entry[0] = 0
+    else:
+        exact_by_entry: dict[int, list[int]] = {}
+        exact_by_plan: dict[int, list[int]] = {}
+        for e_idx, entry in enumerate(entries):
+            for p_idx, plan in enumerate(plans):
                 if (
-                    plan.slot == raw_slot
-                    or plan.slot == rendered
-                    or plan.name == rendered
+                    plan.slot == entry.raw_slot
+                    or plan.slot == entry.rendered_name
+                    or plan.name == entry.rendered_name
                 ):
-                    chosen = idx
-                    break
-        if chosen is None:
-            pattern = _placeholder_name_regex(rendered)
-            if pattern is not None:
-                for idx, plan in enumerate(plans):
-                    if idx in claimed:
-                        continue
-                    if pattern.match(plan.name) or pattern.match(plan.slot):
-                        chosen = idx
-                        break
-        if chosen is None:
+                    exact_by_entry.setdefault(e_idx, []).append(p_idx)
+                    exact_by_plan.setdefault(p_idx, []).append(e_idx)
+        for e_idx, p_list in exact_by_entry.items():
+            if len(p_list) > 1 and entries[e_idx].specs:
+                raise TemplateSkillError(
+                    "ambiguous_template_skills",
+                    f"Template skills for agent '{entries[e_idx].rendered_name}' matched more than one agent in this run.",
+                )
+        for p_idx, e_list in exact_by_plan.items():
+            if len(e_list) > 1 and any(entries[e].specs for e in e_list):
+                raise TemplateSkillError(
+                    "ambiguous_template_skills",
+                    f"Agent '{plans[p_idx].name}' matched more than one template agent with skills.",
+                )
+        for e_idx, p_list in exact_by_entry.items():
+            if len(p_list) == 1 and len(exact_by_plan[p_list[0]]) == 1:
+                p_idx = p_list[0]
+                matched_entry_to_plan[e_idx] = p_idx
+                matched_plan_to_entry[p_idx] = e_idx
+
+    # Pass 2: Linear non-backtracking literal fallback for older Consoles.
+    remaining_entries = [
+        e_idx for e_idx in range(len(entries)) if e_idx not in matched_entry_to_plan
+    ]
+    remaining_plans = [
+        p_idx for p_idx in range(len(plans)) if p_idx not in matched_plan_to_entry
+    ]
+    if remaining_entries and remaining_plans:
+        lit_by_entry: dict[int, list[int]] = {}
+        lit_by_plan: dict[int, list[int]] = {}
+        for e_idx in remaining_entries:
+            entry = entries[e_idx]
+            for p_idx in remaining_plans:
+                plan = plans[p_idx]
+                if _matches_literal_segments(
+                    entry.rendered_name, plan.name
+                ) or _matches_literal_segments(entry.rendered_name, plan.slot):
+                    lit_by_entry.setdefault(e_idx, []).append(p_idx)
+                    lit_by_plan.setdefault(p_idx, []).append(e_idx)
+        for e_idx, p_list in lit_by_entry.items():
+            if len(p_list) > 1 and entries[e_idx].specs:
+                raise TemplateSkillError(
+                    "ambiguous_template_skills",
+                    f"Template skills for agent '{entries[e_idx].rendered_name}' matched more than one agent in this run.",
+                )
+        for p_idx, e_list in lit_by_plan.items():
+            if len(e_list) > 1 and any(entries[e].specs for e in e_list):
+                raise TemplateSkillError(
+                    "ambiguous_template_skills",
+                    f"Agent '{plans[p_idx].name}' matched more than one template agent with skills.",
+                )
+        for e_idx, p_list in lit_by_entry.items():
+            if len(p_list) == 1 and len(lit_by_plan[p_list[0]]) == 1:
+                p_idx = p_list[0]
+                matched_entry_to_plan[e_idx] = p_idx
+                matched_plan_to_entry[p_idx] = e_idx
+
+    # Pass 3: Refuse unclaimed skills unless the template agent has `allow_existing`.
+    matched_by_plan: dict[int, tuple[TemplateSkillSpec, ...]] = {}
+    for e_idx, entry in enumerate(entries):
+        if not entry.specs:
+            continue
+        if e_idx in matched_entry_to_plan:
+            matched_by_plan[matched_entry_to_plan[e_idx]] = entry.specs
+        elif not entry.allow_existing:
             raise TemplateSkillError(
                 "unmatched_template_skills",
-                f"Template skills for agent '{rendered}' could not be matched to any agent in this run.",
+                f"Template skills for agent '{entry.rendered_name}' could not be matched to any agent in this run.",
             )
-        claimed.add(chosen)
-        matched_by_index[chosen] = specs
 
     return [
-        dc_replace(plan, library_skills=matched_by_index[idx])
-        if not plan.library_skills and idx in matched_by_index
+        dc_replace(plan, library_skills=matched_by_plan[idx])
+        if not plan.library_skills and idx in matched_by_plan
         else plan
         for idx, plan in enumerate(plans)
     ]

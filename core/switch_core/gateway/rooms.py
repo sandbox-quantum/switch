@@ -804,7 +804,7 @@ class TemplateAgentBody(BaseModel):
     """One agent a template run creates, resolved by the client."""
 
     model_config = ConfigDict(extra="forbid")
-    slot: str
+    slot: str = Field(max_length=200)
     name: str
     description: str
     display_name: str | None
