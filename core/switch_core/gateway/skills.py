@@ -978,6 +978,8 @@ async def reimport_skill(
 ) -> JSONResponse:
     existing_bundle = await _require_owned_bundle(session, store, skill_id, user)
     existing_skill = existing_bundle.skill
+    # End the ownership-check read transaction before reading the upload body or fetching GitHub.
+    await session.commit()
 
     # Gate on what the request fetches (zip/folder over a GitHub skill stays allowed).
     imported, opts = await _parse_import_request(request, session, config)
@@ -1081,22 +1083,27 @@ async def reimport_skill(
         _raise_trust_blocked(exc)
 
     imported_sha = compute_skill_bundle_sha256(canonical_content, imported.files)
-    updated = await store.update_fields(
-        session,
-        existing_id,
-        title=kept_title,
-        description=effective_description,
-        content=canonical_content,
-        files=imported.files,
-        source_url=imported.source_url,
-        source_kind=imported.source_kind,
-        imported_content_sha256=imported_sha,
-        imported_at=datetime.now(UTC),
-        trust_status=trust.status,
-        trust_note=trust.note,
-        update_source=True,
-        update_trust=True,
-    )
+    try:
+        updated = await store.update_fields(
+            session,
+            existing_id,
+            title=kept_title,
+            description=effective_description,
+            content=canonical_content,
+            files=imported.files,
+            source_url=imported.source_url,
+            source_kind=imported.source_kind,
+            imported_content_sha256=imported_sha,
+            imported_at=datetime.now(UTC),
+            trust_status=trust.status,
+            trust_note=trust.note,
+            update_source=True,
+            update_trust=True,
+        )
+    except ValueError as exc:
+        if "Skill not found" in str(exc):
+            raise HTTPException(status_code=404, detail="Skill not found") from exc
+        raise
     agents = await store.list_skill_agents(session, updated.skill.id)
     support = await _controller_skill_support(session, [a.id for a in agents])
     revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
@@ -1362,6 +1369,11 @@ async def update_skill(
         agents = await store.list_skill_agents(session, updated.skill.id)
         revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
         await session.commit()
+    except ValueError as exc:
+        await session.rollback()
+        if "Skill not found" in str(exc):
+            raise HTTPException(status_code=404, detail="Skill not found") from exc
+        raise
     except IntegrityError as exc:
         await session.rollback()
         if _is_duplicate_slug_error(exc):

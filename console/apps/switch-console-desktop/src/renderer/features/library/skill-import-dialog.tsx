@@ -135,6 +135,7 @@ export function SkillImportDialog({
   );
   const [githubUrl, setGithubUrl] = useState(target?.sourceUrl ?? '');
   const [busy, setBusy] = useState(false);
+  const [savingStep2, setSavingStep2] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importPreview, setImportPreview] = useState<SkillImportConfirmation | null>(null);
@@ -147,6 +148,13 @@ export function SkillImportDialog({
   const reqIdRef = useRef(0);
 
   const handleClose = () => {
+    if (savingStep2) return;
+    closedRef.current = true;
+    reqIdRef.current += 1;
+    onClose();
+  };
+
+  const forceClose = () => {
     closedRef.current = true;
     reqIdRef.current += 1;
     onClose();
@@ -274,6 +282,7 @@ export function SkillImportDialog({
     if (!effectiveSource) return;
     const reqId = ++reqIdRef.current;
     setBusy(true);
+    setSavingStep2(true);
     setError(null);
     try {
       const outcome = await rpc.workspaces.importSkill({
@@ -285,7 +294,7 @@ export function SkillImportDialog({
       if (closedRef.current || reqIdRef.current !== reqId) return;
       if (outcome.kind === 'created') {
         onImported?.(outcome.skill);
-        handleClose();
+        forceClose();
       }
     } catch (err) {
       if (closedRef.current || reqIdRef.current !== reqId) return;
@@ -293,6 +302,7 @@ export function SkillImportDialog({
     } finally {
       if (!closedRef.current && reqIdRef.current === reqId) {
         setBusy(false);
+        setSavingStep2(false);
       }
     }
   };
@@ -301,6 +311,7 @@ export function SkillImportDialog({
     if (!effectiveSource || !target) return;
     const reqId = ++reqIdRef.current;
     setBusy(true);
+    setSavingStep2(true);
     setError(null);
     try {
       const outcome = await rpc.workspaces.reimportSkill({
@@ -312,7 +323,7 @@ export function SkillImportDialog({
       if (closedRef.current || reqIdRef.current !== reqId) return;
       if (outcome.kind === 'updated') {
         onReimported?.(outcome.result);
-        handleClose();
+        forceClose();
       }
     } catch (err) {
       if (closedRef.current || reqIdRef.current !== reqId) return;
@@ -320,6 +331,7 @@ export function SkillImportDialog({
     } finally {
       if (!closedRef.current && reqIdRef.current === reqId) {
         setBusy(false);
+        setSavingStep2(false);
       }
     }
   };
@@ -328,13 +340,16 @@ export function SkillImportDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) handleClose();
+        if (!open && !savingStep2) handleClose();
       }}
     >
-      <DialogContent className="flex max-h-[85vh] max-w-lg flex-col overflow-hidden p-5">
+      <DialogContent className="flex max-h-[85vh] max-w-lg flex-col overflow-hidden p-0">
         {!importPreview && !reimportPreview ? (
-          <div className="flex flex-col gap-4">
-            <DialogHeader className="pr-6">
+          <div className="flex min-h-0 flex-1 flex-col">
+            <DialogHeader
+              showCloseButton={!savingStep2}
+              className="flex-col items-start gap-1 text-left"
+            >
               <DialogTitle>
                 {isReimport ? `Re-import "${target.title}"` : 'Import a skill'}
               </DialogTitle>
@@ -344,205 +359,219 @@ export function SkillImportDialog({
                   : 'Switch keeps a copy of the files.'}
               </DialogDescription>
             </DialogHeader>
-
-            <div
-              onDragOver={(e) => {
-                if (hasDraggedFiles(e.dataTransfer)) {
-                  e.preventDefault();
-                  setDragOver(true);
-                }
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={handleDrop}
-              className={`flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors ${
-                dragOver ? 'border-primary bg-primary/5' : 'bg-muted/20 border-border'
-              }`}
-            >
-              <Upload className="size-5 text-foreground-muted" />
-              <p className="text-sm font-medium text-foreground">Drop a folder or a .zip here</p>
-              <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
-                <span>or</span>
-                <button
-                  type="button"
-                  className="text-primary hover:underline"
-                  onClick={() => void handleChooseFolder()}
-                >
-                  choose a folder
-                </button>
-                <span>·</span>
-                <button
-                  type="button"
-                  className="text-primary hover:underline"
-                  onClick={() => void handleChooseZip()}
-                >
-                  choose a zip
-                </button>
+            <div className="flex flex-col gap-4 overflow-y-auto px-6 pb-5">
+              <div
+                onDragOver={(e) => {
+                  if (hasDraggedFiles(e.dataTransfer)) {
+                    e.preventDefault();
+                    setDragOver(true);
+                  }
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={handleDrop}
+                className={`flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors ${
+                  dragOver ? 'border-primary bg-primary/5' : 'bg-muted/20 border-border'
+                }`}
+              >
+                <Upload className="size-5 text-foreground-muted" />
+                <p className="text-sm font-medium text-foreground">Drop a folder or a .zip here</p>
+                <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
+                  <span>or</span>
+                  <button
+                    type="button"
+                    className="text-primary hover:underline"
+                    onClick={() => void handleChooseFolder()}
+                  >
+                    choose a folder
+                  </button>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    className="text-primary hover:underline"
+                    onClick={() => void handleChooseZip()}
+                  >
+                    choose a zip
+                  </button>
+                </div>
+                {source && source.kind !== 'github' && (
+                  <p className="bg-muted mt-1 rounded px-2 py-0.5 font-mono text-xs text-foreground">
+                    Selected: {sourceDisplayLabel(source)}
+                  </p>
+                )}
               </div>
-              {source && source.kind !== 'github' && (
-                <p className="bg-muted mt-1 rounded px-2 py-0.5 font-mono text-xs text-foreground">
-                  Selected: {sourceDisplayLabel(source)}
+
+              {settingsQuery.isError && (
+                <ErrorCallout
+                  message={formatSkillApiError(
+                    settingsQuery.error,
+                    'Could not load workspace GitHub import settings.'
+                  )}
+                />
+              )}
+
+              {serverFlagOn && !orgOn && (
+                <p className="text-muted-foreground text-xs">
+                  Importing from GitHub is turned off for your organization.
                 </p>
               )}
-            </div>
-
-            {settingsQuery.isError && (
-              <ErrorCallout
-                message={formatSkillApiError(
-                  settingsQuery.error,
-                  'Could not load workspace GitHub import settings.'
-                )}
-              />
-            )}
-
-            {serverFlagOn && !orgOn && (
-              <p className="text-muted-foreground text-xs">
-                Importing from GitHub is turned off for your organization.
-              </p>
-            )}
-            {serverFlagOn && orgOn && !wsOn && (
-              <p className="text-muted-foreground text-xs">
-                Importing from GitHub is turned off for this workspace.
-              </p>
-            )}
-
-            {githubAvailable && (
-              <>
-                <div className="flex items-center gap-3 text-xs text-foreground-muted">
-                  <div className="h-px flex-1 bg-border" />
-                  <span>or</span>
-                  <div className="h-px flex-1 bg-border" />
-                </div>
-
-                <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                  GitHub link
-                  <input
-                    type="url"
-                    value={githubUrl}
-                    placeholder="https://github.com/…"
-                    onChange={(e) => {
-                      setGithubUrl(e.target.value);
-                      setSource(null);
-                      setError(null);
-                    }}
-                    className="border-input rounded-md border bg-background px-3 py-2 font-mono text-xs text-foreground"
-                  />
-                  <span className="text-muted-foreground font-normal">
-                    A public repo, a folder in one, or a single SKILL.md.
-                  </span>
-                </label>
-              </>
-            )}
-
-            {error && <ErrorCallout message={error} />}
-
-            <div className="flex justify-end gap-2 pt-1">
-              <Button type="button" variant="outline" size="sm" onClick={handleClose}>
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy || !effectiveSource}
-                onClick={() => void handleContinue()}
-              >
-                {busy
-                  ? effectiveSource?.kind === 'github'
-                    ? 'Fetching from GitHub…'
-                    : 'Reading files…'
-                  : 'Continue'}
-              </Button>
-            </div>
-          </div>
-        ) : importPreview ? (
-          <div className="flex flex-col gap-4">
-            <DialogHeader className="pr-6">
-              <DialogTitle>Import &quot;{importPreview.suggestedSlug}&quot;</DialogTitle>
-              <DialogDescription className="truncate">
-                From {sourceDisplayLabel(effectiveSource, importPreview.sourceUrl)}
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="bg-muted/20 rounded-lg border border-border p-3">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-medium text-foreground">{importPreview.title}</span>
-                <span className="text-muted-foreground font-mono text-xs">
-                  {importPreview.suggestedSlug}
-                </span>
-              </div>
-              {importPreview.description && (
-                <p className="text-muted-foreground mt-1 text-xs">{importPreview.description}</p>
+              {serverFlagOn && orgOn && !wsOn && (
+                <p className="text-muted-foreground text-xs">
+                  Importing from GitHub is turned off for this workspace.
+                </p>
               )}
-            </div>
 
-            <p className="text-xs text-foreground">
-              {importPreview.files.length} {importPreview.files.length === 1 ? 'file' : 'files'}{' '}
-              will be imported ({formatSkillBytes(importPreview.totalSizeBytes)}).
-              {importPreview.skippedFiles.length > 0 &&
-                ` ${importPreview.skippedFiles.length} will be left out.`}
-            </p>
+              {githubAvailable && (
+                <>
+                  <div className="flex items-center gap-3 text-xs text-foreground-muted">
+                    <div className="h-px flex-1 bg-border" />
+                    <span>or</span>
+                    <div className="h-px flex-1 bg-border" />
+                  </div>
 
-            <PreviewFileList
-              files={importPreview.files}
-              skippedFiles={importPreview.skippedFiles}
-              showAllSkipped={showAllSkipped}
-              onShowAllSkipped={() => setShowAllSkipped(true)}
-            />
+                  <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+                    GitHub link
+                    <input
+                      type="url"
+                      value={githubUrl}
+                      placeholder="https://github.com/…"
+                      onChange={(e) => {
+                        setGithubUrl(e.target.value);
+                        setSource(null);
+                        setError(null);
+                      }}
+                      className="border-input rounded-md border bg-background px-3 py-2 font-mono text-xs text-foreground"
+                    />
+                    <span className="text-muted-foreground font-normal">
+                      A public repo, a folder in one, or a single SKILL.md.
+                    </span>
+                  </label>
+                </>
+              )}
 
-            {importPreview.existingSkillId && (
-              <div className="rounded-md border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-xs text-blue-950 dark:text-blue-100">
-                You already have a skill called{' '}
-                <span className="font-mono">{importPreview.slug}</span>, so this one will be{' '}
-                <span className="font-mono">{importPreview.suggestedSlug}</span>.{' '}
-                <button
-                  type="button"
-                  className="font-medium underline"
-                  onClick={() =>
-                    void handleSwitchToReimport(
-                      importPreview.existingSkillId as string,
-                      importPreview.slug
-                    )
-                  }
-                >
-                  Replace mine instead…
-                </button>
-              </div>
-            )}
+              {error && <ErrorCallout message={error} />}
 
-            {error && <ErrorCallout message={error} />}
-
-            <div className="flex items-center justify-between pt-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={busy}
-                onClick={() => {
-                  setImportPreview(null);
-                  setError(null);
-                }}
-              >
-                ← Back
-              </Button>
-              <div className="flex items-center gap-2">
+              <div className="flex justify-end gap-2 pt-1">
                 <Button type="button" variant="outline" size="sm" onClick={handleClose}>
                   Cancel
                 </Button>
                 <Button
                   type="button"
                   size="sm"
-                  disabled={busy}
-                  onClick={() => void handleConfirmImport()}
+                  disabled={busy || !effectiveSource}
+                  onClick={() => void handleContinue()}
                 >
                   {busy
-                    ? 'Importing…'
-                    : `Import ${importPreview.files.length} ${importPreview.files.length === 1 ? 'file' : 'files'}`}
+                    ? effectiveSource?.kind === 'github'
+                      ? 'Fetching from GitHub…'
+                      : 'Reading files…'
+                    : 'Continue'}
                 </Button>
               </div>
             </div>
           </div>
+        ) : importPreview ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <DialogHeader
+              showCloseButton={!savingStep2}
+              className="flex-col items-start gap-1 text-left"
+            >
+              <DialogTitle>Import &quot;{importPreview.suggestedSlug}&quot;</DialogTitle>
+              <DialogDescription className="truncate">
+                From {sourceDisplayLabel(effectiveSource, importPreview.sourceUrl)}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 pb-5">
+              <div className="bg-muted/20 rounded-lg border border-border p-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium text-foreground">{importPreview.title}</span>
+                  <span className="text-muted-foreground font-mono text-xs">
+                    {importPreview.suggestedSlug}
+                  </span>
+                </div>
+                {importPreview.description && (
+                  <p className="text-muted-foreground mt-1 text-xs">{importPreview.description}</p>
+                )}
+              </div>
+
+              <p className="text-xs text-foreground">
+                {importPreview.files.length} {importPreview.files.length === 1 ? 'file' : 'files'}{' '}
+                will be imported ({formatSkillBytes(importPreview.totalSizeBytes)}).
+                {importPreview.skippedFiles.length > 0 &&
+                  ` ${importPreview.skippedFiles.length} ${importPreview.skippedFiles.length === 1 ? 'file' : 'files'} will be left out.`}
+              </p>
+
+              <PreviewFileList
+                files={importPreview.files}
+                skippedFiles={importPreview.skippedFiles}
+                showAllSkipped={showAllSkipped}
+                onShowAllSkipped={() => setShowAllSkipped(true)}
+              />
+
+              {importPreview.existingSkillId && (
+                <div className="rounded-md border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-xs text-blue-950 dark:text-blue-100">
+                  You already have a skill called{' '}
+                  <span className="font-mono">{importPreview.slug}</span>, so this one will be{' '}
+                  <span className="font-mono">{importPreview.suggestedSlug}</span>.{' '}
+                  <button
+                    type="button"
+                    className="font-medium underline"
+                    onClick={() =>
+                      void handleSwitchToReimport(
+                        importPreview.existingSkillId as string,
+                        importPreview.slug
+                      )
+                    }
+                  >
+                    Replace mine instead…
+                  </button>
+                </div>
+              )}
+
+              {error && <ErrorCallout message={error} />}
+
+              <div className="flex items-center justify-between pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setImportPreview(null);
+                    setError(null);
+                  }}
+                >
+                  ← Back
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={savingStep2}
+                    onClick={handleClose}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleConfirmImport()}
+                  >
+                    {busy
+                      ? 'Importing…'
+                      : `Import ${importPreview.files.length} ${importPreview.files.length === 1 ? 'file' : 'files'}`}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
         ) : reimportPreview ? (
-          <div className="flex flex-col gap-4">
-            <DialogHeader className="pr-6">
+          <div className="flex min-h-0 flex-1 flex-col">
+            <DialogHeader
+              showCloseButton={!savingStep2}
+              className="flex-col items-start gap-1 text-left"
+            >
               <DialogTitle>Replace &quot;{reimportPreview.title}&quot;?</DialogTitle>
               <DialogDescription>
                 All its files will be replaced with the {reimportPreview.fileCount}{' '}
@@ -550,87 +579,95 @@ export function SkillImportDialog({
                 {sourceDisplayLabel(effectiveSource, reimportPreview.sourceUrl)}.
               </DialogDescription>
             </DialogHeader>
-
-            {reimportPreview.editedSinceImport && (
-              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                <span>
-                  This skill was changed after it was imported. Those changes will be lost.
-                </span>
-              </div>
-            )}
-
-            <ul className="list-disc space-y-1.5 pl-5 text-xs text-foreground">
-              <li>
-                {reimportPreview.diff.changed}{' '}
-                {reimportPreview.diff.changed === 1 ? 'file changes' : 'files change'},{' '}
-                {reimportPreview.diff.added} {reimportPreview.diff.added === 1 ? 'is' : 'are'} new
-                and {reimportPreview.diff.removed}{' '}
-                {reimportPreview.diff.removed === 1 ? 'is' : 'are'} removed.
-                {reimportPreview.skippedFiles.length > 0 && (
-                  <>
-                    {' '}
-                    {reimportPreview.skippedFiles.length}{' '}
-                    {reimportPreview.skippedFiles.length === 1 ? 'file' : 'files'} will be left out.
-                  </>
-                )}
-              </li>
-              <li>
-                {reimportPreview.attachedAgents.length === 0
-                  ? "It isn't attached to any agent."
-                  : `It stays attached to ${reimportPreview.attachedAgents.map((a) => a.displayName || a.name).join(', ')}.`}
-              </li>
-              <li>
-                It keeps the short name <span className="font-mono">{reimportPreview.slug}</span>.
-                {reimportPreview.renamedFrom && (
-                  <>
-                    {' '}
-                    The new SKILL.md calls it{' '}
-                    <span className="font-mono">{reimportPreview.renamedFrom}</span>; Switch changes
-                    that back.
-                  </>
-                )}
-              </li>
-              {reimportPreview.descriptionPreserved && (
-                <li>The new SKILL.md has no description; Switch keeps your current one.</li>
+            <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 pb-5">
+              {reimportPreview.editedSinceImport && (
+                <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                  <span>
+                    This skill was changed after it was imported. Those changes will be lost.
+                  </span>
+                </div>
               )}
-            </ul>
 
-            <PreviewFileList
-              files={reimportPreview.files}
-              skippedFiles={reimportPreview.skippedFiles}
-              showAllSkipped={showAllSkipped}
-              onShowAllSkipped={() => setShowAllSkipped(true)}
-            />
+              <ul className="list-disc space-y-1.5 pl-5 text-xs text-foreground">
+                <li>
+                  {reimportPreview.diff.changed}{' '}
+                  {reimportPreview.diff.changed === 1 ? 'file changes' : 'files change'},{' '}
+                  {reimportPreview.diff.added} {reimportPreview.diff.added === 1 ? 'is' : 'are'} new
+                  and {reimportPreview.diff.removed}{' '}
+                  {reimportPreview.diff.removed === 1 ? 'is' : 'are'} removed.
+                  {reimportPreview.skippedFiles.length > 0 && (
+                    <>
+                      {' '}
+                      {reimportPreview.skippedFiles.length}{' '}
+                      {reimportPreview.skippedFiles.length === 1 ? 'file' : 'files'} will be left
+                      out.
+                    </>
+                  )}
+                </li>
+                <li>
+                  {reimportPreview.attachedAgents.length === 0
+                    ? "It isn't attached to any agent."
+                    : `It stays attached to ${reimportPreview.attachedAgents.map((a) => a.displayName || a.name).join(', ')}.`}
+                </li>
+                <li>
+                  It keeps the short name <span className="font-mono">{reimportPreview.slug}</span>.
+                  {reimportPreview.renamedFrom && (
+                    <>
+                      {' '}
+                      The new SKILL.md calls it{' '}
+                      <span className="font-mono">{reimportPreview.renamedFrom}</span>; Switch
+                      changes that back.
+                    </>
+                  )}
+                </li>
+                {reimportPreview.descriptionPreserved && (
+                  <li>The new SKILL.md has no description; Switch keeps your current one.</li>
+                )}
+              </ul>
 
-            {error && <ErrorCallout message={error} />}
+              <PreviewFileList
+                files={reimportPreview.files}
+                skippedFiles={reimportPreview.skippedFiles}
+                showAllSkipped={showAllSkipped}
+                onShowAllSkipped={() => setShowAllSkipped(true)}
+              />
 
-            <div className="flex items-center justify-between pt-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={busy}
-                onClick={() => {
-                  setReimportPreview(null);
-                  setError(null);
-                }}
-              >
-                ← Back
-              </Button>
-              <div className="flex items-center gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={handleClose}>
-                  Cancel
-                </Button>
+              {error && <ErrorCallout message={error} />}
+
+              <div className="flex items-center justify-between pt-1">
                 <Button
                   type="button"
-                  variant="destructive"
+                  variant="ghost"
                   size="sm"
                   disabled={busy}
-                  onClick={() => void handleConfirmReimport()}
+                  onClick={() => {
+                    setReimportPreview(null);
+                    setError(null);
+                  }}
                 >
-                  {busy ? 'Replacing…' : 'Replace skill'}
+                  ← Back
                 </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={savingStep2}
+                    onClick={handleClose}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleConfirmReimport()}
+                  >
+                    {busy ? 'Replacing…' : 'Replace skill'}
+                  </Button>
+                </div>
               </div>
             </div>
           </div>

@@ -70,7 +70,7 @@ def test_the_receipt_lists_what_was_done_outside_and_what_backups_keep(
     assert "Removed membership om_1 of user user_alice in org_acme" in out
     assert "Deleted user user_alice (alice@example.test)" in out
     assert "Deleted organization org_acme" in out
-    assert "Switch Trust: 2 of 2 room session(s) deleted." in out
+    assert "Switch Trust: 2 of 2 session(s) deleted." in out
     assert BACKUPS_NOTE in out and "37 days" in BACKUPS_NOTE
 
 

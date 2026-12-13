@@ -14,6 +14,8 @@ from switch_core.observability.metrics import metrics
 from switch_core.trust.client import (
     TRUST_MESSAGE_TEXT_LIMIT,
     GuardrailsCheckError,
+    GuardrailsRefusedError,
+    GuardrailsTimeoutError,
     NullTrustClient,
     Role,
     TrustCheckResult,
@@ -185,9 +187,16 @@ async def check_skill_bundle_trust(
                     file_path or "metadata",
                     exc,
                 )
-                reason = "timeout" if isinstance(exc, TimeoutError) else "error"
+                if isinstance(exc, (TimeoutError, GuardrailsTimeoutError)):
+                    reason = "timeout"
+                elif isinstance(exc, GuardrailsRefusedError):
+                    reason = "refused"
+                else:
+                    reason = "error"
                 metrics().increment(TRUST_CHECK_FAILURES, {"reason": reason})
                 had_errored = True
+                if isinstance(exc, TimeoutError) or deadline - time.monotonic() <= 0:
+                    break
                 continue
 
             if result.outcome != "ok":

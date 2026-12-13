@@ -76,6 +76,8 @@ from switch_core.skill_validation import (
 )
 from switch_core.tenant_context import tenant_scope
 from switch_core.trust.client import (
+    GuardrailsRefusedError,
+    GuardrailsTimeoutError,
     NullTrustClient,
     TrustCheckResult,
     TrustFinding,
@@ -1398,3 +1400,135 @@ class TestSkillsPhase2RealApp:
         )
         assert outcome_alert.status == "alerted"
         assert outcome_alert.note is not None
+
+        # Client timeout/refused errors are counted with their own reasons,
+        # and a deadline overrun is counted once (not twice).
+        class _ErrorTrustClient:
+            def __init__(self, exc: Exception | None, slow: bool = False) -> None:
+                self.exc = exc
+                self.slow = slow
+
+            async def is_active(self, tenant_id: str) -> bool:
+                return True
+
+            async def check(self, **_kwargs: Any) -> TrustCheckResult:
+                if self.slow:
+                    await asyncio.sleep(0.2)
+                if self.exc is not None:
+                    raise self.exc
+                return TrustCheckResult(
+                    outcome="ok", policy_id="p1", policy_name="Default"
+                )
+
+        registry2 = MetricsRegistry()
+        install(registry2)
+        try:
+            await check_skill_bundle_trust(
+                sessions=session_factory,
+                tenant_id=tenant_id,
+                slug="timeout-skill",
+                title="T",
+                description="d",
+                content="c",
+                files={},
+                client=_ErrorTrustClient(GuardrailsTimeoutError("slow")),  # type: ignore[arg-type]
+            )
+            await check_skill_bundle_trust(
+                sessions=session_factory,
+                tenant_id=tenant_id,
+                slug="refused-skill",
+                title="R",
+                description="d",
+                content="c",
+                files={},
+                client=_ErrorTrustClient(
+                    GuardrailsRefusedError("refused", status_code=503)
+                ),  # type: ignore[arg-type]
+            )
+            await check_skill_bundle_trust(
+                sessions=session_factory,
+                tenant_id=tenant_id,
+                slug="deadline-skill",
+                title="D",
+                description="d",
+                content="c",
+                files={"a.md": "1", "b.md": "2"},
+                client=_ErrorTrustClient(None, slow=True),  # type: ignore[arg-type]
+                deadline_seconds=0.05,
+            )
+            counted2 = {
+                dict(point.attributes)["reason"]: point.value
+                for payload in registry2.collect()
+                if payload.name == TRUST_CHECK_FAILURES.name
+                for point in payload.numbers
+            }
+            # 2 chunks (metadata + SKILL.md) for GuardrailsTimeoutError + 1 for deadline overrun (not 2!).
+            assert counted2.get("timeout") == 3
+            assert counted2.get("refused") == 2
+        finally:
+            uninstall()
+
+    async def test_deleted_skill_during_trust_check_returns_404_not_500(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-del-race")
+            await session.commit()
+
+        class _DeleteMidTrustClient:
+            def __init__(self, target_id: str) -> None:
+                self.target_id = target_id
+                self.deleted = False
+
+            async def is_active(self, tenant_id: str) -> bool:
+                return True
+
+            async def check(self, **_kwargs: Any) -> TrustCheckResult:
+                if not self.deleted:
+                    self.deleted = True
+                    async with session_factory() as s:
+                        await _SKILL_STORE.delete(s, self.target_id)
+                        await s.commit()
+                return TrustCheckResult(
+                    outcome="ok", policy_id="p1", policy_name="Default"
+                )
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            r_create = await client.post(
+                "/gateway/skills",
+                json={"slug": "race-skill", "content": "# Race\n"},
+            )
+            assert r_create.status_code == 201
+            skill_id = r_create.json()["id"]
+
+            set_skills_trust_client(_DeleteMidTrustClient(skill_id))  # type: ignore[arg-type]
+            try:
+                r_patch = await client.patch(
+                    f"/gateway/skills/{skill_id}",
+                    json={"content": "# Updated while deleted\n"},
+                )
+                assert r_patch.status_code == 404, r_patch.text
+            finally:
+                set_skills_trust_client(NullTrustClient())
+
+            # Same check for re-import confirm.
+            r_create2 = await client.post(
+                "/gateway/skills",
+                json={"slug": "race-reimport", "content": "# Race 2\n"},
+            )
+            assert r_create2.status_code == 201
+            skill_id2 = r_create2.json()["id"]
+            reimport_zip = _zip_bytes(
+                [("SKILL.md", "---\nname: race-reimport\n---\n# v2\n")]
+            )
+
+            set_skills_trust_client(_DeleteMidTrustClient(skill_id2))  # type: ignore[arg-type]
+            try:
+                r_re = await client.post(
+                    f"/gateway/skills/{skill_id2}/reimport",
+                    data={"confirm": "true"},
+                    files={"file": ("v2.zip", reimport_zip, "application/zip")},
+                )
+                assert r_re.status_code == 404, r_re.text
+            finally:
+                set_skills_trust_client(NullTrustClient())

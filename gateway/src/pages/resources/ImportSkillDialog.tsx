@@ -183,6 +183,7 @@ export default function ImportSkillDialog({
   );
   const [githubUrl, setGithubUrl] = useState(reimportTarget?.sourceUrl ?? "");
   const [busy, setBusy] = useState(false);
+  const [savingStep2, setSavingStep2] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importPreview, setImportPreview] = useState<SkillImportConfirmation | null>(null);
@@ -203,6 +204,14 @@ export default function ImportSkillDialog({
   }, [open]);
 
   const handleClose = () => {
+    if (savingStep2) return;
+    closedRef.current = true;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    onClose();
+  };
+
+  const forceClose = () => {
     closedRef.current = true;
     abortRef.current?.abort();
     abortRef.current = null;
@@ -385,6 +394,7 @@ export default function ImportSkillDialog({
     if (!effectiveSource) return;
     const ctrl = nextAbortController();
     setBusy(true);
+    setSavingStep2(true);
     setError(null);
     try {
       const res = await importSkill(effectiveSource, {
@@ -395,7 +405,7 @@ export default function ImportSkillDialog({
       if (closedRef.current || ctrl.signal.aborted) return;
       if (!("requires_confirmation" in res)) {
         onImported?.(res);
-        handleClose();
+        forceClose();
       }
     } catch (err) {
       if (closedRef.current || ctrl.signal.aborted) return;
@@ -403,6 +413,7 @@ export default function ImportSkillDialog({
     } finally {
       if (!closedRef.current && abortRef.current === ctrl) {
         setBusy(false);
+        setSavingStep2(false);
       }
     }
   };
@@ -411,6 +422,7 @@ export default function ImportSkillDialog({
     if (!effectiveSource || !target) return;
     const ctrl = nextAbortController();
     setBusy(true);
+    setSavingStep2(true);
     setError(null);
     try {
       const res = await reimportSkill(target.id, effectiveSource, {
@@ -420,7 +432,7 @@ export default function ImportSkillDialog({
       if (closedRef.current || ctrl.signal.aborted) return;
       if (!("requires_confirmation" in res)) {
         onReimported?.(res);
-        handleClose();
+        forceClose();
       }
     } catch (err) {
       if (closedRef.current || ctrl.signal.aborted) return;
@@ -428,6 +440,7 @@ export default function ImportSkillDialog({
     } finally {
       if (!closedRef.current && abortRef.current === ctrl) {
         setBusy(false);
+        setSavingStep2(false);
       }
     }
   };
@@ -591,7 +604,7 @@ export default function ImportSkillDialog({
                 {importPreview.files.length} {importPreview.files.length === 1 ? "file" : "files"}{" "}
                 will be imported ({formatSkillBytes(importPreview.total_size_bytes)}).
                 {importPreview.skipped_files.length > 0 &&
-                  ` ${importPreview.skipped_files.length} will be left out.`}
+                  ` ${importPreview.skipped_files.length} ${importPreview.skipped_files.length === 1 ? "file" : "files"} will be left out.`}
               </Typography>
 
               <PreviewFileList
@@ -641,7 +654,9 @@ export default function ImportSkillDialog({
               ← Back
             </Button>
             <Stack direction="row" spacing={1}>
-              <Button onClick={handleClose}>Cancel</Button>
+              <Button disabled={savingStep2} onClick={handleClose}>
+                Cancel
+              </Button>
               <Button
                 variant="contained"
                 disabled={busy}
@@ -729,7 +744,9 @@ export default function ImportSkillDialog({
               ← Back
             </Button>
             <Stack direction="row" spacing={1}>
-              <Button onClick={handleClose}>Cancel</Button>
+              <Button disabled={savingStep2} onClick={handleClose}>
+                Cancel
+              </Button>
               <Button
                 variant="contained"
                 color="error"

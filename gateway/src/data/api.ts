@@ -3812,11 +3812,33 @@ export async function loadSkill(id: string): Promise<SkillDetail> {
 }
 
 export async function createSkill(input: SkillCreateInput): Promise<SkillDetail> {
-  return jsonRequest<SkillDetail>("/skills", "POST", input);
+  const res = await gatewayFetch(
+    `${BASE}/skills`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillDetail;
 }
 
 export async function updateSkill(id: string, input: SkillUpdateInput): Promise<SkillDetail> {
-  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "PATCH", input);
+  const res = await gatewayFetch(
+    `${BASE}/skills/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillDetail;
 }
 
 export async function loadWorkspaceSkillsSettings(): Promise<WorkspaceSkillsSettings> {

@@ -211,6 +211,7 @@ export async function createSkill(
   const res = await gatewayFetch(server, '/skills', {
     method: 'POST',
     authenticated: true,
+    long: true,
     body: {
       slug: input.slug,
       ...(input.title !== undefined ? { title: input.title } : {}),
@@ -230,6 +231,7 @@ export async function updateSkill(
   const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}`, {
     method: 'PATCH',
     authenticated: true,
+    long: true,
     body: {
       ...(changes.slug !== undefined ? { slug: changes.slug } : {}),
       ...(changes.title !== undefined ? { title: changes.title } : {}),
