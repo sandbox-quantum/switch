@@ -41,7 +41,7 @@ class CustomConnectorStore:
 
     async def locked(self, session: AsyncSession, slug: str) -> CustomConnector | None:
         """The connector's row, held FOR UPDATE until the transaction ends."""
-        return await session.scalar(
+        row: CustomConnector | None = await session.scalar(
             select(CustomConnector)
             .where(
                 CustomConnector.tenant_id == require_tenant_id(),
@@ -50,6 +50,7 @@ class CustomConnectorStore:
             .with_for_update()
             .execution_options(populate_existing=True)
         )
+        return row
 
     async def change(
         self, session: AsyncSession, slug: str, **fields: Any

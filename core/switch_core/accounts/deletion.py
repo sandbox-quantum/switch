@@ -214,6 +214,7 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("room_admins", "granted_by"): "database clears",
     ("chat_reads", "user_id"): "database cascades",
     ("service_connections", "user_id"): "database cascades",
+    ("custom_connectors", "owner_id"): "database cascades",
     ("sign_in_flows", "user_id"): "database cascades",
     ("browser_handoffs", "user_id"): "database cascades",
     # A schedule speaks for its author, so it goes with them.

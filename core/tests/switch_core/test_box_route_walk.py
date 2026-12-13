@@ -143,6 +143,15 @@ NOT_BOX_ROUTES = {
     ("gateway", "GET", "/agents/{agent_id}/skills"),
     ("gateway", "POST", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),
+    ("gateway", "POST", "/collaborations/{bridge_id}/restart"),
+    ("gateway", "POST", "/custom-connectors"),
+    ("gateway", "POST", "/custom-connectors/icon"),
+    ("gateway", "POST", "/custom-connectors/inspect"),
+    ("gateway", "POST", "/custom-connectors/test"),
+    ("gateway", "PATCH", "/custom-connectors/{slug}"),
+    ("gateway", "DELETE", "/custom-connectors/{slug}"),
+    ("gateway", "POST", "/custom-connectors/{slug}/connect"),
+    ("gateway", "GET", "/custom-connectors/{slug}/tools"),
 }
 
 
