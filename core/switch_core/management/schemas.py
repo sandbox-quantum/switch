@@ -821,6 +821,7 @@ def assignment_entry(
     agent: Agent,
     *,
     workspace_archived: bool,
+    room_settings: dict[str, dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
@@ -834,7 +835,11 @@ def assignment_entry(
     owner set, and kept: the controller stops it and starts it again once the
     workspace is restored, where leaving it out would have it removed. A
     suspended agent is assigned stopped the same way, until its suspension is
-    lifted (`accounts/suspension.py`)."""
+    lifted (`accounts/suspension.py`).
+
+    `room_settings` are what the agent runs with in particular rooms
+    (`room_settings.py`), by room id, sent only when there are any: a
+    controller from before them drops the field unread."""
     definition = row.definition
     effective_skills = _merge_assignment_skills(
         list(definition.get("skills") or []), attached_skills
@@ -858,6 +863,7 @@ def assignment_entry(
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),
             "isolation": definition.get("isolation", "shared"),
+            **({"room_settings": room_settings} if room_settings else {}),
         },
     }
 

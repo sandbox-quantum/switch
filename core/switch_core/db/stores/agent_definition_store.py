@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -97,6 +98,24 @@ class AgentDefinitionStore:
             )
         )
         return result.scalar_one_or_none()
+
+    async def providers_of(
+        self, session: AsyncSession, tenant_id: str, agent_ids: Collection[str]
+    ) -> dict[str, str]:
+        """The provider of each agent among `agent_ids` that has a definition
+        (the managed ones), by agent id."""
+        if not agent_ids:
+            return {}
+        result = await session.execute(
+            select(AgentDefinition.agent_id, AgentDefinition.definition).where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id.in_(agent_ids),
+            )
+        )
+        return {
+            agent_id: str(definition.get("provider"))
+            for agent_id, definition in result.all()
+        }
 
     async def list_for_owner(
         self, session: AsyncSession, tenant_id: str, owner_id: str
