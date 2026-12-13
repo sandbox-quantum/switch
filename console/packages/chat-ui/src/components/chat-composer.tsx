@@ -234,6 +234,7 @@ export const ChatComposer = observer(function ChatComposer({
   replyTo,
   onClearReply,
   threadRootId = null,
+  compact = false,
   disabled,
 }: {
   serverId: string;
@@ -247,8 +248,10 @@ export const ChatComposer = observer(function ChatComposer({
   activities: AgentActivity[];
   replyTo: ChatMessage | null;
   onClearReply: () => void;
-  /** When set, locks all sends from this composer into the specified thread (used inside Thread Drawer). */
+  /** When set, locks all sends from this composer into the specified thread. */
   threadRootId?: string | null;
+  /** Flush compact layout for inline thread composers. */
+  compact?: boolean;
   disabled: string | null;
 }) {
   const host = useChatHost();
@@ -416,7 +419,7 @@ export const ChatComposer = observer(function ChatComposer({
       if (event.key.length !== 1 || event.key === ' ') return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (host.isModalOpen() || isEditableTarget(target) || !textarea.checkVisibility()) return;
-      if (target instanceof HTMLElement && target.closest('[data-thread-drawer]')) return;
+      if (target instanceof HTMLElement && target.closest('[data-inline-thread]')) return;
       const panel = textarea.closest('[data-chat-panel]');
       if (target !== document.body && !(target instanceof Node && panel?.contains(target))) return;
       if (panel?.closest('[aria-hidden="true"]')) return;
@@ -605,15 +608,16 @@ export const ChatComposer = observer(function ChatComposer({
   const resetTargets = contextStep?.command === 'reset' ? contextStep.targets : null;
 
   return (
-    <div className="mx-auto w-full max-w-[860px] px-5 pb-1.5">
-      {activities.map((activity) => (
-        <ControlStatus
-          key={activity.agentId}
-          activity={activity}
-          timeline={timeline}
-          who={labelOf(activity)}
-        />
-      ))}
+    <div className={compact ? 'mt-2 w-full max-w-[680px]' : 'mx-auto w-full max-w-[860px] px-5 pb-1.5'}>
+      {!compact &&
+        activities.map((activity) => (
+          <ControlStatus
+            key={activity.agentId}
+            activity={activity}
+            timeline={timeline}
+            who={labelOf(activity)}
+          />
+        ))}
       {waitingOn && (draft.trim() !== '' || sentWhileWaiting) && (
         <div
           role="status"

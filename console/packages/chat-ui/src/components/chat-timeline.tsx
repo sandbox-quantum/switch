@@ -1,5 +1,5 @@
 import { format, isToday, isYesterday } from 'date-fns';
-import { ChevronRight, CornerUpLeft, Loader2, Plus, RotateCw, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, CornerUpLeft, Loader2, Plus, RotateCw, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ChatApproval } from '../contracts/activity';
@@ -535,7 +535,7 @@ function ThreadSummaryButton({
   lastReplyAt,
   working,
   needsApproval,
-  active,
+  expanded,
   serverId,
   onClick,
 }: {
@@ -544,24 +544,24 @@ function ThreadSummaryButton({
   lastReplyAt: string | null;
   working: boolean;
   needsApproval: boolean;
-  active: boolean;
+  expanded: boolean;
   serverId: string;
   onClick: () => void;
 }) {
-  if (replyCount <= 0 && !working && !needsApproval) return null;
-  const label =
-    replyCount > 0
-      ? `${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}`
-      : 'View thread';
+  if (replyCount <= 0 && !working && !needsApproval && !expanded) return null;
+  const countText =
+    replyCount > 0 ? `${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}` : 'thread';
+  const label = expanded ? `Hide ${countText}` : replyCount > 0 ? countText : 'View thread';
   return (
     <button
       type="button"
       onClick={onClick}
+      aria-expanded={expanded}
       data-testid="thread-summary-button"
       className={cn(
         'mt-1.5 inline-flex max-w-full items-center gap-2 rounded-lg border px-2 py-1 text-left text-xs transition-colors',
-        active
-          ? 'border-foreground/25 bg-background-1 text-foreground'
+        expanded
+          ? 'border-border bg-background-1 text-foreground'
           : 'border-transparent bg-transparent text-foreground-muted hover:border-border hover:bg-background-1 hover:text-foreground'
       )}
     >
@@ -594,7 +594,7 @@ function ThreadSummaryButton({
         </span>
       )}
       <span className="font-semibold text-foreground">{label}</span>
-      {lastReplyAt && (
+      {!expanded && lastReplyAt && (
         <span className="truncate text-[11px] text-foreground-passive">
           {format(new Date(lastReplyAt), 'HH:mm')}
         </span>
@@ -610,7 +610,11 @@ function ThreadSummaryButton({
           Working…
         </span>
       ) : null}
-      <ChevronRight className="size-3.5 shrink-0 text-foreground-passive" aria-hidden />
+      {expanded ? (
+        <ChevronUp className="size-3.5 shrink-0 text-foreground-passive" aria-hidden />
+      ) : (
+        <ChevronDown className="size-3.5 shrink-0 text-foreground-passive" aria-hidden />
+      )}
     </button>
   );
 }
@@ -623,12 +627,20 @@ type Props = {
   people: MentionPerson[];
   activities: AgentActivity[];
   onReply: (message: ChatMessage) => void;
-  /** When set, root messages show a clickable Slack-style replies bar and replies collapse into the thread drawer. */
-  onOpenThread?: (rootMessage: ChatMessage) => void;
-  /** Root message id currently open in the thread drawer, for subtle active highlighting. */
-  activeThreadRootId?: string | null;
-  /** When set, renders only this thread (root + its replies) inside the Thread Drawer. */
+  /** When set, root messages show a clickable replies toggle that expands replies inline under a thread rail. */
+  onToggleThread?: (rootMessage: ChatMessage) => void;
+  /** Root message ids currently expanded inline. */
+  expandedThreadIds?: ReadonlySet<string>;
+  /** Hydrated older replies per thread root id (`timeline.loadThread`). */
+  hydratedThreads?: ReadonlyMap<string, ChatMessage[]>;
+  /** Thread root ids currently loading older history. */
+  loadingThreads?: ReadonlySet<string>;
+  /** Renders the compact inline reply composer at the bottom of an expanded thread. */
+  renderThreadComposer?: (rootId: string) => ReactNode;
+  /** When set, renders only replies belonging to this thread root id. */
   threadRootId?: string | null;
+  /** Omit the root message when rendering replies nested directly below the root row. */
+  hideThreadRoot?: boolean;
   /** Additional thread messages fetched via `timeline.loadThread`, merged with live `timeline.messages`. */
   extraMessages?: ChatMessage[];
   /** Which first messages slide in, as the chat opens from a hand-off. */
@@ -651,9 +663,13 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   people,
   activities,
   onReply,
-  onOpenThread,
-  activeThreadRootId = null,
+  onToggleThread,
+  expandedThreadIds,
+  hydratedThreads,
+  loadingThreads,
+  renderThreadComposer,
   threadRootId = null,
+  hideThreadRoot = false,
   extraMessages,
   entrance,
   disabled = false,
@@ -706,25 +722,23 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         null)
       : null
   );
-  // Build the combined message list when rendering inside a Thread Drawer,
+  // Build the combined message list when rendering replies inside an inline thread,
   // merging hydrated older replies (`extraMessages`) with live `timeline.messages`.
   const sourceMessages = (() => {
     if (!threadRootId) return timeline.messages;
     const byId = new Map<string, ChatMessage>();
+    const includeMsg = (msg: ChatMessage) =>
+      msg.threadRootId === threadRootId || (!hideThreadRoot && msg.messageId === threadRootId);
     for (const msg of extraMessages ?? []) {
-      if (msg.messageId === threadRootId || msg.threadRootId === threadRootId) {
-        byId.set(msg.messageId, msg);
-      }
+      if (includeMsg(msg)) byId.set(msg.messageId, msg);
     }
     for (const msg of timeline.messages) {
-      if (msg.messageId === threadRootId || msg.threadRootId === threadRootId) {
-        byId.set(msg.messageId, msg);
-      }
+      if (includeMsg(msg)) byId.set(msg.messageId, msg);
     }
     return [...byId.values()].sort((a, b) => a.seq - b.seq);
   })();
 
-  const collapseThreads = Boolean(onOpenThread) && !threadRootId;
+  const collapseThreads = Boolean(onToggleThread) && !threadRootId;
   const loadedRootIds = collapseThreads
     ? new Set(
         sourceMessages
@@ -1034,28 +1048,20 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         const kickoff = message.sender.kind === 'system' ? message.kickoff : null;
         const threadMeta =
           collapseThreads && !message.threadRootId ? threadMetaFor(message) : null;
-        const isActiveThread = Boolean(
-          collapseThreads && activeThreadRootId && activeThreadRootId === message.messageId
+        const isThreadExpanded = Boolean(
+          collapseThreads && !message.threadRootId && expandedThreadIds?.has(message.messageId)
         );
         const replyAction = () => {
-          if (onOpenThread && !threadRootId) {
+          if (onToggleThread && !threadRootId) {
             const targetRoot =
               message.threadRootId ? (find(message.threadRootId) ?? message) : message;
-            onOpenThread(targetRoot);
+            if (!expandedThreadIds?.has(targetRoot.messageId)) {
+              onToggleThread(targetRoot);
+            }
           } else {
             onReply(message);
           }
         };
-        const drawerReplyDivider =
-          threadRootId && message.messageId === threadRootId ? (
-            <div className="my-3 flex items-center gap-2 text-[11px] font-medium text-foreground-passive">
-              <span>
-                {Math.max(0, displayMessages.length - 1)}{' '}
-                {displayMessages.length - 1 === 1 ? 'reply' : 'replies'}
-              </span>
-              <span className="h-px flex-1 bg-border" />
-            </div>
-          ) : null;
         return (
           <Fragment key={message.messageId}>
             {separator}
@@ -1097,7 +1103,6 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   id={threadRootId ? undefined : messageAnchorId(message.messageId)}
                   className={cn(
                     'group/row flex gap-3 rounded-xl px-2 py-1 -mx-2 transition-colors',
-                    isActiveThread && 'bg-background-1/80',
                     spacing()
                   )}
                 >
@@ -1143,16 +1148,16 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                         )
                       }
                     />
-                    {threadMeta && onOpenThread && (
+                    {threadMeta && onToggleThread && (
                       <ThreadSummaryButton
                         replyCount={threadMeta.replyCount}
                         participants={threadMeta.participants}
                         lastReplyAt={threadMeta.lastReplyAt}
                         working={threadMeta.working}
                         needsApproval={threadMeta.needsApproval}
-                        active={isActiveThread}
+                        expanded={isThreadExpanded}
                         serverId={serverId}
-                        onClick={() => onOpenThread(message)}
+                        onClick={() => onToggleThread(message)}
                       />
                     )}
                     {turns.some(({ turn }) => turn.status === 'queued') && (
@@ -1192,7 +1197,6 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   id={threadRootId ? undefined : messageAnchorId(message.messageId)}
                   className={cn(
                     'group/row rounded-xl px-2 py-1 -mx-2 transition-colors',
-                    isActiveThread && 'bg-background-1/80',
                     spacing(head)
                   )}
                   agent={agentLabel}
@@ -1268,16 +1272,16 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                         )
                       }
                     />
-                    {threadMeta && onOpenThread && (
+                    {threadMeta && onToggleThread && (
                       <ThreadSummaryButton
                         replyCount={threadMeta.replyCount}
                         participants={threadMeta.participants}
                         lastReplyAt={threadMeta.lastReplyAt}
                         working={threadMeta.working}
                         needsApproval={threadMeta.needsApproval}
-                        active={isActiveThread}
+                        expanded={isThreadExpanded}
                         serverId={serverId}
-                        onClick={() => onOpenThread(message)}
+                        onClick={() => onToggleThread(message)}
                       />
                     )}
                   </div>
@@ -1354,7 +1358,34 @@ export const ChatTimelineView = observer(function ChatTimelineView({
             {(requestsByAnchor.get(message.messageId) ?? []).map(({ activity, requests }) =>
               requestsRow(`requests:${activity.agentId}:${requests[0].turnId}`, activity, requests)
             )}
-            {drawerReplyDivider}
+            {isThreadExpanded && (
+              <div
+                data-inline-thread={message.messageId}
+                className="ml-8 mt-2 border-l-2 border-border pl-4 pb-1"
+              >
+                {loadingThreads?.has(message.messageId) &&
+                (threadMeta?.replyCount ?? 0) === 0 &&
+                !(hydratedThreads?.get(message.messageId)?.length ?? 0) ? (
+                  <p className="py-1 text-xs text-foreground-muted">Loading replies…</p>
+                ) : (
+                  <ChatTimelineView
+                    serverId={serverId}
+                    timeline={timeline}
+                    agents={agents}
+                    people={people}
+                    activities={activities}
+                    onReply={() => {}}
+                    threadRootId={message.messageId}
+                    hideThreadRoot
+                    extraMessages={hydratedThreads?.get(message.messageId)}
+                    entrance={{ firstOwn: false, firstAgent: false, typed: false }}
+                    disabled={disabled}
+                    direct={direct}
+                  />
+                )}
+                {renderThreadComposer?.(message.messageId)}
+              </div>
+            )}
           </Fragment>
         );
       })}

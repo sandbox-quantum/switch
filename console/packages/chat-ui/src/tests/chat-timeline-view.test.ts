@@ -740,7 +740,7 @@ describe('ChatTimelineView while the agent of a direct chat starts', () => {
   });
 });
 
-describe('ChatTimelineView clickable Slack-style threads', () => {
+describe('ChatTimelineView inline expandable threads', () => {
   it('collapses replies under a clickable replies bar while keeping orphaned replies visible', () => {
     const timeline = new ChatTimeline('room-1', api);
     timeline.apply({ ...message(1, 'me', 'Alice'), body: 'PR #412 root' });
@@ -762,7 +762,7 @@ describe('ChatTimelineView clickable Slack-style threads', () => {
       body: 'Orphaned reply stays visible',
     });
 
-    const onOpenThread = vi.fn();
+    const onToggleThread = vi.fn();
     const html = renderToStaticMarkup(
       withChatHost(
         createElement(ChatTimelineView, {
@@ -772,7 +772,8 @@ describe('ChatTimelineView clickable Slack-style threads', () => {
           people: [],
           activities: [],
           onReply: () => {},
-          onOpenThread,
+          onToggleThread,
+          expandedThreadIds: new Set(),
           entrance: NO_ENTRANCE,
           direct: false,
         })
@@ -784,7 +785,7 @@ describe('ChatTimelineView clickable Slack-style threads', () => {
     expect(html).toContain('Orphaned reply stays visible');
   });
 
-  it('renders the root message, replies divider, and replies inside Thread Drawer mode without reply-to chips', () => {
+  it('expands hydrated replies inline under a vertical thread rail with Hide replies toggle', () => {
     const timeline = new ChatTimeline('room-1', api);
     timeline.apply({ ...message(1, 'me', 'Alice'), body: 'PR #412 root' });
     const olderReply = {
@@ -802,16 +803,19 @@ describe('ChatTimelineView clickable Slack-style threads', () => {
           people: [],
           activities: [],
           onReply: () => {},
-          threadRootId: 'm1',
-          extraMessages: [olderReply],
+          onToggleThread: () => {},
+          expandedThreadIds: new Set(['m1']),
+          hydratedThreads: new Map([['m1', [olderReply]]]),
+          renderThreadComposer: () => createElement('div', null, 'inline-composer'),
           entrance: NO_ENTRANCE,
           direct: false,
         })
       )
     );
     expect(html).toContain('PR #412 root');
-    expect(html).toContain('1 reply');
+    expect(html).toContain('Hide');
     expect(html).toContain('Hydrated thread reply');
+    expect(html).toContain('inline-composer');
     expect(html).not.toContain('reply to');
   });
 
