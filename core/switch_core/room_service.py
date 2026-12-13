@@ -266,6 +266,9 @@ class RoomCreateConfig(BaseModel):
     # The linked channel's name when the room is named after it (a bridge's
     # own room), so it follows the channel's renames (`NAME_SOURCE_KEY`).
     named_after_channel: str | None = None
+    # Workflow ownership and sandbox mode for Spotlight Canvas rooms.
+    workflow_id: str | None = None
+    is_sandbox: bool = False
 
 
 def _acting(config: RoomCreateConfig) -> Principal:
@@ -1675,6 +1678,8 @@ class RoomService:
                 owner_id=config.owner_id,
                 read_visibility=read_visibility,
                 write_visibility="private",
+                workflow_id=config.workflow_id,
+                is_sandbox=config.is_sandbox,
                 # Nothing else on the row can answer this afterwards.
                 metadata_={
                     "created_by_kind": config.created_by_kind,

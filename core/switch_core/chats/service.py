@@ -360,6 +360,10 @@ class ChatService:
         """The largest file a person may stage for a send."""
         return self._media_max_bytes
 
+    @property
+    def message_router(self) -> MessageRouter:
+        return self._router
+
     # ── Membership signals ───────────────────────────────────────────────────
 
     def use_signals(self, signals: ChatSignals) -> None:

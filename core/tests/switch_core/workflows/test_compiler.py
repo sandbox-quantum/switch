@@ -1,0 +1,238 @@
+"""Unit tests for `WorkflowSpec` validation and Template v2 compilation."""
+
+from __future__ import annotations
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from switch_core.agent_templates import template_counts, template_kind
+from switch_core.rooms_yaml import GroupTemplateDocument, RoomTemplateDocument
+from switch_core.template_v2 import compile_v2, is_v2_text
+from switch_core.workflows.compiler import compile_workflow_to_template_v2
+from switch_core.workflows.models import (
+    WorkflowAgentSpec,
+    WorkflowConnectorSpec,
+    WorkflowDocSpec,
+    WorkflowHandoffSpec,
+    WorkflowParamSpec,
+    WorkflowRoleSpec,
+    WorkflowRoomSpec,
+    WorkflowSkillSpec,
+    WorkflowSpec,
+    WorkflowTriggerSpec,
+)
+
+
+def _pr_review_spec() -> WorkflowSpec:
+    return WorkflowSpec(
+        title="PR Review Express",
+        description="Automated first-pass PR review in one Switch room.",
+        rooms=[
+            WorkflowRoomSpec(
+                key="pr_review",
+                name="#pr-reviews",
+                role="Reviews incoming GitHub PRs and checks CI status.",
+                agents=[
+                    WorkflowAgentSpec(
+                        name="pr-reviewer",
+                        provider="claude",
+                        auto_approve=False,
+                        addressing="room",
+                    )
+                ],
+                triggers=[
+                    WorkflowTriggerSpec(kind="url_pattern", pattern="github_pr"),
+                    WorkflowTriggerSpec(kind="reaction", emojis=["👀"]),
+                ],
+                skills=[WorkflowSkillSpec(id="pr-reviewer", overrides={})],
+                kickoff="PR Review Express is live. Drop a GitHub PR link or react 👀.",
+                connectors=[
+                    WorkflowConnectorSpec(
+                        service="github", tier="read", scope="acme/api"
+                    ),
+                    WorkflowConnectorSpec(service="linear", tier="off"),
+                ],
+            )
+        ],
+    )
+
+
+def _incident_response_spec() -> WorkflowSpec:
+    return WorkflowSpec(
+        title="PagerDuty & Incident Response",
+        description="Two-room incident triage and escalation workflow.",
+        params={
+            "incident": WorkflowParamSpec(
+                type="string",
+                label="Incident",
+                default="Checkout 5xx Spike",
+            )
+        },
+        rooms=[
+            WorkflowRoomSpec(
+                key="triage",
+                name="#alerts-triage",
+                require_private=False,
+                role="Filters noisy alerts and checks service health.",
+                agents=[WorkflowAgentSpec(name="triage-bot", provider="claude")],
+                triggers=[
+                    WorkflowTriggerSpec(
+                        kind="url_pattern", pattern="pagerduty_incident"
+                    ),
+                    WorkflowTriggerSpec(kind="reaction", emojis=["🚨"]),
+                ],
+                skills=[
+                    WorkflowSkillSpec(
+                        id="sev-triage",
+                        overrides={"error_rate_threshold_pct": 2.0},
+                    )
+                ],
+                roles=[WorkflowRoleSpec(name="on-call", exclusive=False)],
+                kickoff="Alerts triage is live. Drop PagerDuty links or react 🚨.",
+                connectors=[
+                    WorkflowConnectorSpec(
+                        service="pagerduty", tier="read", scope="Core"
+                    )
+                ],
+            ),
+            WorkflowRoomSpec(
+                key="incident",
+                name="#incident-room",
+                require_private=True,
+                role="Correlates Datadog spikes with GitHub deploys and drafts postmortem.",
+                agents=[
+                    WorkflowAgentSpec(name="deploy-investigator", provider="claude"),
+                    WorkflowAgentSpec(name="postmortem-scribe", provider="gemini"),
+                ],
+                skills=[WorkflowSkillSpec(id="postmortem-drafter")],
+                docs=[
+                    WorkflowDocSpec(
+                        name="Incident Timeline",
+                        description="Live incident log",
+                        template="# Incident Timeline\n",
+                    )
+                ],
+                roles=[WorkflowRoleSpec(name="incident-commander", exclusive=True)],
+                kickoff="Incident room active.",
+                connectors=[
+                    WorkflowConnectorSpec(service="datadog", tier="read"),
+                    WorkflowConnectorSpec(service="github", tier="read"),
+                    WorkflowConnectorSpec(service="notion", tier="write"),
+                ],
+            ),
+        ],
+        handoffs=[
+            WorkflowHandoffSpec(
+                from_room="triage",
+                to_room="incident",
+                label="when 5xx error rate > 2% or 🚨",
+                deterministic_reactions=["🚨"],
+                agent_criteria="Escalate when 5xx error rate exceeds 2% or SEV-1.",
+            )
+        ],
+    )
+
+
+class TestWorkflowCompiler:
+    def test_single_room_compiles_to_valid_template_v2_room(self) -> None:
+        spec = _pr_review_spec()
+        yaml_text = compile_workflow_to_template_v2(spec)
+        assert is_v2_text(yaml_text)
+
+        parsed = yaml.safe_load(yaml_text)
+        assert parsed["version"] == 2
+        assert "workflow_group" not in parsed["resources"]
+        assert parsed["resources"]["pr_review"]["type"] == "room"
+        # `off` connectors are excluded from compiled agent connections.
+        assert parsed["resources"]["pr_reviewer"]["connections"] == [
+            {"service": "github", "access": "read"}
+        ]
+
+        compiled = compile_v2(
+            yaml_text,
+            inputs={"machine": "cloud-box-1"},
+            builtins={"$agents_dir": "/agents"},
+        )
+        v1 = yaml.safe_load(compiled.document)
+        # Validate room structure against Switch's v1 RoomTemplateDocument.
+        room_doc = RoomTemplateDocument.model_validate(
+            {k: v for k, v in v1.items() if k in ("room", "params", "kickoff")}
+        )
+        assert room_doc.room.name == "#pr-reviews"
+        assert room_doc.room.agents == ["pr-reviewer"]
+        assert room_doc.kickoff == spec.rooms[0].kickoff
+        assert compiled.room_addressing == {"pr-reviewer": ["#pr-reviews"]}
+        assert template_counts(yaml_text).rooms == 1
+        assert template_counts(yaml_text).agents == 1
+
+    def test_multi_room_compiles_to_valid_template_v2_group_with_links(self) -> None:
+        spec = _incident_response_spec()
+        yaml_text = compile_workflow_to_template_v2(spec)
+        assert is_v2_text(yaml_text)
+        assert template_kind(yaml_text) == "group"
+
+        counts = template_counts(yaml_text)
+        assert counts.rooms == 2
+        assert counts.agents == 3
+
+        parsed = yaml.safe_load(yaml_text)
+        assert "incident" in parsed["params"]
+        assert parsed["resources"]["incident"]["require_private"] is True
+        assert parsed["resources"]["incident"]["channel_type"] == "channel_private"
+
+        compiled = compile_v2(
+            yaml_text,
+            inputs={"machine": "cloud-box-1", "incident": "Checkout 5xx"},
+            builtins={"$agents_dir": "/agents"},
+        )
+        v1 = yaml.safe_load(compiled.document)
+        group_doc = GroupTemplateDocument.model_validate(
+            {k: v for k, v in v1.items() if k in ("group", "rooms", "links", "params")}
+        )
+        assert group_doc.group.name == "PagerDuty & Incident Response"
+        assert len(group_doc.rooms) == 2
+        assert len(group_doc.links) == 1
+        assert group_doc.links[0].from_ == "#alerts-triage"
+        assert group_doc.links[0].to == "#incident-room"
+        assert group_doc.rooms[1].require_private is True
+        assert len(group_doc.rooms[1].docs) == 1
+        assert group_doc.rooms[1].roles[0].name == "incident-commander"
+
+
+class TestWorkflowSpecValidation:
+    def test_rejects_duplicate_room_keys(self) -> None:
+        with pytest.raises(ValidationError, match="Duplicate room key"):
+            WorkflowSpec(
+                title="Dup",
+                rooms=[
+                    WorkflowRoomSpec(key="triage", name="#a"),
+                    WorkflowRoomSpec(key="triage", name="#b"),
+                ],
+            )
+
+    def test_rejects_self_handoff(self) -> None:
+        with pytest.raises(ValidationError, match="same room"):
+            WorkflowHandoffSpec(from_room="triage", to_room="triage", label="loop")
+
+    def test_rejects_handoff_to_unknown_room(self) -> None:
+        with pytest.raises(ValidationError, match="is not in rooms"):
+            WorkflowSpec(
+                title="Broken Link",
+                rooms=[WorkflowRoomSpec(key="triage", name="#triage")],
+                handoffs=[
+                    WorkflowHandoffSpec(
+                        from_room="triage", to_room="missing", label="oops"
+                    )
+                ],
+            )
+
+    def test_rejects_unknown_url_pattern_trigger(self) -> None:
+        with pytest.raises(ValidationError, match="Unknown url_pattern"):
+            WorkflowTriggerSpec(kind="url_pattern", pattern="totally_fake")
+
+    def test_canonicalizes_reaction_trigger_emojis(self) -> None:
+        trigger = WorkflowTriggerSpec(
+            kind="reaction", emojis=["🚨", ":rotating_light:", "👀"]
+        )
+        assert trigger.emojis == ["rotating_light", "eyes"]
