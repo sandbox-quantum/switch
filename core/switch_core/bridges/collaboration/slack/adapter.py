@@ -434,10 +434,43 @@ class SlackConnectionConfig(BridgeConnectionConfig):
 
 
 # Where Slack serves private files from, commercial and GovSlack.
-_SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
+# Each entry carries a leading dot so suffix checks never match lookalike
+# domains such as attacker-slack.com or evil-slack-gov.com.
+_SLACK_FILE_DOMAINS = (".slack.com", ".slack-gov.com")
+_SLACK_FILE_ROOT_HOSTS = frozenset({"slack.com", "slack-gov.com"})
 _SLACK_FILE_HOST_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
+
+
+def _is_slack_file_url(url: str) -> bool:
+    if "\\" in url or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url
+    ):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower().rstrip(".")
+    if (
+        parts.scheme != "https"
+        or not host
+        or host.startswith(".")
+        or ".." in host
+        or port not in (None, 443)
+        or "@" in parts.netloc
+        or parts.username is not None
+        or parts.password is not None
+        or not _SLACK_FILE_HOST_RE.fullmatch(host)
+    ):
+        return False
+    return host in _SLACK_FILE_ROOT_HOSTS or any(
+        host == domain.lstrip(".")
+        or host.endswith(domain if domain.startswith(".") else f".{domain}")
+        for domain in _SLACK_FILE_DOMAINS
+    )
 
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
@@ -5461,26 +5494,7 @@ class SlackAdapter(PlatformAdapter):
         and the URL is read out of an event rather than built here.
         """
         url = file.source
-        try:
-            parts = urlsplit(url)
-            port = parts.port
-        except ValueError as exc:
-            raise ValueError(f"{url!r} is not a Slack file URL") from exc
-        host = (parts.hostname or "").lower().rstrip(".")
-        if (
-            "\\" in url
-            or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
-            or parts.scheme != "https"
-            or port not in (None, 443)
-            or "@" in parts.netloc
-            or parts.username
-            or parts.password
-            or not _SLACK_FILE_HOST_RE.fullmatch(host)
-            or not any(
-                host == domain or host.endswith(f".{domain}")
-                for domain in _SLACK_FILE_DOMAINS
-            )
-        ):
+        if not _is_slack_file_url(url):
             raise ValueError(f"{url!r} is not a Slack file URL")
         async with (
             httpx.AsyncClient(follow_redirects=False) as client,

@@ -24,9 +24,11 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
 )
 from switch_core.bridges.collaboration.slack.adapter import (
+    _SLACK_FILE_DOMAINS,
     SlackAdapter,
     SlackConnectionConfig,
     SlackUser,
+    _is_slack_file_url,
 )
 
 from .agent_senders import every_sender_an_agent
@@ -262,6 +264,7 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     [
         "https://example.com/x",
         "https://attacker-slack.com/x",
+        "https://attacker-slack.com/payload.txt",
         "https://evil-slack-gov.com/x",
         "https://.slack.com/x",
         "https://attacker.com\\.slack.com/x",
@@ -269,6 +272,8 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     ],
 )
 def test_a_url_off_slacks_hosts_is_refused(served: list[_Served], url: str) -> None:
+    assert all(domain.startswith(".") for domain in _SLACK_FILE_DOMAINS)
+    assert not _is_slack_file_url(url)
     served.append(_Served(b"x"))
     with pytest.raises(ValueError, match="not a Slack file URL"):
         _run(
