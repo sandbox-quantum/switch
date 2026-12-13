@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import posixpath
 import re
@@ -18,6 +19,47 @@ MAX_SKILL_BYTES = 64 * 1024
 MAX_SKILL_EXTRA_FILES = 20
 MAX_SKILL_TOTAL_BYTES = 256 * 1024
 MAX_SKILL_DESCRIPTION_CHARS = 1024
+
+ALLOWED_SKILL_FILE_EXTENSIONS = frozenset(
+    {
+        ".md",
+        ".markdown",
+        ".txt",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".csv",
+        ".tsv",
+        ".xml",
+        ".sql",
+        ".graphql",
+        ".gql",
+        ".proto",
+        ".cfg",
+        ".ini",
+        ".conf",
+        ".rst",
+        ".adoc",
+        ".tex",
+    }
+)
+ALLOWED_SKILL_EXTENSIONLESS_NAMES = frozenset(
+    {"LICENSE", "README", "CHANGELOG", "NOTICE", "AUTHORS"}
+)
+SCRIPT_SKILL_FILE_EXTENSIONS = frozenset({".sh", ".py", ".js", ".ps1"})
+
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+_OS_INVALID_CHARS_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 
 _FRONTMATTER_RE = re.compile(
     r"^---[ \t]*(\r?\n)(?:([\s\S]*?)(\r?\n))?---[ \t]*(?:\r?\n|$)"
@@ -54,6 +96,60 @@ def validate_skill_content(value: str) -> str:
     return value
 
 
+def is_allowed_skill_file_name(basename: str) -> bool:
+    """Return True if ``basename`` is on the strict skill file allowlist."""
+    if "." not in basename:
+        return basename.upper() in ALLOWED_SKILL_EXTENSIONLESS_NAMES
+    _, ext = posixpath.splitext(basename)
+    return ext.lower() in ALLOWED_SKILL_FILE_EXTENSIONS
+
+
+def classify_skill_file_path_issue(
+    rel_path: str, *, allow_main: bool = False
+) -> tuple[str, str] | None:
+    """Check a normalized relative path for hidden, OS-invalid, or disallowed type.
+
+    Returns ``(code, message)`` or ``None`` if valid.
+    """
+    if rel_path.lower() == "skill.md":
+        if allow_main:
+            return None
+        return ("main_file", "SKILL.md is the main file. Choose another name.")
+
+    segments = rel_path.split("/")
+    for seg in segments:
+        if not seg or seg in {".", ".."}:
+            return ("invalid_path", f"invalid skill file path: {rel_path!r}")
+        if seg.startswith("."):
+            return ("hidden_folder", "Names can't start with a dot (.github, .env).")
+        if _OS_INVALID_CHARS_RE.search(seg) or seg.endswith((".", " ")):
+            return (
+                "os_invalid_name",
+                'Names can\'t contain < > : " | ? * or end with a dot or space.',
+            )
+        stem = seg.split(".", 1)[0].upper()
+        if stem in _WINDOWS_RESERVED_NAMES:
+            return (
+                "os_invalid_name",
+                f'"{seg}" is reserved on Windows. Choose another name.',
+            )
+
+    basename = segments[-1]
+    if not is_allowed_skill_file_name(basename):
+        _, ext = posixpath.splitext(basename)
+        if ext.lower() in SCRIPT_SKILL_FILE_EXTENSIONS:
+            return (
+                "disallowed_type",
+                "Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv. "
+                "Scripts can't be added yet.",
+            )
+        return (
+            "disallowed_type",
+            "Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv.",
+        )
+    return None
+
+
 def normalize_skill_file_path(rel_path: str, *, allow_main: bool = False) -> str:
     """Validate and normalize a relative path inside a skill bundle."""
     if (
@@ -62,6 +158,8 @@ def normalize_skill_file_path(rel_path: str, *, allow_main: bool = False) -> str
         or "\\" in rel_path
         or "\x00" in rel_path
     ):
+        raise ValueError(f"invalid skill file path: {rel_path!r}")
+    if any(seg in {"", ".", ".."} for seg in rel_path.split("/")):
         raise ValueError(f"invalid skill file path: {rel_path!r}")
     normalized = posixpath.normpath(rel_path)
     if (
@@ -74,8 +172,37 @@ def normalize_skill_file_path(rel_path: str, *, allow_main: bool = False) -> str
     if normalized.lower() == "skill.md":
         if allow_main:
             return "SKILL.md"
-        raise ValueError(f"invalid skill file path: {rel_path!r}")
+        raise ValueError("SKILL.md is the main file. Choose another name.")
+    issue = classify_skill_file_path_issue(normalized, allow_main=allow_main)
+    if issue is not None:
+        raise ValueError(issue[1])
     return normalized
+
+
+def check_skill_file_collisions(paths: list[str]) -> None:
+    """Refuse case-insensitive duplicates and file/folder prefix collisions."""
+    seen_lower: dict[str, str] = {}
+    folder_prefixes: dict[str, str] = {}
+    for p in paths:
+        lower = p.lower()
+        if lower == "skill.md":
+            raise ValueError("SKILL.md is the main file. Choose another name.")
+        if lower in seen_lower:
+            raise ValueError(
+                f"There's already a file called {seen_lower[lower]}. "
+                "Names can't differ only in capitals."
+            )
+        seen_lower[lower] = p
+        parts = p.split("/")
+        for i in range(1, len(parts)):
+            prefix = "/".join(parts[:i])
+            folder_prefixes.setdefault(prefix.lower(), prefix)
+
+    for lower, original in seen_lower.items():
+        if lower in folder_prefixes:
+            raise ValueError(
+                f'"{original}" is already a folder, so it can\'t also be a file.'
+            )
 
 
 def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
@@ -86,14 +213,32 @@ def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
             f"skill files must contain at most {MAX_SKILL_EXTRA_FILES} extra files"
         )
     normalized_files: dict[str, str] = {}
+    seen_lower: dict[str, str] = {}
     for rel_path, file_content in value.items():
         if "\x00" in file_content:
             raise ValueError(f"binary skill file {rel_path!r} is not supported yet")
         normalized = normalize_skill_file_path(rel_path, allow_main=False)
-        if normalized in normalized_files:
-            raise ValueError(f"duplicate skill file path: {normalized!r}")
+        lower = normalized.lower()
+        if lower in seen_lower:
+            raise ValueError(
+                f"There's already a file called {seen_lower[lower]}. "
+                "Names can't differ only in capitals."
+            )
+        seen_lower[lower] = normalized
         normalized_files[normalized] = file_content
+    check_skill_file_collisions(list(normalized_files.keys()))
     return normalized_files
+
+
+def compute_skill_bundle_sha256(content: str, files: dict[str, str] | None) -> str:
+    """Canonical SHA-256 of SKILL.md plus sorted (path, content_sha256) pairs."""
+    hasher = hashlib.sha256()
+    main_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    hasher.update(f"SKILL.md\0{main_hash}\n".encode("utf-8"))
+    for path, text in sorted((files or {}).items()):
+        file_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        hasher.update(f"{path}\0{file_hash}\n".encode("utf-8"))
+    return hasher.hexdigest()
 
 
 def validate_skill_total_bytes(content: str, files: dict[str, str] | None) -> None:

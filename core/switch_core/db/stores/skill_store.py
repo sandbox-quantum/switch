@@ -197,6 +197,13 @@ class SkillStore:
         description: str | None = None,
         content: str | None = None,
         files: dict[str, str] | None = None,
+        source_url: str | None = None,
+        source_kind: str | None = None,
+        imported_content_sha256: str | None = None,
+        trust_status: str | None = None,
+        trust_note: str | None = None,
+        update_trust: bool = False,
+        update_source: bool = False,
     ) -> SkillBundle:
         tenant_id = require_tenant_id()
         bundle = await self.get_bundle(session, skill_id)
@@ -209,6 +216,13 @@ class SkillStore:
             skill.title = title
         if description is not None:
             skill.description = description
+        if update_source:
+            skill.source_url = source_url
+            skill.source_kind = source_kind
+            skill.imported_content_sha256 = imported_content_sha256
+        if update_trust:
+            skill.trust_status = trust_status
+            skill.trust_note = trust_note
 
         next_content = content if content is not None else bundle.content
         next_files = dict(files) if files is not None else dict(bundle.files)
