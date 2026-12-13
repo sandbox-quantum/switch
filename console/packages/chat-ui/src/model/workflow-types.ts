@@ -131,6 +131,16 @@ export interface WorkflowRoomView {
   granted_connectors?: string[];
 }
 
+export interface WorkflowSummaryRoomView {
+  key: string;
+  room_id?: string | null;
+  name: string;
+  platform?: string;
+  bridge_id?: string | null;
+  external_channel_id?: string | null;
+  channel_type?: string | null;
+}
+
 export interface WorkflowSummaryView {
   id: string;
   owner_id: string;
@@ -141,6 +151,8 @@ export interface WorkflowSummaryView {
   source_template_id?: string | null;
   group_id?: string | null;
   counts: WorkflowCounts;
+  room_summaries?: WorkflowSummaryRoomView[];
+  agent_names?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -211,6 +223,8 @@ export interface WorkflowStarterView {
   title: string;
   subtitle: string;
   logos: string[];
+  source?: "builtin" | "template";
+  template_id?: string | null;
   sample_event: WorkflowStarterSampleEvent;
   spec: WorkflowSpec;
 }
@@ -243,6 +257,8 @@ export interface WorkflowConnectorResourceItem {
 export interface WorkflowConnectorResourcesView {
   service: string;
   resource_kind: string;
+  resource_label?: string | null;
+  single_group_only?: boolean;
   items: WorkflowConnectorResourceItem[];
   hint?: string | null;
 }

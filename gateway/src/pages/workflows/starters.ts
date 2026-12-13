@@ -5,6 +5,8 @@ export interface WorkflowStarter {
   title: string;
   subtitle: string;
   logos: string[];
+  source?: "builtin" | "template";
+  templateId?: string | null;
   sampleEvent: {
     roomKey: string;
     label: string;
@@ -20,6 +22,8 @@ export function starterFromApi(view: WorkflowStarterView): WorkflowStarter {
     title: view.title,
     subtitle: view.subtitle,
     logos: view.logos,
+    source: view.source ?? "builtin",
+    templateId: view.template_id ?? null,
     sampleEvent: {
       roomKey: view.sample_event.room_key,
       label: view.sample_event.label,

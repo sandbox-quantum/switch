@@ -1,5 +1,5 @@
-import { Lock, Plug, Trash2 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, ExternalLink, Lock, Plug, Trash2, X } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ConnectorStatusView,
   ConnectorTier,
@@ -28,7 +28,25 @@ export interface ConnectorLogoOrbProps {
   onChangeScope?: (scope: string) => void;
   onRemoveConnector?: () => void;
   onConnectService?: (service: string) => void;
+  onManageAgent?: () => void;
   loadResources?: (service: string) => Promise<WorkflowConnectorResourcesView>;
+}
+
+function parseScopeList(scope?: string | null): string[] {
+  if (!scope) return [];
+  return scope
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !s.startsWith("<"));
+}
+
+function humanizeResourceKind(kind?: string | null): string {
+  const cleaned = (kind ?? "").trim();
+  if (!cleaned || cleaned.toLowerCase() === "account") return "Resources";
+  return cleaned
+    .replaceAll("_", " ")
+    .replaceAll("-", " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
 function defaultMonogram(slug: string): string {
@@ -74,11 +92,14 @@ export function ConnectorLogoOrb({
   onChangeScope,
   onRemoveConnector,
   onConnectService,
+  onManageAgent,
   loadResources,
 }: ConnectorLogoOrbProps) {
   const [open, setOpen] = useState(false);
-  const [scopeDraft, setScopeDraft] = useState(scope ?? "");
-  const [resources, setResources] = useState<WorkflowConnectorResourceItem[]>([]);
+  const [scopeExpanded, setScopeExpanded] = useState(false);
+  const [scopeSearch, setScopeSearch] = useState("");
+  const [selectedItems, setSelectedItems] = useState<string[]>(() => parseScopeList(scope));
+  const [resourcesMeta, setResourcesMeta] = useState<WorkflowConnectorResourcesView | null>(null);
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [resourcesLoaded, setResourcesLoaded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -89,8 +110,15 @@ export function ConnectorLogoOrb({
   const dryRun = status?.dry_run ?? (isSandbox && (!connected || tier === "write" || tier === "destructive"));
 
   useEffect(() => {
-    setScopeDraft(scope ?? "");
+    setSelectedItems(parseScopeList(scope));
   }, [scope]);
+
+  useEffect(() => {
+    if (!open) {
+      setScopeExpanded(false);
+      setScopeSearch("");
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open || !connected || !loadResources || resourcesLoaded) return;
@@ -99,7 +127,7 @@ export function ConnectorLogoOrb({
     loadResources(service)
       .then((res) => {
         if (!cancelled) {
-          setResources(res.items ?? []);
+          setResourcesMeta(res);
           setResourcesLoaded(true);
         }
       })
@@ -113,6 +141,38 @@ export function ConnectorLogoOrb({
       cancelled = true;
     };
   }, [open, connected, loadResources, service, resourcesLoaded]);
+
+  const resources: WorkflowConnectorResourceItem[] = resourcesMeta?.items ?? [];
+  const resourceLabel =
+    resourcesMeta?.resource_label ?? humanizeResourceKind(resourcesMeta?.resource_kind);
+  const singleGroupOnly = resourcesMeta?.single_group_only === true;
+
+  const groupedResources = useMemo(() => {
+    const groups = new Map<string, WorkflowConnectorResourceItem[]>();
+    const q = scopeSearch.trim().toLowerCase();
+    for (const item of resources) {
+      if (q && !item.label.toLowerCase().includes(q) && !(item.group ?? "").toLowerCase().includes(q)) {
+        continue;
+      }
+      const gName = item.group?.trim() || "Available";
+      const bucket = groups.get(gName);
+      if (bucket) bucket.push(item);
+      else groups.set(gName, [item]);
+    }
+    return [...groups.entries()];
+  }, [resources, scopeSearch]);
+
+  const activeGroupName = useMemo(() => {
+    if (!singleGroupOnly || selectedItems.length === 0) return null;
+    const first = selectedItems[0];
+    const match = resources.find((r) => r.label === first);
+    return match?.group?.trim() || null;
+  }, [singleGroupOnly, selectedItems, resources]);
+
+  const committedScope = parseScopeList(scope).join(", ");
+  const draftScope = selectedItems.join(", ");
+  const scopeDirty = draftScope !== committedScope;
+  const hasResourcePicker = connected && (resources.length > 0 || (resourcesLoading && Boolean(scope)));
 
   useEffect(() => {
     if (!open) return;
@@ -211,45 +271,52 @@ export function ConnectorLogoOrb({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
               {renderLogo ? renderLogo(service, 22) : <strong>{defaultMonogram(service)}</strong>}
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>{displayName}</div>
-                <div style={{ fontSize: 11.5, opacity: 0.72 }}>
+                <div
+                  style={{
+                    fontSize: 11,
+                    opacity: 0.72,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
                   {connected
                     ? `${status?.external_identity || "Connected"} · ${ceiling === "read" ? "Read-only limit" : "Read & Write limit"}`
                     : "Not connected · Sample data"}
                 </div>
               </div>
             </div>
-            {scope && (
-              <span
-                title={scope}
-                style={{
-                  fontSize: 11,
-                  padding: "2px 8px",
-                  borderRadius: 999,
-                  background: "var(--sw-muted, #f6f4f0)",
-                  whiteSpace: "nowrap",
-                  maxWidth: 128,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  flexShrink: 0,
-                }}
-              >
-                {scope}
-              </span>
-            )}
+            <button
+              type="button"
+              aria-label={`Close ${displayName} access settings`}
+              onClick={() => setOpen(false)}
+              style={{
+                border: "none",
+                background: "transparent",
+                color: "var(--sw-foreground, #1b1817)",
+                opacity: 0.55,
+                cursor: "pointer",
+                padding: 3,
+                borderRadius: 6,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <X size={14} aria-hidden />
+            </button>
           </div>
-
-          <p style={{ margin: "10px 0 8px", fontSize: 11.5, lineHeight: 1.45, opacity: 0.78 }}>
-            Account access sets the maximum limit for this connector; this room narrows Read, Write, or Destructive within it.
-          </p>
 
           <div
             role="group"
             aria-label={`${displayName} permission tier`}
             style={{
+              marginTop: 10,
               display: "grid",
               gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
               gap: 4,
@@ -327,157 +394,313 @@ export function ConnectorLogoOrb({
             </div>
           )}
 
-          {onChangeScope && (
-            <div style={{ marginTop: 10 }}>
-              <div
+          {onChangeScope && hasResourcePicker && (
+            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+              <button
+                type="button"
+                aria-expanded={scopeExpanded}
+                onClick={() => setScopeExpanded((prev) => !prev)}
                 style={{
+                  width: "100%",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  fontSize: 11.5,
-                  fontWeight: 500,
-                  marginBottom: 4,
-                  opacity: 0.78,
+                  gap: 8,
+                  padding: "7px 10px",
+                  borderRadius: 10,
+                  border: "1px solid var(--sw-border, rgba(27,24,23,0.12))",
+                  background: "var(--sw-muted, #f6f4f0)",
+                  color: "var(--sw-foreground, #1b1817)",
+                  fontSize: 12,
+                  cursor: "pointer",
+                  textAlign: "left",
                 }}
               >
-                <span>
-                  {service === "github" ? "Repository scope (optional)" : "Target scope (optional)"}
-                </span>
-                {scope && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setScopeDraft("");
-                      onChangeScope("");
-                    }}
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    {resourceLabel} ({selectedItems.length})
+                  </div>
+                  <div
                     style={{
-                      border: "none",
-                      background: "transparent",
                       fontSize: 11,
-                      opacity: 0.72,
-                      cursor: "pointer",
-                      padding: 0,
-                      textDecoration: "underline",
+                      opacity: 0.68,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      maxWidth: 224,
                     }}
                   >
-                    Clear
-                  </button>
+                    {resourcesLoading
+                      ? "Loading..."
+                      : selectedItems.length === 0
+                        ? `Select ${resourceLabel.toLowerCase()}...`
+                        : selectedItems.length <= 2
+                          ? selectedItems.join(", ")
+                          : `${selectedItems.slice(0, 2).join(", ")} +${selectedItems.length - 2} more`}
+                  </div>
+                </div>
+                {scopeExpanded ? (
+                  <ChevronUp size={13} style={{ opacity: 0.6, flexShrink: 0 }} aria-hidden />
+                ) : (
+                  <ChevronDown size={13} style={{ opacity: 0.6, flexShrink: 0 }} aria-hidden />
                 )}
-              </div>
+              </button>
 
-              {resources.length > 0 && (
-                <select
-                  aria-label={`Choose ${displayName} scope`}
-                  value={resources.some((r) => r.label === scopeDraft) ? scopeDraft : ""}
-                  onChange={(e) => {
-                    const picked = e.target.value;
-                    if (!picked) return;
-                    setScopeDraft(picked);
-                    onChangeScope(picked);
+              {scopeExpanded && !resourcesLoading && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <input
+                      type="text"
+                      aria-label={`Filter ${resourceLabel.toLowerCase()}`}
+                      value={scopeSearch}
+                      onChange={(e) => setScopeSearch(e.target.value)}
+                      placeholder={`Filter ${resourceLabel.toLowerCase()}...`}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        padding: "5px 8px",
+                        borderRadius: 8,
+                        border: "1px solid var(--sw-border, rgba(27,24,23,0.16))",
+                        background: "var(--sw-card, #ffffff)",
+                        color: "var(--sw-foreground, #1b1817)",
+                        fontSize: 12,
+                      }}
+                    />
+                    {selectedItems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedItems([])}
+                        style={{
+                          border: "none",
+                          background: "transparent",
+                          color: "var(--sw-primary, #0e90bf)",
+                          fontSize: 11,
+                          cursor: "pointer",
+                          padding: "0 2px",
+                          flexShrink: 0,
+                        }}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                      maxHeight: 164,
+                      overflowY: "auto",
+                    }}
+                  >
+                    {groupedResources.map(([groupLabel, items]) => {
+                      const otherGroupLocked =
+                        singleGroupOnly &&
+                        activeGroupName !== null &&
+                        activeGroupName !== groupLabel;
+                      return (
+                        <div
+                          key={groupLabel}
+                          style={{
+                            border: "1px solid var(--sw-border, rgba(27,24,23,0.1))",
+                            borderRadius: 9,
+                            overflow: "hidden",
+                          }}
+                        >
+                          {groupedResources.length > 1 && (
+                            <div
+                              style={{
+                                padding: "5px 8px",
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                opacity: 0.72,
+                                background: "var(--sw-muted, #f6f4f0)",
+                                display: "flex",
+                                justifyContent: "space-between",
+                                gap: 6,
+                              }}
+                            >
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {groupLabel}
+                              </span>
+                              {otherGroupLocked && (
+                                <span style={{ fontWeight: 400, opacity: 0.75, flexShrink: 0 }}>
+                                  1 group
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {items.map((item) => {
+                            const checked = selectedItems.includes(item.label);
+                            return (
+                              <label
+                                key={item.id}
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 8,
+                                  padding: "6px 8px",
+                                  fontSize: 12,
+                                  borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.06))",
+                                  cursor: otherGroupLocked ? "not-allowed" : "pointer",
+                                  opacity: otherGroupLocked ? 0.45 : 1,
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={otherGroupLocked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedItems((prev) =>
+                                        prev.includes(item.label) ? prev : [...prev, item.label],
+                                      );
+                                    } else {
+                                      setSelectedItems((prev) =>
+                                        prev.filter((v) => v !== item.label),
+                                      );
+                                    }
+                                  }}
+                                />
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {item.label}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                    {groupedResources.length === 0 && (
+                      <div style={{ fontSize: 11.5, opacity: 0.6, padding: "6px 4px" }}>
+                        No matches for "{scopeSearch}".
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {scopeDirty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeScope(draftScope);
+                    setScopeExpanded(false);
                   }}
                   style={{
                     width: "100%",
-                    marginBottom: 6,
-                    padding: "6px 8px",
-                    borderRadius: 8,
-                    border: "1px solid var(--sw-border, rgba(27,24,23,0.16))",
-                    background: "var(--sw-card, #ffffff)",
-                    color: "var(--sw-foreground, #1b1817)",
+                    height: 30,
+                    borderRadius: 999,
+                    border: "none",
+                    background: "var(--sw-primary, #1b1817)",
+                    color: "var(--sw-primary-foreground, #fefdfc)",
                     fontSize: 12,
-                  }}
-                >
-                  <option value="">
-                    {resourcesLoading
-                      ? "Loading..."
-                      : `Pick from your ${displayName} account...`}
-                  </option>
-                  {resources.map((item) => (
-                    <option key={item.id} value={item.label}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <div style={{ display: "flex", gap: 6 }}>
-                <input
-                  type="text"
-                  aria-label={`${displayName} scope`}
-                  value={scopeDraft}
-                  onChange={(e) => setScopeDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      onChangeScope(scopeDraft.trim());
-                    }
-                  }}
-                  placeholder={service === "github" ? "owner/repo (optional)" : "Scope (optional)"}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    padding: "5px 8px",
-                    borderRadius: 8,
-                    border: "1px solid var(--sw-border, rgba(27,24,23,0.16))",
-                    background: "var(--sw-card, #ffffff)",
-                    color: "var(--sw-foreground, #1b1817)",
-                    fontSize: 12,
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={scopeDraft.trim() === (scope ?? "")}
-                  onClick={() => onChangeScope(scopeDraft.trim())}
-                  style={{
-                    padding: "0 10px",
-                    borderRadius: 8,
-                    border: "1px solid var(--sw-border, rgba(27,24,23,0.18))",
-                    background: "var(--sw-muted, #f6f4f0)",
-                    color: "var(--sw-foreground, #1b1817)",
-                    fontSize: 11.5,
                     fontWeight: 600,
-                    cursor: scopeDraft.trim() === (scope ?? "") ? "default" : "pointer",
-                    opacity: scopeDraft.trim() === (scope ?? "") ? 0.45 : 1,
+                    cursor: "pointer",
                   }}
                 >
-                  Save
+                  Save &amp; sync
                 </button>
-              </div>
+              )}
             </div>
           )}
 
-          {!connected && onConnectService && (
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                onConnectService(service);
-              }}
+          {onConnectService && (
+            <div
               style={{
                 marginTop: 10,
-                width: "100%",
-                height: 32,
-                borderRadius: 999,
-                border: "none",
-                background: "var(--sw-primary, #1b1817)",
-                color: "var(--sw-primary-foreground, #fefdfc)",
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
+                paddingTop: 8,
+                borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
+                display: "flex",
+                flexDirection: "column",
                 gap: 6,
               }}
             >
-              <Plug size={13} aria-hidden />
-              Connect {displayName}
-            </button>
+              {!connected ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onConnectService(service);
+                  }}
+                  style={{
+                    width: "100%",
+                    height: 32,
+                    borderRadius: 999,
+                    border: "none",
+                    background: "var(--sw-primary, #1b1817)",
+                    color: "var(--sw-primary-foreground, #fefdfc)",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 6,
+                  }}
+                >
+                  <Plug size={13} aria-hidden />
+                  Connect {displayName}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onConnectService(service);
+                  }}
+                  style={{
+                    width: "100%",
+                    border: "none",
+                    background: "transparent",
+                    color: "var(--sw-foreground, #1b1817)",
+                    fontSize: 11.5,
+                    fontWeight: 500,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "2px 0",
+                    opacity: 0.85,
+                  }}
+                >
+                  <span>Manage {displayName} in Connectors</span>
+                  <ExternalLink size={11} aria-hidden />
+                </button>
+              )}
+              {onManageAgent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onManageAgent();
+                  }}
+                  style={{
+                    width: "100%",
+                    border: "none",
+                    background: "transparent",
+                    color: "var(--sw-foreground, #1b1817)",
+                    fontSize: 11.5,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "2px 0",
+                    opacity: 0.65,
+                  }}
+                >
+                  <span>Advanced per-agent permissions</span>
+                  <ExternalLink size={11} aria-hidden />
+                </button>
+              )}
+            </div>
           )}
 
           {onRemoveConnector && (
             <div
               style={{
-                marginTop: 10,
+                marginTop: 8,
                 paddingTop: 8,
                 borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
                 display: "flex",

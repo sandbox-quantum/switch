@@ -23,6 +23,7 @@ export interface WorkflowBoardProps {
   onSetConnectorTier?: (roomKey: string, service: string, tier: ConnectorTier, scope?: string) => void;
   onRemoveConnector?: (roomKey: string, service: string) => void;
   onConnectService?: (service: string) => void;
+  onManageRoomAgents?: (roomKey: string) => void;
   loadConnectorResources?: (service: string) => Promise<WorkflowConnectorResourcesView>;
   onUpdateRoom?: (roomKey: string, updated: WorkflowRoomSpec) => void;
   onRemoveRoom?: (roomKey: string) => void;
@@ -176,6 +177,7 @@ export function WorkflowBoard({
   onSetConnectorTier,
   onRemoveConnector,
   onConnectService,
+  onManageRoomAgents,
   loadConnectorResources,
   onUpdateRoom,
   onRemoveRoom,
@@ -418,6 +420,9 @@ export function WorkflowBoard({
                           : undefined
                       }
                       onConnectService={onConnectService}
+                      onManageAgent={
+                        onManageRoomAgents ? () => onManageRoomAgents(room.key) : undefined
+                      }
                       loadResources={loadConnectorResources}
                     />
                   ))}

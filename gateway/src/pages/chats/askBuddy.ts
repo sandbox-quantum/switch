@@ -10,15 +10,21 @@ import { WEB_SERVER_ID } from "./webServer";
  * timeline, so it shows there as sending and a failed send stays with Retry.
  * Raises when the chat cannot be made, before anything is sent.
  */
-export async function askBuddy(web: WebChats, buddyId: string, text: string): Promise<string> {
+export async function askBuddy(
+  web: WebChats,
+  buddyId: string,
+  text: string,
+  options?: { title?: string | null },
+): Promise<string> {
+  const explicitTitle = options?.title?.trim() || null;
   const chat = await webChatsClient.createChat({
     agentIds: [buddyId],
-    name: null,
+    name: explicitTitle,
     requestId: crypto.randomUUID(),
     greeting: null,
   });
   web.chats.add(WEB_SERVER_ID, chat);
-  web.titler.created(chat, false);
+  web.titler.created(chat, explicitTitle !== null);
   web.chats.timelines.get(WEB_SERVER_ID, chat.roomId).send({
     body: text,
     threadRootId: null,
@@ -28,7 +34,9 @@ export async function askBuddy(web: WebChats, buddyId: string, text: string): Pr
     files: [],
     requestId: null,
   });
-  void web.titler.sent(WEB_SERVER_ID, chat.roomId, text);
+  if (!explicitTitle) {
+    void web.titler.sent(WEB_SERVER_ID, chat.roomId, text);
+  }
   focusComposerWhenOpened(chat.roomId);
   // Your message slides in as the chat opens, and the buddy's answer when it comes.
   introduceChat(chat.roomId, "own-and-agent");

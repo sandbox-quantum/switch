@@ -10,6 +10,7 @@ workspace template registry without any special cases.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, cast
 
@@ -23,6 +24,7 @@ from switch_core.workflows.models import (
 
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
 WORKFLOW_BUNDLE_SCHEMA = "switch.workflow/v1"
+WORKFLOW_SPEC_COMMENT_PREFIX = "# switch-workflow-spec-v1: "
 
 
 class _WorkflowYamlDumper(yaml.SafeDumper):
@@ -229,7 +231,7 @@ def compile_workflow_to_template_v2(spec: WorkflowSpec) -> str:
         document["params"] = params
     document["resources"] = resources
 
-    return cast(
+    rendered = cast(
         str,
         yaml.dump(
             document,
@@ -239,14 +241,30 @@ def compile_workflow_to_template_v2(spec: WorkflowSpec) -> str:
             default_flow_style=False,
         ),
     )
+    # Append the lossless, secret-free `switch.workflow/v1` spec as a YAML
+    # comment trailer so `lint_template` and `compile_v2` see pure Template v2
+    # while saved workspace templates reopen into Workflow Studio losslessly.
+    encoded = json.dumps(
+        export_workflow_spec_dict(spec),
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    if not rendered.endswith("\n"):
+        rendered += "\n"
+    return f"{rendered}{WORKFLOW_SPEC_COMMENT_PREFIX}{encoded}\n"
+
+
+def export_workflow_spec_dict(spec: WorkflowSpec) -> dict[str, Any]:
+    """Return a secret-free portable `switch.workflow/v1` mapping."""
+    raw = spec.model_dump(mode="json", exclude={"buddy_room_id"})
+    for room in raw.get("rooms", []):
+        room.pop("room_id", None)
+    return {"schema": WORKFLOW_BUNDLE_SCHEMA, **raw}
 
 
 def export_workflow_yaml(spec: WorkflowSpec) -> str:
     """Export a secret-free portable `switch.workflow/v1` YAML bundle."""
-    raw = spec.model_dump(mode="json", exclude={"buddy_room_id"})
-    for room in raw.get("rooms", []):
-        room.pop("room_id", None)
-    bundle = {"schema": WORKFLOW_BUNDLE_SCHEMA, **raw}
+    bundle = export_workflow_spec_dict(spec)
     return cast(
         str,
         yaml.dump(
@@ -259,23 +277,28 @@ def export_workflow_yaml(spec: WorkflowSpec) -> str:
     )
 
 
-def parse_imported_workflow_yaml(yaml_text: str) -> WorkflowSpec:
-    """Deterministically parse a portable `.workflow.yaml` into a validated `WorkflowSpec`.
+def extract_workflow_spec_from_template(yaml_text: str) -> WorkflowSpec | None:
+    """Extract a lossless `WorkflowSpec` from a saved workflow template, or None."""
+    if not yaml_text or WORKFLOW_SPEC_COMMENT_PREFIX not in yaml_text:
+        return None
+    for line in reversed(yaml_text.splitlines()):
+        if line.startswith(WORKFLOW_SPEC_COMMENT_PREFIX):
+            raw_json = line[len(WORKFLOW_SPEC_COMMENT_PREFIX) :].strip()
+            try:
+                parsed = json.loads(raw_json)
+            except ValueError:
+                return None
+            if not isinstance(parsed, dict):
+                return None
+            try:
+                return _validate_workflow_mapping(parsed)
+            except Exception:
+                return None
+    return None
 
-    Strips any environment-specific IDs (`room_id`, `buddy_room_id`) and rejects
-    malformed YAML or invalid schemas loudly.
-    """
-    if not yaml_text or not yaml_text.strip():
-        raise ValueError("Workflow YAML must not be empty.")
-    try:
-        parsed = yaml.safe_load(yaml_text)
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid YAML syntax: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise ValueError("Workflow YAML must be a mapping with 'title' and 'rooms'.")
 
-    nested_spec = parsed.get("spec")
-    payload = dict(nested_spec) if isinstance(nested_spec, dict) else dict(parsed)
+def _validate_workflow_mapping(raw_mapping: dict[str, Any]) -> WorkflowSpec:
+    payload = dict(raw_mapping)
     payload.pop("schema", None)
     payload.pop("buddy_room_id", None)
     rooms_raw = payload.get("rooms")
@@ -289,5 +312,27 @@ def parse_imported_workflow_yaml(yaml_text: str) -> WorkflowSpec:
             else:
                 cleaned_rooms.append(room)
         payload["rooms"] = cleaned_rooms
-
     return WorkflowSpec.model_validate(payload)
+
+
+def parse_imported_workflow_yaml(yaml_text: str) -> WorkflowSpec:
+    """Deterministically parse a portable `.workflow.yaml` into a validated `WorkflowSpec`.
+
+    Strips any environment-specific IDs (`room_id`, `buddy_room_id`) and rejects
+    malformed YAML or invalid schemas loudly.
+    """
+    if not yaml_text or not yaml_text.strip():
+        raise ValueError("Workflow YAML must not be empty.")
+    embedded = extract_workflow_spec_from_template(yaml_text)
+    if embedded is not None:
+        return embedded
+    try:
+        parsed = yaml.safe_load(yaml_text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML syntax: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("Workflow YAML must be a mapping with 'title' and 'rooms'.")
+
+    nested_spec = parsed.get("workflow_spec") or parsed.get("spec")
+    payload = dict(nested_spec) if isinstance(nested_spec, dict) else dict(parsed)
+    return _validate_workflow_mapping(payload)

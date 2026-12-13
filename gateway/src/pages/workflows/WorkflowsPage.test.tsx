@@ -147,7 +147,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     fetchMock.mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/gateway/workflows/starters") return jsonResponse(API_STARTERS);
-      if (url === "/gateway/workflows") return jsonResponse([]);
+      if (url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") return jsonResponse([]);
       throw new Error(`Unexpected fetch: ${url}`);
     });
 
@@ -169,7 +169,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") {
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
         return jsonResponse([makeSummary(detail)]);
       }
       if (url === "/gateway/workflows" && method === "POST") {
@@ -225,7 +225,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(detail)]);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") return jsonResponse([makeSummary(detail)]);
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
       if (url === "/gateway/workflows/connectors/datadog/resources" && method === "GET") {
         return jsonResponse({ service: "datadog", resource_kind: "monitor", items: [], hint: null });
@@ -298,7 +298,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(detail)]);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") return jsonResponse([makeSummary(detail)]);
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
       if (url === "/gateway/workflows/wf-1/sandbox/events" && method === "POST") {
         return jsonResponse(eventResult, 201);
@@ -343,7 +343,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") {
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
         return jsonResponse([makeSummary(unconnected)]);
       }
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(unconnected);
@@ -391,7 +391,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(ready)]);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") return jsonResponse([makeSummary(ready)]);
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(ready);
       if (url === "/gateway/workflows/wf-1/promote" && method === "POST") {
         promoteBody = JSON.parse(String(init?.body ?? "{}"));
@@ -456,7 +456,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(live)]);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") return jsonResponse([makeSummary(live)]);
       if (url === "/gateway/workflows/wf-live" && method === "GET") return jsonResponse(live);
       if (url === "/gateway/workflows/wf-live/fork-sandbox" && method === "POST") {
         return jsonResponse(fork, 201);
@@ -485,7 +485,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") {
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
         return jsonResponse([makeSummary(detail)]);
       }
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
@@ -517,7 +517,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") {
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
         return jsonResponse(listItems);
       }
       if (url === "/gateway/workflows/wf-1" && method === "DELETE") {
@@ -576,7 +576,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") {
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
         return jsonResponse([]);
       }
       if (url === "/gateway/workflows/import" && method === "POST") {
@@ -631,7 +631,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") {
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
         return jsonResponse([makeSummary(detail)]);
       }
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
@@ -684,7 +684,7 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       if (url === "/gateway/workflows/starters" && method === "GET") {
         return jsonResponse(API_STARTERS);
       }
-      if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(ready)]);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") return jsonResponse([makeSummary(ready)]);
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(ready);
       if (url === "/gateway/collaborations" && method === "GET") {
         return jsonResponse([
@@ -747,5 +747,190 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     });
 
     expect(await screen.findByRole("button", { name: /Open Live Room/i })).toBeTruthy();
+  });
+
+  it("shows Active · Drafts · Archived tabs, hides applied test copies from Archived, and renders Saved Templates", async () => {
+    const liveWf = makeDetail({
+      id: "wf-live",
+      title: "Live PR Triage",
+      lifecycle: "live",
+    });
+    const archivedDraft = makeDetail({
+      id: "wf-arch-draft",
+      title: "Old Draft Flow",
+      lifecycle: "archived",
+      parent_workflow_id: null,
+    });
+    const archivedFork = makeDetail({
+      id: "wf-arch-fork",
+      title: "Live PR Triage (Test Copy)",
+      lifecycle: "archived",
+      parent_workflow_id: "wf-live",
+    });
+    const restoredDraft = makeDetail({
+      ...archivedDraft,
+      lifecycle: "draft",
+    });
+
+    const savedTemplate: WorkflowStarterView = {
+      id: "template:tpl-1",
+      title: "Team PR Template",
+      subtitle: "Reusable team workflow template",
+      logos: ["github"],
+      source: "template",
+      template_id: "tpl-1",
+      sample_event: {
+        room_key: "triage",
+        label: "Test",
+        body: "Sample event",
+        reaction: null,
+      },
+      spec: INCIDENT_STARTER.spec,
+    };
+
+    let restored = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse([...API_STARTERS, savedTemplate]);
+      }
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
+        return jsonResponse([
+          {
+            ...makeSummary(liveWf),
+            room_summaries: [
+              {
+                key: "triage",
+                room_id: "room-live-1",
+                name: "#pr-reviews",
+                platform: "slack",
+              },
+            ],
+            agent_names: ["pr-reviewer"],
+          },
+          makeSummary(restored ? restoredDraft : archivedDraft),
+          makeSummary(archivedFork),
+        ]);
+      }
+      if (url === "/gateway/workflows/wf-arch-draft/restore" && method === "POST") {
+        restored = true;
+        return jsonResponse(restoredDraft);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows");
+
+    // Saved Templates section shows up on /workflows.
+    expect(await screen.findByText("Saved templates")).toBeTruthy();
+    expect(screen.getByText("Team PR Template")).toBeTruthy();
+
+    // Active tab shows Live workflow with clickable Slack room chip.
+    expect(screen.getByText("Live PR Triage")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /#pr-reviews · Slack/i })).toBeTruthy();
+
+    // Archived tab shows ONLY user-archived workflow (1), hiding the completed applied test copy.
+    const archivedTab = screen.getByRole("tab", { name: /Archived \(1\)/i });
+    fireEvent.click(archivedTab);
+    expect(await screen.findByText("Old Draft Flow")).toBeTruthy();
+    expect(screen.queryByText("Live PR Triage (Test Copy)")).toBeNull();
+
+    // Restore moves it back into Drafts.
+    fireEvent.click(screen.getByRole("button", { name: /^Restore$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Drafts \(1\)/i }).getAttribute("aria-selected")).toBe("true");
+    });
+  });
+
+  it("renders a read-only Archived banner and hides Sync agents on an archived workflow URL", async () => {
+    const archivedFork = makeDetail({
+      id: "wf-arch-fork",
+      title: "Switch PR Triage",
+      lifecycle: "archived",
+      parent_workflow_id: "wf-live-parent",
+    });
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") return jsonResponse(API_STARTERS);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
+        return jsonResponse([makeSummary(archivedFork)]);
+      }
+      if (url === "/gateway/workflows/wf-arch-fork" && method === "GET") {
+        return jsonResponse(archivedFork);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows/wf-arch-fork");
+
+    expect(
+      await screen.findByText(/These changes were published to your live workflow\./i),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Go to Live Workflow/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Sync agents/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Start agents/i })).toBeNull();
+  });
+
+  it("supports generic collapsible multi-resource selection inside ConnectorLogoOrb", async () => {
+    const detail = makeDetail();
+    let putBody: unknown = null;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") return jsonResponse(API_STARTERS);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
+        return jsonResponse([makeSummary(detail)]);
+      }
+      if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
+      if (url === "/gateway/workflows/connectors/github/resources" && method === "GET") {
+        return jsonResponse({
+          service: "github",
+          resource_kind: "repositories",
+          resource_label: "Repositories",
+          single_group_only: true,
+          items: [
+            { id: "1", label: "acme/api", group: "Personal · acme" },
+            { id: "2", label: "acme/web", group: "Personal · acme" },
+            { id: "3", label: "other/svc", group: "Org · other" },
+          ],
+        });
+      }
+      if (url === "/gateway/workflows/wf-1/rooms/incident/connectors/github" && method === "PUT") {
+        putBody = JSON.parse(String(init?.body ?? "{}"));
+        return jsonResponse(detail);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows/wf-1");
+
+    const ghOrb = await screen.findByRole("button", { name: /GitHub connector/i });
+    fireEvent.click(ghOrb);
+
+    const dialog = await screen.findByRole("dialog", { name: /GitHub access settings/i });
+    expect(within(dialog).getByRole("button", { name: /Manage GitHub in Connectors/i })).toBeTruthy();
+
+    // Disclosure starts collapsed; expanding reveals checkboxes & single-group lock.
+    const disclosure = await within(dialog).findByRole("button", { name: /Repositories \(1\)/i });
+    fireEvent.click(disclosure);
+
+    const webCheckbox = await within(dialog).findByLabelText("acme/web");
+    const otherOrgCheckbox = within(dialog).getByLabelText("other/svc") as HTMLInputElement;
+    expect(otherOrgCheckbox.disabled).toBe(true);
+
+    fireEvent.click(webCheckbox);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Save & sync/i }));
+
+    await waitFor(() => {
+      expect(putBody).toEqual({
+        tier: "read",
+        scope: "acme/api, acme/web",
+        expected_revision: 1,
+      });
+    });
   });
 });

@@ -225,6 +225,7 @@ export function WorkflowBuddyPane({
           web,
           buddyAgent.id,
           buildBuddyPrompt(workflow, userMessage),
+          { title: workflow.title },
         );
         await linkRoom(roomId);
       }

@@ -274,6 +274,18 @@ class WorkflowRoomView(BaseModel):
     granted_connectors: list[str] = Field(default_factory=list)
 
 
+class WorkflowSummaryRoomView(BaseModel):
+    """Compact room summary for workflow listing chips."""
+
+    key: str
+    room_id: str | None = None
+    name: str
+    platform: str = "switch"
+    bridge_id: str | None = None
+    external_channel_id: str | None = None
+    channel_type: str | None = None
+
+
 class WorkflowSummaryView(BaseModel):
     """Compact workflow listing item."""
 
@@ -286,6 +298,8 @@ class WorkflowSummaryView(BaseModel):
     source_template_id: str | None = None
     group_id: str | None = None
     counts: WorkflowCounts
+    room_summaries: list[WorkflowSummaryRoomView] = Field(default_factory=list)
+    agent_names: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -386,6 +400,8 @@ class WorkflowConnectorResourcesView(BaseModel):
 
     service: str
     resource_kind: str
+    resource_label: str | None = None
+    single_group_only: bool = False
     items: list[WorkflowConnectorResourceItem] = Field(default_factory=list)
     hint: str | None = None
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -34,6 +35,8 @@ class WorkflowStarterView(BaseModel):
     title: str = Field(min_length=1)
     subtitle: str = Field(min_length=1)
     logos: list[str] = Field(default_factory=list)
+    source: Literal["builtin", "template"] = "builtin"
+    template_id: str | None = None
     sample_event: WorkflowStarterSampleEvent
     spec: WorkflowSpec
 

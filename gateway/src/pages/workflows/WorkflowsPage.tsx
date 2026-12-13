@@ -128,6 +128,7 @@ export default function WorkflowsPage() {
   const topBarSlot = useTopBarSlot();
 
   const [workflows, setWorkflows] = useState<WorkflowSummaryView[]>([]);
+  const [listTab, setListTab] = useState<"active" | "drafts" | "archived">("active");
   const [starters, setStarters] = useState<readonly WorkflowStarter[]>(WORKFLOW_STARTERS);
   const [active, setActive] = useState<WorkflowDetailView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -227,7 +228,7 @@ export default function WorkflowsPage() {
 
   const refreshList = useCallback(async () => {
     const [items, remoteStarters] = await Promise.all([
-      listWorkflows(false),
+      listWorkflows(true),
       listWorkflowStarters(),
     ]);
     setWorkflows(items);
@@ -576,6 +577,27 @@ export default function WorkflowsPage() {
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete workflow.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestoreArchived = async (wfId: string, openAfter = false) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const restored = await restoreWorkflow(wfId);
+      await refreshList();
+      if (openAfter || active?.id === wfId) {
+        setActive(restored);
+        navigate(`/workflows/${restored.id}`);
+      } else {
+        setListTab("drafts");
+      }
+      showToast({ message: `Restored "${restored.title}" as a draft` });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not restore workflow.");
     } finally {
       setBusy(false);
     }
@@ -1003,22 +1025,19 @@ export default function WorkflowsPage() {
           </div>
         )}
 
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
-            gap: 16,
-          }}
-        >
-          {starters.map((starter: WorkflowStarter) => {
+        {(() => {
+          const builtinStarters = starters.filter((s) => s.source !== "template");
+          const savedTemplateStarters = starters.filter((s) => s.source === "template");
+          const renderStarterCard = (starter: WorkflowStarter) => {
             const roomCount = starter.spec.rooms.length;
             const agentCount = starter.spec.rooms.reduce((sum, r) => sum + r.agents.length, 0);
+            const isSavedTemplate = starter.source === "template";
             return (
               <button
                 key={starter.id}
                 type="button"
                 disabled={busy}
-                onClick={() => startFromSpec(starter.spec, starter.id)}
+                onClick={() => startFromSpec(starter.spec, starter.templateId ?? starter.id)}
                 style={{
                   textAlign: "left",
                   padding: 18,
@@ -1056,6 +1075,7 @@ export default function WorkflowsPage() {
                     )}
                   </div>
                   <span style={{ fontSize: 11.5, opacity: 0.62 }}>
+                    {isSavedTemplate ? "Template · " : ""}
                     {roomCount} {roomCount === 1 ? "room" : "rooms"} · {agentCount}{" "}
                     {agentCount === 1 ? "agent" : "agents"}
                   </span>
@@ -1066,119 +1086,378 @@ export default function WorkflowsPage() {
                 </div>
               </button>
             );
-          })}
-        </div>
+          };
 
-        {!loading && workflows.length > 0 && (
-          <div style={{ marginTop: 36 }}>
-            <h2 style={{ fontSize: 14, fontWeight: 600, opacity: 0.68, marginBottom: 12 }}>
-              Your workflows
-            </h2>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {workflows.map((wf) => (
-                <div
-                  key={wf.id}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    padding: "4px 8px 4px 16px",
-                    borderRadius: 12,
-                    border: "1px solid var(--sw-border)",
-                    background: "var(--sw-card)",
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/workflows/${wf.id}`)}
+          return (
+            <>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+                  gap: 16,
+                }}
+              >
+                {builtinStarters.map(renderStarterCard)}
+              </div>
+
+              {savedTemplateStarters.length > 0 && (
+                <div style={{ marginTop: 28 }}>
+                  <div
                     style={{
-                      flex: 1,
-                      minWidth: 0,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: 12,
-                      padding: "8px 0",
-                      border: "none",
-                      background: "transparent",
-                      color: "var(--sw-foreground)",
-                      cursor: "pointer",
-                      textAlign: "left",
+                      marginBottom: 10,
                     }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                      <span
+                    <h2 style={{ fontSize: 14, fontWeight: 600, opacity: 0.68, margin: 0 }}>
+                      Saved templates
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => navigate("/templates")}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        color: "var(--sw-foreground)",
+                        opacity: 0.62,
+                        fontSize: 12,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Manage in Templates ↗
+                    </button>
+                  </div>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+                      gap: 14,
+                    }}
+                  >
+                    {savedTemplateStarters.map(renderStarterCard)}
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
+
+        {!loading && workflows.length > 0 && (() => {
+          const activeWorkflows = workflows.filter((w) => w.lifecycle !== "archived");
+          const draftWorkflows = workflows.filter(
+            (w) => w.lifecycle === "draft" || w.lifecycle === "sandbox_fork",
+          );
+          // Hide completed applied test copies (archived rows that were temporary forks of a live workflow).
+          const archivedWorkflows = workflows.filter(
+            (w) => w.lifecycle === "archived" && !w.parent_workflow_id,
+          );
+          const visibleWorkflows =
+            listTab === "active"
+              ? activeWorkflows
+              : listTab === "drafts"
+                ? draftWorkflows
+                : archivedWorkflows;
+
+          const platformLabel = (platform?: string) => {
+            if (!platform || platform === "switch") return "Switch";
+            return platform[0].toUpperCase() + platform.slice(1);
+          };
+
+          return (
+            <div style={{ marginTop: 36 }}>
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  marginBottom: 12,
+                }}
+              >
+                <h2 style={{ fontSize: 14, fontWeight: 600, opacity: 0.68, margin: 0 }}>
+                  Your workflows
+                </h2>
+                <div
+                  role="tablist"
+                  aria-label="Filter workflows"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 2,
+                    padding: 3,
+                    borderRadius: 999,
+                    border: "1px solid var(--sw-border)",
+                    background: "var(--sw-muted)",
+                  }}
+                >
+                  {(
+                    [
+                      { id: "active", label: `Active (${activeWorkflows.length})` },
+                      { id: "drafts", label: `Drafts (${draftWorkflows.length})` },
+                      { id: "archived", label: `Archived (${archivedWorkflows.length})` },
+                    ] as const
+                  ).map((tab) => {
+                    const selected = listTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => setListTab(tab.id)}
                         style={{
-                          width: 8,
-                          height: 8,
+                          border: "none",
                           borderRadius: 999,
-                          flexShrink: 0,
-                          background:
-                            wf.lifecycle === "live"
-                              ? "var(--sw-success)"
-                              : "var(--sw-warning)",
-                        }}
-                      />
-                      <span
-                        style={{
-                          fontSize: 14,
-                          fontWeight: 600,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
+                          padding: "4px 11px",
+                          fontSize: 12,
+                          fontWeight: selected ? 600 : 500,
+                          background: selected ? "var(--sw-card)" : "transparent",
+                          color: "var(--sw-foreground)",
+                          opacity: selected ? 1 : 0.68,
+                          boxShadow: selected ? "0 1px 2px rgba(27, 24, 23, 0.08)" : "none",
+                          cursor: "pointer",
                           whiteSpace: "nowrap",
                         }}
                       >
-                        {wf.title}
-                      </span>
-                      <span
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {listTab === "archived" && (
+                <p style={{ fontSize: 12.5, opacity: 0.68, margin: "0 0 12px" }}>
+                  Only workflows you archived appear here (completed sandbox test copies are cleaned up automatically). Restore any workflow to pick up where you left off.
+                </p>
+              )}
+
+              {visibleWorkflows.length === 0 ? (
+                <div
+                  style={{
+                    padding: "20px 16px",
+                    borderRadius: 12,
+                    border: "1px dashed var(--sw-border)",
+                    fontSize: 12.5,
+                    opacity: 0.68,
+                    textAlign: "center",
+                  }}
+                >
+                  {listTab === "archived"
+                    ? "No archived workflows."
+                    : listTab === "drafts"
+                      ? "No drafts in progress."
+                      : "No active workflows yet. Pick a starter above to begin."}
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {visibleWorkflows.map((wf) => {
+                    const isWfLive = wf.lifecycle === "live";
+                    const isWfArchived = wf.lifecycle === "archived";
+                    const roomsList = wf.room_summaries ?? [];
+                    const agentsSummary =
+                      wf.agent_names && wf.agent_names.length > 0
+                        ? wf.agent_names.map((n) => `@${n}`).join(", ")
+                        : `${wf.counts.agents} ${wf.counts.agents === 1 ? "agent" : "agents"}`;
+
+                    return (
+                      <div
+                        key={wf.id}
                         style={{
-                          fontSize: 11.5,
-                          padding: "2px 8px",
-                          borderRadius: 999,
-                          background: "var(--sw-muted)",
-                          textTransform: "capitalize",
-                          flexShrink: 0,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 12,
+                          padding: "11px 14px",
+                          borderRadius: 12,
+                          border: "1px solid var(--sw-border)",
+                          background: isWfArchived ? "var(--sw-muted)" : "var(--sw-card)",
+                          opacity: isWfArchived ? 0.85 : 1,
                         }}
                       >
-                        {wf.lifecycle.replace("_", " ")}
-                      </span>
-                    </div>
-                    <span style={{ fontSize: 12, opacity: 0.68, whiteSpace: "nowrap" }}>
-                      {wf.counts.rooms} {wf.counts.rooms === 1 ? "room" : "rooms"} ·{" "}
-                      {wf.counts.agents} {wf.counts.agents === 1 ? "agent" : "agents"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    aria-label={
-                      wf.lifecycle === "live" ? `Archive ${wf.title}` : `Delete ${wf.title}`
-                    }
-                    title={wf.lifecycle === "live" ? "Archive workflow" : "Delete draft"}
-                    onClick={() => void handleDeleteWorkflow(wf, false)}
-                    style={{
-                      width: 30,
-                      height: 30,
-                      borderRadius: 8,
-                      border: "none",
-                      background: "transparent",
-                      color: "var(--sw-foreground)",
-                      opacity: 0.45,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      cursor: "pointer",
-                      flexShrink: 0,
-                    }}
-                  >
-                    <Trash2 size={14} aria-hidden />
-                  </button>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                            <span
+                              style={{
+                                width: 8,
+                                height: 8,
+                                borderRadius: 999,
+                                flexShrink: 0,
+                                background: isWfLive
+                                  ? "var(--sw-success)"
+                                  : isWfArchived
+                                    ? "var(--sw-foreground)"
+                                    : "var(--sw-warning)",
+                                opacity: isWfArchived ? 0.35 : 1,
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/workflows/${wf.id}`)}
+                              style={{
+                                border: "none",
+                                background: "transparent",
+                                padding: 0,
+                                color: "var(--sw-foreground)",
+                                fontSize: 14,
+                                fontWeight: 600,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                cursor: "pointer",
+                                textAlign: "left",
+                              }}
+                            >
+                              {wf.title}
+                            </button>
+                            <span
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 600,
+                                padding: "2px 8px",
+                                borderRadius: 999,
+                                background: isWfLive
+                                  ? "var(--sw-success-muted, rgba(21,128,61,0.12))"
+                                  : isWfArchived
+                                    ? "var(--sw-card)"
+                                    : "rgba(245, 158, 11, 0.14)",
+                                color: isWfLive
+                                  ? "var(--sw-success, #15803d)"
+                                  : isWfArchived
+                                    ? "var(--sw-foreground)"
+                                    : "var(--sw-warning, #b45309)",
+                                opacity: isWfArchived ? 0.7 : 1,
+                                textTransform: "capitalize",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {wf.lifecycle === "sandbox_fork"
+                                ? "Test copy"
+                                : wf.lifecycle.replace("_", " ")}
+                            </span>
+                          </div>
+
+                          <div
+                            style={{
+                              display: "flex",
+                              flexWrap: "wrap",
+                              alignItems: "center",
+                              gap: 6,
+                              marginTop: 5,
+                              fontSize: 12,
+                              opacity: 0.75,
+                            }}
+                          >
+                            {isWfLive && roomsList.length > 0 ? (
+                              roomsList.map((room) => (
+                                <button
+                                  key={room.key}
+                                  type="button"
+                                  disabled={!room.room_id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (room.room_id) {
+                                      navigate(`/chats/${room.room_id}`);
+                                    }
+                                  }}
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 4,
+                                    padding: "1px 8px",
+                                    borderRadius: 999,
+                                    border: "1px solid var(--sw-border)",
+                                    background: "var(--sw-muted)",
+                                    color: "var(--sw-foreground)",
+                                    fontSize: 11.5,
+                                    fontWeight: 500,
+                                    cursor: room.room_id ? "pointer" : "default",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title={`Open ${room.name} (${platformLabel(room.platform)})`}
+                                >
+                                  {room.name} · {platformLabel(room.platform)} ↗
+                                </button>
+                              ))
+                            ) : (
+                              <span>
+                                {roomsList.length > 0
+                                  ? roomsList.map((r) => r.name).join(", ")
+                                  : `${wf.counts.rooms} ${wf.counts.rooms === 1 ? "room" : "rooms"}`}
+                              </span>
+                            )}
+                            <span>·</span>
+                            <span>
+                              {isWfArchived ? "Sandbox agents removed" : agentsSummary}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            flexShrink: 0,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {isWfArchived ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRestoreArchived(wf.id, false)}
+                              style={{ ...solidBtnStyle, height: 28, padding: "0 12px" }}
+                            >
+                              Restore
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/workflows/${wf.id}`)}
+                                style={{ ...solidBtnStyle, height: 28, padding: "0 12px" }}
+                              >
+                                {isWfLive ? "Open" : "Continue"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                aria-label={
+                                  isWfLive ? `Archive ${wf.title}` : `Delete ${wf.title}`
+                                }
+                                title={isWfLive ? "Archive workflow" : "Delete draft"}
+                                onClick={() => void handleDeleteWorkflow(wf, false)}
+                                style={{
+                                  width: 28,
+                                  height: 28,
+                                  borderRadius: 8,
+                                  border: "none",
+                                  background: "transparent",
+                                  color: "var(--sw-foreground)",
+                                  opacity: 0.45,
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  cursor: "pointer",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <Trash2 size={14} aria-hidden />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {importOpen && (
           <div
@@ -1356,7 +1635,8 @@ export default function WorkflowsPage() {
   }
 
   // ── View 2: Rehearsal Stage (Option 1A) ───────────────────────────────────
-  const isSandbox = active.lifecycle !== "live";
+  const isArchived = active.lifecycle === "archived";
+  const isSandbox = active.lifecycle === "draft" || active.lifecycle === "sandbox_fork";
   const allRooms = active.spec.rooms;
   const selectedSandboxRoom =
     allRooms.find((r) => r.key === sandboxRoomKey) ?? allRooms[0];
@@ -1404,8 +1684,10 @@ export default function WorkflowsPage() {
             {active.lifecycle === "live"
               ? "Live"
               : active.lifecycle === "sandbox_fork"
-                ? "Sandbox Fork"
-                : "Draft"}
+                ? "Test Copy"
+                : active.lifecycle === "archived"
+                  ? "Archived"
+                  : "Draft"}
           </span>
         </div>
       );
@@ -1750,20 +2032,24 @@ export default function WorkflowsPage() {
                   <Eraser size={13} aria-hidden /> Sweep sandbox messages
                 </button>
               )}
-              <div style={{ borderTop: "1px solid var(--sw-border)", margin: "4px 0" }} />
-              <button
-                type="button"
-                role="menuitem"
-                disabled={busy}
-                onClick={() => void handleDeleteWorkflow(active, true)}
-                style={{
-                  ...menuItemStyle,
-                  color: "var(--sw-destructive, #dc2626)",
-                }}
-              >
-                <Trash2 size={13} aria-hidden />
-                {active.lifecycle === "live" ? "Archive workflow" : "Delete draft"}
-              </button>
+              {!isArchived && (
+                <>
+                  <div style={{ borderTop: "1px solid var(--sw-border)", margin: "4px 0" }} />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy}
+                    onClick={() => void handleDeleteWorkflow(active, true)}
+                    style={{
+                      ...menuItemStyle,
+                      color: "var(--sw-destructive, #dc2626)",
+                    }}
+                  >
+                    <Trash2 size={13} aria-hidden />
+                    {active.lifecycle === "live" ? "Archive workflow" : "Delete draft"}
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -1888,6 +2174,55 @@ export default function WorkflowsPage() {
         >
           {studioToolbarContent}
         </header>
+      )}
+
+      {isArchived && (
+        <div
+          role="status"
+          style={{
+            padding: "10px 18px",
+            background: "var(--sw-muted)",
+            borderBottom: "1px solid var(--sw-border)",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexShrink: 0,
+            fontSize: 12.5,
+          }}
+        >
+          <div>
+            <strong>
+              {active.parent_workflow_id
+                ? "These changes were published to your live workflow."
+                : "This workflow draft is archived."}
+            </strong>{" "}
+            <span style={{ opacity: 0.72 }}>
+              {active.parent_workflow_id
+                ? "This temporary sandbox test copy is read-only and its sandbox agents were cleaned up."
+                : "Read-only snapshot — sandbox agents were cleaned up, so no edits or syncs can run here."}
+            </span>
+          </div>
+          {active.parent_workflow_id ? (
+            <button
+              type="button"
+              onClick={() => navigate(`/workflows/${active.parent_workflow_id}`)}
+              style={{ ...solidBtnStyle, height: 28, padding: "0 12px" }}
+            >
+              Go to Live Workflow →
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleRestoreArchived(active.id, true)}
+              style={{ ...solidBtnStyle, height: 28, padding: "0 12px" }}
+            >
+              Restore Draft
+            </button>
+          )}
+        </div>
       )}
 
       {error && (
@@ -2028,14 +2363,15 @@ export default function WorkflowsPage() {
                 isSandbox={isSandbox}
                 activeHandoffKey={activeHandoffKey}
                 renderConnectorLogo={renderConnectorLogo}
-                onSetConnectorTier={handleSetConnectorTier}
-                onRemoveConnector={handleRemoveConnector}
+                onSetConnectorTier={isArchived ? undefined : handleSetConnectorTier}
+                onRemoveConnector={isArchived ? undefined : handleRemoveConnector}
                 onConnectService={(slug) => navigate(`/connectors/${slug}`)}
+                onManageRoomAgents={() => navigate("/agents")}
                 loadConnectorResources={listConnectorResources}
-                onUpdateRoom={handleUpdateRoom}
-                onRemoveRoom={handleRemoveRoom}
-                onRemoveHandoff={handleRemoveHandoff}
-                onAddRoom={handleAddRoom}
+                onUpdateRoom={isArchived ? undefined : handleUpdateRoom}
+                onRemoveRoom={isArchived ? undefined : handleRemoveRoom}
+                onRemoveHandoff={isArchived ? undefined : handleRemoveHandoff}
+                onAddRoom={isArchived ? undefined : handleAddRoom}
               />
 
               {showYaml && (
@@ -2215,28 +2551,32 @@ export default function WorkflowsPage() {
                   </div>
 
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      disabled={provisioningAgents || busy}
-                      onClick={handleProvisionSandboxAgents}
-                      style={liveAgentsInRoom.length > 0 ? subtleInlineActionStyle : compactSolidBtnStyle}
-                    >
-                      <Bot size={12} aria-hidden />
-                      {provisioningAgents
-                        ? "Starting..."
-                        : liveAgentsInRoom.length > 0
-                          ? "Sync agents"
-                          : "Start Sandbox agents"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleSweepSandbox}
-                      style={matActionBtnStyle}
-                      title="Clear simulated messages from this sandbox"
-                    >
-                      <Eraser size={11} aria-hidden /> Reset
-                    </button>
+                    {!isArchived && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={provisioningAgents || busy}
+                          onClick={handleProvisionSandboxAgents}
+                          style={liveAgentsInRoom.length > 0 ? subtleInlineActionStyle : compactSolidBtnStyle}
+                        >
+                          <Bot size={12} aria-hidden />
+                          {provisioningAgents
+                            ? "Starting..."
+                            : liveAgentsInRoom.length > 0
+                              ? "Sync agents"
+                              : "Start Sandbox agents"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={handleSweepSandbox}
+                          style={matActionBtnStyle}
+                          title="Clear simulated messages from this sandbox"
+                        >
+                          <Eraser size={11} aria-hidden /> Reset
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() =>

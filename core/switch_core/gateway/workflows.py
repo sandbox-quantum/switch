@@ -156,9 +156,13 @@ async def list_workflows(
 
 @router.get("/starters")
 async def list_starters(
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    service: Annotated[WorkflowService, Depends(get_workflow_service)],
 ) -> list[WorkflowStarterView]:
-    return list(list_workflow_starters())
+    builtin = list(list_workflow_starters())
+    saved = await service.list_saved_workflow_templates(session, user=user)
+    return [*builtin, *saved]
 
 
 @router.post("/import", status_code=201)
@@ -203,7 +207,11 @@ async def list_workflow_connector_resources(
         ) from exc
     if result is None:
         return WorkflowConnectorResourcesView(
-            service=service_slug, resource_kind="account", items=[]
+            service=service_slug,
+            resource_kind="account",
+            resource_label=None,
+            single_group_only=False,
+            items=[],
         )
     items: list[WorkflowConnectorResourceItem] = []
     for group in result.groups:
@@ -213,9 +221,18 @@ async def list_workflow_connector_resources(
                     id=item.id, label=item.label, group=group.label
                 )
             )
+    raw_kind = (result.resource_kind or "").strip()
+    resource_label = (
+        raw_kind.replace("_", " ").replace("-", " ").title()
+        if raw_kind and raw_kind.lower() != "account"
+        else None
+    )
+    single_group_only = result.resource_key == "repositories" and len(result.groups) > 0
     return WorkflowConnectorResourcesView(
         service=service_slug,
         resource_kind=result.resource_kind,
+        resource_label=resource_label,
+        single_group_only=single_group_only,
         items=items,
         hint=result.hint,
     )

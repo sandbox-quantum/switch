@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,7 @@ from switch_core.db.models import (
     AgentSessionActivityItem,
     Client,
     ClientRoom,
+    CollaborationBridge,
     Message,
     Room,
     ServiceConnection,
@@ -59,8 +60,10 @@ from switch_core.room_service import RoleSpec, RoomCreateConfig, RoomService
 from switch_core.user_changes import ROOM as ROOM_CHANGE_KIND
 from switch_core.user_changes import UserChangePublisher
 from switch_core.workflows.compiler import (
+    WORKFLOW_SPEC_COMMENT_PREFIX,
     compile_workflow_to_template_v2,
     export_workflow_yaml,
+    extract_workflow_spec_from_template,
 )
 from switch_core.workflows.models import (
     ConnectorStatusView,
@@ -83,7 +86,12 @@ from switch_core.workflows.models import (
     WorkflowRoomView,
     WorkflowSpec,
     WorkflowSpecPatch,
+    WorkflowSummaryRoomView,
     WorkflowSummaryView,
+)
+from switch_core.workflows.starters import (
+    WorkflowStarterSampleEvent,
+    WorkflowStarterView,
 )
 from switch_core.workflows.store import WorkflowDraftStore, WorkflowRevisionConflict
 
@@ -321,7 +329,82 @@ class WorkflowService:
         rows = await self._workflows.list_for_owner(
             session, user.id, include_archived=include_archived
         )
-        return [self._summary_view(row) for row in rows]
+        if not rows:
+            return []
+        workflow_ids = [r.id for r in rows]
+        room_rows = (
+            await session.execute(
+                select(Room, CollaborationBridge.type)
+                .outerjoin(
+                    CollaborationBridge,
+                    (CollaborationBridge.tenant_id == Room.tenant_id)
+                    & (CollaborationBridge.id == Room.bridge_id),
+                )
+                .where(
+                    Room.tenant_id == require_tenant_id(),
+                    Room.workflow_id.in_(workflow_ids),
+                )
+            )
+        ).all()
+        rooms_by_id: dict[str, tuple[Room, str | None]] = {
+            room.id: (room, bridge_type) for room, bridge_type in room_rows
+        }
+        return [self._summary_view(row, rooms_by_id=rooms_by_id) for row in rows]
+
+    async def list_saved_workflow_templates(
+        self,
+        session: AsyncSession,
+        *,
+        user: User,
+    ) -> list[WorkflowStarterView]:
+        """Return workspace templates that carry a lossless `workflow_spec`."""
+        stmt = (
+            select(Template)
+            .where(
+                Template.tenant_id == require_tenant_id(),
+                or_(
+                    Template.owner_id == user.id,
+                    Template.read_visibility == "public",
+                ),
+                Template.content.contains(WORKFLOW_SPEC_COMMENT_PREFIX),
+            )
+            .order_by(Template.updated_at.desc())
+            .limit(40)
+        )
+        rows = (await session.execute(stmt)).scalars().all()
+        starters: list[WorkflowStarterView] = []
+        for tmpl in rows:
+            spec = extract_workflow_spec_from_template(tmpl.content)
+            if spec is None or not spec.rooms:
+                continue
+            logos: list[str] = []
+            for room in spec.rooms:
+                for conn in room.connectors:
+                    if conn.tier != "off" and conn.service not in logos:
+                        logos.append(conn.service)
+            first_room = spec.rooms[0]
+            starters.append(
+                WorkflowStarterView(
+                    id=f"template:{tmpl.id}",
+                    title=tmpl.name,
+                    subtitle=(
+                        tmpl.description
+                        or spec.description
+                        or f"Saved workflow template ({len(spec.rooms)} "
+                        f"{'room' if len(spec.rooms) == 1 else 'rooms'})"
+                    ),
+                    logos=logos,
+                    source="template",
+                    template_id=tmpl.id,
+                    sample_event=WorkflowStarterSampleEvent(
+                        room_key=first_room.key,
+                        label=f"Test {first_room.name}",
+                        body=f"Sample event for {first_room.name}.",
+                    ),
+                    spec=spec.model_copy(update={"title": tmpl.name}),
+                )
+            )
+        return starters
 
     async def get_workflow(
         self,
@@ -1885,8 +1968,47 @@ class WorkflowService:
             swept.append(room.id)
         return swept, total_deleted
 
-    def _summary_view(self, draft: WorkflowDraft) -> WorkflowSummaryView:
+    def _summary_view(
+        self,
+        draft: WorkflowDraft,
+        *,
+        rooms_by_id: Mapping[str, tuple[Room, str | None]] | None = None,
+    ) -> WorkflowSummaryView:
         spec = WorkflowSpec.model_validate(draft.spec_json)
+        room_summaries: list[WorkflowSummaryRoomView] = []
+        agent_names: list[str] = []
+        for rspec in spec.rooms:
+            for agent in rspec.agents:
+                if agent.name not in agent_names:
+                    agent_names.append(agent.name)
+            row_pair = (
+                rooms_by_id.get(rspec.room_id)
+                if rooms_by_id is not None and rspec.room_id
+                else None
+            )
+            if row_pair is not None:
+                row, bridge_type = row_pair
+                platform = (bridge_type or "switch").lower() if row.bridge_id else "switch"
+                room_summaries.append(
+                    WorkflowSummaryRoomView(
+                        key=rspec.key,
+                        room_id=row.id,
+                        name=row.name,
+                        platform=platform,
+                        bridge_id=row.bridge_id,
+                        external_channel_id=row.external_channel_id,
+                        channel_type=row.channel_type,
+                    )
+                )
+            else:
+                room_summaries.append(
+                    WorkflowSummaryRoomView(
+                        key=rspec.key,
+                        room_id=rspec.room_id,
+                        name=rspec.name,
+                        platform="switch",
+                    )
+                )
         return WorkflowSummaryView(
             id=draft.id,
             owner_id=draft.owner_id,
@@ -1897,6 +2019,8 @@ class WorkflowService:
             source_template_id=draft.source_template_id,
             group_id=draft.group_id,
             counts=_spec_counts(spec),
+            room_summaries=room_summaries,
+            agent_names=agent_names,
             created_at=draft.created_at,
             updated_at=draft.updated_at,
         )
@@ -2544,7 +2668,13 @@ class WorkflowService:
                 ):
                     resource_key = "repositories"
                 if resource_key:
-                    resources = {resource_key: [scope_clean]}
+                    scope_items = [
+                        item.strip()
+                        for item in scope_clean.split(",")
+                        if item.strip()
+                    ]
+                    if scope_items:
+                        resources = {resource_key: scope_items}
 
             for agent in agents_in_room:
                 try:

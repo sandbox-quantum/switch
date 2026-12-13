@@ -12,6 +12,7 @@ from switch_core.template_v2 import compile_v2, is_v2_text
 from switch_core.workflows.compiler import (
     compile_workflow_to_template_v2,
     export_workflow_yaml,
+    extract_workflow_spec_from_template,
     parse_imported_workflow_yaml,
 )
 from switch_core.workflows.models import (
@@ -242,6 +243,22 @@ class TestWorkflowCompiler:
         assert reimported.verification_scenarios == [
             "Drop a PagerDuty link and verify handoff."
         ]
+
+    def test_compiled_template_v2_embeds_lossless_workflow_spec_comment(self) -> None:
+        spec = _incident_response_spec()
+        compiled = compile_workflow_to_template_v2(spec)
+        extracted = extract_workflow_spec_from_template(compiled)
+        assert extracted is not None
+        assert extracted.title == spec.title
+        assert len(extracted.rooms) == 2
+        assert extracted.rooms[0].triggers == spec.rooms[0].triggers
+        assert extracted.rooms[0].skills == spec.rooms[0].skills
+        assert extracted.handoffs == spec.handoffs
+
+        # Importing a saved Template v2 workflow YAML directly restores the lossless spec.
+        reimported = parse_imported_workflow_yaml(compiled)
+        assert reimported.rooms[0].triggers == spec.rooms[0].triggers
+        assert reimported.handoffs == spec.handoffs
 
 
 class TestWorkflowSpecValidation:
