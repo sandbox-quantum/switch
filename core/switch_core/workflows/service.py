@@ -24,6 +24,7 @@ from switch_core.connections.loader import CATALOG
 from switch_core.connections.loader import Connection as CatalogConnection
 from switch_core.db.models import (
     Agent,
+    AgentSessionActivityItem,
     Client,
     ClientRoom,
     Message,
@@ -53,7 +54,7 @@ from switch_core.delivery.room_triggers import (
     evaluate_reaction_triggers,
 )
 from switch_core.delivery.router import MessageRouter
-from switch_core.messages.row import message_row, new_event_id
+from switch_core.messages.row import message_row, new_event_id, thread_root_of
 from switch_core.room_service import RoleSpec, RoomCreateConfig, RoomService
 from switch_core.user_changes import ROOM as ROOM_CHANGE_KIND
 from switch_core.user_changes import UserChangePublisher
@@ -2146,7 +2147,7 @@ class WorkflowService:
         *,
         workflow_id: str,
         user: User,
-        limit: int = 10,
+        limit: int = 25,
     ) -> dict[str, list[dict[str, Any]]]:
         """Return recent messages per workflow room so Switch Buddy can inspect sandbox runs."""
         draft = await self._require_owned(session, workflow_id, user.id)
@@ -2163,6 +2164,7 @@ class WorkflowService:
                         .where(
                             Message.tenant_id == tenant_id,
                             Message.room_id == rspec.room_id,
+                            Message.event_type == MESSAGE_EVENT_TYPE,
                         )
                         .order_by(Message.seq.desc())
                         .limit(limit)
@@ -2174,18 +2176,117 @@ class WorkflowService:
             messages_list: list[dict[str, Any]] = []
             for m in reversed(rows):
                 content = m.content if isinstance(m.content, dict) else {}
+                thread_root = m.thread_root_event_id or thread_root_of(content)
                 messages_list.append(
                     {
                         "id": m.id,
+                        "event_id": m.transport_event_id,
                         "seq": m.seq,
                         "sender": m.sender_name or m.sender_id,
-                        "body": str(content.get("body") or ""),
-                        "thread_root_id": content.get("thread_root_id"),
-                        "sent_at": m.sent_at,
+                        "body": str(content.get("body") or m.body or ""),
+                        "thread_root_id": thread_root,
+                        "sent_at": (
+                            m.sent_at.isoformat()
+                            if hasattr(m.sent_at, "isoformat")
+                            else m.sent_at
+                        ),
                     }
                 )
             out[rspec.key] = messages_list
         return out
+
+    async def get_sandbox_audit_trace(
+        self,
+        session: AsyncSession,
+        *,
+        workflow_id: str,
+        user: User,
+        limit: int = 40,
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+        """Return per-room tool call activity trace and live connector grants for Buddy auditing."""
+        draft = await self._require_owned(session, workflow_id, user.id)
+        spec = WorkflowSpec.model_validate(draft.spec_json)
+        tenant_id = require_tenant_id()
+        tool_traces: dict[str, list[dict[str, Any]]] = {}
+        effective_grants: dict[str, list[dict[str, Any]]] = {}
+
+        for rspec in spec.rooms:
+            if not rspec.room_id:
+                continue
+
+            agent_rows = (
+                await session.execute(
+                    select(Agent.id, Agent.name, room_agents.c.alias)
+                    .join(room_agents, room_agents.c.agent_id == Agent.id)
+                    .where(
+                        room_agents.c.tenant_id == tenant_id,
+                        room_agents.c.room_id == rspec.room_id,
+                    )
+                )
+            ).all()
+            agent_label_by_id = {
+                a_id: (a_alias or a_name) for a_id, a_name, a_alias in agent_rows
+            }
+
+            activity_rows = (
+                (
+                    await session.execute(
+                        select(AgentSessionActivityItem)
+                        .where(
+                            AgentSessionActivityItem.tenant_id == tenant_id,
+                            AgentSessionActivityItem.room_id == rspec.room_id,
+                            AgentSessionActivityItem.kind == "tool-activity",
+                        )
+                        .order_by(AgentSessionActivityItem.occurred_at.desc())
+                        .limit(limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            tool_traces[rspec.key] = [
+                {
+                    "agent": agent_label_by_id.get(item.agent_id, item.agent_id),
+                    "tool": item.title,
+                    "status": item.status,
+                    "thread_id": item.thread_id,
+                    "detail": (item.text[:240] if item.text else ""),
+                    "occurred_at": item.occurred_at.isoformat(),
+                }
+                for item in reversed(activity_rows)
+            ]
+
+            room_grants: list[dict[str, Any]] = []
+            if agent_label_by_id:
+                grant_rows = (
+                    (
+                        await session.execute(
+                            select(ServiceGrant)
+                            .where(
+                                ServiceGrant.tenant_id == tenant_id,
+                                ServiceGrant.agent_id.in_(list(agent_label_by_id)),
+                            )
+                            .order_by(ServiceGrant.service)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for g in grant_rows:
+                    room_grants.append(
+                        {
+                            "agent": agent_label_by_id.get(g.agent_id, g.agent_id),
+                            "service": g.service,
+                            "access": g.access,
+                            "destructive_mode": g.destructive_mode,
+                            "tool_mode": g.tool_mode,
+                            "tools": list(g.tools or []),
+                            "resources": dict(g.resources or {}),
+                        }
+                    )
+            effective_grants[rspec.key] = room_grants
+
+        return tool_traces, effective_grants
 
     async def _sync_room_agent_grants(
         self,

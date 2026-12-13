@@ -336,13 +336,16 @@ async def workflow_create_draft(
 @operation
 async def workflow_get(workflow_id: str) -> dict[str, Any]:
     """Fetch a workflow draft or live workflow by id, including sandbox rooms,
-    connector ceilings, provisioned agents, granted connectors, and recent sandbox messages.
+    connector ceilings, provisioned agents, granted connectors, recent sandbox
+    messages (with `event_id` and `thread_root_id`), tool-call traces, and
+    effective per-agent connector grants.
 
     Args:
         workflow_id: The workflow's UUID.
 
     Returns:
-        Full WorkflowDetailView dictionary plus `sandbox_conversations` (last 10 messages per room).
+        Full WorkflowDetailView dictionary plus `sandbox_conversations`,
+        `sandbox_tool_traces`, and `sandbox_effective_grants` keyed by room key.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()
@@ -356,12 +359,20 @@ async def workflow_get(workflow_id: str) -> dict[str, Any]:
                 session, workflow_id=workflow_id, user=owner
             )
             sandbox_conversations = await service.get_sandbox_room_messages(
-                session, workflow_id=workflow_id, user=owner, limit=10
+                session, workflow_id=workflow_id, user=owner, limit=25
+            )
+            (
+                sandbox_tool_traces,
+                sandbox_effective_grants,
+            ) = await service.get_sandbox_audit_trace(
+                session, workflow_id=workflow_id, user=owner, limit=40
             )
         except WorkflowError as exc:
             raise _translate_workflow_error(exc) from None
         payload = detail.model_dump(mode="json")
         payload["sandbox_conversations"] = sandbox_conversations
+        payload["sandbox_tool_traces"] = sandbox_tool_traces
+        payload["sandbox_effective_grants"] = sandbox_effective_grants
         return payload
 
 

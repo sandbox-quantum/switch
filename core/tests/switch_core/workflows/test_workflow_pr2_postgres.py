@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -37,6 +37,7 @@ from switch_core.connections.loader import CATALOG
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
+    AgentSessionActivityItem,
     Message,
     Room,
     ServiceGrant,
@@ -57,6 +58,7 @@ from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.delivery.room_triggers import WORKFLOW_HANDOFF_KEY
+from switch_core.messages.row import message_row, new_event_id
 from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.room_service import RoomService
 from switch_core.tenant_context import tenant_scope
@@ -469,16 +471,80 @@ class TestSwitchBuddyWorkflowTools:
                             tier="write",
                         )
 
-                    # Inject sandbox chatter & sweep via Buddy tool.
-                    await wf_service.inject_sandbox_event(
+                    # Inject sandbox chatter, a threaded reply, and a tool-activity item,
+                    # and verify `workflow_get` exposes accurate `thread_root_id`, `event_id`,
+                    # and `sandbox_tool_traces` before sweeping.
+                    ev = await wf_service.inject_sandbox_event(
                         session,
                         workflow_id=wf_id,
                         user=owner,
                         room_key="triage",
                         body="Test chatter",
                     )
+                    triage_room_id = created["rooms"][0]["room_id"]
+                    triage_row = await session.get(Room, triage_room_id)
+                    assert triage_row is not None
+                    reply_event_id = new_event_id()
+                    reply_msg = message_row(
+                        room_id=triage_room_id,
+                        event_id=reply_event_id,
+                        sender_id="@reviewer:test.local",
+                        sender_client_id=None,
+                        sender_name="pr-reviewer",
+                        event_type="m.room.message",
+                        content={
+                            "msgtype": "m.text",
+                            "body": "Threaded reply",
+                            "m.relates_to": {
+                                "rel_type": "m.thread",
+                                "event_id": ev.event_id,
+                            },
+                        },
+                        client_txn_id=None,
+                    )
+                    routed = await wf_service._router.store(
+                        session,
+                        tenant_id=TENANT_ZERO_ID,
+                        room_id=triage_room_id,
+                        transport_room_id=triage_row.transport_room_id,
+                        message=reply_msg,
+                        attachments=[],
+                    )
+                    session.add(
+                        AgentSessionActivityItem(
+                            tenant_id=TENANT_ZERO_ID,
+                            agent_id=buddy.id,
+                            session_id="sess-1",
+                            turn_id="turn-1",
+                            item_id="item-1",
+                            kind="tool-activity",
+                            revision=1,
+                            status="completed",
+                            title="github.get_pull_request",
+                            text="GET /repos/org/repo/pulls/1",
+                            room_id=triage_room_id,
+                            thread_id=ev.event_id,
+                            occurred_at=datetime.now(UTC),
+                        )
+                    )
+                    await session.commit()
+                    routed.committed()
+
+                    inspected = await workflow_get(workflow_id=wf_id)
+                    triage_msgs = inspected["sandbox_conversations"]["triage"]
+                    assert len(triage_msgs) == 2
+                    assert triage_msgs[0]["event_id"] == ev.event_id
+                    assert triage_msgs[0]["thread_root_id"] is None
+                    assert triage_msgs[1]["event_id"] == reply_event_id
+                    assert triage_msgs[1]["thread_root_id"] == ev.event_id
+
+                    triage_tools = inspected["sandbox_tool_traces"]["triage"]
+                    assert len(triage_tools) == 1
+                    assert triage_tools[0]["tool"] == "github.get_pull_request"
+                    assert triage_tools[0]["thread_id"] == ev.event_id
+
                     swept = await workflow_sweep_sandbox(workflow_id=wf_id)
-                    assert swept["messages_deleted"] == 1
+                    assert swept["messages_deleted"] == 2
 
                     # Promote refused while pagerduty/notion are unconnected.
                     with pytest.raises(ValueError, match="Connect required service"):
@@ -498,6 +564,7 @@ class TestSwitchBuddyWorkflowTools:
                         await workflow_sweep_sandbox(workflow_id=wf_id)
 
                     # Verify DB room state flipped in-place to live.
+                    session.expire_all()
                     triage_room = await session.get(
                         Room, promoted["workflow"]["rooms"][0]["room_id"]
                     )
