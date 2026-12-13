@@ -1,6 +1,7 @@
 {
   "_generated": "by scripts/e2e_surface.py; do not edit. Run `just e2e-surface`.",
   "operations": [
+    "add_reaction",
     "add_users_to_room",
     "archive_room",
     "assume_role",
@@ -28,6 +29,7 @@
     "get_template",
     "get_template_guide",
     "get_template_status",
+    "handoff_to_linked_room",
     "invite_agent_to_room",
     "invite_to_workspace",
     "link_rooms",
@@ -55,6 +57,7 @@
     "release_role",
     "remove_agent_from_room",
     "remove_agent_service",
+    "remove_reaction",
     "remove_users_from_room",
     "request_agent_deletion",
     "request_agent_rule",
@@ -69,7 +72,14 @@
     "update_room",
     "update_room_document",
     "update_room_schedule",
-    "update_template"
+    "update_template",
+    "workflow_create_draft",
+    "workflow_get",
+    "workflow_inject_sandbox_event",
+    "workflow_promote",
+    "workflow_set_connector",
+    "workflow_sweep_sandbox",
+    "workflow_update_spec"
   ],
   "gatewayRoutes": [
     {
@@ -359,6 +369,11 @@
     },
     {
       "route": "DELETE /gateway/trust-settings",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/workflows/{workflow_id}",
       "auth": "session",
       "flags": []
     },
@@ -1174,6 +1189,31 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/workflows",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/workflows/connectors/{service_slug}/resources",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/workflows/starters",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/workflows/{workflow_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/workflows/{workflow_id}/export",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/workspace/guardrails",
       "auth": "session",
       "flags": []
@@ -1285,6 +1325,11 @@
     },
     {
       "route": "PATCH /gateway/tenants/{tenant_id}/members/{user_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PATCH /gateway/workflows/{workflow_id}",
       "auth": "session",
       "flags": []
     },
@@ -2080,6 +2125,51 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/workflows",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/workflows/import",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/workflows/{workflow_id}/apply-to-live",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/workflows/{workflow_id}/fork-sandbox",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/workflows/{workflow_id}/promote",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/workflows/{workflow_id}/restore",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/workflows/{workflow_id}/sandbox/agents",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/workflows/{workflow_id}/sandbox/events",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/workflows/{workflow_id}/sandbox/sweep",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "PUT /gateway/agents/{agent_id}/addressing-policy",
       "auth": "session",
       "flags": []
@@ -2263,6 +2353,11 @@
     },
     {
       "route": "PUT /gateway/trust-settings",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/workflows/{workflow_id}/rooms/{room_key}/connectors/{service_slug}",
       "auth": "session",
       "flags": []
     },

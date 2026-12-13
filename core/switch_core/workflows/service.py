@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -93,6 +93,7 @@ MAX_ACTIVE_SANDBOX_WORKFLOWS_PER_USER = 10
 SWEEP_BATCH_SIZE = 500
 WORKFLOW_ROOM_KEY_META = "workflow_room_key"
 WORKFLOW_TRIGGERS_META = "workflow_triggers"
+WORKFLOW_OWNER_META = "workflow_owner"
 WORKFLOW_HANDOFFS_META = "workflow_handoffs"
 
 
@@ -437,6 +438,8 @@ class WorkflowService:
         is_admin: bool = False,
         is_operator: bool = False,
         broker: Any = None,
+        management: Any = None,
+        protocol: Any = None,
     ) -> WorkflowDetailView:
         draft = await self._require_owned(session, workflow_id, user.id)
         if draft.lifecycle == "archived":
@@ -553,6 +556,20 @@ class WorkflowService:
             )
         )
         await session.commit()
+
+        if is_sandbox and patch.rooms is not None:
+            keep_declared_by_room = {
+                r.key: {a.name.lower() for a in r.agents} for r in final_spec.rooms
+            }
+            await self._cleanup_workflow_agents(
+                session,
+                workflow_id=draft.id,
+                user=user,
+                management=management,
+                protocol=protocol,
+                keep_declared_by_room=keep_declared_by_room,
+                sandbox_only=True,
+            )
 
         if broker is not None:
             for rspec in final_spec.rooms:
@@ -877,6 +894,9 @@ class WorkflowService:
         template_name: str | None = None,
         expected_revision: int | None = None,
         is_operator: bool = False,
+        broker: Any = None,
+        management: Any = None,
+        protocol: Any = None,
     ) -> WorkflowPromoteResult:
         draft = await self._require_owned(session, workflow_id, user.id)
         if draft.lifecycle != "draft":
@@ -919,6 +939,17 @@ class WorkflowService:
                 "Private-only workflow rooms cannot be bound to public channels.",
                 private_channel_violations=private_violations,
             )
+
+        # Gate 3: Pre-flight validate all requested messaging channel bindings
+        # BEFORE sweeping sandbox history or committing `lifecycle="live"` so a
+        # bad channel ID, offline bridge, or public Slack/Discord channel never
+        # leaves a workflow half-promoted.
+        await self._preflight_channel_bindings(
+            spec=spec,
+            bindings=bindings,
+            acting_user_id=user.id,
+            acting_is_operator=is_operator,
+        )
 
         rooms = await self._workflows.list_workflow_rooms(session, draft.id)
         rooms_by_id = {room.id: room for room in rooms}
@@ -1006,6 +1037,56 @@ class WorkflowService:
                 acting_user_id=user.id,
                 acting_is_operator=is_operator,
             )
+
+        # Step 5b: Graduate workflow-owned agents in-place (`is_sandbox=False`),
+        # refreshing live `AGENT.md` instructions and syncing live `ServiceGrant`s.
+        await self._refresh_workflow_agents(
+            session,
+            workflow_id=draft.id,
+            spec=spec,
+            is_sandbox=False,
+            room_ids_by_key=room_ids_by_key,
+            user=user,
+            management=management,
+            protocol=protocol,
+            broker=broker,
+        )
+        # If the user promoted directly from the Board without starting agents
+        # in Sandbox first, best-effort provision live agents on their online device.
+        if management is not None and protocol is not None:
+            any_empty_room = False
+            for rspec in spec.rooms:
+                if not rspec.room_id or not rspec.agents:
+                    continue
+                member_count = (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(room_agents)
+                        .where(
+                            room_agents.c.tenant_id == require_tenant_id(),
+                            room_agents.c.room_id == rspec.room_id,
+                        )
+                    )
+                ).scalar_one()
+                if member_count == 0:
+                    any_empty_room = True
+                    break
+            if any_empty_room:
+                try:
+                    await self.provision_sandbox_agents(
+                        session,
+                        workflow_id=draft.id,
+                        user=user,
+                        management=management,
+                        protocol=protocol,
+                        broker=broker,
+                    )
+                except WorkflowError as exc:
+                    logger.info(
+                        "Promote skipped auto-provisioning live agents for workflow %s: %s",
+                        draft.id,
+                        exc.message,
+                    )
 
         # Step 6: Post each room's `kickoff` message as the first live message.
         kickoffs_posted: dict[str, str] = {}
@@ -1162,6 +1243,9 @@ class WorkflowService:
         expected_live_revision: int | None = None,
         is_admin: bool = False,
         is_operator: bool = False,
+        broker: Any = None,
+        management: Any = None,
+        protocol: Any = None,
     ) -> WorkflowDetailView:
         fork = await self._require_owned(session, fork_workflow_id, user.id)
         if fork.lifecycle != "sandbox_fork" or fork.parent_workflow_id is None:
@@ -1276,6 +1360,28 @@ class WorkflowService:
         )
         await session.commit()
 
+        # Tear down temporary sandbox agents owned by the fork so they never
+        # clutter the user's roster, and refresh the Live parent's agents/grants.
+        await self._cleanup_workflow_agents(
+            session,
+            workflow_id=fork.id,
+            user=user,
+            management=management,
+            protocol=protocol,
+            sandbox_only=True,
+        )
+        await self._refresh_workflow_agents(
+            session,
+            workflow_id=parent.id,
+            spec=final_live_spec,
+            is_sandbox=False,
+            room_ids_by_key=live_room_ids_by_key,
+            user=user,
+            management=management,
+            protocol=protocol,
+            broker=broker,
+        )
+
         refreshed = await self._require_owned(session, parent.id, user.id)
         self._publish_change(require_tenant_id(), user.id)
         return await self._detail_view(session, refreshed, user.id)
@@ -1288,6 +1394,8 @@ class WorkflowService:
         *,
         workflow_id: str,
         user: User,
+        management: Any = None,
+        protocol: Any = None,
     ) -> WorkflowSummaryView:
         draft = await self._require_owned(session, workflow_id, user.id)
         if draft.lifecycle == "archived":
@@ -1317,6 +1425,18 @@ class WorkflowService:
             )
         )
         await session.commit()
+
+        # Remove workflow-owned sandbox agents when discarding a draft/fork so
+        # deleted drafts never leave behind duplicate orphan agents.
+        if draft.lifecycle != "live":
+            await self._cleanup_workflow_agents(
+                session,
+                workflow_id=draft.id,
+                user=user,
+                management=management,
+                protocol=protocol,
+                sandbox_only=True,
+            )
 
         refreshed = await self._require_owned(session, draft.id, user.id)
         self._publish_change(require_tenant_id(), user.id)
@@ -2101,6 +2221,28 @@ class WorkflowService:
                     )
 
                 agent_id = str(created_view["agent_id"])
+                # Stamp workflow ownership on the Agent row so draft/fork agents
+                # stay hidden from roster clutter and are cleaned up on archive.
+                agent_row = await session.get(Agent, agent_id)
+                if agent_row is not None:
+                    existing_meta = (
+                        dict(agent_row.metadata_)
+                        if isinstance(agent_row.metadata_, dict)
+                        else {}
+                    )
+                    existing_meta[WORKFLOW_OWNER_META] = {
+                        "workflow_id": workflow_id,
+                        "room_key": room_spec.key,
+                        "is_sandbox": is_sandbox,
+                        "workflow_title": spec.title,
+                    }
+                    await session.execute(
+                        update(Agent)
+                        .where(Agent.tenant_id == tenant_id, Agent.id == agent_id)
+                        .values(metadata_=existing_meta)
+                    )
+                    await session.commit()
+
                 await self._room_service.add_agents_to_room(
                     room_id=room_spec.room_id,
                     agent_ids=[agent_id],
@@ -2173,10 +2315,51 @@ class WorkflowService:
                 .scalars()
                 .all()
             )
+            rx_rows = (
+                (
+                    await session.execute(
+                        select(Message).where(
+                            Message.tenant_id == tenant_id,
+                            Message.room_id == rspec.room_id,
+                            Message.event_type == "m.reaction",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            reactions_by_target: dict[str, dict[str, list[str]]] = {}
+            for rx in rx_rows:
+                rel = (
+                    rx.content.get("m.relates_to")
+                    if isinstance(rx.content, dict)
+                    else None
+                )
+                if (
+                    isinstance(rel, dict)
+                    and rel.get("rel_type") == "m.annotation"
+                    and isinstance(rel.get("event_id"), str)
+                    and isinstance(rel.get("key"), str)
+                ):
+                    target_id = rel["event_id"]
+                    emoji_key = rel["key"]
+                    sender_label = rx.sender_name or rx.sender_id
+                    bucket = reactions_by_target.setdefault(target_id, {}).setdefault(
+                        emoji_key, []
+                    )
+                    if sender_label not in bucket:
+                        bucket.append(sender_label)
+
             messages_list: list[dict[str, Any]] = []
             for m in reversed(rows):
                 content = m.content if isinstance(m.content, dict) else {}
                 thread_root = m.thread_root_event_id or thread_root_of(content)
+                msg_reactions = [
+                    {"emoji": emoji_key, "count": len(senders), "senders": senders}
+                    for emoji_key, senders in reactions_by_target.get(
+                        m.transport_event_id, {}
+                    ).items()
+                ]
                 messages_list.append(
                     {
                         "id": m.id,
@@ -2185,6 +2368,7 @@ class WorkflowService:
                         "sender": m.sender_name or m.sender_id,
                         "body": str(content.get("body") or m.body or ""),
                         "thread_root_id": thread_root,
+                        "reactions": msg_reactions,
                         "sent_at": (
                             m.sent_at.isoformat()
                             if hasattr(m.sent_at, "isoformat")
@@ -2341,12 +2525,26 @@ class WorkflowService:
             destructive_mode = "allow" if conn_spec.tier == "destructive" else "off"
             resources: dict[str, Any] = {}
             scope_clean = (conn_spec.scope or "").strip()
-            if (
-                conn_spec.service == "github"
-                and "/" in scope_clean
-                and not scope_clean.startswith("<")
-            ):
-                resources = {"repositories": [scope_clean]}
+            if scope_clean and not scope_clean.startswith("<"):
+                resource_key: str | None = None
+                try:
+                    grant_res = await broker.list_grant_resources(
+                        session, owner_id=user.id, service=conn_spec.service
+                    )
+                    if grant_res is not None and getattr(
+                        grant_res, "resource_key", None
+                    ):
+                        resource_key = str(grant_res.resource_key)
+                except Exception:
+                    resource_key = None
+                if (
+                    resource_key is None
+                    and conn_spec.service == "github"
+                    and "/" in scope_clean
+                ):
+                    resource_key = "repositories"
+                if resource_key:
+                    resources = {resource_key: [scope_clean]}
 
             for agent in agents_in_room:
                 try:
@@ -2373,6 +2571,272 @@ class WorkflowService:
                         exc,
                     )
         return notes
+
+    async def _preflight_channel_bindings(
+        self,
+        *,
+        spec: WorkflowSpec,
+        bindings: Mapping[str, RoomChannelBinding],
+        acting_user_id: str,
+        acting_is_operator: bool,
+    ) -> None:
+        """Validate all requested Slack/Discord channel bindings BEFORE sweeping or committing Live."""
+        if not bindings:
+            return
+        collab_lifecycle = getattr(self._room_service, "_collab_lifecycle", None)
+        if collab_lifecycle is None:
+            return
+
+        rooms_by_key = {r.key: r for r in spec.rooms}
+        private_violations: list[str] = []
+        for room_key, binding in bindings.items():
+            room_spec = rooms_by_key.get(room_key)
+            if room_spec is None or room_spec.room_id is None:
+                continue
+            try:
+                await self._room_service._require_tenant_bridge(binding.bridge_id)
+            except Exception as exc:
+                raise WorkflowValidationError(
+                    f"Messaging app for {room_spec.name} is unavailable: {exc}",
+                    code="bridge_unavailable",
+                ) from exc
+
+            collaboration_core = collab_lifecycle.get(binding.bridge_id)
+            if collaboration_core is None:
+                raise WorkflowValidationError(
+                    f"Messaging app for {room_spec.name} is not currently connected.",
+                    code="bridge_not_running",
+                )
+
+            if binding.external_channel_id is None:
+                try:
+                    await self._room_service._require_channel_creation(
+                        binding.bridge_id
+                    )
+                except Exception as exc:
+                    raise WorkflowValidationError(
+                        str(exc),
+                        code="channel_creation_disabled",
+                    ) from exc
+            else:
+                try:
+                    await self._room_service._check_existing_channel(
+                        collaboration_core,
+                        binding.bridge_id,
+                        binding.external_channel_id,
+                        acting_user_id=acting_user_id,
+                        acting_is_operator=acting_is_operator,
+                        except_room_id=room_spec.room_id,
+                    )
+                    actual_type = await collaboration_core.adapter.get_channel_type(
+                        binding.external_channel_id
+                    )
+                except Exception as exc:
+                    raise WorkflowValidationError(
+                        f"Cannot bind channel {binding.external_channel_id} for {room_spec.name}: {exc}",
+                        code="channel_binding_invalid",
+                    ) from exc
+                if room_spec.require_private and actual_type != "channel_private":
+                    private_violations.append(room_key)
+
+        if private_violations:
+            raise WorkflowPromoteBlockedError(
+                "Private-only workflow rooms cannot be bound to public channels.",
+                private_channel_violations=private_violations,
+            )
+
+    async def _cleanup_workflow_agents(
+        self,
+        session: AsyncSession,
+        *,
+        workflow_id: str,
+        user: User,
+        management: Any = None,
+        protocol: Any = None,
+        keep_declared_by_room: Mapping[str, set[str]] | None = None,
+        sandbox_only: bool = True,
+    ) -> list[str]:
+        """Stop and delete agents exclusively owned by `workflow_id`.
+
+        Never touches pre-existing user agents (those have no `workflow_owner`
+        metadata matching `workflow_id`).
+        """
+        tenant_id = require_tenant_id()
+        owned_agents = (
+            (
+                await session.execute(
+                    select(Agent).where(
+                        Agent.tenant_id == tenant_id,
+                        Agent.owner_id == user.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        targets: list[Agent] = []
+        for agent in owned_agents:
+            md = agent.metadata_ if isinstance(agent.metadata_, dict) else {}
+            owner_meta = md.get(WORKFLOW_OWNER_META)
+            if not isinstance(owner_meta, dict):
+                continue
+            if owner_meta.get("workflow_id") != workflow_id:
+                continue
+            if sandbox_only and owner_meta.get("is_sandbox") is not True:
+                continue
+            if keep_declared_by_room is not None:
+                room_key = owner_meta.get("room_key")
+                allowed_names = (
+                    keep_declared_by_room.get(str(room_key))
+                    if isinstance(room_key, str)
+                    else None
+                )
+                declared_token = (agent.display_name or agent.name).lower()
+                if allowed_names is not None and declared_token in allowed_names:
+                    continue
+            targets.append(agent)
+
+        deleted_ids: list[str] = []
+        for agent in targets:
+            if management is not None:
+                try:
+                    await management.delete_managed_agent(
+                        session, tenant_id, agent.id, owner_id=user.id
+                    )
+                except Exception:
+                    pass
+            if protocol is not None and hasattr(protocol, "delete_agent"):
+                try:
+                    await protocol.delete_agent(agent_id=agent.id)
+                    deleted_ids.append(agent.id)
+                    continue
+                except Exception as exc:
+                    logger.warning(
+                        "Failed deleting workflow agent %s via protocol: %s",
+                        agent.id,
+                        exc,
+                    )
+            await session.execute(
+                delete(room_agents).where(
+                    room_agents.c.tenant_id == tenant_id,
+                    room_agents.c.agent_id == agent.id,
+                )
+            )
+            await session.execute(
+                delete(ServiceGrant).where(
+                    ServiceGrant.tenant_id == tenant_id,
+                    ServiceGrant.agent_id == agent.id,
+                )
+            )
+            await session.execute(
+                delete(Agent).where(
+                    Agent.tenant_id == tenant_id,
+                    Agent.id == agent.id,
+                )
+            )
+            deleted_ids.append(agent.id)
+
+        if deleted_ids:
+            await session.commit()
+        return deleted_ids
+
+    async def _refresh_workflow_agents(
+        self,
+        session: AsyncSession,
+        *,
+        workflow_id: str,
+        spec: WorkflowSpec,
+        is_sandbox: bool,
+        room_ids_by_key: Mapping[str, str],
+        user: User,
+        management: Any = None,
+        protocol: Any = None,
+        broker: Any = None,
+    ) -> None:
+        """Update workflow-owned agents' lifecycle metadata, compiled instructions, and grants."""
+        from switch_core.management.schemas import DefinitionV1
+
+        tenant_id = require_tenant_id()
+        rooms_by_key = {r.key: r for r in spec.rooms}
+        owned_agents = (
+            (
+                await session.execute(
+                    select(Agent).where(
+                        Agent.tenant_id == tenant_id,
+                        Agent.owner_id == user.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for agent in owned_agents:
+            md = dict(agent.metadata_) if isinstance(agent.metadata_, dict) else {}
+            owner_meta = md.get(WORKFLOW_OWNER_META)
+            if (
+                not isinstance(owner_meta, dict)
+                or owner_meta.get("workflow_id") != workflow_id
+            ):
+                continue
+            updated_owner_meta = {
+                **owner_meta,
+                "is_sandbox": is_sandbox,
+                "workflow_title": spec.title,
+            }
+            md[WORKFLOW_OWNER_META] = updated_owner_meta
+            await session.execute(
+                update(Agent)
+                .where(Agent.tenant_id == tenant_id, Agent.id == agent.id)
+                .values(metadata_=md)
+            )
+
+            room_key = str(owner_meta.get("room_key") or "")
+            room_spec = rooms_by_key.get(room_key)
+            if (
+                room_spec is not None
+                and management is not None
+                and protocol is not None
+            ):
+                declared = (agent.display_name or agent.name).lower()
+                agent_spec = next(
+                    (a for a in room_spec.agents if a.name.lower() == declared),
+                    room_spec.agents[0] if room_spec.agents else None,
+                )
+                if agent_spec is not None:
+                    instructions = _compile_agent_instructions(
+                        agent_spec,
+                        room_spec,
+                        spec,
+                        is_sandbox=is_sandbox,
+                        room_ids_by_key=room_ids_by_key,
+                    )
+                    try:
+                        existing_def, _ = await management._owned_definition(
+                            session, tenant_id, user.id, agent.id
+                        )
+                        raw_def = dict(existing_def.definition or {})
+                        raw_def["instructions"] = instructions
+                        await management.patch_managed_agent(
+                            session,
+                            tenant_id,
+                            user.id,
+                            agent.id,
+                            definition=DefinitionV1.model_validate(raw_def),
+                            desired_state=None,
+                            controller_id=None,
+                            controller_id_given=False,
+                            protocol=protocol,
+                            expected_revision=None,
+                        )
+                    except Exception:
+                        pass
+
+        if broker is not None:
+            for room_spec in spec.rooms:
+                await self._sync_room_agent_grants(
+                    session, room_spec=room_spec, user=user, broker=broker
+                )
+        await session.commit()
 
     def _publish_change(self, tenant_id: str, user_id: str) -> None:
         if self._user_changes is not None:

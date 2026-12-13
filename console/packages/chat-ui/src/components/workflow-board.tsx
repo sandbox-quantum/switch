@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, FileText, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type {
   ConnectorStatusView,
   ConnectorTier,
@@ -12,7 +12,7 @@ import type {
 import { ConnectorLogoOrb } from "./connector-logo-orb";
 import { HandoffPill } from "./handoff-pill";
 
-const PROVIDERS = ["claude", "codex", "gemini"] as const;
+const PROVIDERS = ["claude", "codex", "antigravity", "gemini"] as const;
 
 export interface WorkflowBoardProps {
   spec: WorkflowSpec;
@@ -47,8 +47,116 @@ function triggerLabel(trigger: WorkflowTriggerSpec): string {
 function providerLabel(provider: string): string {
   if (provider === "claude") return "Claude";
   if (provider === "codex") return "Codex";
+  if (provider === "antigravity") return "Antigravity";
   if (provider === "gemini") return "Gemini";
   return provider;
+}
+
+const UPPERCASE_WORDS = new Set(["ui", "ci", "pr", "id", "url", "api", "loc", "sev"]);
+
+function humanizeRuleKey(key: string): string {
+  return key
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((part, idx) => {
+      const lower = part.toLowerCase();
+      if (UPPERCASE_WORDS.has(lower)) return lower.toUpperCase();
+      if (idx === 0) return lower[0].toUpperCase() + lower.slice(1);
+      return lower;
+    })
+    .join(" ");
+}
+
+function renderSkillOverrideValue(value: unknown): ReactNode {
+  if (typeof value === "boolean") {
+    return (
+      <span
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          padding: "1px 8px",
+          borderRadius: 999,
+          fontSize: 11,
+          fontWeight: 600,
+          background: value
+            ? "var(--sw-success-muted, rgba(21,128,61,0.12))"
+            : "var(--sw-muted, #f6f4f0)",
+          color: value
+            ? "var(--sw-success, #15803d)"
+            : "var(--sw-foreground, #1b1817)",
+          opacity: value ? 1 : 0.72,
+        }}
+      >
+        {value ? "On" : "Off"}
+      </span>
+    );
+  }
+  if (typeof value === "number" || typeof value === "string") {
+    return (
+      <span
+        style={{
+          fontSize: 12,
+          fontWeight: 500,
+          overflowWrap: "anywhere",
+          wordBreak: "break-word",
+        }}
+      >
+        {String(value)}
+      </span>
+    );
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return <span style={{ fontSize: 11.5, opacity: 0.55 }}>None</span>;
+    }
+    return (
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
+        {value.map((item, i) => (
+          <code
+            key={`${String(item)}-${i}`}
+            style={{
+              fontSize: 11,
+              lineHeight: 1.35,
+              padding: "2px 7px",
+              borderRadius: 6,
+              background: "var(--sw-muted, #f6f4f0)",
+              border: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
+              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+              maxWidth: "100%",
+              overflowWrap: "anywhere",
+              wordBreak: "break-word",
+            }}
+          >
+            {typeof item === "string" || typeof item === "number" || typeof item === "boolean"
+              ? String(item)
+              : JSON.stringify(item)}
+          </code>
+        ))}
+      </div>
+    );
+  }
+  if (value === null || value === undefined) {
+    return <span style={{ fontSize: 11.5, opacity: 0.55 }}>Not set</span>;
+  }
+  return (
+    <pre
+      style={{
+        margin: "4px 0 0",
+        padding: "6px 8px",
+        borderRadius: 8,
+        background: "var(--sw-muted, #f6f4f0)",
+        fontSize: 11,
+        lineHeight: 1.45,
+        whiteSpace: "pre-wrap",
+        overflowWrap: "anywhere",
+        wordBreak: "break-word",
+        maxHeight: 140,
+        overflowY: "auto",
+      }}
+    >
+      {JSON.stringify(value, null, 2)}
+    </pre>
+  );
 }
 
 /**
@@ -83,6 +191,9 @@ export function WorkflowBoard({
     roomKey: string;
     index: number;
   } | null>(null);
+  const [editingSkillJson, setEditingSkillJson] = useState(false);
+  const [skillJsonDraft, setSkillJsonDraft] = useState("");
+  const [skillJsonError, setSkillJsonError] = useState<string | null>(null);
   const [editingBehaviorRoom, setEditingBehaviorRoom] = useState<string | null>(null);
   const [behaviorDraft, setBehaviorDraft] = useState("");
   const [previewDoc, setPreviewDoc] = useState<{
@@ -91,6 +202,35 @@ export function WorkflowBoard({
   } | null>(null);
   const [addingSkillRoom, setAddingSkillRoom] = useState<string | null>(null);
   const [newSkillId, setNewSkillId] = useState("");
+  const boardRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!editingAgent && !editingSkill && !previewDoc) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('[role="dialog"]')) return;
+      setEditingAgent(null);
+      setEditingSkill(null);
+      setEditingSkillJson(false);
+      setSkillJsonError(null);
+      setPreviewDoc(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setEditingAgent(null);
+        setEditingSkill(null);
+        setEditingSkillJson(false);
+        setSkillJsonError(null);
+        setPreviewDoc(null);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [editingAgent, editingSkill, previewDoc]);
 
   const statusByService = new Map(connectors.map((c) => [c.service, c]));
 
@@ -129,10 +269,31 @@ export function WorkflowBoard({
   const removeSkill = (room: WorkflowRoomSpec, idx: number) => {
     if (!onUpdateRoom) return;
     setEditingSkill(null);
+    setEditingSkillJson(false);
+    setSkillJsonError(null);
     onUpdateRoom(room.key, {
       ...room,
       skills: room.skills.filter((_, i) => i !== idx),
     });
+  };
+
+  const saveSkillOverrides = (room: WorkflowRoomSpec, idx: number) => {
+    if (!onUpdateRoom) return;
+    try {
+      const parsed = JSON.parse(skillJsonDraft || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setSkillJsonError("Rules must be a JSON object.");
+        return;
+      }
+      const nextSkills = room.skills.map((s, i) =>
+        i === idx ? { ...s, overrides: parsed as Record<string, unknown> } : s,
+      );
+      onUpdateRoom(room.key, { ...room, skills: nextSkills });
+      setEditingSkillJson(false);
+      setSkillJsonError(null);
+    } catch {
+      setSkillJsonError("Invalid JSON — please check syntax.");
+    }
   };
 
   const removeTrigger = (room: WorkflowRoomSpec, idx: number) => {
@@ -157,7 +318,7 @@ export function WorkflowBoard({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+    <div ref={boardRef} style={{ display: "flex", flexDirection: "column", gap: 0 }}>
       {spec.rooms.map((room, roomIndex) => {
         const isExpanded = spec.rooms.length === 1 || expandedKey === room.key;
         const outboundHandoff = spec.handoffs.find(
@@ -437,34 +598,193 @@ export function WorkflowBoard({
                       {room.skills.map((skill, idx) => {
                         const isPopOpen =
                           editingSkill?.roomKey === room.key && editingSkill.index === idx;
+                        const overrideEntries = Object.entries(skill.overrides ?? {});
                         return (
                           <div key={skill.id} style={{ position: "relative" }}>
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                setEditingSkillJson(false);
+                                setSkillJsonError(null);
                                 setEditingSkill(
                                   isPopOpen ? null : { roomKey: room.key, index: idx },
-                                )
-                              }
+                                );
+                              }}
                               style={pillStyle}
                             >
-                              {skill.id}
+                              <span>{skill.id}</span>
+                              {overrideEntries.length > 0 && (
+                                <span
+                                  style={{
+                                    fontSize: 10.5,
+                                    opacity: 0.6,
+                                    padding: "0 4px",
+                                    borderRadius: 999,
+                                    background: "var(--sw-muted, #f6f4f0)",
+                                  }}
+                                >
+                                  {overrideEntries.length}
+                                </span>
+                              )}
                             </button>
                             {isPopOpen && (
                               <div
                                 role="dialog"
                                 aria-label={`Skill ${skill.id}`}
-                                style={inlinePopoverStyle}
+                                onClick={(e) => e.stopPropagation()}
+                                style={widePopoverStyle}
                               >
-                                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
-                                  {skill.id}
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    gap: 8,
+                                    paddingBottom: 8,
+                                    marginBottom: 8,
+                                    borderBottom: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
+                                  }}
+                                >
+                                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                                    <span
+                                      style={{
+                                        fontSize: 13,
+                                        fontWeight: 600,
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {skill.id}
+                                    </span>
+                                    {overrideEntries.length > 0 && (
+                                      <span
+                                        style={{
+                                          fontSize: 10.5,
+                                          opacity: 0.65,
+                                          padding: "1px 6px",
+                                          borderRadius: 999,
+                                          background: "var(--sw-muted, #f6f4f0)",
+                                          flexShrink: 0,
+                                        }}
+                                      >
+                                        {overrideEntries.length}{" "}
+                                        {overrideEntries.length === 1 ? "rule" : "rules"}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {onUpdateRoom && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (editingSkillJson) {
+                                          setEditingSkillJson(false);
+                                          setSkillJsonError(null);
+                                        } else {
+                                          setSkillJsonDraft(
+                                            JSON.stringify(skill.overrides ?? {}, null, 2),
+                                          );
+                                          setSkillJsonError(null);
+                                          setEditingSkillJson(true);
+                                        }
+                                      }}
+                                      style={{ ...quietActionStyle, fontSize: 11.5, opacity: 0.72 }}
+                                    >
+                                      {editingSkillJson ? "View rules" : "Edit JSON"}
+                                    </button>
+                                  )}
                                 </div>
-                                <div style={{ fontSize: 11.5, opacity: 0.72, marginBottom: 8 }}>
-                                  {Object.keys(skill.overrides).length > 0
-                                    ? JSON.stringify(skill.overrides)
-                                    : "Using default skill rules."}
-                                </div>
-                                <div style={{ display: "flex", justifyContent: "space-between" }}>
+
+                                {editingSkillJson ? (
+                                  <div>
+                                    <textarea
+                                      aria-label={`JSON rules for ${skill.id}`}
+                                      rows={8}
+                                      value={skillJsonDraft}
+                                      onChange={(e) => setSkillJsonDraft(e.target.value)}
+                                      style={{
+                                        ...inputStyle,
+                                        marginTop: 0,
+                                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                        fontSize: 11.5,
+                                        lineHeight: 1.45,
+                                        resize: "vertical",
+                                      }}
+                                    />
+                                    {skillJsonError && (
+                                      <div
+                                        style={{
+                                          marginTop: 4,
+                                          fontSize: 11,
+                                          color: "var(--sw-destructive, #dc2626)",
+                                        }}
+                                      >
+                                        {skillJsonError}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : overrideEntries.length === 0 ? (
+                                  <div style={{ fontSize: 12, opacity: 0.68, padding: "4px 0 6px" }}>
+                                    Using default skill rules.
+                                  </div>
+                                ) : (
+                                  <div
+                                    style={{
+                                      maxHeight: 260,
+                                      overflowY: "auto",
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      gap: 8,
+                                      paddingRight: 2,
+                                    }}
+                                  >
+                                    {overrideEntries.map(([key, val]) => {
+                                      const isBlock =
+                                        Array.isArray(val) ||
+                                        (val !== null && typeof val === "object");
+                                      return (
+                                        <div
+                                          key={key}
+                                          style={{
+                                            display: "flex",
+                                            flexDirection: isBlock ? "column" : "row",
+                                            alignItems: isBlock ? "stretch" : "center",
+                                            justifyContent: "space-between",
+                                            gap: isBlock ? 2 : 12,
+                                            paddingBottom: 6,
+                                            borderBottom:
+                                              "1px solid var(--sw-border, rgba(27,24,23,0.06))",
+                                          }}
+                                        >
+                                          <span
+                                            style={{
+                                              fontSize: 11.5,
+                                              fontWeight: 500,
+                                              opacity: 0.68,
+                                              flexShrink: 0,
+                                            }}
+                                          >
+                                            {humanizeRuleKey(key)}
+                                          </span>
+                                          <div style={{ minWidth: 0 }}>
+                                            {renderSkillOverrideValue(val)}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    alignItems: "center",
+                                    marginTop: 10,
+                                    paddingTop: 8,
+                                    borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
+                                  }}
+                                >
                                   <button
                                     type="button"
                                     onClick={() => removeSkill(room, idx)}
@@ -475,13 +795,28 @@ export function WorkflowBoard({
                                   >
                                     Remove
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingSkill(null)}
-                                    style={quietActionStyle}
-                                  >
-                                    Close
-                                  </button>
+                                  <div style={{ display: "inline-flex", gap: 6 }}>
+                                    {editingSkillJson && onUpdateRoom && (
+                                      <button
+                                        type="button"
+                                        onClick={() => saveSkillOverrides(room, idx)}
+                                        style={{ ...quietActionStyle, fontWeight: 600 }}
+                                      >
+                                        Save rules
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingSkill(null);
+                                        setEditingSkillJson(false);
+                                        setSkillJsonError(null);
+                                      }}
+                                      style={quietActionStyle}
+                                    >
+                                      Close
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
                             )}
@@ -574,12 +909,27 @@ export function WorkflowBoard({
                           </div>
                         </div>
                       ) : (
-                        <>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 160 }}>
-                            <span style={{ fontSize: 12.5 }}>
-                              {room.role || "No instructions set yet."}
-                            </span>
-                            {onUpdateRoom && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, width: "100%" }}>
+                          <div
+                            style={{
+                              fontSize: 12.5,
+                              lineHeight: 1.5,
+                              overflowWrap: "anywhere",
+                              wordBreak: "break-word",
+                            }}
+                          >
+                            {room.role || "No instructions set yet."}
+                          </div>
+                          {onUpdateRoom && (
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 10,
+                                flexWrap: "wrap",
+                              }}
+                            >
                               <button
                                 type="button"
                                 aria-label={`Edit behavior for ${room.name}`}
@@ -592,41 +942,43 @@ export function WorkflowBoard({
                                   border: "none",
                                   background: "transparent",
                                   cursor: "pointer",
-                                  opacity: 0.52,
-                                  padding: 2,
+                                  opacity: 0.62,
+                                  padding: 0,
                                   color: "inherit",
+                                  fontSize: 11.5,
+                                  fontWeight: 500,
                                   display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 4,
                                 }}
                               >
-                                <Pencil size={11} aria-hidden />
+                                <Pencil size={11} aria-hidden /> Edit instructions
                               </button>
-                            )}
-                          </div>
-                          {onUpdateRoom && (
-                            <label
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: 5,
-                                fontSize: 11.5,
-                                opacity: 0.78,
-                                cursor: "pointer",
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={room.require_private}
-                                onChange={(e) =>
-                                  onUpdateRoom(room.key, {
-                                    ...room,
-                                    require_private: e.target.checked,
-                                  })
-                                }
-                              />
-                              Private channel only
-                            </label>
+                              <label
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 5,
+                                  fontSize: 11.5,
+                                  opacity: 0.78,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={room.require_private}
+                                  onChange={(e) =>
+                                    onUpdateRoom(room.key, {
+                                      ...room,
+                                      require_private: e.target.checked,
+                                    })
+                                  }
+                                />
+                                Private channel only
+                              </label>
+                            </div>
                           )}
-                        </>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -678,20 +1030,24 @@ export function WorkflowBoard({
                                 <div
                                   role="dialog"
                                   aria-label={`Document ${doc.name}`}
-                                  style={inlinePopoverStyle}
+                                  onClick={(e) => e.stopPropagation()}
+                                  style={widePopoverStyle}
                                 >
-                                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+                                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
                                     {doc.name}
                                   </div>
                                   <pre
                                     style={{
                                       margin: 0,
-                                      padding: 8,
+                                      padding: 10,
                                       borderRadius: 8,
                                       background: "var(--sw-muted, #f6f4f0)",
-                                      fontSize: 11,
+                                      fontSize: 11.5,
+                                      lineHeight: 1.45,
                                       whiteSpace: "pre-wrap",
-                                      maxHeight: 140,
+                                      overflowWrap: "anywhere",
+                                      wordBreak: "break-word",
+                                      maxHeight: 240,
                                       overflow: "auto",
                                     }}
                                   >
@@ -803,6 +1159,8 @@ const pillStyle: React.CSSProperties = {
   background: "var(--sw-card, #ffffff)",
   fontSize: 12,
   cursor: "pointer",
+  maxWidth: "100%",
+  overflowWrap: "anywhere",
 };
 
 const addPillStyle: React.CSSProperties = {
@@ -820,16 +1178,25 @@ const addPillStyle: React.CSSProperties = {
 
 const inlinePopoverStyle: React.CSSProperties = {
   position: "absolute",
-  top: 32,
+  top: 34,
   left: 0,
   zIndex: 45,
-  width: 240,
-  padding: 12,
-  borderRadius: 12,
+  width: 280,
+  maxWidth: "calc(100vw - 48px)",
+  padding: 13,
+  borderRadius: 14,
   border: "1px solid var(--sw-border, rgba(27,24,23,0.14))",
   background: "var(--sw-popover, #ffffff)",
   color: "var(--sw-popover-foreground, #1b1817)",
-  boxShadow: "0 14px 36px rgba(27, 24, 23, 0.16)",
+  boxShadow: "0 16px 40px rgba(27, 24, 23, 0.16)",
+  overflow: "hidden",
+};
+
+const widePopoverStyle: React.CSSProperties = {
+  ...inlinePopoverStyle,
+  width: 390,
+  maxWidth: "min(390px, calc(100vw - 48px))",
+  padding: 14,
 };
 
 const inputStyle: React.CSSProperties = {

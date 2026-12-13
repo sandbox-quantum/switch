@@ -558,6 +558,22 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                       roomId={timeline.roomId}
                       attachments={message.attachments}
                     />
+                    {message.reactions && message.reactions.length > 0 && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {message.reactions.map((rx) => (
+                          <span
+                            key={rx.emoji}
+                            title={rx.senders.length > 0 ? rx.senders.join(', ') : rx.emoji}
+                            className="inline-flex items-center gap-1 rounded-full border border-border-default bg-background-1 px-2 py-0.5 text-xs leading-none text-foreground-default"
+                          >
+                            <span>{rx.emoji}</span>
+                            <span className="text-[11px] font-medium text-foreground-muted">
+                              {rx.count}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {turns.some(({ turn }) => turn.status === 'queued') && (
                       <span className="text-xs text-foreground-passive">queued</span>
                     )}
@@ -622,6 +638,22 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                       roomId={timeline.roomId}
                       attachments={message.attachments}
                     />
+                    {message.reactions && message.reactions.length > 0 && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {message.reactions.map((rx) => (
+                          <span
+                            key={rx.emoji}
+                            title={rx.senders.length > 0 ? rx.senders.join(', ') : rx.emoji}
+                            className="inline-flex items-center gap-1 rounded-full border border-border-default bg-background-1 px-2 py-0.5 text-xs leading-none text-foreground-default"
+                          >
+                            <span>{rx.emoji}</span>
+                            <span className="text-[11px] font-medium text-foreground-muted">
+                              {rx.count}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </AgentRow>
               </Entrance>

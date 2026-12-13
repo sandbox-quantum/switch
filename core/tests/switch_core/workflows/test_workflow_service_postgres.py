@@ -15,11 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    Agent,
+    ApiKey,
+    Client,
     Message,
     Room,
     Tenant,
     User,
     WorkflowDraft,
+    room_agents,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -821,3 +825,146 @@ class TestWorkflowGatewayRoutes:
                 restore_resp = await client.post(f"/workflows/{imported_id}/restore")
                 assert restore_resp.status_code == 200, restore_resp.text
                 assert restore_resp.json()["lifecycle"] == "draft"
+
+
+async def _seed_test_agent(
+    session: AsyncSession,
+    *,
+    user: User,
+    name: str,
+    metadata: dict,
+) -> Agent:
+    suffix = uuid.uuid4().hex[:8]
+    client = Client(
+        id=str(uuid.uuid4()),
+        tenant_id=TENANT_ZERO_ID,
+        transport_user_id=f"@{name}-{suffix}:test.local",
+        display_name=name,
+        type="agent",
+        user_id=None,
+    )
+    key = ApiKey(
+        id=str(uuid.uuid4()),
+        tenant_id=TENANT_ZERO_ID,
+        user_id=user.id,
+        key_hash=f"hash-{suffix}",
+        encrypted_key=f"enc-{suffix}",
+        label=name,
+        type="agent",
+    )
+    session.add_all([client, key])
+    await session.flush()
+    agent = Agent(
+        id=str(uuid.uuid4()),
+        tenant_id=TENANT_ZERO_ID,
+        name=f"{name}-{suffix}",
+        display_name=name,
+        description=f"Test agent {name}",
+        agent_type="managed",
+        connector_type="mcp",
+        integration_profile={},
+        client_id=client.id,
+        api_key_id=key.id,
+        owner_id=user.id,
+        metadata_=metadata,
+    )
+    session.add(agent)
+    await session.flush()
+    return agent
+
+
+class TestWorkflowAgentLifecyclePostgres:
+    async def test_archive_cleans_owned_sandbox_agents_without_touching_existing_agents(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        wf_service = _build_workflow_service(session_factory)
+        with tenant_scope(TENANT_ZERO_ID):
+            async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+                user = await _create_user(session, "lifecycle-user")
+                await _connect_service(session, user.id, "github", consent="read")
+                draft = await wf_service.create_draft(
+                    session, user=user, spec=_single_room_spec()
+                )
+                room_id = draft.rooms[0].room_id
+
+                owned_agent = await _seed_test_agent(
+                    session,
+                    user=user,
+                    name="pr-reviewer",
+                    metadata={
+                        "workflow_owner": {
+                            "workflow_id": draft.id,
+                            "room_key": "reviews",
+                            "is_sandbox": True,
+                            "workflow_title": draft.title,
+                        }
+                    },
+                )
+                existing_agent = await _seed_test_agent(
+                    session,
+                    user=user,
+                    name="my-teammate",
+                    metadata={},
+                )
+                await session.execute(
+                    room_agents.insert().values(
+                        [
+                            {
+                                "tenant_id": TENANT_ZERO_ID,
+                                "room_id": room_id,
+                                "agent_id": owned_agent.id,
+                            },
+                            {
+                                "tenant_id": TENANT_ZERO_ID,
+                                "room_id": room_id,
+                                "agent_id": existing_agent.id,
+                            },
+                        ]
+                    )
+                )
+                await session.commit()
+
+                owned_id = owned_agent.id
+                existing_id = existing_agent.id
+
+                # Archiving the draft deletes ONLY the workflow-owned sandbox agent.
+                await wf_service.archive_workflow(
+                    session, workflow_id=draft.id, user=user
+                )
+                session.expire_all()
+                assert await session.get(Agent, owned_id) is None
+                assert await session.get(Agent, existing_id) is not None
+
+    async def test_promote_graduates_workflow_owned_agent_to_live_in_place(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        wf_service = _build_workflow_service(session_factory)
+        with tenant_scope(TENANT_ZERO_ID):
+            async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+                user = await _create_user(session, "grad-user")
+                await _connect_service(session, user.id, "github", consent="read")
+                draft = await wf_service.create_draft(
+                    session, user=user, spec=_single_room_spec()
+                )
+                agent = await _seed_test_agent(
+                    session,
+                    user=user,
+                    name="pr-reviewer",
+                    metadata={
+                        "workflow_owner": {
+                            "workflow_id": draft.id,
+                            "room_key": "reviews",
+                            "is_sandbox": True,
+                            "workflow_title": draft.title,
+                        }
+                    },
+                )
+                agent_id = agent.id
+                await session.commit()
+
+                await wf_service.promote(session, workflow_id=draft.id, user=user)
+                session.expire_all()
+                graduated = await session.get(Agent, agent_id)
+                assert graduated is not None
+                assert isinstance(graduated.metadata_, dict)
+                assert graduated.metadata_["workflow_owner"]["is_sandbox"] is False

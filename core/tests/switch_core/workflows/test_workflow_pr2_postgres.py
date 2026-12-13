@@ -23,6 +23,10 @@ from switch_core.bridges.agent.operations.callctx import (
     call_context,
 )
 from switch_core.bridges.agent.operations.context import init_operations_protocol
+from switch_core.bridges.agent.operations.definitions import (
+    add_reaction,
+    remove_reaction,
+)
 from switch_core.bridges.agent.operations.workflows import (
     handoff_to_linked_room,
     workflow_create_draft,
@@ -418,6 +422,8 @@ class TestSwitchBuddyWorkflowTools:
         # Confirm all 7 PR 2 operations are registered in the canonical registry.
         ops = all_operations()
         for name in (
+            "add_reaction",
+            "remove_reaction",
             "handoff_to_linked_room",
             "workflow_create_draft",
             "workflow_get",
@@ -538,13 +544,80 @@ class TestSwitchBuddyWorkflowTools:
                     assert triage_msgs[1]["event_id"] == reply_event_id
                     assert triage_msgs[1]["thread_root_id"] == ev.event_id
 
+                    # Agent adds a reaction via the new `add_reaction` MCP tool
+                    # (using a Slack shortcode) and `workflow_get` surfaces it
+                    # as a normalized Unicode emoji on the original message.
+                    from switch_core.bridges.collaboration.reactions import (
+                        to_slack_shortcode,
+                        to_unicode_emoji,
+                    )
+
+                    assert to_slack_shortcode("🔵") == "large_blue_circle"
+                    assert to_slack_shortcode("🟡") == "large_yellow_circle"
+                    assert to_slack_shortcode("🔴") == "red_circle"
+                    assert to_unicode_emoji(":large_blue_circle:") == "🔵"
+
+                    rx_ctx = CallContext(
+                        agent_id=buddy.id,
+                        session_key="buddy-sess-rx",
+                        session=CallerSession(
+                            id="sess-rx",
+                            host_id="host-rx",
+                            room_id=triage_room_id,
+                            epoch=1,
+                            placed_by_controller=False,
+                        ),
+                    )
+                    with call_context(rx_ctx):
+                        rx_res = await add_reaction(
+                            message_id=ev.event_id, emoji="large_blue_circle"
+                        )
+                        assert rx_res["emoji"] == "🔵"
+                        assert rx_res["target_event_id"] == ev.event_id
+                        assert rx_res["already_reacted"] is False
+                        # Calling again is idempotent.
+                        rx_dup = await add_reaction(message_id=ev.event_id, emoji="🔵")
+                        assert rx_dup["already_reacted"] is True
+
+                    inspected_rx = await workflow_get(workflow_id=wf_id)
+                    root_rx = inspected_rx["sandbox_conversations"]["triage"][0][
+                        "reactions"
+                    ]
+                    assert root_rx == [
+                        {"emoji": "🔵", "count": 1, "senders": [buddy.name]}
+                    ]
+
+                    # Agent can remove a previous reaction and replace it (e.g. 🔵 -> 🔴).
+                    with call_context(rx_ctx):
+                        rm_res = await remove_reaction(
+                            message_id=ev.event_id, emoji="🔵"
+                        )
+                        assert rm_res["emoji"] == "🔵"
+                        assert rm_res["removed"] is True
+                        # Idempotent when already removed.
+                        rm_again = await remove_reaction(
+                            message_id=ev.event_id, emoji=":large_blue_circle:"
+                        )
+                        assert rm_again["removed"] is False
+                        rx_red = await add_reaction(message_id=ev.event_id, emoji="🔴")
+                        assert rx_red["emoji"] == "🔴"
+                        assert rx_red["already_reacted"] is False
+
+                    inspected_rx2 = await workflow_get(workflow_id=wf_id)
+                    root_rx2 = inspected_rx2["sandbox_conversations"]["triage"][0][
+                        "reactions"
+                    ]
+                    assert root_rx2 == [
+                        {"emoji": "🔴", "count": 1, "senders": [buddy.name]}
+                    ]
+
                     triage_tools = inspected["sandbox_tool_traces"]["triage"]
                     assert len(triage_tools) == 1
                     assert triage_tools[0]["tool"] == "github.get_pull_request"
                     assert triage_tools[0]["thread_id"] == ev.event_id
 
                     swept = await workflow_sweep_sandbox(workflow_id=wf_id)
-                    assert swept["messages_deleted"] == 2
+                    assert swept["messages_deleted"] == 3
 
                     # Promote refused while pagerduty/notion are unconnected.
                     with pytest.raises(ValueError, match="Connect required service"):

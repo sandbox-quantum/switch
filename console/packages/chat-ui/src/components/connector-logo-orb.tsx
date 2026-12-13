@@ -201,6 +201,7 @@ export function ConnectorLogoOrb({
             right: 0,
             zIndex: 50,
             width: 304,
+            maxWidth: "calc(100vw - 32px)",
             padding: 14,
             borderRadius: 14,
             border: "1px solid var(--sw-border, rgba(27,24,23,0.14))",
@@ -223,12 +224,16 @@ export function ConnectorLogoOrb({
             </div>
             {scope && (
               <span
+                title={scope}
                 style={{
                   fontSize: 11,
                   padding: "2px 8px",
                   borderRadius: 999,
                   background: "var(--sw-muted, #f6f4f0)",
                   whiteSpace: "nowrap",
+                  maxWidth: 128,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
                   flexShrink: 0,
                 }}
               >

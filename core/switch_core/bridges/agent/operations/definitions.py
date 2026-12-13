@@ -900,6 +900,365 @@ async def post_message(
 
 
 @operation
+async def add_reaction(message_id: str, emoji: str) -> dict[str, Any]:
+    """Add an emoji reaction to a message in the connected room.
+
+    Accepts either a Unicode emoji (e.g. ``🔵``, ``🟡``, ``🔴``, ``✅``, ``👀``)
+    or a Slack/Mattermost shortcode (e.g. ``large_blue_circle``, ``red_circle``).
+    Records the reaction in Switch (visible in Switch Web/Console and Sandbox
+    audits) and forwards it to Slack, Discord, or Mattermost when the room is
+    bridged to a messaging app.
+
+    Args:
+        message_id: The ``id`` / ``event_id`` of the message to react to (from
+            ``read_context``, a notification's ``event_id`` / ``thread_id``, or
+            ``workflow_get``).
+        emoji: Unicode emoji or shortcode to add as a reaction.
+
+    Returns:
+        ``{"event_id", "target_event_id", "emoji", "platform_delivered",
+        "already_reacted"}``.
+    """
+    from sqlalchemy import or_, select
+
+    from switch_core.bridges.collaboration.reactions import to_unicode_emoji
+    from switch_core.db.models import (
+        Agent,
+        BridgeMessageMap,
+        Client,
+        Message,
+        Room,
+        require_tenant_id,
+    )
+    from switch_core.db.session_scope import tenant_session
+    from switch_core.messages.row import message_row, new_event_id
+    from switch_core.room_read_only import read_only_state
+
+    agent_id = get_agent_id()
+    room_id = await require_connected_room()
+    display_emoji = to_unicode_emoji(emoji)
+    if not display_emoji:
+        raise ValueError("emoji must not be empty.")
+    target_ref = message_id.strip()
+    if not target_ref:
+        raise ValueError("message_id must not be empty.")
+
+    protocol = get_protocol()
+    router = protocol.message_router
+    if router is None:
+        raise ValueError("Message router is not initialized on this server.")
+    tenant_id = require_tenant_id()
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        room = await session.get(Room, room_id)
+        if room is None:
+            raise ValueError(f"Room not found: {room_id}")
+        ro = read_only_state(room)
+        if ro is not None:
+            raise PermissionError(
+                f"Room {room.name} is {ro} and read-only; reactions cannot be added."
+            )
+
+        agent = await session.get(Agent, agent_id)
+        if agent is None:
+            raise ValueError("Calling agent could not be found.")
+        client = await session.get(Client, agent.client_id)
+        if client is None:
+            raise ValueError("Calling agent client could not be found.")
+
+        target_msg = (
+            await session.execute(
+                select(Message).where(
+                    Message.tenant_id == tenant_id,
+                    Message.room_id == room.id,
+                    or_(
+                        Message.transport_event_id == target_ref,
+                        Message.id == target_ref,
+                    ),
+                )
+            )
+        ).scalar_one_or_none()
+        if target_msg is None:
+            raise ValueError(
+                f"Message {target_ref!r} was not found in room {room.name}."
+            )
+        target_event_id = target_msg.transport_event_id
+
+        # Idempotent check: if this agent already added the same emoji on this
+        # message, return cleanly without inserting a duplicate reaction row.
+        existing_reactions = (
+            (
+                await session.execute(
+                    select(Message).where(
+                        Message.tenant_id == tenant_id,
+                        Message.room_id == room.id,
+                        Message.event_type == "m.reaction",
+                        Message.sender_client_id == client.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        already_event_id: str | None = None
+        for row in existing_reactions:
+            rel = (
+                row.content.get("m.relates_to")
+                if isinstance(row.content, dict)
+                else None
+            )
+            if (
+                isinstance(rel, dict)
+                and rel.get("rel_type") == "m.annotation"
+                and rel.get("event_id") == target_event_id
+                and rel.get("key") == display_emoji
+            ):
+                already_event_id = row.transport_event_id
+                break
+
+        external_post_id: str | None = None
+        if room.bridge_id and room.external_channel_id:
+            mapping = (
+                await session.execute(
+                    select(BridgeMessageMap).where(
+                        BridgeMessageMap.tenant_id == tenant_id,
+                        BridgeMessageMap.bridge_id == room.bridge_id,
+                        BridgeMessageMap.transport_event_id == target_event_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if mapping is not None:
+                external_post_id = mapping.external_post_id
+
+        if already_event_id is not None:
+            event_id = already_event_id
+            already_reacted = True
+        else:
+            event_id = new_event_id()
+            rx_msg = message_row(
+                room_id=room.id,
+                event_id=event_id,
+                sender_id=client.transport_user_id,
+                sender_client_id=client.id,
+                sender_name=agent.display_name or agent.name,
+                event_type="m.reaction",
+                content={
+                    "m.relates_to": {
+                        "rel_type": "m.annotation",
+                        "event_id": target_event_id,
+                        "key": display_emoji,
+                    }
+                },
+                client_txn_id=None,
+            )
+            routed = await router.store(
+                session,
+                tenant_id=tenant_id,
+                room_id=room.id,
+                transport_room_id=room.transport_room_id,
+                message=rx_msg,
+                attachments=[],
+            )
+            await session.commit()
+            routed.committed()
+            already_reacted = False
+
+        bridge_id = room.bridge_id
+        external_channel_id = room.external_channel_id
+        agent_name = agent.name
+
+    platform_delivered = False
+    if bridge_id and external_channel_id and external_post_id:
+        room_svc = getattr(protocol, "room_service", None)
+        collab_lifecycle = getattr(room_svc, "_collab_lifecycle", None)
+        adapter = (
+            collab_lifecycle.get_adapter(bridge_id)
+            if collab_lifecycle is not None
+            else None
+        )
+        if adapter is not None:
+            platform_delivered = await adapter.add_emoji_reaction(
+                external_channel_id,
+                external_post_id,
+                display_emoji,
+                agent_name=agent_name,
+            )
+
+    return {
+        "event_id": event_id,
+        "target_event_id": target_event_id,
+        "emoji": display_emoji,
+        "platform_delivered": platform_delivered,
+        "already_reacted": already_reacted,
+    }
+
+
+@operation
+async def remove_reaction(
+    message_id: str,
+    emoji: str,
+) -> dict[str, Any]:
+    """Remove an emoji reaction you previously added to a message in the connected room.
+
+    Deletes your reaction from Switch's room history and removes it from the
+    connected chat platform (Slack, Discord, or Mattermost) when the room is
+    bridged to an external channel. Use this when updating a status reaction
+    (for example, removing ``🔵`` before adding ``🔴``).
+
+    Args:
+        message_id: The target message's ``event_id`` (from ``read_context`` or
+            ``workflow_get``).
+        emoji: Unicode emoji or shortcode to remove (e.g. ``🔵`` or
+            ``large_blue_circle``).
+
+    Returns:
+        ``{"target_event_id", "emoji", "removed", "platform_removed"}``.
+    """
+    from sqlalchemy import delete, or_, select
+
+    from switch_core.bridges.collaboration.reactions import to_unicode_emoji
+    from switch_core.db.models import (
+        Agent,
+        BridgeMessageMap,
+        Client,
+        Message,
+        Room,
+        require_tenant_id,
+    )
+    from switch_core.db.session_scope import tenant_session
+    from switch_core.room_read_only import read_only_state
+
+    agent_id = get_agent_id()
+    room_id = await require_connected_room()
+    display_emoji = to_unicode_emoji(emoji)
+    if not display_emoji:
+        raise ValueError("emoji must not be empty.")
+    target_ref = message_id.strip()
+    if not target_ref:
+        raise ValueError("message_id must not be empty.")
+
+    protocol = get_protocol()
+    tenant_id = require_tenant_id()
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        room = await session.get(Room, room_id)
+        if room is None:
+            raise ValueError(f"Room not found: {room_id}")
+        ro = read_only_state(room)
+        if ro is not None:
+            raise PermissionError(
+                f"Room {room.name} is {ro} and read-only; reactions cannot be removed."
+            )
+
+        agent = await session.get(Agent, agent_id)
+        if agent is None:
+            raise ValueError("Calling agent could not be found.")
+        client = await session.get(Client, agent.client_id)
+        if client is None:
+            raise ValueError("Calling agent client could not be found.")
+
+        target_msg = (
+            await session.execute(
+                select(Message).where(
+                    Message.tenant_id == tenant_id,
+                    Message.room_id == room.id,
+                    or_(
+                        Message.transport_event_id == target_ref,
+                        Message.id == target_ref,
+                    ),
+                )
+            )
+        ).scalar_one_or_none()
+        if target_msg is None:
+            raise ValueError(
+                f"Message {target_ref!r} was not found in room {room.name}."
+            )
+        target_event_id = target_msg.transport_event_id
+
+        existing_reactions = (
+            (
+                await session.execute(
+                    select(Message).where(
+                        Message.tenant_id == tenant_id,
+                        Message.room_id == room.id,
+                        Message.event_type == "m.reaction",
+                        Message.sender_client_id == client.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        matching_ids: list[str] = []
+        for row in existing_reactions:
+            rel = (
+                row.content.get("m.relates_to")
+                if isinstance(row.content, dict)
+                else None
+            )
+            if (
+                isinstance(rel, dict)
+                and rel.get("rel_type") == "m.annotation"
+                and rel.get("event_id") == target_event_id
+                and rel.get("key") == display_emoji
+            ):
+                matching_ids.append(row.id)
+
+        external_post_id: str | None = None
+        if room.bridge_id and room.external_channel_id:
+            mapping = (
+                await session.execute(
+                    select(BridgeMessageMap).where(
+                        BridgeMessageMap.tenant_id == tenant_id,
+                        BridgeMessageMap.bridge_id == room.bridge_id,
+                        BridgeMessageMap.transport_event_id == target_event_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if mapping is not None:
+                external_post_id = mapping.external_post_id
+
+        removed = False
+        if matching_ids:
+            await session.execute(
+                delete(Message).where(
+                    Message.tenant_id == tenant_id,
+                    Message.id.in_(matching_ids),
+                )
+            )
+            await session.commit()
+            removed = True
+
+        bridge_id = room.bridge_id
+        external_channel_id = room.external_channel_id
+        agent_name = agent.name
+
+    platform_removed = False
+    if bridge_id and external_channel_id and external_post_id:
+        room_svc = getattr(protocol, "room_service", None)
+        collab_lifecycle = getattr(room_svc, "_collab_lifecycle", None)
+        adapter = (
+            collab_lifecycle.get_adapter(bridge_id)
+            if collab_lifecycle is not None
+            else None
+        )
+        if adapter is not None:
+            platform_removed = await adapter.remove_emoji_reaction(
+                external_channel_id,
+                external_post_id,
+                display_emoji,
+                agent_name=agent_name,
+            )
+
+    return {
+        "target_event_id": target_event_id,
+        "emoji": display_emoji,
+        "removed": removed,
+        "platform_removed": platform_removed,
+    }
+
+
+@operation
 async def send_targeted_message(
     body: str,
     target_names: list[str] | None = None,

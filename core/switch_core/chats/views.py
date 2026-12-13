@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from sqlalchemy import and_, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -203,6 +203,14 @@ class ChatCardPress(CamelModel):
 FORMER_ANSWERER = "a former member"
 
 
+class ChatReaction(CamelModel):
+    """Aggregated emoji reactions attached to a message."""
+
+    emoji: str
+    count: int
+    senders: list[str] = Field(default_factory=list)
+
+
 class ChatMessage(CamelModel):
     message_id: str
     seq: int
@@ -234,6 +242,8 @@ class ChatMessage(CamelModel):
     ui_answer: ChatCardAnswer | None = None
     # On the message a press became.
     ui_press: ChatCardPress | None = None
+    # Aggregated emoji reactions placed on this message (`m.reaction`).
+    reactions: list[ChatReaction] = Field(default_factory=list)
 
 
 class ChatMention(CamelModel):
@@ -518,6 +528,34 @@ async def chat_messages(
         if message.sender_client_id in agents and (card := _card(message)) is not None
     }
     answers = await card_answers(session, [m for m in shown if m.id in cards])
+    shown_event_ids = {m.transport_event_id for m in shown}
+    reactions_by_event: dict[str, dict[str, list[str]]] = {}
+    if shown_event_ids:
+        rx_rows = (
+            await session.execute(
+                select(Message).where(
+                    Message.room_id == room.id,
+                    Message.event_type == "m.reaction",
+                )
+            )
+        ).scalars()
+        for rx in rx_rows:
+            rel = (
+                rx.content.get("m.relates_to") if isinstance(rx.content, dict) else None
+            )
+            if (
+                isinstance(rel, dict)
+                and rel.get("rel_type") == "m.annotation"
+                and isinstance(rel.get("event_id"), str)
+                and rel["event_id"] in shown_event_ids
+                and isinstance(rel.get("key"), str)
+            ):
+                sender_label = rx.sender_name or rx.sender_id
+                bucket = reactions_by_event.setdefault(rel["event_id"], {}).setdefault(
+                    rel["key"], []
+                )
+                if sender_label not in bucket:
+                    bucket.append(sender_label)
     out: list[ChatMessage] = []
     for message in shown:
         client = clients.get(message.sender_client_id or "")
@@ -591,6 +629,12 @@ async def chat_messages(
                 ui=cards.get(message.id) if kind == "agent" else None,
                 ui_answer=answers.get(message.id) if kind == "agent" else None,
                 ui_press=_card_press(message) if kind == "human" else None,
+                reactions=[
+                    ChatReaction(emoji=emoji_key, count=len(senders), senders=senders)
+                    for emoji_key, senders in reactions_by_event.get(
+                        message.transport_event_id, {}
+                    ).items()
+                ],
             )
         )
     return out

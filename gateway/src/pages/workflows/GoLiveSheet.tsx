@@ -3,8 +3,34 @@ import type {
   WorkflowDetailView,
 } from "@switch-console/chat-ui/model/workflow-types";
 import { CheckCircle2, ChevronDown, ChevronRight, Lock, Plug, Sparkles, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import BrandTile from "../../components/connectors/BrandTile";
+import { type BridgeDetail, fetchBridges } from "../../data/api";
+
+type RoomDestinationDraft =
+  | { mode: "switch" }
+  | {
+      mode: "create";
+      bridgeId: string;
+      channelType: "channel_public" | "channel_private";
+    }
+  | {
+      mode: "existing";
+      bridgeId: string;
+      channelType: "channel_public" | "channel_private";
+      externalChannelId: string;
+    };
+
+function bridgeKindLabel(bridgeType: string): string {
+  const known: Record<string, string> = {
+    slack: "Slack",
+    discord: "Discord",
+    mattermost: "Mattermost",
+    teams: "Teams",
+    telegram: "Telegram",
+  };
+  return known[bridgeType.toLowerCase()] ?? bridgeType;
+}
 
 export interface GoLiveSheetProps {
   workflow: WorkflowDetailView;
@@ -46,6 +72,24 @@ export function GoLiveSheet({
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [templateName, setTemplateName] = useState(workflow.title);
   const [showRuntime, setShowRuntime] = useState(false);
+  const [bridges, setBridges] = useState<BridgeDetail[]>([]);
+  const [destinations, setDestinations] = useState<Record<string, RoomDestinationDraft>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchBridges()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setBridges(list.filter((b) => b.status !== "error"));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBridges([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const activeConnectors = workflow.connectors.filter((c) =>
     workflow.spec.rooms.some((r) =>
@@ -53,7 +97,35 @@ export function GoLiveSheet({
     ),
   );
   const missingConnectors = activeConnectors.filter((c) => !c.connected);
-  const canPromote = missingConnectors.length === 0 && !busy;
+
+  const missingChannelIds = workflow.spec.rooms.some((room) => {
+    const dest = destinations[room.key];
+    return dest?.mode === "existing" && dest.externalChannelId.trim().length === 0;
+  });
+  const canPromote = missingConnectors.length === 0 && !missingChannelIds && !busy;
+
+  const buildChannelBindings = (): Record<string, RoomChannelBinding> => {
+    const out: Record<string, RoomChannelBinding> = {};
+    for (const room of workflow.spec.rooms) {
+      const dest = destinations[room.key];
+      if (!dest || dest.mode === "switch") continue;
+      const channelType = room.require_private ? "channel_private" : dest.channelType;
+      if (dest.mode === "create") {
+        out[room.key] = {
+          bridge_id: dest.bridgeId,
+          channel_type: channelType,
+          external_channel_id: null,
+        };
+      } else if (dest.mode === "existing" && dest.externalChannelId.trim()) {
+        out[room.key] = {
+          bridge_id: dest.bridgeId,
+          channel_type: channelType,
+          external_channel_id: dest.externalChannelId.trim(),
+        };
+      }
+    }
+    return out;
+  };
 
   return (
     <div
@@ -190,44 +262,201 @@ export function GoLiveSheet({
             Rooms &amp; channels
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {workflow.spec.rooms.map((room) => (
-              <div
-                key={room.key}
-                style={{
-                  ...sheetBoxStyle,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}>
-                    {room.name}
-                  </span>
-                  {room.require_private && (
-                    <span
+            {workflow.spec.rooms.map((room) => {
+              const dest = destinations[room.key] ?? { mode: "switch" as const };
+              const selectValue =
+                dest.mode === "switch"
+                  ? "switch"
+                  : `${dest.mode}:${dest.bridgeId}`;
+
+              return (
+                <div
+                  key={room.key}
+                  style={{
+                    ...sheetBoxStyle,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                      <span style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}>
+                        {room.name}
+                      </span>
+                      {room.require_private && (
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 3,
+                            fontSize: 11,
+                            padding: "2px 7px",
+                            borderRadius: 999,
+                            background: "var(--sw-muted)",
+                            whiteSpace: "nowrap",
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Lock size={10} aria-hidden /> Private only
+                        </span>
+                      )}
+                    </div>
+
+                    {bridges.length > 0 ? (
+                      <select
+                        aria-label={`Destination channel for ${room.name}`}
+                        value={selectValue}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === "switch") {
+                            setDestinations((prev) => ({
+                              ...prev,
+                              [room.key]: { mode: "switch" },
+                            }));
+                            return;
+                          }
+                          const [mode, bridgeId] = raw.split(":");
+                          const defaultType = room.require_private
+                            ? "channel_private"
+                            : "channel_public";
+                          if (mode === "create") {
+                            setDestinations((prev) => ({
+                              ...prev,
+                              [room.key]: {
+                                mode: "create",
+                                bridgeId,
+                                channelType: defaultType,
+                              },
+                            }));
+                          } else if (mode === "existing") {
+                            setDestinations((prev) => ({
+                              ...prev,
+                              [room.key]: {
+                                mode: "existing",
+                                bridgeId,
+                                channelType: defaultType,
+                                externalChannelId: "",
+                              },
+                            }));
+                          }
+                        }}
+                        style={{
+                          maxWidth: 260,
+                          padding: "5px 8px",
+                          borderRadius: 8,
+                          border: "1px solid var(--sw-border)",
+                          background: "var(--sw-card)",
+                          color: "var(--sw-foreground)",
+                          fontSize: 12,
+                        }}
+                      >
+                        <option value="switch">Switch Room (attach Slack / Discord later)</option>
+                        {bridges.map((b) => {
+                          const canCreate =
+                            b.channel_creation_supported &&
+                            b.channel_creation_enabled &&
+                            (!room.require_private || b.private_channels_supported !== false);
+                          const label = `${bridgeKindLabel(b.bridge_type)} · ${b.display_name}`;
+                          return (
+                            <optgroup key={b.bridge_id} label={label}>
+                              {canCreate && (
+                                <option value={`create:${b.bridge_id}`}>
+                                  Create new channel in {label}
+                                </option>
+                              )}
+                              {!b.channel_ids_refused && (
+                                <option value={`existing:${b.bridge_id}`}>
+                                  Attach existing channel ID ({label})
+                                </option>
+                              )}
+                            </optgroup>
+                          );
+                        })}
+                      </select>
+                    ) : (
+                      <span style={{ fontSize: 12, opacity: 0.72, whiteSpace: "nowrap" }}>
+                        Switch Room (attach Slack / Discord anytime)
+                      </span>
+                    )}
+                  </div>
+
+                  {dest.mode === "create" && !room.require_private && (
+                    <div
                       style={{
-                        display: "inline-flex",
+                        display: "flex",
                         alignItems: "center",
-                        gap: 3,
-                        fontSize: 11,
-                        padding: "2px 7px",
-                        borderRadius: 999,
-                        background: "var(--sw-muted)",
-                        whiteSpace: "nowrap",
-                        flexShrink: 0,
+                        gap: 10,
+                        fontSize: 12,
+                        opacity: 0.85,
                       }}
                     >
-                      <Lock size={10} aria-hidden /> Private only
-                    </span>
+                      <span>Channel visibility:</span>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+                        <input
+                          type="radio"
+                          name={`vis-${room.key}`}
+                          checked={dest.channelType === "channel_public"}
+                          onChange={() =>
+                            setDestinations((prev) => ({
+                              ...prev,
+                              [room.key]: { ...dest, channelType: "channel_public" },
+                            }))
+                          }
+                        />
+                        Public
+                      </label>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+                        <input
+                          type="radio"
+                          name={`vis-${room.key}`}
+                          checked={dest.channelType === "channel_private"}
+                          onChange={() =>
+                            setDestinations((prev) => ({
+                              ...prev,
+                              [room.key]: { ...dest, channelType: "channel_private" },
+                            }))
+                          }
+                        />
+                        Private
+                      </label>
+                    </div>
+                  )}
+
+                  {dest.mode === "existing" && (
+                    <input
+                      type="text"
+                      aria-label={`Channel ID for ${room.name}`}
+                      value={dest.externalChannelId}
+                      onChange={(e) =>
+                        setDestinations((prev) => ({
+                          ...prev,
+                          [room.key]: { ...dest, externalChannelId: e.target.value },
+                        }))
+                      }
+                      placeholder="Paste Slack (e.g. C01234567) or Discord channel ID"
+                      style={{
+                        width: "100%",
+                        padding: "6px 9px",
+                        borderRadius: 8,
+                        border: "1px solid var(--sw-border)",
+                        background: "var(--sw-card)",
+                        color: "var(--sw-foreground)",
+                        fontSize: 12,
+                      }}
+                    />
                   )}
                 </div>
-                <span style={{ fontSize: 12, opacity: 0.72, whiteSpace: "nowrap" }}>
-                  Switch Room (attach Slack / Discord anytime)
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -334,7 +563,7 @@ export function GoLiveSheet({
             disabled={!canPromote}
             onClick={() =>
               onPromote({
-                channelBindings: {},
+                channelBindings: buildChannelBindings(),
                 saveAsTemplate,
                 templateName: saveAsTemplate ? templateName.trim() || workflow.title : null,
               })

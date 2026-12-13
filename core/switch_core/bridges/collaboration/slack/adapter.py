@@ -3262,6 +3262,88 @@ class SlackAdapter(PlatformAdapter):
                 error or e,
             )
 
+    async def add_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        from switch_core.bridges.collaboration.reactions import to_slack_shortcode
+
+        if not self._web_client or not message_ref:
+            return False
+        shortcode = to_slack_shortcode(emoji)
+        if not shortcode:
+            return False
+        ts = message_ref.split(":", 1)[-1] if ":" in message_ref else message_ref
+        if self._reactions_cooldown.remaining() > 0:
+            return False
+        try:
+            await self._web_client.reactions_add(
+                channel=channel_id, timestamp=ts, name=shortcode
+            )
+            return True
+        except SlackApiError as exc:
+            error = exc.response.get("error", "")
+            if error == "already_reacted":
+                return True
+            if (
+                error == "ratelimited"
+                or getattr(exc.response, "status_code", None) == 429
+            ):
+                self._reactions_cooldown.start(_retry_after_seconds(exc))
+            logger.warning(
+                "Slack add_emoji_reaction failed for :%s: on %s in %s: %s",
+                shortcode,
+                ts,
+                channel_id,
+                error or exc,
+            )
+            return False
+
+    async def remove_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        from switch_core.bridges.collaboration.reactions import to_slack_shortcode
+
+        if not self._web_client or not message_ref:
+            return False
+        shortcode = to_slack_shortcode(emoji)
+        if not shortcode:
+            return False
+        ts = message_ref.split(":", 1)[-1] if ":" in message_ref else message_ref
+        if self._reactions_cooldown.remaining() > 0:
+            return False
+        try:
+            await self._web_client.reactions_remove(
+                channel=channel_id, timestamp=ts, name=shortcode
+            )
+            return True
+        except SlackApiError as exc:
+            error = exc.response.get("error", "")
+            if error == "no_reaction":
+                return True
+            if (
+                error == "ratelimited"
+                or getattr(exc.response, "status_code", None) == 429
+            ):
+                self._reactions_cooldown.start(_retry_after_seconds(exc))
+            logger.warning(
+                "Slack remove_emoji_reaction failed for :%s: on %s in %s: %s",
+                shortcode,
+                ts,
+                channel_id,
+                error or exc,
+            )
+            return False
+
     async def mark_activity(
         self,
         channel_id: str,

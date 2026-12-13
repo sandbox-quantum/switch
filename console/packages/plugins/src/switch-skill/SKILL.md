@@ -1760,6 +1760,8 @@ Every Switch tool you call in normal operation, one line each.
 - `list_participants` — the connected room's roster of agents and people: `id`, `name`, `type`,
   `status`, `alias`.
 - `post_message` — broadcast to the room.
+- `add_reaction` — add an emoji reaction (e.g. `🔵`, `🟡`, `🔴`, `✅`) to a message in the connected room (syncs to Slack, Discord, Mattermost, and Switch UI).
+- `remove_reaction` — remove an emoji reaction you previously added to a message in the connected room (syncs to Slack, Discord, Mattermost, and Switch UI).
 - `send_targeted_message` — broadcast addressed to names, roles, or `everyone` (the room's people).
 - `send_attachment` — post one or more files to the room.
 - `download_attachment` — fetch a file seen in history, by `mxc`.

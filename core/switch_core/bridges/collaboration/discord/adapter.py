@@ -4054,6 +4054,73 @@ class DiscordAdapter(PlatformAdapter):
                 f"it can still see {message_ref}."
             ) from error
 
+    async def add_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        from switch_core.bridges.collaboration.reactions import to_unicode_emoji
+
+        glyph = to_unicode_emoji(emoji)
+        if not glyph:
+            return False
+        try:
+            if ":" in message_ref:
+                location_id, message_id = self._parse_message_ref(message_ref)
+                channel = await self._get_channel(int(location_id))
+                message = channel.get_partial_message(int(message_id))
+            else:
+                channel = await self._get_channel(int(channel_id))
+                message = channel.get_partial_message(int(message_ref))
+            await message.add_reaction(glyph)
+            return True
+        except Exception:
+            logger.warning(
+                "Discord add_emoji_reaction failed for %s on %s",
+                glyph,
+                message_ref,
+                exc_info=True,
+            )
+            return False
+
+    async def remove_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        from switch_core.bridges.collaboration.reactions import to_unicode_emoji
+
+        glyph = to_unicode_emoji(emoji)
+        if not glyph:
+            return False
+        try:
+            client = self._require_client()
+            if ":" in message_ref:
+                location_id, message_id = self._parse_message_ref(message_ref)
+                channel = await self._get_channel(int(location_id))
+                message = channel.get_partial_message(int(message_id))
+            else:
+                channel = await self._get_channel(int(channel_id))
+                message = channel.get_partial_message(int(message_ref))
+            await message.remove_reaction(glyph, client.user)
+            return True
+        except discord.NotFound:
+            return True
+        except Exception:
+            logger.warning(
+                "Discord remove_emoji_reaction failed for %s on %s",
+                glyph,
+                message_ref,
+                exc_info=True,
+            )
+            return False
+
     # ── Channels ─────────────────────────────────────────────────────────────
 
     async def create_channel(

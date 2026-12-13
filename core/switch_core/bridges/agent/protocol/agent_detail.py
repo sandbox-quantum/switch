@@ -149,6 +149,7 @@ def agent_summary(
     md = agent.metadata_ if isinstance(agent.metadata_, dict) else {}
     known_agent_type = md.get("known_agent_type")
     known_agent_options = md.get("known_agent_options")
+    workflow_owner = md.get("workflow_owner")
     profile = (
         agent.integration_profile if isinstance(agent.integration_profile, dict) else {}
     )
@@ -180,6 +181,7 @@ def agent_summary(
             if isinstance(agent.addressing_policy, dict)
             else None
         ),
+        workflow_owner=workflow_owner if isinstance(workflow_owner, dict) else None,
     )
 
 

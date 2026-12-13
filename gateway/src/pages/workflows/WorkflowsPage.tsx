@@ -1783,9 +1783,20 @@ export default function WorkflowsPage() {
           )}
 
           {active.lifecycle === "live" && (
-            <button type="button" disabled={busy} onClick={handleForkSandbox} style={solidBtnStyle}>
-              Test change in Sandbox
-            </button>
+            <>
+              {active.rooms[0]?.room_id && (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/chats/${active.rooms[0].room_id}`)}
+                  style={quietBtnStyle}
+                >
+                  Open Live Room →
+                </button>
+              )}
+              <button type="button" disabled={busy} onClick={handleForkSandbox} style={solidBtnStyle}>
+                Test change in Sandbox
+              </button>
+            </>
           )}
 
           {active.lifecycle === "sandbox_fork" && (
@@ -2008,8 +2019,12 @@ export default function WorkflowsPage() {
                       margin: 0,
                       fontSize: 12,
                       lineHeight: 1.5,
+                      maxHeight: 380,
+                      overflowY: "auto",
                       overflowX: "auto",
                       whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                      wordBreak: "break-word",
                     }}
                   >
                     {active.compiled_yaml}

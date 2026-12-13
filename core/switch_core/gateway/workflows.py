@@ -60,6 +60,16 @@ def get_optional_service_broker(request: Request) -> ServiceBroker | None:
     return broker if isinstance(broker, ServiceBroker) else None
 
 
+def get_optional_management(request: Request) -> ManagementService | None:
+    mgmt = getattr(request.app.state, "management", None)
+    return mgmt if isinstance(mgmt, ManagementService) else None
+
+
+def get_optional_protocol(request: Request) -> AgentCore | None:
+    proto = getattr(request.app.state, "protocol", None)
+    return proto if isinstance(proto, AgentCore) else None
+
+
 def workflow_error_response(_request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, WorkflowError)
     return JSONResponse(
@@ -230,6 +240,8 @@ async def patch_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
     broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
+    management: Annotated[ManagementService | None, Depends(get_optional_management)],
+    protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
 ) -> WorkflowDetailView:
     principal = caller_principal(user, is_admin)
     return await service.update_spec(
@@ -241,6 +253,8 @@ async def patch_workflow(
         is_admin=principal.is_admin,
         is_operator=principal.is_operator,
         broker=broker,
+        management=management,
+        protocol=protocol,
     )
 
 
@@ -250,8 +264,16 @@ async def archive_workflow(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
+    management: Annotated[ManagementService | None, Depends(get_optional_management)],
+    protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
 ) -> WorkflowSummaryView:
-    return await service.archive_workflow(session, workflow_id=workflow_id, user=user)
+    return await service.archive_workflow(
+        session,
+        workflow_id=workflow_id,
+        user=user,
+        management=management,
+        protocol=protocol,
+    )
 
 
 @router.post("/{workflow_id}/restore")
@@ -356,6 +378,9 @@ async def promote_workflow(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
+    broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
+    management: Annotated[ManagementService | None, Depends(get_optional_management)],
+    protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
 ) -> WorkflowPromoteResult:
     principal = caller_principal(user, is_admin)
     return await service.promote(
@@ -367,6 +392,9 @@ async def promote_workflow(
         template_name=req.template_name,
         expected_revision=req.expected_revision,
         is_operator=principal.is_operator,
+        broker=broker,
+        management=management,
+        protocol=protocol,
     )
 
 
@@ -396,6 +424,9 @@ async def apply_workflow_fork_to_live(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
+    broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
+    management: Annotated[ManagementService | None, Depends(get_optional_management)],
+    protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
 ) -> WorkflowDetailView:
     principal = caller_principal(user, is_admin)
     return await service.apply_to_live(
@@ -405,4 +436,7 @@ async def apply_workflow_fork_to_live(
         expected_live_revision=req.expected_live_revision,
         is_admin=principal.is_admin,
         is_operator=principal.is_operator,
+        broker=broker,
+        management=management,
+        protocol=protocol,
     )

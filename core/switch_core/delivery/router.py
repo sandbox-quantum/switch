@@ -118,6 +118,7 @@ from switch_core.decision.routing import (
 from switch_core.decision.untagged import UntaggedOutcome, count_untagged
 from switch_core.delivery.addressing import AddressingResolver, SenderPrincipal
 from switch_core.delivery.conversation import (
+    ConversationDecision,
     ConversationMessage,
     ConversationRoute,
     ConversationRules,
@@ -148,6 +149,11 @@ from switch_core.delivery.recipient import (
     command_event,
     file_index,
     post_anchor,
+)
+from switch_core.delivery.room_triggers import (
+    RoomTriggerConfig,
+    TriggerDeduplicator,
+    evaluate_message_triggers,
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
@@ -535,6 +541,9 @@ class RoomReads:
                 auto_route_fallback_agent_id=auto_route_fallback_in(room.metadata_),
                 agent_greeting=(room.metadata_ or {}).get("agent_greeting"),
                 console_chat="chat_operation_id" in (room.metadata_ or {}),
+                workflow_triggers=list(
+                    (room.metadata_ or {}).get("workflow_triggers") or []
+                ),
             ),
             group_id=room.group_id,
             members=sorted(members, key=lambda member: member.agent.id),
@@ -1163,6 +1172,7 @@ class MessageRouter:
         self._admin_for: Callable[[str], SystemActor | None] | None = None
         self._timers: set[asyncio.TimerHandle] = set()
         self._flushes: set[asyncio.Task[None]] = set()
+        self._trigger_dedup = TriggerDeduplicator()
         # The pass deciding each tenant's due posts, and the tenants whose
         # deadlines came while theirs ran (`flush_groups_after`).
         self._flush_runs: dict[str, asyncio.Task[None]] = {}
@@ -1645,6 +1655,14 @@ class MessageRouter:
             for recipient in recipients
         ]
         if not any(delivery.named for _, delivery in deliveries):
+            # Deterministic workflow URL triggers (e.g. github_pr, pagerduty_incident):
+            # fire on human messages matching declared room triggers without requiring
+            # an explicit @mention, while preserving addressing policies & loop guards.
+            trigger_plan = await self._evaluate_workflow_url_triggers(
+                session, reads, recipients, event
+            )
+            if trigger_plan is not None:
+                return trigger_plan
             # No rule named any agent in the room (no name, alias, held role
             # or direct room), so the message is the room's conversation:
             # every agent that reads the room reads it from `messages`. This
@@ -1655,6 +1673,59 @@ class MessageRouter:
                 session, reads, recipients, event
             )
         return _Plan(deliveries=deliveries)
+
+    async def _evaluate_workflow_url_triggers(
+        self,
+        session: AsyncSession,
+        reads: RoomReads,
+        recipients: list[AgentRecipient],
+        event: InboundMessage,
+    ) -> _Plan | None:
+        raw_triggers = reads.meta.workflow_triggers
+        if not raw_triggers or not recipients or reads.read_only is not None:
+            return None
+        # Never fire workflow URL triggers on messages sent by an agent member
+        # (prevents self-loops and agent-to-agent ping-pong).
+        if any(member.transport_user_id == event.sender for member in reads.members):
+            return None
+
+        configs: list[RoomTriggerConfig] = []
+        for entry in raw_triggers:
+            if not isinstance(entry, dict):
+                continue
+            kind = entry.get("kind")
+            if kind != "url_pattern":
+                continue
+            pattern = entry.get("pattern")
+            if isinstance(pattern, str) and pattern:
+                configs.append(RoomTriggerConfig(kind="url_pattern", pattern=pattern))
+        if not configs:
+            return None
+
+        matches = evaluate_message_triggers(
+            room_id=reads.room_id,
+            body=event.body or "",
+            triggers=configs,
+            sender_kind="human",
+            content=event.content,
+            deduplicator=self._trigger_dedup,
+        )
+        if not matches:
+            return None
+
+        reason = f"workflow_trigger:{matches[0].pattern or matches[0].kind}"
+        decision = ConversationDecision(
+            route=ConversationRoute.MAIN_AGENT,
+            reason=reason,
+        )
+        trigger_deliveries: list[tuple[AgentRecipient, Delivery]] = []
+        for recipient in recipients:
+            delivery = await recipient.decide_follow_up(session, event, decision)
+            if delivery.own_event is not None:
+                trigger_deliveries.append((recipient, delivery))
+        if not trigger_deliveries:
+            return None
+        return _Plan(deliveries=trigger_deliveries)
 
     async def _follow_the_conversation(
         self,

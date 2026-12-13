@@ -3288,6 +3288,95 @@ class MattermostAdapter(PlatformAdapter):
             pass
         self._marked.discard(key)
 
+    async def add_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        from switch_core.bridges.collaboration.reactions import to_slack_shortcode
+
+        shortcode = to_slack_shortcode(emoji)
+        loop = self._main_loop
+        if not shortcode or loop is None:
+            return False
+        bot_info = self._agent_bots.get(agent_name) if agent_name else None
+        driver = self._bot_drivers.get(agent_name) if agent_name else None
+        if bot_info is None or driver is None:
+            # Fall back to the first connected bot on this bridge.
+            for name, info in self._agent_bots.items():
+                if name in self._bot_drivers:
+                    bot_info = info
+                    driver = self._bot_drivers[name]
+                    break
+        if not bot_info or driver is None:
+            return False
+        try:
+            await loop.run_in_executor(
+                None,
+                driver.reactions.create_reaction,
+                {
+                    "user_id": bot_info["user_id"],
+                    "post_id": message_ref,
+                    "emoji_name": shortcode,
+                },
+            )
+            return True
+        except Exception:
+            logger.warning(
+                "Mattermost add_emoji_reaction failed for %s on %s",
+                shortcode,
+                message_ref,
+                exc_info=True,
+            )
+            return False
+
+    async def remove_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        from switch_core.bridges.collaboration.reactions import to_slack_shortcode
+
+        shortcode = to_slack_shortcode(emoji)
+        loop = self._main_loop
+        if not shortcode or loop is None:
+            return False
+        bot_info = self._agent_bots.get(agent_name) if agent_name else None
+        driver = self._bot_drivers.get(agent_name) if agent_name else None
+        if bot_info is None or driver is None:
+            for name, info in self._agent_bots.items():
+                if name in self._bot_drivers:
+                    bot_info = info
+                    driver = self._bot_drivers[name]
+                    break
+        if not bot_info or driver is None:
+            return False
+        try:
+            await loop.run_in_executor(
+                None,
+                driver.reactions.delete_reaction,
+                bot_info["user_id"],
+                message_ref,
+                shortcode,
+            )
+            return True
+        except ResourceNotFound:
+            return True
+        except Exception:
+            logger.warning(
+                "Mattermost remove_emoji_reaction failed for %s on %s",
+                shortcode,
+                message_ref,
+                exc_info=True,
+            )
+            return False
+
     # ── Channel creation ──────────────────────────────────────────────────────
 
     async def create_channel(

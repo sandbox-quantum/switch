@@ -34,6 +34,7 @@ export function HandoffPill({ handoff, active = false, onClick, onRemove }: Hand
           display: "inline-flex",
           alignItems: "center",
           gap: 4,
+          maxWidth: "100%",
           padding: onRemove ? "4px 6px 4px 12px" : "5px 12px",
           borderRadius: 999,
           border: active
@@ -58,6 +59,9 @@ export function HandoffPill({ handoff, active = false, onClick, onRemove }: Hand
             font: "inherit",
             color: "inherit",
             cursor: onClick ? "pointer" : "default",
+            textAlign: "left",
+            minWidth: 0,
+            overflowWrap: "anywhere",
           }}
         >
           {active && (

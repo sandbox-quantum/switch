@@ -264,6 +264,7 @@ function AgentList({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [query, setQuery] = useState("");
+  const [showSandboxAgents, setShowSandboxAgents] = useState(false);
   // An admin's list starts on their own agents, so everyone's switch-buddy
   // does not crowd it; All owners is one choice away.
   const [filters, setFilters] = useState<Record<FilterField, string>>({
@@ -276,7 +277,18 @@ function AgentList({
   const yours = scope === "yours";
 
   const all = useMemo(() => data ?? [], [data]);
-  const rows = useMemo(() => [...agentsInScope(all, scope, userId)], [all, scope, userId]);
+  const scopedRows = useMemo(() => [...agentsInScope(all, scope, userId)], [all, scope, userId]);
+  const sandboxAgentCount = useMemo(
+    () => scopedRows.filter((agent) => agent.workflow_owner?.is_sandbox === true).length,
+    [scopedRows],
+  );
+  const rows = useMemo(
+    () =>
+      showSandboxAgents
+        ? scopedRows
+        : scopedRows.filter((agent) => agent.workflow_owner?.is_sandbox !== true),
+    [scopedRows, showSandboxAgents],
+  );
   // From every agent, not only the rows: a member's sub-agent may sit under
   // someone else's agent, whose name still belongs on its card.
   const nameById = useMemo(() => new Map(all.map((agent) => [agent.id, agent.name])), [all]);
@@ -417,7 +429,13 @@ function AgentList({
     const device = showDevices && agent.device ? (devices.get(agent.device.id) ?? agent.device.name) : null;
     const owner = agent.owner_name ?? (agent.owner_id ? "an unknown owner" : null);
     const parent = agent.parent_agent_id ? (nameById.get(agent.parent_agent_id) ?? agent.parent_agent_id) : null;
+    const workflowBadge = agent.workflow_owner?.workflow_title
+      ? agent.workflow_owner.is_sandbox
+        ? `Sandbox · ${agent.workflow_owner.workflow_title}`
+        : `Workflow · ${agent.workflow_owner.workflow_title}`
+      : null;
     const note = [
+      workflowBadge,
       parent && `under ${parent}`,
       !yours && (owner ? `by ${owner}` : "No owner"),
     ].filter(Boolean).join(" · ");
@@ -490,6 +508,27 @@ function AgentList({
                 onChange={(value) => setFilters((current) => ({ ...current, [field]: value }))}
               />
             ))}
+            {sandboxAgentCount > 0 && (
+              <Button
+                variant={showSandboxAgents ? "secondary" : "outline"}
+                size="sm"
+                onClick={() => setShowSandboxAgents((prev) => !prev)}
+              >
+                {showSandboxAgents
+                  ? `Hide sandbox (${sandboxAgentCount})`
+                  : `Show sandbox (${sandboxAgentCount})`}
+              </Button>
+            )}
+          </div>
+        )}
+        {rows.length === 0 && sandboxAgentCount > 0 && (
+          <div className="flex items-center justify-between gap-2 py-1 text-sm text-foreground-muted">
+            <span>
+              {sandboxAgentCount} sandbox workflow {sandboxAgentCount === 1 ? "agent is" : "agents are"} hidden until promoted live.
+            </span>
+            <Button variant="outline" size="xs" onClick={() => setShowSandboxAgents(true)}>
+              Show sandbox
+            </Button>
           </div>
         )}
         {filtering && shown.length === 0 && (

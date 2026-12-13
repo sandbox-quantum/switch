@@ -655,4 +655,92 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     });
     expect(await screen.findByText(/when 5xx error rate > 2% or 🚨/i)).toBeTruthy();
   });
+
+  it("binds Slack or Discord channels inside GoLiveSheet while enforcing Private only on private rooms", async () => {
+    const ready = makeDetail({
+      connectors: makeDetail().connectors.map((c) => ({
+        ...c,
+        connected: true,
+        ceiling: c.ceiling ?? "read",
+        external_identity: c.external_identity ?? "ops@acme.io",
+      })),
+    });
+    const liveWorkflow = makeDetail({
+      ...ready,
+      lifecycle: "live",
+      revision: 2,
+      rooms: ready.rooms.map((r) => ({ ...r, is_sandbox: false })),
+    });
+    let promoteBody: unknown = null;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
+      if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(ready)]);
+      if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(ready);
+      if (url === "/gateway/collaborations" && method === "GET") {
+        return jsonResponse([
+          {
+            bridge_id: "br-slack-1",
+            bridge_type: "slack",
+            display_name: "Acme Slack",
+            status: "connected",
+            channel_creation_supported: true,
+            channel_creation_enabled: true,
+            private_channels_supported: true,
+            channel_ids_refused: false,
+          },
+        ]);
+      }
+      if (url === "/gateway/workflows/wf-1/promote" && method === "POST") {
+        promoteBody = JSON.parse(String(init?.body ?? "{}"));
+        return jsonResponse({
+          workflow: liveWorkflow,
+          messages_swept: 0,
+          kickoffs_posted: {},
+          saved_template_id: null,
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows/wf-1");
+    fireEvent.click(await screen.findByRole("button", { name: /Clean up & Go Live/i }));
+    const sheet = await screen.findByRole("dialog", { name: /Clean up and Go Live/i });
+
+    const triageSelect = await within(sheet).findByLabelText("Destination channel for #alerts-triage");
+    fireEvent.change(triageSelect, { target: { value: "existing:br-slack-1" } });
+    const channelInput = await within(sheet).findByLabelText("Channel ID for #alerts-triage");
+    fireEvent.change(channelInput, { target: { value: "C09876543" } });
+
+    const incidentSelect = within(sheet).getByLabelText("Destination channel for #incident-room");
+    fireEvent.change(incidentSelect, { target: { value: "create:br-slack-1" } });
+
+    fireEvent.click(within(sheet).getByRole("button", { name: /Clean up & Go Live/i }));
+
+    await waitFor(() => {
+      expect(promoteBody).toEqual({
+        channel_bindings: {
+          triage: {
+            bridge_id: "br-slack-1",
+            channel_type: "channel_public",
+            external_channel_id: "C09876543",
+          },
+          incident: {
+            bridge_id: "br-slack-1",
+            channel_type: "channel_private",
+            external_channel_id: null,
+          },
+        },
+        save_as_template: false,
+        template_name: null,
+        expected_revision: 1,
+      });
+    });
+
+    expect(await screen.findByRole("button", { name: /Open Live Room/i })).toBeTruthy();
+  });
 });
