@@ -19,6 +19,7 @@ export default function OrganizationSkillsSettingsSection({
 }) {
   const { capabilities } = useAuth();
   const [settings, setSettings] = useState<OrganizationSkillsSettings | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,19 +28,33 @@ export default function OrganizationSkillsSettingsSection({
   useEffect(() => {
     if (!administers || !flagOn) return;
     let active = true;
+    setLoadError(null);
     loadOrganizationSkillsSettings()
       .then((data) => {
         if (active) setSettings(data);
       })
-      .catch(() => {
-        // Ignore if unavailable.
+      .catch((err) => {
+        if (active) {
+          setLoadError(err instanceof Error ? err.message : "Could not load skill settings.");
+        }
       });
     return () => {
       active = false;
     };
   }, [administers, flagOn]);
 
-  if (!administers || !flagOn || !settings || !settings.server_flag_enabled) {
+  if (!administers || !flagOn) {
+    return null;
+  }
+  if (loadError) {
+    return (
+      <Stack spacing={1.5} sx={{ maxWidth: 560 }}>
+        <Typography variant="h6">Skills</Typography>
+        <Alert severity="error">{loadError}</Alert>
+      </Stack>
+    );
+  }
+  if (!settings || !settings.server_flag_enabled) {
     return null;
   }
 

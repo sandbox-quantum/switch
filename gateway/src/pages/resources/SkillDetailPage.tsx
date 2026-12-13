@@ -34,7 +34,12 @@ import SkillFilesEditor, {
   webFilesMapFromRows,
   webRowsFromFilesMap,
 } from "./SkillFilesEditor";
-import { MAX_SKILL_BYTES, utf8ByteLength } from "./skillFiles";
+import {
+  MAX_SKILL_BYTES,
+  formatSkillApiError,
+  splitTrustBlockedError,
+  utf8ByteLength,
+} from "./skillFiles";
 
 export default function SkillDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -55,6 +60,7 @@ export default function SkillDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
+  const [reimportUnsavedOpen, setReimportUnsavedOpen] = useState(false);
 
   const fetchDetail = useCallback(async () => {
     if (!id) return;
@@ -146,7 +152,7 @@ export default function SkillDetailPage() {
       setDirty(false);
       setSaved(true);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Could not save skill.");
+      setSaveError(formatSkillApiError(err, "Could not save skill."));
     } finally {
       setSaving(false);
     }
@@ -229,7 +235,13 @@ export default function SkillDetailPage() {
               <Button
                 variant="outlined"
                 startIcon={<RefreshCw size="1em" />}
-                onClick={() => setReimportOpen(true)}
+                onClick={() => {
+                  if (dirty) {
+                    setReimportUnsavedOpen(true);
+                  } else {
+                    setReimportOpen(true);
+                  }
+                }}
               >
                 Re-import
               </Button>
@@ -253,6 +265,7 @@ export default function SkillDetailPage() {
               <Link href={skill.source_url} target="_blank" rel="noreferrer" underline="hover">
                 {skill.source_url.replace(/^https?:\/\//, "")}
               </Link>
+              {skill.imported_at ? ` on ${new Date(skill.imported_at).toLocaleDateString()}` : ""}
             </>
           )}
         </Typography>
@@ -265,15 +278,44 @@ export default function SkillDetailPage() {
         </Alert>
       )}
       {skill.trust_status === "errored" && (
-        <Alert severity="info">
-          Switch Trust couldn&apos;t fully check this skill when it was saved. It&apos;s saved as
-          is.
-        </Alert>
+        <Box
+          role="status"
+          sx={{
+            border: 1,
+            borderColor: "divider",
+            borderRadius: 1,
+            bgcolor: "action.hover",
+            px: 2,
+            py: 1.25,
+          }}
+        >
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            Switch Trust couldn&apos;t fully check this skill when it was saved. It&apos;s saved as
+            is.
+          </Typography>
+        </Box>
       )}
 
       <form onSubmit={handleSave}>
         <Stack spacing={2.5}>
-          {saveError && <Alert severity="error">{saveError}</Alert>}
+          {saveError && (
+            <Alert severity="error">
+              {(() => {
+                const trust = splitTrustBlockedError(saveError);
+                if (!trust) return saveError;
+                return (
+                  <>
+                    <strong>{trust.headline}</strong>
+                    {trust.body ? (
+                      <Typography variant="body2" sx={{ mt: 0.5 }}>
+                        {trust.body}
+                      </Typography>
+                    ) : null}
+                  </>
+                );
+              })()}
+            </Alert>
+          )}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
             <TextField
               label="Title (optional)"
@@ -426,6 +468,33 @@ export default function SkillDetailPage() {
         </DialogActions>
       </Dialog>
 
+      <Dialog
+        open={reimportUnsavedOpen}
+        onClose={() => setReimportUnsavedOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>You have unsaved changes</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2">
+            Re-importing replaces this skill&apos;s files, so your unsaved edits will be lost.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setReimportUnsavedOpen(false)}>Stay</Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={() => {
+              setReimportUnsavedOpen(false);
+              setReimportOpen(true);
+            }}
+          >
+            Discard and re-import
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       {reimportOpen && (
         <ImportSkillDialog
           open
@@ -437,6 +506,7 @@ export default function SkillDetailPage() {
           }}
           onClose={() => setReimportOpen(false)}
           onReimported={() => {
+            setDirty(false);
             setReimportOpen(false);
             void fetchDetail();
           }}

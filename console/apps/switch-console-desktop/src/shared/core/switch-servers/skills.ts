@@ -20,6 +20,7 @@ export type LibrarySkillSummary = {
   fileCount: number;
   sourceUrl: string | null;
   sourceKind: string | null;
+  importedAt: string | null;
   trustStatus: 'clean' | 'alerted' | 'errored' | null;
   trustNote: string | null;
   createdAt: string;
@@ -95,6 +96,7 @@ export type SkillReimportConfirmation = {
   skippedFiles: SkillImportSkippedFile[];
   renamedFrom: string | null;
   editedSinceImport: boolean;
+  descriptionPreserved: boolean;
   attachedAgents: LibrarySkillAttachedAgent[];
 };
 

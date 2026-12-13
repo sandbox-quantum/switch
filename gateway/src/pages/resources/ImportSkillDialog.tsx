@@ -17,6 +17,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   type SkillDetail,
   type SkillImportConfirmation,
+  type SkillImportPreviewFile,
+  type SkillImportSkippedFile,
   type SkillReimportConfirmation,
   type SkillReimportResult,
   type WebSkillImportSource,
@@ -26,7 +28,14 @@ import {
   reimportSkill,
 } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
-import { MAX_ZIP_UPLOAD_BYTES, filterWebFolderFiles, formatSkillBytes } from "./skillFiles";
+import {
+  MAX_ZIP_UPLOAD_BYTES,
+  filterWebFolderFiles,
+  formatSkillApiError,
+  formatSkillBytes,
+  readDroppedWebFolder,
+  splitTrustBlockedError,
+} from "./skillFiles";
 
 interface ReimportTarget {
   id: string;
@@ -54,6 +63,99 @@ function sourceDisplayLabel(
   return source.folderName;
 }
 
+function ErrorAlert({ message }: { message: string }) {
+  const trust = splitTrustBlockedError(message);
+  return (
+    <Alert severity="error">
+      {trust ? (
+        <>
+          <strong>{trust.headline}</strong>
+          {trust.body ? (
+            <Typography variant="body2" sx={{ mt: 0.5 }}>
+              {trust.body}
+            </Typography>
+          ) : null}
+        </>
+      ) : (
+        message
+      )}
+    </Alert>
+  );
+}
+
+function PreviewFileList({
+  files,
+  skippedFiles,
+  showAllSkipped,
+  onShowAllSkipped,
+}: {
+  files: SkillImportPreviewFile[];
+  skippedFiles: SkillImportSkippedFile[];
+  showAllSkipped: boolean;
+  onShowAllSkipped: () => void;
+}) {
+  return (
+    <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden" }}>
+      {files.map((f, idx) => (
+        <Stack
+          key={f.path}
+          direction="row"
+          sx={{
+            px: 1.5,
+            py: 0.75,
+            borderTop: idx > 0 ? 1 : 0,
+            borderColor: "divider",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0 }}>
+            <Check size={14} />
+            <Typography variant="caption" noWrap sx={MONO_SX}>
+              {f.path}
+            </Typography>
+          </Stack>
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
+            {formatSkillBytes(f.size_bytes)}
+          </Typography>
+        </Stack>
+      ))}
+      {(showAllSkipped ? skippedFiles : skippedFiles.slice(0, 8)).map((s) => (
+        <Stack
+          key={s.path}
+          direction="row"
+          sx={{
+            px: 1.5,
+            py: 0.75,
+            borderTop: 1,
+            borderColor: "divider",
+            justifyContent: "space-between",
+            alignItems: "center",
+            color: "text.secondary",
+          }}
+        >
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0 }}>
+            <Minus size={14} />
+            <Typography variant="caption" noWrap sx={MONO_SX}>
+              {s.path}
+            </Typography>
+          </Stack>
+          <Typography variant="caption" sx={{ color: "text.secondary", ml: 1 }}>
+            {s.reason}
+          </Typography>
+        </Stack>
+      ))}
+      {!showAllSkipped && skippedFiles.length > 8 && (
+        <Box sx={{ borderTop: 1, borderColor: "divider", px: 1.5, py: 0.5 }}>
+          <Link component="button" type="button" variant="caption" onClick={onShowAllSkipped}>
+            and {skippedFiles.length - 8} more
+          </Link>
+        </Box>
+      )}
+    </Box>
+  );
+}
+
 export default function ImportSkillDialog({
   open,
   reimportTarget,
@@ -65,11 +167,13 @@ export default function ImportSkillDialog({
   const isReimport = target !== null;
 
   const [settings, setSettings] = useState<WorkspaceSkillsSettings | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [source, setSource] = useState<WebSkillImportSource | null>(
     reimportTarget?.sourceUrl ? { kind: "github", url: reimportTarget.sourceUrl } : null,
   );
   const [githubUrl, setGithubUrl] = useState(reimportTarget?.sourceUrl ?? "");
   const [busy, setBusy] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importPreview, setImportPreview] = useState<SkillImportConfirmation | null>(null);
   const [reimportPreview, setReimportPreview] = useState<SkillReimportConfirmation | null>(null);
@@ -77,16 +181,38 @@ export default function ImportSkillDialog({
 
   const zipInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const closedRef = useRef(false);
+
+  useEffect(() => {
+    closedRef.current = !open;
+    return () => {
+      closedRef.current = true;
+      abortRef.current?.abort();
+    };
+  }, [open]);
+
+  const handleClose = () => {
+    closedRef.current = true;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    onClose();
+  };
 
   useEffect(() => {
     if (!open) return;
     let active = true;
+    setSettingsError(null);
     loadWorkspaceSkillsSettings()
       .then((s) => {
         if (active) setSettings(s);
       })
-      .catch(() => {
-        // Default to GitHub hidden if settings cannot be read.
+      .catch((err) => {
+        if (active) {
+          setSettingsError(
+            formatSkillApiError(err, "Could not load workspace GitHub import settings."),
+          );
+        }
       });
     return () => {
       active = false;
@@ -124,48 +250,106 @@ export default function ImportSkillDialog({
         kind: "folder",
         folderName: filtered.folderName,
         entries: filtered.entries,
+        skippedFiles: filtered.skippedFiles,
       });
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not read folder.");
+      setError(formatSkillApiError(err, "Could not read folder."));
     }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    try {
+      if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+        const walked = await readDroppedWebFolder(e.dataTransfer.items);
+        if (walked) {
+          if (closedRef.current) return;
+          setSource({
+            kind: "folder",
+            folderName: walked.folderName,
+            entries: walked.entries,
+            skippedFiles: walked.skippedFiles,
+          });
+          setError(null);
+          return;
+        }
+      }
+      const dropped = e.dataTransfer.files;
+      if (dropped.length === 1 && dropped[0].name.toLowerCase().endsWith(".zip")) {
+        handleZipPicked(dropped);
+      } else if (dropped.length > 0) {
+        handleFolderPicked(dropped);
+      }
+    } catch (err) {
+      if (!closedRef.current) {
+        setError(formatSkillApiError(err, "Could not read dropped folder."));
+      }
+    }
+  };
+
+  const nextAbortController = () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    return ctrl;
   };
 
   const handleContinue = async () => {
     if (!effectiveSource) return;
+    const ctrl = nextAbortController();
     setBusy(true);
     setError(null);
     try {
       if (isReimport && target) {
-        const res = await reimportSkill(target.id, effectiveSource, { confirm: false });
+        const res = await reimportSkill(target.id, effectiveSource, {
+          confirm: false,
+          signal: ctrl.signal,
+        });
+        if (closedRef.current || ctrl.signal.aborted) return;
         if ("requires_confirmation" in res && res.requires_confirmation) {
           setReimportPreview(res);
+          setShowAllSkipped(false);
         } else {
           onReimported?.(res as SkillReimportResult);
-          onClose();
+          handleClose();
         }
       } else {
-        const res = await importSkill(effectiveSource, { preview: true });
+        const res = await importSkill(effectiveSource, {
+          preview: true,
+          signal: ctrl.signal,
+        });
+        if (closedRef.current || ctrl.signal.aborted) return;
         if ("requires_confirmation" in res && res.requires_confirmation) {
           setImportPreview(res);
+          setShowAllSkipped(false);
         } else {
           onImported?.(res as SkillDetail);
-          onClose();
+          handleClose();
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not read skill source.");
+      if (closedRef.current || ctrl.signal.aborted) return;
+      setError(formatSkillApiError(err, "Could not read that skill."));
     } finally {
-      setBusy(false);
+      if (!closedRef.current && abortRef.current === ctrl) {
+        setBusy(false);
+      }
     }
   };
 
   const handleSwitchToReimport = async (existingId: string, existingSlug: string) => {
     if (!effectiveSource) return;
+    const ctrl = nextAbortController();
     setBusy(true);
     setError(null);
     try {
-      const res = await reimportSkill(existingId, effectiveSource, { confirm: false });
+      const res = await reimportSkill(existingId, effectiveSource, {
+        confirm: false,
+        signal: ctrl.signal,
+      });
+      if (closedRef.current || ctrl.signal.aborted) return;
       setTarget({
         id: existingId,
         title: importPreview?.title || existingSlug,
@@ -173,55 +357,73 @@ export default function ImportSkillDialog({
         sourceUrl: importPreview?.source_url,
       });
       setImportPreview(null);
+      setShowAllSkipped(false);
       if ("requires_confirmation" in res && res.requires_confirmation) {
         setReimportPreview(res);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not prepare re-import.");
+      if (closedRef.current || ctrl.signal.aborted) return;
+      setError(formatSkillApiError(err, "Could not prepare re-import."));
     } finally {
-      setBusy(false);
+      if (!closedRef.current && abortRef.current === ctrl) {
+        setBusy(false);
+      }
     }
   };
 
   const handleConfirmImport = async () => {
     if (!effectiveSource) return;
+    const ctrl = nextAbortController();
     setBusy(true);
     setError(null);
     try {
       const res = await importSkill(effectiveSource, {
         preview: false,
         confirmSkipped: true,
+        signal: ctrl.signal,
       });
+      if (closedRef.current || ctrl.signal.aborted) return;
       if (!("requires_confirmation" in res)) {
         onImported?.(res);
-        onClose();
+        handleClose();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not import skill.");
+      if (closedRef.current || ctrl.signal.aborted) return;
+      setError(formatSkillApiError(err, "Could not import skill."));
     } finally {
-      setBusy(false);
+      if (!closedRef.current && abortRef.current === ctrl) {
+        setBusy(false);
+      }
     }
   };
 
   const handleConfirmReimport = async () => {
     if (!effectiveSource || !target) return;
+    const ctrl = nextAbortController();
     setBusy(true);
     setError(null);
     try {
-      const res = await reimportSkill(target.id, effectiveSource, { confirm: true });
+      const res = await reimportSkill(target.id, effectiveSource, {
+        confirm: true,
+        signal: ctrl.signal,
+      });
+      if (closedRef.current || ctrl.signal.aborted) return;
       if (!("requires_confirmation" in res)) {
         onReimported?.(res);
-        onClose();
+        handleClose();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not replace skill.");
+      if (closedRef.current || ctrl.signal.aborted) return;
+      setError(formatSkillApiError(err, "Could not replace skill."));
     } finally {
-      setBusy(false);
+      if (!closedRef.current && abortRef.current === ctrl) {
+        setBusy(false);
+      }
     }
   };
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
       {!importPreview && !reimportPreview ? (
         <>
           <DialogTitle>
@@ -236,23 +438,19 @@ export default function ImportSkillDialog({
               </Typography>
 
               <Box
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
+                onDragOver={(e) => {
                   e.preventDefault();
-                  const dropped = e.dataTransfer.files;
-                  if (dropped.length === 1 && dropped[0].name.toLowerCase().endsWith(".zip")) {
-                    handleZipPicked(dropped);
-                  } else if (dropped.length > 0) {
-                    handleFolderPicked(dropped);
-                  }
+                  setDragOver(true);
                 }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(e) => void handleDrop(e)}
                 sx={{
                   border: "1px dashed",
-                  borderColor: "divider",
+                  borderColor: dragOver ? "primary.main" : "divider",
                   borderRadius: 2,
                   p: 3,
                   textAlign: "center",
-                  bgcolor: "action.hover",
+                  bgcolor: dragOver ? "action.selected" : "action.hover",
                 }}
               >
                 <Upload size={20} />
@@ -299,6 +497,8 @@ export default function ImportSkillDialog({
                 />
               </Box>
 
+              {settingsError && <Alert severity="error">{settingsError}</Alert>}
+
               {serverFlagOn && !orgOn && (
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
                   Importing from GitHub is turned off for your organization.
@@ -333,11 +533,11 @@ export default function ImportSkillDialog({
                 </>
               )}
 
-              {error && <Alert severity="error">{error}</Alert>}
+              {error && <ErrorAlert message={error} />}
             </Stack>
           </DialogContent>
           <DialogActions>
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={handleClose}>Cancel</Button>
             <Button
               variant="contained"
               disabled={busy || !effectiveSource}
@@ -368,7 +568,10 @@ export default function ImportSkillDialog({
                   </Typography>
                 </Stack>
                 {importPreview.description && (
-                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
+                  <Typography
+                    variant="caption"
+                    sx={{ color: "text.secondary", display: "block", mt: 0.5 }}
+                  >
                     {importPreview.description}
                   </Typography>
                 )}
@@ -381,70 +584,12 @@ export default function ImportSkillDialog({
                   ` ${importPreview.skipped_files.length} will be left out.`}
               </Typography>
 
-              <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden" }}>
-                {importPreview.files.map((f, idx) => (
-                  <Stack
-                    key={f.path}
-                    direction="row"
-                    sx={{
-                      px: 1.5,
-                      py: 0.75,
-                      borderTop: idx > 0 ? 1 : 0,
-                      borderColor: "divider",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                    }}
-                  >
-                    <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0 }}>
-                      <Check size={14} />
-                      <Typography variant="caption" noWrap sx={MONO_SX}>
-                        {f.path}
-                      </Typography>
-                    </Stack>
-                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                      {formatSkillBytes(f.size_bytes)}
-                    </Typography>
-                  </Stack>
-                ))}
-                {(showAllSkipped
-                  ? importPreview.skipped_files
-                  : importPreview.skipped_files.slice(0, 8)
-                ).map((s) => (
-                  <Stack
-                    key={s.path}
-                    direction="row"
-                    sx={{
-                      px: 1.5,
-                      py: 0.75,
-                      borderTop: 1,
-                      borderColor: "divider",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      color: "text.secondary",
-                    }}
-                  >
-                    <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0 }}>
-                      <Minus size={14} />
-                      <Typography variant="caption" noWrap sx={MONO_SX}>
-                        {s.path}
-                      </Typography>
-                    </Stack>
-                    <Typography variant="caption">{s.reason}</Typography>
-                  </Stack>
-                ))}
-                {!showAllSkipped && importPreview.skipped_files.length > 8 && (
-                  <Box sx={{ px: 1.5, py: 0.75, borderTop: 1, borderColor: "divider" }}>
-                    <Link
-                      component="button"
-                      type="button"
-                      variant="caption"
-                      onClick={() => setShowAllSkipped(true)}
-                    >
-                      and {importPreview.skipped_files.length - 8} more
-                    </Link>
-                  </Box>
-                )}
-              </Box>
+              <PreviewFileList
+                files={importPreview.files}
+                skippedFiles={importPreview.skipped_files}
+                showAllSkipped={showAllSkipped}
+                onShowAllSkipped={() => setShowAllSkipped(true)}
+              />
 
               {importPreview.existing_skill_id && (
                 <Alert severity="info">
@@ -472,10 +617,10 @@ export default function ImportSkillDialog({
                 </Alert>
               )}
 
-              {error && <Alert severity="error">{error}</Alert>}
+              {error && <ErrorAlert message={error} />}
             </Stack>
           </DialogContent>
-          <DialogActions sx={{ justifyContent: "space-between" }}>
+          <DialogActions sx={{ justifyContent: "space-between", px: 3 }}>
             <Button
               disabled={busy}
               onClick={() => {
@@ -486,7 +631,7 @@ export default function ImportSkillDialog({
               ← Back
             </Button>
             <Stack direction="row" spacing={1}>
-              <Button onClick={onClose}>Cancel</Button>
+              <Button onClick={handleClose}>Cancel</Button>
               <Button
                 variant="contained"
                 disabled={busy}
@@ -516,7 +661,7 @@ export default function ImportSkillDialog({
                 </Alert>
               )}
 
-              <Box component="ul" sx={{ m: 0, pl: 2.5, "& li": { mb: 0.75, fontSize: 14 } }}>
+              <Box component="ul" sx={{ m: 0, pl: 2.5, "& li": { mb: 0.75, fontSize: 13 } }}>
                 <li>
                   {reimportPreview.diff.changed}{" "}
                   {reimportPreview.diff.changed === 1 ? "file changes" : "files change"},{" "}
@@ -548,12 +693,22 @@ export default function ImportSkillDialog({
                     </>
                   )}
                 </li>
+                {reimportPreview.description_preserved && (
+                  <li>The new SKILL.md has no description; Switch keeps your current one.</li>
+                )}
               </Box>
 
-              {error && <Alert severity="error">{error}</Alert>}
+              <PreviewFileList
+                files={reimportPreview.files}
+                skippedFiles={reimportPreview.skipped_files}
+                showAllSkipped={showAllSkipped}
+                onShowAllSkipped={() => setShowAllSkipped(true)}
+              />
+
+              {error && <ErrorAlert message={error} />}
             </Stack>
           </DialogContent>
-          <DialogActions sx={{ justifyContent: "space-between" }}>
+          <DialogActions sx={{ justifyContent: "space-between", px: 3 }}>
             <Button
               disabled={busy}
               onClick={() => {
@@ -564,7 +719,7 @@ export default function ImportSkillDialog({
               ← Back
             </Button>
             <Stack direction="row" spacing={1}>
-              <Button onClick={onClose}>Cancel</Button>
+              <Button onClick={handleClose}>Cancel</Button>
               <Button
                 variant="contained"
                 color="error"

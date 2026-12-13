@@ -1,7 +1,7 @@
 /**
  * Safe local folder reader for Console skill imports.
  * Uses `lstat` (never follows symlinks), skips dot-folders/hidden files,
- * and enforces the allowlist + 512 KB cap locally before upload.
+ * caps walked entries, and enforces the allowlist + 512 KB cap locally before upload.
  */
 
 import { lstat, readdir, readFile } from 'node:fs/promises';
@@ -9,8 +9,10 @@ import path from 'node:path';
 import {
   isAllowedSkillFileName,
   MAX_FOLDER_UPLOAD_BYTES,
+  MAX_FOLDER_WALK_ENTRIES,
   MAX_SKILL_EXTRA_FILES,
-} from '@shared/core/skills/file-validation';
+  type SkillLocallySkippedFile,
+} from '@switch-console/chat-ui/model/skill-files';
 
 export type LocalSkillFolderEntry = {
   relativePath: string;
@@ -20,11 +22,13 @@ export type LocalSkillFolderEntry = {
 export type LocalSkillFolderReadResult = {
   folderName: string;
   entries: LocalSkillFolderEntry[];
-  totalBytes: number;
-  skippedCount: number;
+  skippedFiles: SkillLocallySkippedFile[];
 };
 
-export async function readSkillFolderSafe(dirPath: string): Promise<LocalSkillFolderReadResult> {
+export async function readSkillFolderSafe(
+  dirPath: string,
+  maxWalkEntries: number = MAX_FOLDER_WALK_ENTRIES
+): Promise<LocalSkillFolderReadResult> {
   const rootStat = await lstat(dirPath);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw new Error('Selected path is not a regular folder.');
@@ -32,42 +36,56 @@ export async function readSkillFolderSafe(dirPath: string): Promise<LocalSkillFo
 
   const folderName = path.basename(dirPath) || 'imported-skill';
   const entries: LocalSkillFolderEntry[] = [];
+  const skippedFiles: SkillLocallySkippedFile[] = [];
   let totalBytes = 0;
-  let skippedCount = 0;
   let companionCount = 0;
+  let walked = 0;
 
   async function walk(currentDir: string, prefix: string): Promise<void> {
     const dirents = await readdir(currentDir);
     dirents.sort();
     for (const name of dirents) {
-      // Skip dot-folders and hidden files locally before upload.
-      if (name.startsWith('.')) {
-        skippedCount += 1;
-        continue;
+      walked += 1;
+      if (walked > maxWalkEntries) {
+        throw new Error(
+          `That folder has too many files to scan (more than ${maxWalkEntries.toLocaleString()}).`
+        );
       }
       const fullPath = path.join(currentDir, name);
+      const rel = prefix ? `${prefix}/${name}` : name;
       const st = await lstat(fullPath);
+
       // Never follow symlinks.
       if (st.isSymbolicLink()) {
-        skippedCount += 1;
+        skippedFiles.push({ path: rel, reason: 'symlink' });
         continue;
       }
-      const rel = prefix ? `${prefix}/${name}` : name;
+      // Skip dot-folders and hidden files locally before upload.
+      if (name.startsWith('.')) {
+        skippedFiles.push({
+          path: st.isDirectory() ? `${rel}/` : rel,
+          reason: st.isDirectory() ? 'hidden folder' : 'hidden file',
+        });
+        continue;
+      }
       if (st.isDirectory()) {
         await walk(fullPath, rel);
         continue;
       }
       if (!st.isFile()) {
-        skippedCount += 1;
+        skippedFiles.push({ path: rel, reason: 'not a regular file' });
         continue;
       }
       const isMain = rel.toLowerCase() === 'skill.md';
       if (!isMain && !isAllowedSkillFileName(name)) {
-        skippedCount += 1;
+        skippedFiles.push({ path: rel, reason: 'not a text file type skills allow' });
         continue;
       }
       if (!isMain && companionCount >= MAX_SKILL_EXTRA_FILES) {
-        skippedCount += 1;
+        skippedFiles.push({
+          path: rel,
+          reason: `over the ${MAX_SKILL_EXTRA_FILES} companion file limit`,
+        });
         continue;
       }
       if (totalBytes + st.size > MAX_FOLDER_UPLOAD_BYTES) {
@@ -86,5 +104,8 @@ export async function readSkillFolderSafe(dirPath: string): Promise<LocalSkillFo
   }
 
   await walk(dirPath, '');
-  return { folderName, entries, totalBytes, skippedCount };
+  if (entries.length === 0) {
+    throw new Error("There's no SKILL.md in that folder.");
+  }
+  return { folderName, entries, skippedFiles };
 }

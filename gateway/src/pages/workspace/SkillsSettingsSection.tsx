@@ -13,6 +13,7 @@ import { SKILLS_GITHUB_IMPORT } from "../../data/featureFlags";
 export default function SkillsSettingsSection() {
   const { capabilities } = useAuth();
   const [settings, setSettings] = useState<WorkspaceSkillsSettings | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,19 +22,33 @@ export default function SkillsSettingsSection() {
   useEffect(() => {
     if (!flagOn) return;
     let active = true;
+    setLoadError(null);
     loadWorkspaceSkillsSettings()
       .then((data) => {
         if (active) setSettings(data);
       })
-      .catch(() => {
-        // Ignore if unavailable on older servers.
+      .catch((err) => {
+        if (active) {
+          setLoadError(err instanceof Error ? err.message : "Could not load skill settings.");
+        }
       });
     return () => {
       active = false;
     };
   }, [flagOn]);
 
-  if (!flagOn || !settings || !settings.server_flag_enabled) {
+  if (!flagOn) {
+    return null;
+  }
+  if (loadError) {
+    return (
+      <Stack spacing={1.5} sx={{ maxWidth: 560 }}>
+        <Typography variant="h6">Skills</Typography>
+        <Alert severity="error">{loadError}</Alert>
+      </Stack>
+    );
+  }
+  if (!settings || !settings.server_flag_enabled) {
     return null;
   }
 

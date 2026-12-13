@@ -1,149 +1,35 @@
 /**
- * Companion file validation and safe web folder picker filtering.
- * Mirrors `core/switch_core/skill_validation.py` and `design.md` copy.
+ * Companion file validation and safe web folder picker / drag-and-drop filtering.
+ * Re-exports shared validation from `@switch-console/chat-ui/model/skill-files`.
  */
 
-export const MAX_SKILL_BYTES = 64 * 1024;
-export const MAX_SKILL_EXTRA_FILES = 20;
-export const MAX_SKILL_TOTAL_BYTES = 256 * 1024;
-export const MAX_FOLDER_UPLOAD_BYTES = 512 * 1024;
-export const MAX_ZIP_UPLOAD_BYTES = 25 * 1024 * 1024;
+import {
+  isAllowedSkillFileName,
+  MAX_FOLDER_UPLOAD_BYTES,
+  MAX_FOLDER_WALK_ENTRIES,
+  MAX_SKILL_EXTRA_FILES,
+  type SkillLocallySkippedFile,
+} from "@switch-console/chat-ui/model/skill-files";
 
-export const ALLOWED_SKILL_FILE_EXTENSIONS = new Set([
-  ".md",
-  ".markdown",
-  ".txt",
-  ".json",
-  ".yaml",
-  ".yml",
-  ".toml",
-  ".csv",
-  ".tsv",
-  ".xml",
-  ".sql",
-  ".graphql",
-  ".gql",
-  ".proto",
-  ".cfg",
-  ".ini",
-  ".conf",
-  ".rst",
-  ".adoc",
-  ".tex",
-]);
-
-export const ALLOWED_SKILL_EXTENSIONLESS_NAMES = new Set([
-  "LICENSE",
-  "README",
-  "CHANGELOG",
-  "NOTICE",
-  "AUTHORS",
-]);
-
-export const SCRIPT_SKILL_FILE_EXTENSIONS = new Set([".sh", ".py", ".js", ".ps1"]);
-
-const WINDOWS_RESERVED_NAMES = new Set([
-  "CON",
-  "PRN",
-  "AUX",
-  "NUL",
-  "COM1",
-  "COM2",
-  "COM3",
-  "COM4",
-  "COM5",
-  "COM6",
-  "COM7",
-  "COM8",
-  "COM9",
-  "LPT1",
-  "LPT2",
-  "LPT3",
-  "LPT4",
-  "LPT5",
-  "LPT6",
-  "LPT7",
-  "LPT8",
-  "LPT9",
-]);
-
-const OS_INVALID_CHARS_RE = /[<>:"|?*\x00-\x1f]/;
-
-export function getFileExtension(basename: string): string {
-  const dot = basename.lastIndexOf(".");
-  if (dot <= 0) return "";
-  return basename.slice(dot).toLowerCase();
-}
-
-export function isAllowedSkillFileName(basename: string): boolean {
-  if (!basename.includes(".")) {
-    return ALLOWED_SKILL_EXTENSIONLESS_NAMES.has(basename.toUpperCase());
-  }
-  return ALLOWED_SKILL_FILE_EXTENSIONS.has(getFileExtension(basename));
-}
-
-export function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).length;
-}
-
-export function formatSkillBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  return `${Math.max(1, Math.round(kb))} KB`;
-}
-
-export function validateCompanionFilePath(
-  rawPath: string,
-  otherPaths: readonly string[],
-): string | null {
-  const trimmed = rawPath.trim();
-  if (!trimmed) {
-    return "Give the file a name.";
-  }
-  if (trimmed.startsWith("/") || trimmed.endsWith("/") || trimmed.includes("\\")) {
-    return 'Names can\'t start or end with "/" or contain "\\".';
-  }
-  const segments = trimmed.split("/");
-  if (segments.some((s) => !s || s === "." || s === "..")) {
-    return 'Use "/" for folders without empty or ".." segments.';
-  }
-  if (trimmed.toLowerCase() === "skill.md") {
-    return "SKILL.md is the main file. Choose another name.";
-  }
-  for (const seg of segments) {
-    if (seg.startsWith(".")) {
-      return "Names can't start with a dot (.github, .env).";
-    }
-    if (OS_INVALID_CHARS_RE.test(seg) || seg.endsWith(".") || seg.endsWith(" ")) {
-      return 'Names can\'t contain < > : " | ? * or end with a dot or space.';
-    }
-    const stem = seg.split(".", 1)[0].toUpperCase();
-    if (WINDOWS_RESERVED_NAMES.has(stem)) {
-      return `"${seg}" is reserved on Windows. Choose another name.`;
-    }
-  }
-  const basename = segments[segments.length - 1];
-  if (!isAllowedSkillFileName(basename)) {
-    const ext = getFileExtension(basename);
-    if (SCRIPT_SKILL_FILE_EXTENSIONS.has(ext)) {
-      return "Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv. Scripts can't be added yet.";
-    }
-    return "Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv.";
-  }
-  const lower = trimmed.toLowerCase();
-  for (const other of otherPaths) {
-    if (other.toLowerCase() === lower) {
-      return `There's already a file called ${other}. Names can't differ only in capitals.`;
-    }
-    if (other.toLowerCase().startsWith(`${lower}/`)) {
-      return `"${trimmed}" is already a folder, so it can't also be a file.`;
-    }
-    if (lower.startsWith(`${other.toLowerCase()}/`)) {
-      return `"${other}" is already a file, so it can't also be a folder.`;
-    }
-  }
-  return null;
-}
+export {
+  ALLOWED_SKILL_EXTENSIONLESS_NAMES,
+  ALLOWED_SKILL_FILE_EXTENSIONS,
+  formatSkillApiError,
+  formatSkillBytes,
+  getFileExtension,
+  isAllowedSkillFileName,
+  MAX_FOLDER_UPLOAD_BYTES,
+  MAX_FOLDER_WALK_ENTRIES,
+  MAX_SKILL_BYTES,
+  MAX_SKILL_EXTRA_FILES,
+  MAX_SKILL_TOTAL_BYTES,
+  MAX_ZIP_UPLOAD_BYTES,
+  SCRIPT_SKILL_FILE_EXTENSIONS,
+  splitTrustBlockedError,
+  utf8ByteLength,
+  validateCompanionFilePath,
+  type SkillLocallySkippedFile,
+} from "@switch-console/chat-ui/model/skill-files";
 
 export interface WebFolderPickEntry {
   path: string;
@@ -153,46 +39,75 @@ export interface WebFolderPickEntry {
 export interface WebFolderFilterResult {
   folderName: string;
   entries: WebFolderPickEntry[];
-  skippedLocally: number;
+  skippedFiles: SkillLocallySkippedFile[];
   totalBytes: number;
 }
 
+type WebFolderInput = File | WebFolderPickEntry;
+
 /**
- * Filter a browser folder picker selection (`webkitdirectory` or dropped files)
- * locally before uploading: skips dot-folders/hidden files, enforces the
- * allowlist, and caps total size at 512 KB.
+ * Filter a browser folder picker selection (`webkitdirectory` or dropped folder
+ * entries) locally before uploading: skips dot-folders/hidden files, records
+ * their paths & reasons for Step 2, enforces the allowlist, and caps total size
+ * at 512 KB.
  */
-export function filterWebFolderFiles(files: readonly File[]): WebFolderFilterResult {
+export function filterWebFolderFiles(
+  items: readonly WebFolderInput[],
+  explicitFolderName?: string,
+): WebFolderFilterResult {
   const entries: WebFolderPickEntry[] = [];
-  let skippedLocally = 0;
+  const skippedFiles: SkillLocallySkippedFile[] = [];
+  const skippedHiddenDirs = new Set<string>();
   let totalBytes = 0;
   let companionCount = 0;
-  let folderName = "imported-skill";
+  let folderName = explicitFolderName || "imported-skill";
 
-  for (const file of files) {
+  for (const item of items) {
+    const file = item instanceof File ? item : item.file;
     const rawRel =
-      (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+      item instanceof File
+        ? (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
+        : item.path;
     const cleaned = rawRel.replace(/\\/g, "/").replace(/^\/+/, "");
     const parts = cleaned.split("/").filter(Boolean);
     if (parts.length === 0) continue;
-    if (parts.length >= 2 && folderName === "imported-skill") {
-      folderName = parts[0];
+
+    let innerParts: string[];
+    if (item instanceof File && parts.length >= 2) {
+      if (folderName === "imported-skill") {
+        folderName = parts[0];
+      }
+      innerParts = parts.slice(1);
+    } else {
+      innerParts = parts;
     }
-    // Strip the top-level chosen folder name when checking dot-folders inside it.
-    const innerParts = parts.length >= 2 ? parts.slice(1) : parts;
-    if (innerParts.some((seg) => seg.startsWith("."))) {
-      skippedLocally += 1;
+
+    const hiddenIdx = innerParts.findIndex((seg) => seg.startsWith("."));
+    if (hiddenIdx !== -1) {
+      if (hiddenIdx < innerParts.length - 1) {
+        const dirPath = `${innerParts.slice(0, hiddenIdx + 1).join("/")}/`;
+        if (!skippedHiddenDirs.has(dirPath)) {
+          skippedHiddenDirs.add(dirPath);
+          skippedFiles.push({ path: dirPath, reason: "hidden folder" });
+        }
+      } else {
+        skippedFiles.push({ path: innerParts.join("/"), reason: "hidden file" });
+      }
       continue;
     }
+
     const rel = innerParts.join("/");
     const basename = innerParts[innerParts.length - 1];
     const isMain = rel.toLowerCase() === "skill.md";
     if (!isMain && !isAllowedSkillFileName(basename)) {
-      skippedLocally += 1;
+      skippedFiles.push({ path: rel, reason: "not a text file type skills allow" });
       continue;
     }
     if (!isMain && companionCount >= MAX_SKILL_EXTRA_FILES) {
-      skippedLocally += 1;
+      skippedFiles.push({
+        path: rel,
+        reason: `over the ${MAX_SKILL_EXTRA_FILES} companion file limit`,
+      });
       continue;
     }
     if (totalBytes + file.size > MAX_FOLDER_UPLOAD_BYTES) {
@@ -207,5 +122,105 @@ export function filterWebFolderFiles(files: readonly File[]): WebFolderFilterRes
     entries.push({ path: rel, file });
   }
 
-  return { folderName, entries, skippedLocally, totalBytes };
+  if (entries.length === 0) {
+    throw new Error("There's no SKILL.md in that folder.");
+  }
+
+  return { folderName, entries, skippedFiles, totalBytes };
+}
+
+type WebkitEntry = {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (success: (file: File) => void, error?: (err: unknown) => void) => void;
+  createReader?: () => {
+    readEntries: (
+      success: (entries: WebkitEntry[]) => void,
+      error?: (err: unknown) => void,
+    ) => void;
+  };
+};
+
+async function readAllDirectoryEntries(dir: WebkitEntry): Promise<WebkitEntry[]> {
+  if (!dir.createReader) return [];
+  const reader = dir.createReader();
+  const out: WebkitEntry[] = [];
+  while (true) {
+    const batch = await new Promise<WebkitEntry[]>((resolve, reject) => {
+      reader.readEntries(resolve, reject);
+    });
+    if (batch.length === 0) break;
+    out.push(...batch);
+  }
+  return out;
+}
+
+function readFileFromEntry(entry: WebkitEntry): Promise<File> {
+  return new Promise((resolve, reject) => {
+    if (!entry.file) {
+      reject(new Error("Could not read dropped file."));
+      return;
+    }
+    entry.file(resolve, reject);
+  });
+}
+
+/**
+ * Walk a dropped directory via `DataTransferItem.webkitGetAsEntry()`.
+ * Returns `null` if the drop does not contain a directory entry.
+ */
+export async function readDroppedWebFolder(
+  items: DataTransferItemList,
+): Promise<WebFolderFilterResult | null> {
+  let rootDir: WebkitEntry | null = null;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i] as DataTransferItem & {
+      webkitGetAsEntry?: () => WebkitEntry | null;
+    };
+    const entry = item.webkitGetAsEntry?.() ?? null;
+    if (entry && entry.isDirectory) {
+      rootDir = entry;
+      break;
+    }
+  }
+  if (!rootDir) return null;
+
+  const collected: WebFolderPickEntry[] = [];
+  const skippedHidden: SkillLocallySkippedFile[] = [];
+  let walked = 0;
+
+  async function walk(dir: WebkitEntry, prefix: string): Promise<void> {
+    const children = await readAllDirectoryEntries(dir);
+    children.sort((a, b) => a.name.localeCompare(b.name));
+    for (const child of children) {
+      walked += 1;
+      if (walked > MAX_FOLDER_WALK_ENTRIES) {
+        throw new Error(
+          `That folder has too many files to scan (more than ${MAX_FOLDER_WALK_ENTRIES.toLocaleString()}).`,
+        );
+      }
+      const rel = prefix ? `${prefix}/${child.name}` : child.name;
+      if (child.name.startsWith(".")) {
+        skippedHidden.push({
+          path: child.isDirectory ? `${rel}/` : rel,
+          reason: child.isDirectory ? "hidden folder" : "hidden file",
+        });
+        continue;
+      }
+      if (child.isDirectory) {
+        await walk(child, rel);
+      } else if (child.isFile) {
+        const file = await readFileFromEntry(child);
+        collected.push({ path: rel, file });
+      }
+    }
+  }
+
+  await walk(rootDir, "");
+  const filtered = filterWebFolderFiles(collected, rootDir.name || "imported-skill");
+  return {
+    ...filtered,
+    skippedFiles: [...skippedHidden, ...filtered.skippedFiles],
+  };
 }

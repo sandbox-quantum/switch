@@ -3695,6 +3695,7 @@ export interface SkillSummary {
   file_count: number;
   source_url?: string | null;
   source_kind?: string | null;
+  imported_at?: string | null;
   trust_status?: "clean" | "alerted" | "errored" | null;
   trust_note?: string | null;
   created_at: string;
@@ -3782,6 +3783,7 @@ export interface SkillReimportConfirmation {
   skipped_files: SkillImportSkippedFile[];
   renamed_from?: string | null;
   edited_since_import: boolean;
+  description_preserved?: boolean;
   attached_agents: SkillAttachedAgent[];
 }
 
@@ -3794,7 +3796,12 @@ export interface SkillReimportResult extends SkillDetail {
 export type WebSkillImportSource =
   | { kind: "github"; url: string }
   | { kind: "zip"; file: File }
-  | { kind: "folder"; folderName: string; entries: { path: string; file: File }[] };
+  | {
+      kind: "folder";
+      folderName: string;
+      entries: { path: string; file: File }[];
+      skippedFiles?: SkillImportSkippedFile[];
+    };
 
 export async function loadSkills(): Promise<SkillSummary[]> {
   return jsonRequest<SkillSummary[]>("/skills", "GET");
@@ -3851,6 +3858,9 @@ function buildWebImportFormData(
     return form;
   }
   form.append("folder_name", source.folderName);
+  if (source.skippedFiles && source.skippedFiles.length > 0) {
+    form.append("locally_skipped", JSON.stringify(source.skippedFiles));
+  }
   for (const entry of source.entries) {
     form.append("paths", entry.path);
     form.append("files", entry.file, entry.file.name);
@@ -3860,24 +3870,41 @@ function buildWebImportFormData(
 
 export async function importSkill(
   source: WebSkillImportSource,
-  opts: { preview?: boolean; confirmSkipped?: boolean } = {},
+  opts: { preview?: boolean; confirmSkipped?: boolean; signal?: AbortSignal } = {},
 ): Promise<SkillImportConfirmation | SkillDetail> {
   if (source.kind === "github") {
-    return jsonRequest<SkillImportConfirmation | SkillDetail>("/skills/import", "POST", {
-      url: source.url,
-      preview: opts.preview === true,
-      confirm_skipped: opts.confirmSkipped === true,
-    });
+    const res = await gatewayFetch(
+      `${BASE}/skills/import`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: source.url,
+          preview: opts.preview === true,
+          confirm_skipped: opts.confirmSkipped === true,
+        }),
+        signal: opts.signal,
+      },
+      LONG_REQUEST_TIMEOUT_MS,
+    );
+    if (!res.ok) throw await failure(res);
+    return (await res.json()) as SkillImportConfirmation | SkillDetail;
   }
   const form = buildWebImportFormData(source, {
     ...(opts.preview ? { preview: "true" } : {}),
     ...(opts.confirmSkipped ? { confirm_skipped: "true" } : {}),
   });
-  const res = await gatewayFetch(`${BASE}/skills/import`, {
-    method: "POST",
-    credentials: "include",
-    body: form,
-  });
+  const res = await gatewayFetch(
+    `${BASE}/skills/import`,
+    {
+      method: "POST",
+      credentials: "include",
+      body: form,
+      signal: opts.signal,
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
   if (!res.ok) throw await failure(res);
   return (await res.json()) as SkillImportConfirmation | SkillDetail;
 }
@@ -3885,23 +3912,40 @@ export async function importSkill(
 export async function reimportSkill(
   skillId: string,
   source: WebSkillImportSource,
-  opts: { confirm?: boolean } = {},
+  opts: { confirm?: boolean; signal?: AbortSignal } = {},
 ): Promise<SkillReimportConfirmation | SkillReimportResult> {
   const endpoint = `/skills/${encodeURIComponent(skillId)}/reimport`;
   if (source.kind === "github") {
-    return jsonRequest<SkillReimportConfirmation | SkillReimportResult>(endpoint, "POST", {
-      url: source.url,
-      confirm: opts.confirm === true,
-    });
+    const res = await gatewayFetch(
+      `${BASE}${endpoint}`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: source.url,
+          confirm: opts.confirm === true,
+        }),
+        signal: opts.signal,
+      },
+      LONG_REQUEST_TIMEOUT_MS,
+    );
+    if (!res.ok) throw await failure(res);
+    return (await res.json()) as SkillReimportConfirmation | SkillReimportResult;
   }
   const form = buildWebImportFormData(source, {
     confirm: opts.confirm ? "true" : "false",
   });
-  const res = await gatewayFetch(`${BASE}${endpoint}`, {
-    method: "POST",
-    credentials: "include",
-    body: form,
-  });
+  const res = await gatewayFetch(
+    `${BASE}${endpoint}`,
+    {
+      method: "POST",
+      credentials: "include",
+      body: form,
+      signal: opts.signal,
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
   if (!res.ok) throw await failure(res);
   return (await res.json()) as SkillReimportConfirmation | SkillReimportResult;
 }

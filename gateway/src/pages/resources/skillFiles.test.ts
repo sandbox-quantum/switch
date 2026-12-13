@@ -24,7 +24,17 @@ describe("filterWebFolderFiles", () => {
       "refs/notes.md",
       "LICENSE",
     ]);
-    expect(result.skippedLocally).toBe(3);
+    expect(result.skippedFiles).toEqual([
+      { path: ".git/", reason: "hidden folder" },
+      { path: ".github/", reason: "hidden folder" },
+      { path: "scripts/run.py", reason: "not a text file type skills allow" },
+    ]);
+  });
+
+  it("rejects folders with no allowed files with the right message", () => {
+    expect(() =>
+      filterWebFolderFiles([makeWebFile("photo.png", "empty/photo.png", "png")]),
+    ).toThrow("There's no SKILL.md in that folder.");
   });
 
   it("rejects folders over 512 KB locally", () => {

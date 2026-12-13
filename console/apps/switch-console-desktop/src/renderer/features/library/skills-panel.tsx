@@ -1,4 +1,10 @@
 import {
+  formatSkillApiError,
+  MAX_SKILL_BYTES,
+  splitTrustBlockedError,
+  utf8ByteLength,
+} from '@switch-console/chat-ui/model/skill-files';
+import {
   parseSkillFrontmatter,
   setFrontmatterKeyInPlace,
   slugifySkillTitle,
@@ -33,7 +39,6 @@ import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
-import { MAX_SKILL_BYTES, utf8ByteLength } from '@shared/core/skills/file-validation';
 import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
 import {
   type EditableCompanionFile,
@@ -353,6 +358,7 @@ function SkillDetailView({
   });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
+  const [reimportNonce, setReimportNonce] = useState(0);
 
   const remove = useMutation({
     mutationFn: () => rpc.workspaces.deleteSkill({ workspaceId, skillId }),
@@ -389,12 +395,12 @@ function SkillDetailView({
         </div>
       )}
       <SkillEditor
-        key={`${skill.id}-${skill.updatedAt}`}
+        key={`${skill.id}-${reimportNonce}`}
         heading={skill.title}
         submitLabel="Save changes"
         supportsFiles={supportsImport}
         sourceUrl={skill.sourceUrl}
-        sourceDate={skill.updatedAt}
+        sourceDate={skill.importedAt}
         trustStatus={skill.trustStatus}
         trustNote={skill.trustNote}
         headerRight={
@@ -497,6 +503,7 @@ function SkillDetailView({
           onClose={() => setReimportOpen(false)}
           onReimported={async () => {
             await onChanged();
+            setReimportNonce((n) => n + 1);
             setReimportOpen(false);
           }}
         />
@@ -680,10 +687,13 @@ function SkillEditor({
         content,
         ...(supportsFiles ? { files: filesMapFromRows(fileRows) } : {}),
       });
+      if (supportsFiles) {
+        setFileRows((prev) => prev.filter((r) => !r.removed));
+      }
       setDirty(false);
       setSaved(true);
     } catch (err) {
-      setError(failureText(err, 'Could not save skill.'));
+      setError(formatSkillApiError(err, 'Could not save skill.'));
     } finally {
       setSaving(false);
     }
@@ -741,7 +751,16 @@ function SkillEditor({
 
       {error && (
         <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {error}
+          {(() => {
+            const trust = splitTrustBlockedError(error);
+            if (!trust) return error;
+            return (
+              <>
+                <p className="font-semibold">{trust.headline}</p>
+                {trust.body && <p className="mt-1 text-xs">{trust.body}</p>}
+              </>
+            );
+          })()}
         </div>
       )}
 

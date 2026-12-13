@@ -1,6 +1,7 @@
 /**
- * Shared skill companion file validation (allowlist, cross-OS path safety, caps).
- * Mirrors `core/switch_core/skill_validation.py` so Console validates inline before save/upload.
+ * Shared skill companion file validation, limits, and error formatting.
+ * Mirrors `core/switch_core/skill_validation.py` so Console and the web dashboard
+ * share one copy of the allowlist, cross-OS path checks, and copy.
  */
 
 export const MAX_SKILL_BYTES = 64 * 1024;
@@ -8,6 +9,13 @@ export const MAX_SKILL_EXTRA_FILES = 20;
 export const MAX_SKILL_TOTAL_BYTES = 256 * 1024;
 export const MAX_FOLDER_UPLOAD_BYTES = 512 * 1024;
 export const MAX_ZIP_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const MAX_FOLDER_WALK_ENTRIES = 5000;
+export const SKILL_IMPORT_TIMEOUT_MS = 60_000;
+
+export type SkillLocallySkippedFile = {
+  path: string;
+  reason: string;
+};
 
 export const ALLOWED_SKILL_FILE_EXTENSIONS = new Set([
   '.md',
@@ -89,11 +97,11 @@ export function utf8ByteLength(text: string): number {
 export function formatSkillBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;
-  return kb >= 10 ? `${Math.round(kb)} KB` : `${Math.max(1, Math.round(kb))} KB`;
+  return `${Math.max(1, Math.round(kb))} KB`;
 }
 
 /**
- * Validate a companion file path for the skill editor (exact `design.md` copy).
+ * Validate a companion file path for the skill editor.
  * Returns an error string or `null` if valid.
  */
 export function validateCompanionFilePath(
@@ -151,4 +159,28 @@ export function validateCompanionFilePath(
   }
 
   return null;
+}
+
+const TRUST_BLOCKED_HEADLINE = 'Switch Trust stopped this skill, so nothing was saved.';
+
+/**
+ * Strip transport noise (such as `(HTTP 400)` or `"Could not read skill source"`)
+ * from skill API errors so the UI shows plain-language copy.
+ */
+export function formatSkillApiError(err: unknown, fallback = 'Something went wrong.'): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  let msg = raw.trim();
+  if (!msg) return fallback;
+  msg = msg.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '');
+  msg = msg.replace(/^Could not read skill source:\s*/i, '');
+  msg = msg.replace(/\s*\(HTTP \d{3}\)\s*$/i, '');
+  return msg.trim() || fallback;
+}
+
+export function splitTrustBlockedError(message: string): { headline: string; body: string } | null {
+  if (!message.startsWith(TRUST_BLOCKED_HEADLINE)) {
+    return null;
+  }
+  const rest = message.slice(TRUST_BLOCKED_HEADLINE.length).trim();
+  return { headline: TRUST_BLOCKED_HEADLINE, body: rest };
 }

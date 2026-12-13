@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { MAX_ZIP_UPLOAD_BYTES } from '@shared/core/skills/file-validation';
+import { MAX_ZIP_UPLOAD_BYTES } from '@switch-console/chat-ui/model/skill-files';
 import type {
   LibrarySkillChanges,
   LibrarySkillDetail,
@@ -29,6 +29,7 @@ type SkillSummaryJson = {
   file_count?: number;
   source_url?: string | null;
   source_kind?: string | null;
+  imported_at?: string | null;
   trust_status?: 'clean' | 'alerted' | 'errored' | null;
   trust_note?: string | null;
   created_at: string;
@@ -83,6 +84,7 @@ type ReimportConfirmationJson = {
   skipped_files?: { path: string; reason: string }[];
   renamed_from?: string | null;
   edited_since_import?: boolean;
+  description_preserved?: boolean;
   attached_agents?: {
     id: string;
     name: string;
@@ -109,6 +111,7 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     fileCount: r.file_count ?? 1,
     sourceUrl: r.source_url ?? null,
     sourceKind: r.source_kind ?? null,
+    importedAt: r.imported_at ?? null,
     trustStatus: r.trust_status ?? null,
     trustNote: r.trust_note ?? null,
     createdAt: r.created_at,
@@ -162,6 +165,7 @@ function mapReimportConfirmation(r: ReimportConfirmationJson): SkillReimportConf
     skippedFiles: r.skipped_files ?? [],
     renamedFrom: r.renamed_from ?? null,
     editedSinceImport: r.edited_since_import === true,
+    descriptionPreserved: r.description_preserved === true,
     attachedAgents: (r.attached_agents ?? []).map((a) => ({
       id: a.id,
       name: a.name,
@@ -265,6 +269,9 @@ async function buildImportFormData(
 
   const folder = await readSkillFolderSafe(source.dirPath);
   form.append('folder_name', folder.folderName);
+  if (folder.skippedFiles.length > 0) {
+    form.append('locally_skipped', JSON.stringify(folder.skippedFiles));
+  }
   for (const entry of folder.entries) {
     form.append('paths', entry.relativePath);
     form.append(
@@ -289,6 +296,7 @@ export async function importSkill(
     res = await gatewayFetch(server, '/skills/import', {
       method: 'POST',
       authenticated: true,
+      long: true,
       body: {
         url: params.source.url,
         preview: params.preview === true,
@@ -303,6 +311,7 @@ export async function importSkill(
     res = await gatewayFetch(server, '/skills/import', {
       method: 'POST',
       authenticated: true,
+      long: true,
       formData: form,
     });
   }
@@ -327,6 +336,7 @@ export async function reimportSkill(
     res = await gatewayFetch(server, endpoint, {
       method: 'POST',
       authenticated: true,
+      long: true,
       body: {
         url: params.source.url,
         confirm: params.confirm === true,
@@ -339,6 +349,7 @@ export async function reimportSkill(
     res = await gatewayFetch(server, endpoint, {
       method: 'POST',
       authenticated: true,
+      long: true,
       formData: form,
     });
   }

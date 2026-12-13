@@ -1,5 +1,16 @@
-import { ChevronDown, ChevronRight, Plus, Upload } from "lucide-react";
-import { Alert, Box, Button, IconButton, Stack, TextField, Tooltip, Typography } from "@mui/material";
+import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Upload } from "lucide-react";
+import {
+  Alert,
+  Box,
+  Button,
+  IconButton,
+  Menu,
+  MenuItem,
+  Stack,
+  TextField,
+  Tooltip,
+  Typography,
+} from "@mui/material";
 import { useRef, useState } from "react";
 import { MONO_SX } from "../../theme/format";
 import {
@@ -86,8 +97,10 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
   );
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [renameOriginalPath, setRenameOriginalPath] = useState("");
   const [addBanner, setAddBanner] = useState<{ added: number; refused: RefusedAdd[] } | null>(null);
-  const [pendingReplace, setPendingReplace] = useState<PendingReplace | null>(null);
+  const [pendingReplaces, setPendingReplaces] = useState<PendingReplace[]>([]);
+  const [menuAnchor, setMenuAnchor] = useState<{ el: HTMLElement; rowId: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeRows = rows.filter((r) => !r.removed);
@@ -114,22 +127,30 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
     setOpenIds((prev) => new Set(prev).add(row.id));
     setRenamingId(row.id);
     setRenameDraft("");
+    setRenameOriginalPath("");
+  };
+
+  const startRename = (row: EditableCompanionFile) => {
+    setRenamingId(row.id);
+    setRenameDraft(row.path);
+    setRenameOriginalPath(row.path);
   };
 
   const commitRename = (row: EditableCompanionFile, nextPath: string) => {
     const trimmed = nextPath.trim();
-    if (!trimmed && row.isNew && !row.content) {
-      onChange(rows.filter((r) => r.id !== row.id));
-      setRenamingId(null);
-      return;
-    }
-    onChange(rows.map((r) => (r.id === row.id ? { ...r, path: trimmed, isNew: false } : r)));
+    onChange(
+      rows.map((r) =>
+        r.id === row.id ? { ...r, path: trimmed, isNew: trimmed ? false : r.isNew } : r,
+      ),
+    );
     setRenamingId(null);
   };
 
   const cancelRename = (row: EditableCompanionFile) => {
-    if (row.isNew && !row.path.trim() && !row.content) {
+    if (row.isNew && !renameOriginalPath.trim() && !row.content) {
       onChange(rows.filter((r) => r.id !== row.id));
+    } else {
+      onChange(rows.map((r) => (r.id === row.id ? { ...r, path: renameOriginalPath } : r)));
     }
     setRenamingId(null);
   };
@@ -144,6 +165,7 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
     let currentBytes = totalBytes;
     let added = 0;
     const refused: RefusedAdd[] = [];
+    const clashes: PendingReplace[] = [];
 
     for (const file of files) {
       const name = file.name;
@@ -173,7 +195,7 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
         (r) => !r.removed && r.path.toLowerCase() === name.toLowerCase(),
       );
       if (existing) {
-        setPendingReplace({ name, content: text, existingId: existing.id });
+        clashes.push({ name, content: text, existingId: existing.id });
         continue;
       }
       if (currentCount >= MAX_SKILL_EXTRA_FILES) {
@@ -197,6 +219,9 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
     if (added > 0) {
       nextRows.sort((a, b) => a.path.localeCompare(b.path));
       onChange(nextRows);
+    }
+    if (clashes.length > 0) {
+      setPendingReplaces((prev) => [...prev, ...clashes]);
     }
     setAddBanner(refused.length > 0 ? { added, refused } : null);
   };
@@ -259,7 +284,7 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
         </Typography>
       )}
 
-      {pendingReplace && (
+      {pendingReplaces.length > 0 && (
         <Alert
           severity="info"
           action={
@@ -267,25 +292,29 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
               <Button
                 size="small"
                 onClick={() => {
+                  const current = pendingReplaces[0];
                   onChange(
                     rows.map((r) =>
-                      r.id === pendingReplace.existingId
-                        ? { ...r, content: pendingReplace.content }
-                        : r,
+                      r.id === current.existingId ? { ...r, content: current.content } : r,
                     ),
                   );
-                  setPendingReplace(null);
+                  setPendingReplaces((prev) => prev.slice(1));
                 }}
               >
                 Replace
               </Button>
-              <Button size="small" color="inherit" onClick={() => setPendingReplace(null)}>
+              <Button
+                size="small"
+                color="inherit"
+                onClick={() => setPendingReplaces((prev) => prev.slice(1))}
+              >
                 Keep mine
               </Button>
             </Stack>
           }
         >
-          Replace {pendingReplace.name}?
+          Replace {pendingReplaces[0].name}?
+          {pendingReplaces.length > 1 ? ` (${pendingReplaces.length} files)` : ""}
         </Alert>
       )}
 
@@ -366,11 +395,6 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           setRenameDraft(e.target.value);
-                          onChange(
-                            rows.map((r) =>
-                              r.id === row.id ? { ...r, path: e.target.value } : r,
-                            ),
-                          );
                         }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
@@ -378,6 +402,7 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
                             commitRename(row, renameDraft);
                           } else if (e.key === "Escape") {
                             e.preventDefault();
+                            e.stopPropagation();
                             cancelRename(row);
                           }
                         }}
@@ -425,15 +450,19 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
                       >
                         {formatSkillBytes(utf8ByteLength(row.content))}
                       </Typography>
-                      <Stack direction="row" spacing={0.5} className="row-actions">
+                      <Stack
+                        direction="row"
+                        spacing={0.5}
+                        className="row-actions"
+                        sx={{ display: { xs: "none", sm: "flex" } }}
+                      >
                         {!isRenaming && (
                           <Button
                             size="small"
                             disabled={disabled}
                             onClick={(e) => {
                               e.stopPropagation();
-                              setRenamingId(row.id);
-                              setRenameDraft(row.path);
+                              startRename(row);
                             }}
                           >
                             Rename
@@ -457,6 +486,18 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
                           Remove
                         </Button>
                       </Stack>
+                      <IconButton
+                        size="small"
+                        disabled={disabled}
+                        aria-label={`Actions for ${row.path || "file"}`}
+                        sx={{ display: { xs: "inline-flex", sm: "none" } }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMenuAnchor({ el: e.currentTarget, rowId: row.id });
+                        }}
+                      >
+                        <MoreHorizontal size={16} />
+                      </IconButton>
                     </Stack>
                   )}
                 </Stack>
@@ -497,6 +538,44 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
           })}
         </Box>
       )}
+
+      <Menu
+        open={Boolean(menuAnchor)}
+        anchorEl={menuAnchor?.el}
+        onClose={() => setMenuAnchor(null)}
+      >
+        {(() => {
+          const targetRow = menuAnchor ? rows.find((r) => r.id === menuAnchor.rowId) : null;
+          if (!targetRow) return null;
+          return [
+            <MenuItem
+              key="rename"
+              onClick={() => {
+                setMenuAnchor(null);
+                startRename(targetRow);
+              }}
+            >
+              Rename
+            </MenuItem>,
+            <MenuItem
+              key="remove"
+              sx={{ color: "error.main" }}
+              onClick={() => {
+                setMenuAnchor(null);
+                if (targetRow.isNew && !targetRow.content) {
+                  onChange(rows.filter((r) => r.id !== targetRow.id));
+                } else {
+                  onChange(
+                    rows.map((r) => (r.id === targetRow.id ? { ...r, removed: true } : r)),
+                  );
+                }
+              }}
+            >
+              Remove
+            </MenuItem>,
+          ];
+        })()}
+      </Menu>
     </Stack>
   );
 }

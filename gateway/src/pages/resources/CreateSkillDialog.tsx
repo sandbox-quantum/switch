@@ -7,6 +7,7 @@ import {
   DialogTitle,
   Stack,
   TextField,
+  Typography,
 } from "@mui/material";
 import { useState } from "react";
 import { createSkill } from "../../data/api";
@@ -23,7 +24,12 @@ import SkillFilesEditor, {
   hasWebCompanionFileErrors,
   webFilesMapFromRows,
 } from "./SkillFilesEditor";
-import { MAX_SKILL_BYTES, utf8ByteLength } from "./skillFiles";
+import {
+  MAX_SKILL_BYTES,
+  formatSkillApiError,
+  splitTrustBlockedError,
+  utf8ByteLength,
+} from "./skillFiles";
 
 interface Props {
   open: boolean;
@@ -114,7 +120,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
       });
       onCreated(created.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create skill.");
+      setError(formatSkillApiError(err, "Failed to create skill."));
     } finally {
       setSubmitting(false);
     }
@@ -155,7 +161,20 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
         <Stack spacing={2} sx={{ flex: 1, minHeight: 0 }}>
           {error && (
             <Alert severity="error" sx={{ flexShrink: 0 }}>
-              {error}
+              {(() => {
+                const trust = splitTrustBlockedError(error);
+                if (!trust) return error;
+                return (
+                  <>
+                    <strong>{trust.headline}</strong>
+                    {trust.body ? (
+                      <Typography variant="body2" sx={{ mt: 0.5 }}>
+                        {trust.body}
+                      </Typography>
+                    ) : null}
+                  </>
+                );
+              })()}
             </Alert>
           )}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ flexShrink: 0 }}>

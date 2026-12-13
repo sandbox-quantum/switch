@@ -1,13 +1,26 @@
+import {
+  formatSkillApiError,
+  formatSkillBytes,
+  splitTrustBlockedError,
+} from '@switch-console/chat-ui/model/skill-files';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@switch-console/chat-ui/primitives/dialog';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Check, Minus, Upload, X } from 'lucide-react';
-import { useState } from 'react';
-import { failureText } from '@renderer/lib/errors/describe-failure';
+import { AlertTriangle, Check, Minus, Upload } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { getDraggedFilePaths, hasDraggedFiles } from '@renderer/lib/drag-files';
 import { rpc } from '@renderer/lib/ipc';
-import { formatSkillBytes } from '@shared/core/skills/file-validation';
 import type {
   LibrarySkillDetail,
   SkillImportConfirmation,
+  SkillImportPreviewFile,
+  SkillImportSkippedFile,
   SkillImportSource,
   SkillReimportConfirmation,
   SkillReimportResult,
@@ -20,6 +33,69 @@ function sourceDisplayLabel(source: SkillImportSource | null, sourceUrl?: string
   const raw = source.kind === 'zip' ? source.filePath : source.dirPath;
   const parts = raw.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? raw;
+}
+
+function ErrorCallout({ message }: { message: string }) {
+  const trust = splitTrustBlockedError(message);
+  return (
+    <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+      {trust ? (
+        <>
+          <p className="font-semibold">{trust.headline}</p>
+          {trust.body && <p className="mt-1">{trust.body}</p>}
+        </>
+      ) : (
+        message
+      )}
+    </div>
+  );
+}
+
+function PreviewFileList({
+  files,
+  skippedFiles,
+  showAllSkipped,
+  onShowAllSkipped,
+}: {
+  files: SkillImportPreviewFile[];
+  skippedFiles: SkillImportSkippedFile[];
+  showAllSkipped: boolean;
+  onShowAllSkipped: () => void;
+}) {
+  return (
+    <div className="divide-y divide-border rounded-md border border-border text-xs">
+      {files.map((f) => (
+        <div key={f.path} className="flex items-center justify-between gap-2 px-3 py-1.5">
+          <span className="flex min-w-0 items-center gap-1.5 font-mono text-foreground">
+            <Check className="size-3.5 shrink-0 text-emerald-600" />
+            <span className="truncate">{f.path}</span>
+          </span>
+          <span className="text-muted-foreground shrink-0">{formatSkillBytes(f.sizeBytes)}</span>
+        </div>
+      ))}
+      {(showAllSkipped ? skippedFiles : skippedFiles.slice(0, 8)).map((s) => (
+        <div
+          key={s.path}
+          className="text-muted-foreground flex items-center justify-between gap-2 px-3 py-1.5"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 font-mono">
+            <Minus className="size-3.5 shrink-0" />
+            <span className="truncate">{s.path}</span>
+          </span>
+          <span className="shrink-0 text-[11px]">{s.reason}</span>
+        </div>
+      ))}
+      {!showAllSkipped && skippedFiles.length > 8 && (
+        <button
+          type="button"
+          className="text-muted-foreground w-full px-3 py-1.5 text-left text-[11px] hover:text-foreground"
+          onClick={onShowAllSkipped}
+        >
+          and {skippedFiles.length - 8} more
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function SkillImportDialog({
@@ -59,10 +135,22 @@ export function SkillImportDialog({
   );
   const [githubUrl, setGithubUrl] = useState(target?.sourceUrl ?? '');
   const [busy, setBusy] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importPreview, setImportPreview] = useState<SkillImportConfirmation | null>(null);
   const [reimportPreview, setReimportPreview] = useState<SkillReimportConfirmation | null>(null);
   const [showAllSkipped, setShowAllSkipped] = useState(false);
+
+  // Track dialog dismissal & active request generation so Cancel aborts in-flight
+  // completions and never navigates after the dialog has closed.
+  const closedRef = useRef(false);
+  const reqIdRef = useRef(0);
+
+  const handleClose = () => {
+    closedRef.current = true;
+    reqIdRef.current += 1;
+    onClose();
+  };
 
   const effectiveSource: SkillImportSource | null =
     source && source.kind !== 'github'
@@ -73,7 +161,7 @@ export function SkillImportDialog({
 
   const handleChooseFolder = async () => {
     const dirPath = await rpc.workspaces.pickSkillFolder();
-    if (dirPath) {
+    if (dirPath && !closedRef.current) {
       setSource({ kind: 'folder', dirPath });
       setError(null);
     }
@@ -81,14 +169,30 @@ export function SkillImportDialog({
 
   const handleChooseZip = async () => {
     const filePath = await rpc.workspaces.pickSkillZip();
-    if (filePath) {
+    if (filePath && !closedRef.current) {
       setSource({ kind: 'zip', filePath });
       setError(null);
     }
   };
 
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    const paths = getDraggedFilePaths(e.dataTransfer);
+    const droppedPath = paths[0];
+    if (!droppedPath) return;
+    if (droppedPath.toLowerCase().endsWith('.zip')) {
+      setSource({ kind: 'zip', filePath: droppedPath });
+    } else {
+      setSource({ kind: 'folder', dirPath: droppedPath });
+    }
+    setError(null);
+  };
+
   const handleContinue = async () => {
     if (!effectiveSource) return;
+    const reqId = ++reqIdRef.current;
     setBusy(true);
     setError(null);
     try {
@@ -99,11 +203,13 @@ export function SkillImportDialog({
           source: effectiveSource,
           confirm: false,
         });
+        if (closedRef.current || reqIdRef.current !== reqId) return;
         if (outcome.kind === 'confirmation') {
           setReimportPreview(outcome.confirmation);
+          setShowAllSkipped(false);
         } else {
           onReimported?.(outcome.result);
-          onClose();
+          handleClose();
         }
       } else {
         const outcome = await rpc.workspaces.importSkill({
@@ -111,22 +217,28 @@ export function SkillImportDialog({
           source: effectiveSource,
           preview: true,
         });
+        if (closedRef.current || reqIdRef.current !== reqId) return;
         if (outcome.kind === 'confirmation') {
           setImportPreview(outcome.confirmation);
+          setShowAllSkipped(false);
         } else {
           onImported?.(outcome.skill);
-          onClose();
+          handleClose();
         }
       }
     } catch (err) {
-      setError(failureText(err, 'Could not read skill source.'));
+      if (closedRef.current || reqIdRef.current !== reqId) return;
+      setError(formatSkillApiError(err, 'Could not read that skill.'));
     } finally {
-      setBusy(false);
+      if (!closedRef.current && reqIdRef.current === reqId) {
+        setBusy(false);
+      }
     }
   };
 
   const handleSwitchToReimport = async (existingSkillId: string, existingSlug: string) => {
     if (!effectiveSource) return;
+    const reqId = ++reqIdRef.current;
     setBusy(true);
     setError(null);
     try {
@@ -136,6 +248,7 @@ export function SkillImportDialog({
         source: effectiveSource,
         confirm: false,
       });
+      if (closedRef.current || reqIdRef.current !== reqId) return;
       setTarget({
         id: existingSkillId,
         title: importPreview?.title || existingSlug,
@@ -143,18 +256,23 @@ export function SkillImportDialog({
         sourceUrl: importPreview?.sourceUrl ?? null,
       });
       setImportPreview(null);
+      setShowAllSkipped(false);
       if (outcome.kind === 'confirmation') {
         setReimportPreview(outcome.confirmation);
       }
     } catch (err) {
-      setError(failureText(err, 'Could not prepare re-import.'));
+      if (closedRef.current || reqIdRef.current !== reqId) return;
+      setError(formatSkillApiError(err, 'Could not prepare re-import.'));
     } finally {
-      setBusy(false);
+      if (!closedRef.current && reqIdRef.current === reqId) {
+        setBusy(false);
+      }
     }
   };
 
   const handleConfirmImport = async () => {
     if (!effectiveSource) return;
+    const reqId = ++reqIdRef.current;
     setBusy(true);
     setError(null);
     try {
@@ -164,19 +282,24 @@ export function SkillImportDialog({
         preview: false,
         confirmSkipped: true,
       });
+      if (closedRef.current || reqIdRef.current !== reqId) return;
       if (outcome.kind === 'created') {
         onImported?.(outcome.skill);
-        onClose();
+        handleClose();
       }
     } catch (err) {
-      setError(failureText(err, 'Could not import skill.'));
+      if (closedRef.current || reqIdRef.current !== reqId) return;
+      setError(formatSkillApiError(err, 'Could not import skill.'));
     } finally {
-      setBusy(false);
+      if (!closedRef.current && reqIdRef.current === reqId) {
+        setBusy(false);
+      }
     }
   };
 
   const handleConfirmReimport = async () => {
     if (!effectiveSource || !target) return;
+    const reqId = ++reqIdRef.current;
     setBusy(true);
     setError(null);
     try {
@@ -186,48 +309,55 @@ export function SkillImportDialog({
         source: effectiveSource,
         confirm: true,
       });
+      if (closedRef.current || reqIdRef.current !== reqId) return;
       if (outcome.kind === 'updated') {
         onReimported?.(outcome.result);
-        onClose();
+        handleClose();
       }
     } catch (err) {
-      setError(failureText(err, 'Could not replace skill.'));
+      if (closedRef.current || reqIdRef.current !== reqId) return;
+      setError(formatSkillApiError(err, 'Could not replace skill.'));
     } finally {
-      setBusy(false);
+      if (!closedRef.current && reqIdRef.current === reqId) {
+        setBusy(false);
+      }
     }
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={isReimport ? 'Re-import skill' : 'Import a skill'}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) handleClose();
+      }}
     >
-      <div className="relative flex max-h-[85vh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-xl border border-border bg-background p-5 shadow-lg">
-        <button
-          type="button"
-          aria-label="Close"
-          className="text-muted-foreground absolute top-4 right-4 hover:text-foreground"
-          onClick={onClose}
-        >
-          <X className="size-4" />
-        </button>
-
+      <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto p-5">
         {!importPreview && !reimportPreview ? (
-          <>
-            <div className="flex flex-col gap-1 pr-6">
-              <h2 className="text-base font-semibold text-foreground">
+          <div className="flex flex-col gap-4">
+            <DialogHeader className="pr-6">
+              <DialogTitle>
                 {isReimport ? `Re-import "${target.title}"` : 'Import a skill'}
-              </h2>
-              <p className="text-muted-foreground text-xs">
+              </DialogTitle>
+              <DialogDescription>
                 {githubAvailable
                   ? 'Switch keeps a copy. It remembers where it came from, but never updates by itself.'
                   : 'Switch keeps a copy of the files.'}
-              </p>
-            </div>
+              </DialogDescription>
+            </DialogHeader>
 
-            <div className="bg-muted/20 flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-4 py-6 text-center">
+            <div
+              onDragOver={(e) => {
+                if (hasDraggedFiles(e.dataTransfer)) {
+                  e.preventDefault();
+                  setDragOver(true);
+                }
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={handleDrop}
+              className={`flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors ${
+                dragOver ? 'border-primary bg-primary/5' : 'bg-muted/20 border-border'
+              }`}
+            >
               <Upload className="size-5 text-foreground-muted" />
               <p className="text-sm font-medium text-foreground">Drop a folder or a .zip here</p>
               <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
@@ -254,6 +384,15 @@ export function SkillImportDialog({
                 </p>
               )}
             </div>
+
+            {settingsQuery.isError && (
+              <ErrorCallout
+                message={formatSkillApiError(
+                  settingsQuery.error,
+                  'Could not load workspace GitHub import settings.'
+                )}
+              />
+            )}
 
             {serverFlagOn && !orgOn && (
               <p className="text-muted-foreground text-xs">
@@ -294,14 +433,10 @@ export function SkillImportDialog({
               </>
             )}
 
-            {error && (
-              <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                {error}
-              </div>
-            )}
+            {error && <ErrorCallout message={error} />}
 
             <div className="flex justify-end gap-2 pt-1">
-              <Button type="button" variant="outline" size="sm" onClick={onClose}>
+              <Button type="button" variant="outline" size="sm" onClick={handleClose}>
                 Cancel
               </Button>
               <Button
@@ -317,17 +452,15 @@ export function SkillImportDialog({
                   : 'Continue'}
               </Button>
             </div>
-          </>
+          </div>
         ) : importPreview ? (
-          <>
-            <div className="flex flex-col gap-1 pr-6">
-              <h2 className="text-base font-semibold text-foreground">
-                Import &quot;{importPreview.suggestedSlug}&quot;
-              </h2>
-              <p className="text-muted-foreground truncate text-xs">
+          <div className="flex flex-col gap-4">
+            <DialogHeader className="pr-6">
+              <DialogTitle>Import &quot;{importPreview.suggestedSlug}&quot;</DialogTitle>
+              <DialogDescription className="truncate">
                 From {sourceDisplayLabel(effectiveSource, importPreview.sourceUrl)}
-              </p>
-            </div>
+              </DialogDescription>
+            </DialogHeader>
 
             <div className="bg-muted/20 rounded-lg border border-border p-3">
               <div className="flex items-center gap-2">
@@ -348,43 +481,12 @@ export function SkillImportDialog({
                 ` ${importPreview.skippedFiles.length} will be left out.`}
             </p>
 
-            <div className="divide-y divide-border rounded-md border border-border text-xs">
-              {importPreview.files.map((f) => (
-                <div key={f.path} className="flex items-center justify-between gap-2 px-3 py-1.5">
-                  <span className="flex min-w-0 items-center gap-1.5 font-mono text-foreground">
-                    <Check className="size-3.5 shrink-0 text-emerald-600" />
-                    <span className="truncate">{f.path}</span>
-                  </span>
-                  <span className="text-muted-foreground shrink-0">
-                    {formatSkillBytes(f.sizeBytes)}
-                  </span>
-                </div>
-              ))}
-              {(showAllSkipped
-                ? importPreview.skippedFiles
-                : importPreview.skippedFiles.slice(0, 8)
-              ).map((s) => (
-                <div
-                  key={s.path}
-                  className="text-muted-foreground flex items-center justify-between gap-2 px-3 py-1.5"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5 font-mono">
-                    <Minus className="size-3.5 shrink-0" />
-                    <span className="truncate">{s.path}</span>
-                  </span>
-                  <span className="shrink-0 text-[11px]">{s.reason}</span>
-                </div>
-              ))}
-              {!showAllSkipped && importPreview.skippedFiles.length > 8 && (
-                <button
-                  type="button"
-                  className="text-muted-foreground w-full px-3 py-1.5 text-left text-[11px] hover:text-foreground"
-                  onClick={() => setShowAllSkipped(true)}
-                >
-                  and {importPreview.skippedFiles.length - 8} more
-                </button>
-              )}
-            </div>
+            <PreviewFileList
+              files={importPreview.files}
+              skippedFiles={importPreview.skippedFiles}
+              showAllSkipped={showAllSkipped}
+              onShowAllSkipped={() => setShowAllSkipped(true)}
+            />
 
             {importPreview.existingSkillId && (
               <div className="rounded-md border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-xs text-blue-950 dark:text-blue-100">
@@ -406,11 +508,7 @@ export function SkillImportDialog({
               </div>
             )}
 
-            {error && (
-              <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                {error}
-              </div>
-            )}
+            {error && <ErrorCallout message={error} />}
 
             <div className="flex items-center justify-between pt-1">
               <Button
@@ -426,7 +524,7 @@ export function SkillImportDialog({
                 ← Back
               </Button>
               <div className="flex items-center gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={onClose}>
+                <Button type="button" variant="outline" size="sm" onClick={handleClose}>
                   Cancel
                 </Button>
                 <Button
@@ -441,19 +539,17 @@ export function SkillImportDialog({
                 </Button>
               </div>
             </div>
-          </>
+          </div>
         ) : reimportPreview ? (
-          <>
-            <div className="flex flex-col gap-1 pr-6">
-              <h2 className="text-base font-semibold text-foreground">
-                Replace &quot;{reimportPreview.title}&quot;?
-              </h2>
-              <p className="text-muted-foreground text-xs">
+          <div className="flex flex-col gap-4">
+            <DialogHeader className="pr-6">
+              <DialogTitle>Replace &quot;{reimportPreview.title}&quot;?</DialogTitle>
+              <DialogDescription>
                 All its files will be replaced with the {reimportPreview.fileCount}{' '}
                 {reimportPreview.fileCount === 1 ? 'file' : 'files'} from{' '}
                 {sourceDisplayLabel(effectiveSource, reimportPreview.sourceUrl)}.
-              </p>
-            </div>
+              </DialogDescription>
+            </DialogHeader>
 
             {reimportPreview.editedSinceImport && (
               <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
@@ -495,13 +591,19 @@ export function SkillImportDialog({
                   </>
                 )}
               </li>
+              {reimportPreview.descriptionPreserved && (
+                <li>The new SKILL.md has no description; Switch keeps your current one.</li>
+              )}
             </ul>
 
-            {error && (
-              <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                {error}
-              </div>
-            )}
+            <PreviewFileList
+              files={reimportPreview.files}
+              skippedFiles={reimportPreview.skippedFiles}
+              showAllSkipped={showAllSkipped}
+              onShowAllSkipped={() => setShowAllSkipped(true)}
+            />
+
+            {error && <ErrorCallout message={error} />}
 
             <div className="flex items-center justify-between pt-1">
               <Button
@@ -517,7 +619,7 @@ export function SkillImportDialog({
                 ← Back
               </Button>
               <div className="flex items-center gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={onClose}>
+                <Button type="button" variant="outline" size="sm" onClick={handleClose}>
                   Cancel
                 </Button>
                 <Button
@@ -531,9 +633,9 @@ export function SkillImportDialog({
                 </Button>
               </div>
             </div>
-          </>
+          </div>
         ) : null}
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
