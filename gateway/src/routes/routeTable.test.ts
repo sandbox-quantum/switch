@@ -251,4 +251,12 @@ describe("the rail", () => {
     expect(accessTo("/rooms", member)).toEqual({ allowed: true });
     expect(accessTo("/rooms/new", member)).toBeNull();
   });
+
+  it("places Workflows on the rail ahead of Templates and serves workflow detail URLs", () => {
+    const labels = railFor(member).map((each) => each.label);
+    expect(labels.indexOf("Workflows")).toBeGreaterThan(-1);
+    expect(labels.indexOf("Workflows")).toBe(labels.indexOf("Templates") - 1);
+    expect(accessTo("/workflows", member)).toEqual({ allowed: true });
+    expect(accessTo("/workflows/:workflowId", member)).toEqual({ allowed: true });
+  });
 });

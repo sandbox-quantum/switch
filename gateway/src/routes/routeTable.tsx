@@ -1,4 +1,4 @@
-import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessageCircle, Plug, Settings } from "lucide-react";
+import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessageCircle, Plug, Settings, Workflow } from "lucide-react";
 import { type ReactNode, Suspense, lazy } from "react";
 import { matchPath } from "react-router";
 import {
@@ -50,6 +50,7 @@ import RoomDetailPage from "../pages/rooms/RoomDetailPage";
 import RoomsPage from "../pages/rooms/RoomsPage";
 import RoomScopedDocumentView from "../pages/rooms/RoomScopedDocumentView";
 import TemplatesPage from "../pages/templates/TemplatesPage";
+import WorkflowsPage from "../pages/workflows/WorkflowsPage";
 import PrivateChannelRoomsPage from "../pages/workspace/PrivateChannelRoomsPage";
 import WorkspaceConnectorsPage from "../pages/workspace/WorkspaceConnectorsPage";
 import WorkspaceGeneralPage from "../pages/workspace/WorkspaceGeneralPage";
@@ -203,6 +204,8 @@ export const ROUTES: readonly AppRoute[] = [
   page("/resources/skills/:id", everyone, <SkillDetailPage />),
   page("/resources/packages/:id", everyone, <PackageDetailPage />),
   redirect("/resources/templates/:id", "/templates/:id"),
+  page("/workflows", everyone, <WorkflowsPage />),
+  page("/workflows/:workflowId", everyone, <WorkflowsPage />),
   page("/templates", everyone, <TemplatesPage />),
   page("/templates/:id", everyone, <TemplateDetailPage />),
 
@@ -441,6 +444,7 @@ export const RAIL: readonly RailItem[] = [
   railItem("Chats", "/chats", MessageCircle),
   railItem("Agents", "/agents", Bot),
   railItem("Rooms", "/rooms", DoorOpen),
+  railItem("Workflows", "/workflows", Workflow),
   railItem("Templates", "/templates", FileText),
   railItem("Connectors", "/connectors", Plug),
   railItem("Resources", "/resources", Library),

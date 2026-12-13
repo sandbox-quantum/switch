@@ -86,6 +86,8 @@ PAGE_PATHS: tuple[str, ...] = (
     # Getting started, on a server with cloud machines (`hosted_agents`).
     "/get-started",
     "/overview",
+    "/workflows",
+    "/workflows/{workflow_id}",
     "/templates",
     "/templates/{id}",
     "/connectors/{connector_id}",
