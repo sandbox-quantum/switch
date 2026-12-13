@@ -155,6 +155,7 @@ async def check_skill_bundle_trust(
     ]
 
     had_errored = False
+    stop_checking = False
     alert_notes: list[str] = []
     deadline = time.monotonic() + deadline_seconds
 
@@ -169,6 +170,7 @@ async def check_skill_bundle_trust(
                 )
                 metrics().increment(TRUST_CHECK_FAILURES, {"reason": "timeout"})
                 had_errored = True
+                stop_checking = True
                 break
             try:
                 result = await asyncio.wait_for(
@@ -195,9 +197,8 @@ async def check_skill_bundle_trust(
                     reason = "error"
                 metrics().increment(TRUST_CHECK_FAILURES, {"reason": reason})
                 had_errored = True
-                if isinstance(exc, TimeoutError) or deadline - time.monotonic() <= 0:
-                    break
-                continue
+                stop_checking = True
+                break
 
             if result.outcome != "ok":
                 await record_verdict(
@@ -222,11 +223,13 @@ async def check_skill_bundle_trust(
             if result.outcome == "errored":
                 metrics().increment(TRUST_CHECK_FAILURES, {"reason": "error"})
                 had_errored = True
-            elif result.outcome == "alerted":
+                stop_checking = True
+                break
+            if result.outcome == "alerted":
                 note = _describe_findings(result)
                 if note not in alert_notes:
                     alert_notes.append(note)
-        if deadline - time.monotonic() <= 0:
+        if stop_checking:
             break
 
     if had_errored:

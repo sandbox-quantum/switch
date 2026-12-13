@@ -317,7 +317,9 @@ def _assemble_skill_bundle(
 
         issue = classify_skill_file_path_issue(path, allow_main=False)
         if issue is not None:
-            code, _ = issue
+            code, msg = issue
+            if code == "path_too_long":
+                raise SkillImportError(msg, status_code=422, error_code="path_too_long")
             label = _SKIP_REASON_LABELS.get(
                 code, _SKIP_REASON_LABELS["disallowed_type"]
             )

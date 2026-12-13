@@ -18,6 +18,8 @@ MAX_SKILLS = 16
 MAX_SKILL_BYTES = 64 * 1024
 MAX_SKILL_EXTRA_FILES = 20
 MAX_SKILL_TOTAL_BYTES = 256 * 1024
+MAX_SKILL_PATH_SEGMENT_BYTES = 255
+MAX_SKILL_PATH_TOTAL_BYTES = 512
 MAX_SKILL_DESCRIPTION_CHARS = 1024
 
 ALLOWED_SKILL_FILE_EXTENSIONS = frozenset(
@@ -116,10 +118,21 @@ def classify_skill_file_path_issue(
             return None
         return ("main_file", "SKILL.md is the main file. Choose another name.")
 
+    if len(rel_path.encode("utf-8")) > MAX_SKILL_PATH_TOTAL_BYTES:
+        return (
+            "path_too_long",
+            f'"{rel_path}" is too long (max {MAX_SKILL_PATH_TOTAL_BYTES} bytes).',
+        )
+
     segments = rel_path.split("/")
     for seg in segments:
         if not seg or seg in {".", ".."}:
             return ("invalid_path", f"invalid skill file path: {rel_path!r}")
+        if len(seg.encode("utf-8")) > MAX_SKILL_PATH_SEGMENT_BYTES:
+            return (
+                "path_too_long",
+                f'"{rel_path}" has a path component longer than {MAX_SKILL_PATH_SEGMENT_BYTES} bytes.',
+            )
         if seg.startswith("."):
             return ("hidden_folder", "Names can't start with a dot (.github, .env).")
         if _OS_INVALID_CHARS_RE.search(seg) or seg.endswith((".", " ")):

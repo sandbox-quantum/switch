@@ -137,6 +137,10 @@ export function SkillFilesEditor({
 
   const commitRename = (row: EditableCompanionFile, nextPath: string) => {
     const trimmed = nextPath.trim();
+    if (!row.isNew && trimmed === renameOriginalPath) {
+      setRenamingId(null);
+      return;
+    }
     onChange(
       rows.map((r) =>
         r.id === row.id ? { ...r, path: trimmed, isNew: trimmed ? false : r.isNew } : r
@@ -148,8 +152,6 @@ export function SkillFilesEditor({
   const cancelRename = (row: EditableCompanionFile) => {
     if (row.isNew && !renameOriginalPath.trim() && !row.content) {
       onChange(rows.filter((r) => r.id !== row.id));
-    } else {
-      onChange(rows.map((r) => (r.id === row.id ? { ...r, path: renameOriginalPath } : r)));
     }
     setRenamingId(null);
   };

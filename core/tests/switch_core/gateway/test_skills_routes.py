@@ -1462,11 +1462,121 @@ class TestSkillsPhase2RealApp:
                 if payload.name == TRUST_CHECK_FAILURES.name
                 for point in payload.numbers
             }
-            # 2 chunks (metadata + SKILL.md) for GuardrailsTimeoutError + 1 for deadline overrun (not 2!).
-            assert counted2.get("timeout") == 3
-            assert counted2.get("refused") == 2
+            # Fail-fast: 1 timeout for GuardrailsTimeoutError + 1 for deadline overrun; 1 for refused.
+            assert counted2.get("timeout") == 2
+            assert counted2.get("refused") == 1
         finally:
             uninstall()
+
+    async def test_trust_deadline_between_files_and_outage_fail_fast(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        tenant_id = require_tenant_id()
+
+        # Item 1: if deadline expires BETWEEN files after file 1 returns ok/alerted,
+        # remaining unchecked files must make the result "errored", never "clean"/"alerted".
+        class _SlowFirstFileClient:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def is_active(self, tenant_id: str) -> bool:
+                return True
+
+            async def check(self, **_kwargs: Any) -> TrustCheckResult:
+                self.calls += 1
+                if self.calls == 1:
+                    await asyncio.sleep(0.08)
+                return TrustCheckResult(
+                    outcome="ok", policy_id="p1", policy_name="Default"
+                )
+
+        between_client = _SlowFirstFileClient()
+        outcome_between = await check_skill_bundle_trust(
+            sessions=session_factory,
+            tenant_id=tenant_id,
+            slug="between-files",
+            title="Between",
+            description="desc",
+            content="# Main",
+            files={"a.md": "1", "b.md": "2"},
+            client=between_client,  # type: ignore[arg-type]
+            deadline_seconds=0.05,
+        )
+        assert outcome_between.status == "errored"
+        assert between_client.calls == 1
+
+        # Item 4: on the first unavailable/errored file, stop checking immediately
+        # and return "errored" without calling check() on the remaining files.
+        class _OutageClient:
+            def __init__(self, mode: str) -> None:
+                self.mode = mode
+                self.calls = 0
+
+            async def is_active(self, tenant_id: str) -> bool:
+                return True
+
+            async def check(self, **_kwargs: Any) -> TrustCheckResult:
+                self.calls += 1
+                if self.mode == "refused":
+                    raise GuardrailsRefusedError("down", status_code=503)
+                return TrustCheckResult(
+                    outcome="errored", policy_id="p1", policy_name="Default"
+                )
+
+        for mode in ("refused", "errored"):
+            outage = _OutageClient(mode)
+            res = await check_skill_bundle_trust(
+                sessions=session_factory,
+                tenant_id=tenant_id,
+                slug=f"outage-{mode}",
+                title="Outage",
+                description="desc",
+                content="# Main",
+                files={f"f{i}.md": f"body {i}" for i in range(5)},
+                client=outage,  # type: ignore[arg-type]
+            )
+            assert res.status == "errored"
+            assert outage.calls == 1
+
+    async def test_overlong_path_rejected_with_422_on_save_preview_and_import(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-longpath")
+            await session.commit()
+
+        long_seg = f"{'a' * 256}.md"
+        long_total = "/".join(["d" * 100 for _ in range(6)]) + "/note.md"
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            for bad_path in (long_seg, long_total):
+                # 1. Save rejects with 422 naming the file
+                r_save = await client.post(
+                    "/gateway/skills",
+                    json={
+                        "slug": "long-path-save",
+                        "content": "# Hi\n",
+                        "files": {bad_path: "hello"},
+                    },
+                )
+                assert r_save.status_code == 422, r_save.text
+                assert bad_path in r_save.text
+
+                # 2. Import preview and confirm both reject with 422 naming the file
+                z = _zip_bytes(
+                    [
+                        ("SKILL.md", "---\nname: long-zip\n---\n# Hi\n"),
+                        (bad_path, "hello"),
+                    ]
+                )
+                for extra in ({"preview": "true"}, {"confirm_skipped": "true"}):
+                    r_imp = await client.post(
+                        "/gateway/skills/import",
+                        data=extra,
+                        files={"file": ("long.zip", z, "application/zip")},
+                    )
+                    assert r_imp.status_code == 422, r_imp.text
+                    assert bad_path in r_imp.text
 
     async def test_deleted_skill_during_trust_check_returns_404_not_500(
         self, session_factory: async_sessionmaker[AsyncSession]

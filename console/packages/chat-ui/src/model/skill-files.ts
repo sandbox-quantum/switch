@@ -7,6 +7,8 @@
 export const MAX_SKILL_BYTES = 64 * 1024;
 export const MAX_SKILL_EXTRA_FILES = 20;
 export const MAX_SKILL_TOTAL_BYTES = 256 * 1024;
+export const MAX_SKILL_PATH_SEGMENT_BYTES = 255;
+export const MAX_SKILL_PATH_TOTAL_BYTES = 512;
 export const MAX_FOLDER_UPLOAD_BYTES = 512 * 1024;
 export const MAX_ZIP_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const MAX_FOLDER_WALK_ENTRIES = 5000;
@@ -125,7 +127,13 @@ export function validateCompanionFilePath(
   }
 
   if (!opts?.allowExistingPath) {
+    if (utf8ByteLength(trimmed) > MAX_SKILL_PATH_TOTAL_BYTES) {
+      return `"${trimmed}" is too long (max ${MAX_SKILL_PATH_TOTAL_BYTES} bytes).`;
+    }
     for (const seg of segments) {
+      if (utf8ByteLength(seg) > MAX_SKILL_PATH_SEGMENT_BYTES) {
+        return `"${trimmed}" has a path component longer than ${MAX_SKILL_PATH_SEGMENT_BYTES} bytes.`;
+      }
       if (seg.startsWith('.')) {
         return "Names can't start with a dot (.github, .env).";
       }
