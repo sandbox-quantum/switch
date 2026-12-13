@@ -8,7 +8,12 @@ import ConnectorsPage from "./ConnectorsPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
-function signedIn({ admin = false, setsUpApps = false, orgAdmin = false, inOrganization = false } = {}) {
+function signedIn({
+  admin = false,
+  setsUpApps = false,
+  orgAdmin = false,
+  inOrganization = false,
+} = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
       user: { id: "me", name: "Ada", email: "ada@example.test", is_operator: false },
@@ -197,6 +202,62 @@ describe("the Connectors catalogue", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Connect Google Workspace" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
     expect(calls).toContainEqual({ method: "POST", path: "/service-connections/google-workspace/flows/web" });
+  });
+
+  it("asks the level from the card's plus where there is one to pick, then signs in at it", async () => {
+    signedIn();
+    const drive = serviceConnection({ slug: "drive", name: "Drive", web_sign_in: true, connect_levels: ["read", "write"] });
+    const calls = answer({
+      "GET /service-connections": { connections: [drive] },
+      "POST /service-connections/drive/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Drive" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Drive" });
+    expect(calls.filter((call) => call.method === "POST")).toEqual([]);
+    fireEvent.click(within(within(dialog).getByTestId("connect-level-choice")).getByRole("button", { name: "Read only" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+    expect(calls).toContainEqual({ method: "POST", path: "/service-connections/drive/flows/web" });
+  });
+
+  it("lists a replaced connector only while it is still connected", async () => {
+    signedIn();
+    const replaced = { ...google, replaced_by: ["drive"] };
+    const drive = serviceConnection({ slug: "drive", name: "Drive", web_sign_in: true });
+    answer({ "GET /service-connections": { connections: [replaced, drive] } });
+    renderPage();
+
+    expect(await screen.findByText("Drive")).toBeTruthy();
+    expect(screen.queryByText("Google Workspace")).toBeNull();
+    cleanup();
+
+    answer({
+      "GET /service-connections": {
+        connections: [{ ...replaced, status: "active", can_revoke: true }, drive],
+      },
+    });
+    renderPage();
+    expect(await screen.findByText("Google Workspace")).toBeTruthy();
+    expect(screen.getByText("Legacy")).toBeTruthy();
+    expect(screen.getByText("Now separate connectors. Yours keeps working.")).toBeTruthy();
+  });
+
+  it("marks a connector that reaches less than the whole service, before and after connecting", async () => {
+    signedIn();
+    const limit = "Reaches only files created through this connection.";
+    const drive = serviceConnection({ slug: "drive", name: "Drive", web_sign_in: true, access_limit: limit });
+    answer({ "GET /service-connections": { connections: [drive] } });
+    renderPage();
+    expect(await screen.findByText("Limited")).toBeTruthy();
+    expect(screen.getByText(limit)).toBeTruthy();
+    cleanup();
+
+    answer({ "GET /service-connections": { connections: [{ ...drive, status: "active", can_revoke: true }] } });
+    renderPage();
+    expect(await screen.findByText("Limited")).toBeTruthy();
+    expect(screen.getByText(limit)).toBeTruthy();
   });
 
   it("says Google will warn of an unverified app before leaving for it, from the card's plus", async () => {
@@ -448,6 +509,30 @@ describe("the Connectors catalogue", () => {
     expect(screen.getByText("Waiting on whoever runs Switch to set up Google Workspace's app.")).toBeTruthy();
     expect(screen.queryByText("Unavailable")).toBeNull();
     expect(screen.queryByRole("button", { name: "Set up Google Workspace" })).toBeNull();
+  });
+
+  it("sends whoever sets up a product's shared app to that app, naming it", async () => {
+    signedIn({ setsUpApps: true });
+    const docs = serviceConnection({
+      slug: "docs",
+      name: "Docs",
+      connectable: false,
+      unavailable_code: "app_not_set_up",
+      unavailable_reason: "Google's connector app isn't set up on this server yet.",
+      app: { slug: "google-workspace", name: "Google" },
+    });
+    answer({ "GET /service-connections": { connections: [docs] } });
+    renderPage();
+
+    expect(await screen.findByText("Set up the Google app once, and everyone here can connect Docs.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Set up / }));
+    expect(screen.getByTestId("where").textContent).toBe("/settings/org/connector-apps?set_up=google-workspace");
+
+    cleanup();
+    signedIn();
+    answer({ "GET /service-connections": { connections: [docs] } });
+    renderPage();
+    expect(await screen.findByText("Waiting on whoever runs Switch to set up the Google app.")).toBeTruthy();
   });
 
   it("sends an organization admin to set up their organization's app, in a workspace that belongs to an organization", async () => {

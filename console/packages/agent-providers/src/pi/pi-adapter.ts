@@ -38,8 +38,9 @@ import {
   piMcpServers,
   piMcpToolPrefix,
 } from './extension';
+import { piNodeProblem } from './node-version';
 import { PiRpcClient, type PiRecord } from './rpc-client';
-import { PI_SIGN_IN_REQUIRED } from './sign-in';
+import { PI_LOGIN_MODEL, PI_SIGN_IN_REQUIRED } from './sign-in';
 
 const PROVIDER = 'pi';
 const TITLE_LIMIT = 200;
@@ -402,16 +403,22 @@ export class PiAdapter implements ProviderAdapter {
           `Pi has no saved conversation ${input.resume.nativeSessionId} for ${cwd}.`
         );
       state.nativeId = ready.sessionId;
-      if (input.model) await this.selectModel(state, input.model);
+      // The agent's model, else the one a login given to the machine names.
+      const model =
+        input.model ?? (input.env[PI_LOGIN_MODEL] ? { id: input.env[PI_LOGIN_MODEL] } : null);
+      if (model) await this.selectModel(state, model);
     } catch (cause) {
       this.sessions.delete(state.id);
       await client.dispose();
       await this.removeDir(state);
       if (cause instanceof ProviderSessionError) throw cause;
+      // A Node.js older than Pi needs crashes it with a stack of its bundled code.
+      const node = await piNodeProblem(this.options.binaryPath ?? 'pi', input.env);
       throw new ProviderSessionError(
         PROVIDER,
         state.id,
-        `Could not start Pi: ${messageOf(cause)}${client.stderr ? `\n${client.stderr}` : ''}`,
+        node ??
+          `Could not start Pi: ${messageOf(cause)}${client.stderr ? `\n${client.stderr}` : ''}`,
         { cause }
       );
     }

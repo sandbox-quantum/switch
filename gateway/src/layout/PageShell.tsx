@@ -5,6 +5,7 @@ import { Outlet, useLocation } from "react-router";
 import { FreeBetaProvider, useFreeBetaOpeningByItself } from "../components/FreeBeta";
 import { useAuth } from "../data/AuthContext";
 import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../data/featureFlags";
+import WebChatHost from "../pages/chats/WebChatHost";
 import { GET_STARTED, sentToGetStarted } from "../pages/get-started/paths";
 import { FULL_WINDOW } from "../routes/roleMatrix";
 import { AREAS, enteredArea } from "../routes/routeTable";
@@ -12,9 +13,6 @@ import LinkNoticeBanner from "./LinkNoticeBanner";
 import NavRail from "./NavRail";
 import PageErrorBoundary from "./PageErrorBoundary";
 import TopBar from "./TopBar";
-
-// Loaded on its own: it carries the chat UI.
-const WebChatHost = lazy(() => import("../pages/chats/WebChatHost"));
 
 // Loaded only on a server with cloud machines.
 const CloudWarmUp = lazy(() => import("../pages/get-started/CloudWarmUp"));
@@ -65,11 +63,7 @@ function FirstVisit({ children }: { children: ReactNode }) {
 
 /** Keeps the person's chats live under every page. */
 function WithChats({ children }: { children: ReactNode }) {
-  return (
-    <Suspense fallback={null}>
-      <WebChatHost>{children}</WebChatHost>
-    </Suspense>
-  );
+  return <WebChatHost>{children}</WebChatHost>;
 }
 
 /** Chats wait to bring in their first messages while the Free Beta, opening by itself, covers them. */

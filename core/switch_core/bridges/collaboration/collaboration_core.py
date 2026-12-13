@@ -21,12 +21,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, TypeVar, cast
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.account_links import is_prompt_token
-from switch_core.agent_display_name import defuse_label_markup
+from switch_core.agent_display_name import (
+    agent_label_with_identifier,
+    defuse_label_markup,
+)
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.agent_change_requests import (
@@ -73,6 +76,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    InboundPostRefused,
     InboundReaction,
     InboundUserJoin,
     InboundUserLeave,
@@ -130,14 +134,26 @@ from switch_core.db.stores.external_user_store import (
 )
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
+from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import (
     LINKED_CHANNEL_NAME_KEY,
     RoomStore,
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
+from switch_core.delivery.addressing import AddressingResolver
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.events import typed_command
+from switch_core.invite_offers import (
+    INVITE_OFFERS_KEY,
+    InviteOffer,
+    invite_card,
+    invite_notice_text,
+    invite_offers_content,
+    invite_offers_in,
+    pressed_offer,
+    suggested_invites,
+)
 from switch_core.logging_context import log_context
 from switch_core.observability.catalogue import (
     BRIDGE_CALL_DURATION,
@@ -149,7 +165,8 @@ from switch_core.observability.metrics import metrics
 from switch_core.process_lease import LEASE_TTL, RENEW_EVERY_SECONDS
 from switch_core.provisioning import Provisioning
 from switch_core.retention.platform_deletes import PlatformDeletions
-from switch_core.room_read_only import RoomReadOnly
+from switch_core.room_invites import chat_invite_refusal
+from switch_core.room_read_only import ReadOnlyState, RoomReadOnly, read_only_state
 from switch_core.room_service import RoomAgentsFull, RoomCreateConfig
 from switch_core.room_wide_mention import is_room_wide_mention
 from switch_core.session_activity.bridge_answers import ApprovalAnswers
@@ -258,6 +275,20 @@ _NO_ROOM_MAX_CHANNELS = 4096
 _no_room_seen: dict[tuple[str, str], tuple[float, int]] = {}
 
 
+def _confirmed_claims(bridge_id: str, external_user_id: str) -> Select[tuple[str]]:
+    """The Switch users who have confirmed the chat account `external_user_id`
+    on bridge `bridge_id`."""
+    return (
+        select(ExternalUserClaim.user_id)
+        .join(ExternalUser, ExternalUser.id == ExternalUserClaim.external_user_id)
+        .where(
+            ExternalUser.bridge_id == bridge_id,
+            ExternalUser.external_user_id == external_user_id,
+            ExternalUserClaim.verified_at.is_not(None),
+        )
+    )
+
+
 def _warn_no_room(platform: str, channel_id: str, message_ref: str) -> None:
     """A post dropped because its channel has no room: at most one WARN per
     channel an hour, with how many were dropped since the last one, so a bot
@@ -314,6 +345,7 @@ _InboundEventT = TypeVar(
     InboundMessageEdited,
     InboundChannelRemoved,
     InboundReaction,
+    InboundPostRefused,
 )
 
 # A person posting from Switch Console, as `clients.type` names them
@@ -368,6 +400,41 @@ _READ_BACK_ON_STOP_SECONDS = 5.0
 
 # Set inside a read-back, so what it hands on is not held behind itself.
 _READING_BACK: ContextVar[bool] = ContextVar("bridge_reading_back", default=False)
+
+# How long a post the platform says it never delivered waits for the bridge
+# to record which room message it was, and how often it looks: the platform
+# can say so before the send that posted it has been settled
+# (`_settle_outbound`).
+_POST_REFUSED_MAP_WAIT_SECONDS = 45.0
+_POST_REFUSED_MAP_POLL_SECONDS = 3.0
+
+# The in-room commands a buddy chat (the app's direct chat that is a person's
+# room with their switch-buddy) refuses: each changes who or what is in the
+# room, or how a message there reaches an agent. A buddy chat stays just the
+# person and their buddy, so another agent, another person, an alias, a room
+# admin or a routing choice has no place in it; a room in Switch is where
+# those belong.
+BUDDY_CHAT_REFUSED_COMMANDS = frozenset(
+    {
+        "invite-agent",
+        "remove-agent",
+        "remove-user",
+        "set-alias",
+        "remove-alias",
+        "add-room-admin",
+        "remove-room-admin",
+        "assign-agent",
+        "unassign-agent",
+        "routing",
+        "follow-ups",
+        "auto-route",
+    }
+)
+
+BUDDY_CHAT_REFUSAL = (
+    "🚫 This chat is just you and your switch-buddy, so it can't take other "
+    "agents or room changes. Ask your buddy, or use a room in Switch."
+)
 
 
 def _is_thread_reply(content: Mapping[str, object]) -> bool:
@@ -620,6 +687,24 @@ def _post_source(bridge_id: str, channel_id: str, message_ref: str) -> str:
     return f"{bridge_id}\x1f{channel_id}\x1f{message_ref}"
 
 
+# How many times a press draws its invite notice again while presses beside
+# it keep changing who is in the room (`_redraw_invite_notice`).
+_INVITE_REDRAWS = 4
+
+
+def _invite_read_only_notice(state: ReadOnlyState) -> str:
+    """What someone pressing Invite is told when their room takes no posts."""
+    if state == "frozen":
+        return (
+            "🧊 No agent was invited: a workspace admin has frozen this room in "
+            "Switch, so nothing changes in it until they unfreeze it."
+        )
+    return (
+        "No agent was invited: this room is archived in Switch. Its owner or a "
+        "room admin can unarchive it."
+    )
+
+
 def _read_only_notice(refused: RoomReadOnly) -> str:
     """What a person is told when their room took no post from them."""
     if refused.state == "frozen":
@@ -654,10 +739,10 @@ class CollaborationCore:
     # Whose Switch account each chat account that spoke is linked to
     # (`_linked_person`): until when, and who.
     _linked_people: dict[str, tuple[float, str | None]] = {}
-    # (channel id, "post" or "card", agent id or None) for each failure to
-    # reach a channel its room has been told about, until something of that
-    # kind gets through there again (`_tell_room_relay_failed`). Replaced
-    # rather than mutated, so this default is never shared.
+    # (channel id, "post", "partial" or "card", agent id or None) for each
+    # failure to reach a channel its room has been told about, until something
+    # of that kind gets through there again (`_tell_room_relay_failed`).
+    # Replaced rather than mutated, so this default is never shared.
     _relay_failures_told: frozenset[tuple[str, str, str | None]] = frozenset()
 
     def __init__(
@@ -966,7 +1051,11 @@ class CollaborationCore:
                     },
                 )
                 async with self._inbound_slot(kind):
-                    room_ids = self._channel_to_room.get(event.channel_id)
+                    room_ids = (
+                        None
+                        if event.channel_id is None
+                        else self._channel_to_room.get(event.channel_id)
+                    )
                     tenant_id = (
                         self._bridge_tenant_id
                         if room_ids is None
@@ -1028,6 +1117,9 @@ class CollaborationCore:
         self._adapter.set_reaction_handler(
             self._traced("reaction", self._handle_reaction)
         )
+        self._adapter.set_post_refused_handler(
+            self._traced("post_refused", self._handle_post_refused)
+        )
         self._adapter.set_takeback_handlers(
             on_message_deleted=self._traced(
                 "message_deleted", self._handle_message_deleted
@@ -1049,7 +1141,7 @@ class CollaborationCore:
         # Always, not only where approval cards are drawn: a link prompt's
         # buttons (CHOO-4121) come back this way on every platform with any.
         self._adapter.set_interaction_handler(
-            self._traced("interaction", self._handle_inbound_interaction)
+            self._traced("interaction", self._hearing(self._handle_inbound_interaction))
         )
         if self._activity_publisher is not None:
             self._adapter.set_activity_resolver(
@@ -1064,10 +1156,11 @@ class CollaborationCore:
         )
         await self._adapter.start(
             on_message=self._traced(
-                "message", self._held_for_read_back(self._handle_post)
+                "message", self._hearing(self._held_for_read_back(self._handle_post))
             ),
             on_command=self._traced(
-                "command", self._held_for_read_back(self._handle_inbound_command)
+                "command",
+                self._hearing(self._held_for_read_back(self._handle_inbound_command)),
             ),
             on_agent_joined=self._traced(
                 "agent_joined", self._handle_agent_joined_channel
@@ -1288,6 +1381,19 @@ class CollaborationCore:
             )
         finally:
             self._let_held_go()
+
+    def _hearing(
+        self, handle: Callable[[_InboundEventT], Awaitable[object]]
+    ) -> Callable[[_InboundEventT], Awaitable[object]]:
+        """`handle`, noting first that someone wrote in the event's channel
+        (`_heard_from`)."""
+
+        async def hearing(event: _InboundEventT) -> object:
+            if event.channel_id is not None:
+                self._heard_from(event.channel_id)
+            return await handle(event)
+
+        return hearing
 
     def _held_for_read_back(
         self, handle: Callable[[_InboundEventT], Awaitable[object]]
@@ -2258,17 +2364,7 @@ class CollaborationCore:
             people = (
                 (
                     await session.execute(
-                        select(ExternalUserClaim.user_id)
-                        .join(
-                            ExternalUser,
-                            ExternalUser.id == ExternalUserClaim.external_user_id,
-                        )
-                        .where(
-                            ExternalUser.bridge_id == self._bridge_id,
-                            ExternalUser.external_user_id == external_user_id,
-                            ExternalUserClaim.verified_at.is_not(None),
-                        )
-                        .limit(2)
+                        _confirmed_claims(self._bridge_id, external_user_id).limit(2)
                     )
                 )
                 .scalars()
@@ -2276,15 +2372,50 @@ class CollaborationCore:
             )
         return people[0] if len(people) == 1 else None
 
+    async def _member_claimants(self, external_user_id: str) -> list[str]:
+        """The members of the bridge's workspace who have confirmed a chat
+        account on this connection, read now. Who the account may act as: a
+        former member's link counts for nothing here, and doesn't keep a
+        current member's from counting."""
+        users = UserStore()
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            claimants = (
+                (
+                    await session.execute(
+                        _confirmed_claims(self._bridge_id, external_user_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return [
+                user_id
+                for user_id in claimants
+                if await users.effective_tenant_role(
+                    session, self._bridge_tenant_id, user_id
+                )
+                is not None
+            ]
+
+    async def _linked_member(self, external_user_id: str) -> str | None:
+        """The one member of the bridge's workspace who has confirmed a chat
+        account on this connection (`_member_claimants`); None for an account
+        no member, or more than one, has."""
+        members = await self._member_claimants(external_user_id)
+        return members[0] if len(members) == 1 else None
+
     async def _senders_buddy(
         self, sender_id: str
     ) -> tuple[str | None, PersonsBuddy | None]:
-        """The Switch account the sender's chat account is linked to, and that
-        account's switch-buddy in this bridge's workspace: (None, None) for a
-        sender with no linked account, (person, None) for one with no buddy.
-        Read now, not from the telemetry cache, so someone who has just linked
-        their account or met their buddy is found on their next message."""
-        person = await self._read_linked_person(sender_id)
+        """The member of this bridge's workspace the sender's chat account is
+        linked to (`_linked_member`), and their switch-buddy there: (None,
+        None) for a sender linked to no member, (person, None) for one with
+        no buddy. Read now, not from the telemetry cache, so someone who has
+        just linked their account or met their buddy is found on their next
+        message."""
+        person = await self._linked_member(sender_id)
         if person is None:
             return None, None
         async with tenant_session(
@@ -2316,10 +2447,24 @@ class CollaborationCore:
         """The direct room with the sender's switch-buddy that the app's
         direct chat with them is, made on their first message there. None
         when they have no linked Switch account or no buddy, having told them
-        how to get one (at most once in `LOBBY_NOTICE_EVERY_SECONDS`)."""
+        how to get one (at most once in `LOBBY_NOTICE_EVERY_SECONDS`).
+
+        A room the chat is already linked to is reached only while it is the
+        sender's own. It is let go of (`_let_go_of_lobby_room`), so nothing
+        more of it reaches the chat either, once its owner is no longer a
+        member linked to the chat's account: they unlinked it or left the
+        workspace, the chat was linked to the room before it was a lobby, or
+        the room is gone. A room whose owner is one of several members linked
+        to the account stays, unreached, since its owner may still be the one
+        writing."""
         room_ids = self._channel_to_room.get(msg.channel_id)
         if room_ids is not None:
-            return room_ids
+            members = await self._member_claimants(msg.sender_id)
+            owner = await self._room_owner(room_ids[0])
+            if owner is not None and members == [owner]:
+                return room_ids
+            if owner not in members:
+                await self._let_go_of_lobby_room(msg.channel_id, room_ids)
         person, buddy = await self._senders_buddy(msg.sender_id)
         if buddy is None:
             if self._lobby_notice_due(msg.sender_id):
@@ -3317,6 +3462,7 @@ class CollaborationCore:
                     session,
                     external_user_store=self._external_user_store,
                     user_store=self._user_store,
+                    room_service=self._room_service,
                     account=account,
                     wanted=cmd.args,
                     only_here=only_here,
@@ -3360,16 +3506,11 @@ class CollaborationCore:
             await self._handle_account_command(cmd)
             return
         if cmd.channel_type == "lobby":
-            # A direct chat with the app is never a room: making one would put
-            # every agent in it. A command is answered every time, since it
-            # was run on purpose (Start is how a person first says hello).
-            await self._adapter.admin_message(
-                cmd.channel_id,
-                self._adapter.lobby_notice(cmd.command),
-                cmd.root_id or cmd.message_ref,
-            )
-            return
-        room_ids = self._channel_to_room.get(cmd.channel_id)
+            room_ids = await self._buddy_room_for_command(cmd)
+            if room_ids is None:
+                return
+        else:
+            room_ids = self._channel_to_room.get(cmd.channel_id)
         if room_ids is None:
             lock = self._channel_locks.setdefault(cmd.channel_id, asyncio.Lock())
             async with lock:
@@ -3485,6 +3626,107 @@ class CollaborationCore:
                 )
             finally:
                 self._pending_message_maps.pop(event_id, None)
+
+    async def _buddy_room_for_command(
+        self, cmd: InboundCommand
+    ) -> tuple[str, str] | None:
+        """The room a command typed in the app's direct chat runs in: the
+        room that chat already is, the sender's room with their switch-buddy.
+        None when it runs nowhere, having answered the sender with the lobby
+        notice.
+
+        Only a room the sender's linked Switch account owns (`_owns_room`),
+        and there each command's own rules apply as in any room. A direct
+        chat with no room yet gets none from a command, since only a message
+        makes the buddy room (`_buddy_dm_room`), and Start is only ever the
+        hello. A command is answered every time, since it was run on purpose.
+
+        That holds for a command on an agent change (`CONFIRM_COMMAND`) too,
+        typed or pressed on its notice: the notice is posted in the agent's
+        owner's own buddy room, and anyone else could read what it asks.
+
+        Even in their own buddy room, a command that would change who or what
+        is in it (`BUDDY_CHAT_REFUSED_COMMANDS`) is refused, and the sender
+        told why."""
+        rooms = self._channel_to_room.get(cmd.channel_id)
+        refusal: str | None = None
+        if (
+            rooms is None
+            or cmd.command == "start"
+            or not await self._owns_room(cmd.sender_id, rooms[0])
+        ):
+            refusal = self._adapter.lobby_notice(cmd.command)
+        elif cmd.command in BUDDY_CHAT_REFUSED_COMMANDS:
+            logger.info(
+                "Refused %s from %s in buddy chat %s: a buddy chat takes no "
+                "room changes",
+                cmd.command,
+                cmd.sender_name,
+                cmd.channel_id,
+            )
+            refusal = BUDDY_CHAT_REFUSAL
+        if refusal is not None:
+            await self._adapter.admin_message(
+                cmd.channel_id, refusal, cmd.root_id or cmd.message_ref
+            )
+            return None
+        return rooms
+
+    async def _is_buddy_chat(self, channel_id: str) -> bool:
+        """Whether `channel_id` is the app's direct chat with someone, which is
+        their room with their switch-buddy and takes no other agent
+        (`BUDDY_CHAT_REFUSED_COMMANDS`): an Invite button is neither drawn
+        nor taken there."""
+        return await self._adapter.get_channel_type(channel_id) == "lobby"
+
+    async def _owns_room(self, sender_id: str, room_id: str) -> bool:
+        """Whether the workspace member the chat account `sender_id` is linked
+        to (`_linked_member`) owns `room_id`. Never for a room nobody owns, or
+        for a sender linked to no member, or to more than one."""
+        person = await self._linked_member(sender_id)
+        if person is None:
+            return False
+        return await self._room_owner(room_id) == person
+
+    async def _room_owner(self, room_id: str) -> str | None:
+        """The Switch user who owns `room_id`, or None for a room nobody owns
+        or that is gone."""
+        async with tenant_session(
+            self._session_factory, await self._room_tenant(room_id)
+        ) as session:
+            room = await self._room_store.get(session, room_id)
+        return room.owner_id if room is not None else None
+
+    async def _let_go_of_lobby_room(
+        self, channel_id: str, room_ids: tuple[str, str]
+    ) -> None:
+        """Unlink the app's direct chat `channel_id` from a room that isn't its
+        sender's, so the chat is theirs again. The room stays, as a room of
+        Switch alone, with everything said in it; one that is gone only stops
+        being looked for."""
+        lock = self._channel_locks.setdefault(channel_id, asyncio.Lock())
+        async with lock:
+            if self._channel_to_room.get(channel_id) != room_ids:
+                return
+            gone = await self._room_is_gone(room_ids[0])
+            if not gone:
+                await self._room_service.unlink_bridge_from_room(room_ids[0])
+            self.remove_room_mapping(*room_ids)
+        logger.warning(
+            "%s direct chat %s is no longer linked to room %s: %s",
+            self._adapter.platform_name,
+            channel_id,
+            room_ids[0],
+            "the room is gone"
+            if gone
+            else "its owner is no longer a workspace member linked to the chat",
+        )
+
+    async def _room_is_gone(self, room_id: str) -> bool:
+        async with tenant_session(
+            self._session_factory, await self._room_tenant(room_id)
+        ) as session:
+            return await self._room_store.get(session, room_id) is None
 
     async def _owner_from_platform_account(
         self, external_user_id: str | None, channel_id: str
@@ -3757,6 +3999,174 @@ class CollaborationCore:
                 exc_info=True,
             )
             return "unknown", None
+
+    async def _handle_post_refused(self, event: InboundPostRefused) -> None:
+        """The platform took a post and has since said it never delivered it:
+        tell the room, under the message and addressed to the agent that
+        wrote it, as a post refused outright is told
+        (`_tell_room_relay_failed`). Nothing is posted to the platform in its
+        place.
+
+        Told once for each room message, however often the platform reports
+        it, on whichever process hears it, and however many parts of a split
+        message fail: a receipt for the message is claimed before the room is
+        told, marked handled once the room knows, and given back when it
+        doesn't, so a later report of it tells the room then."""
+        mapping = await self._refused_post_mapping(event)
+        if mapping is None:
+            return
+        channel_id = mapping.external_channel_id
+        rooms = self._channel_to_room.get(channel_id)
+        if rooms is None:
+            logger.error(
+                "[BRIDGE-OUT] %s says post %s in channel %s never arrived, but "
+                "the channel has no room any more to tell",
+                self._adapter.platform_name,
+                event.message_ref,
+                channel_id,
+            )
+            return
+        room_id, transport_room_id = rooms
+        async with tenant_session(
+            self._session_factory, await self._room_tenant(room_id)
+        ) as session:
+            row = await self._message_store.get_by_transport_event_id(
+                session, mapping.transport_event_id
+            )
+        if row is None:
+            logger.error(
+                "[BRIDGE-OUT] %s says post %s in channel %s never arrived, but "
+                "its room message %s is gone, so the room is not told",
+                self._adapter.platform_name,
+                event.message_ref,
+                channel_id,
+                mapping.transport_event_id,
+            )
+            return
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            receipt = await self._receipts.claim(
+                session,
+                platform=self._bridge_type,
+                external_event_id=(
+                    f"{self._bridge_id}\x1fpost_refused\x1f{mapping.transport_event_id}"
+                ),
+            )
+            if receipt is None:
+                logger.info(
+                    "[BRIDGE-OUT] post %s in channel %s never arrived either; "
+                    "the room was told about message %s already",
+                    event.message_ref,
+                    channel_id,
+                    mapping.transport_event_id,
+                )
+                return
+            await session.commit()
+            receipt_id = receipt.id
+        logger.warning(
+            "[BRIDGE-OUT] %s took post %s in channel %s and then said it never "
+            "arrived: %s",
+            self._adapter.platform_name,
+            event.message_ref,
+            channel_id,
+            event.reason,
+        )
+        name = self._adapter.escape_label_for_body(row.sender_name or "Switch")
+        whose = (
+            f"{name}'s message"
+            if mapping.external_post_id == event.message_ref
+            else f"Part of {name}'s message"
+        )
+        told = False
+        try:
+            told = await self._tell_room_relay_failed(
+                channel_id,
+                TransportMessage(
+                    room_id=transport_room_id,
+                    event_id=row.transport_event_id,
+                    sender=row.sender_id,
+                    # A timestamp, though the model declares a str.
+                    timestamp=int(cast("datetime", row.sent_at).timestamp() * 1000),
+                    content=dict(row.content),
+                    seq=row.seq,
+                    body=row.body or "",
+                    sender_name=row.sender_name,
+                    thread_root_id=row.thread_root_event_id,
+                ),
+                about_event_id=row.transport_event_id,
+                what="late",
+                body=(
+                    f"⚠️ {whose} didn't reach {self._adapter.platform_name} after "
+                    f"all, so people there can't see it: {event.reason} Until "
+                    "someone writes there again, Switch won't repeat this notice."
+                ),
+            )
+        finally:
+            async with tenant_session(
+                self._session_factory, self._bridge_tenant_id
+            ) as session:
+                if told:
+                    await self._receipts.mark_handled(session, receipt_id=receipt_id)
+                    await self._receipts.prune(session)
+                else:
+                    await self._receipts.release(session, receipt_id=receipt_id)
+                await session.commit()
+        if not told:
+            logger.error(
+                "[BRIDGE-OUT] the room of channel %s couldn't be told that %s "
+                "never arrived; the next report of it tries again",
+                channel_id,
+                mapping.transport_event_id,
+            )
+
+    async def _refused_post_mapping(
+        self, event: InboundPostRefused
+    ) -> BridgeMessageMap | None:
+        """The record of which room message the refused post (or a further
+        part of it) carried, waiting up to `_POST_REFUSED_MAP_WAIT_SECONDS`
+        for it: the platform can report a post before the send that made it
+        has been settled. None, logged as an error, when it never appears or
+        names a post in another channel. A report that names no channel goes
+        by the record's."""
+        deadline = time.monotonic() + _POST_REFUSED_MAP_WAIT_SECONDS
+        while True:
+            async with tenant_session(
+                self._session_factory, self._bridge_tenant_id
+            ) as session:
+                mapping = await self._bridge_message_map_store.get_by_external_post_id(
+                    session, self._bridge_id, event.message_ref
+                )
+            if mapping is not None:
+                break
+            if time.monotonic() >= deadline:
+                logger.error(
+                    "[BRIDGE-OUT] %s says post %s in channel %s never arrived, "
+                    "and no room message was recorded as that post within "
+                    "%.0fs (a notice Switch posted there on its own has none), "
+                    "so no room is told: %s",
+                    self._adapter.platform_name,
+                    event.message_ref,
+                    event.channel_id,
+                    _POST_REFUSED_MAP_WAIT_SECONDS,
+                    event.reason,
+                )
+                return None
+            await asyncio.sleep(_POST_REFUSED_MAP_POLL_SECONDS)
+        if (
+            event.channel_id is not None
+            and mapping.external_channel_id != event.channel_id
+        ):
+            logger.error(
+                "[BRIDGE-OUT] %s says post %s in channel %s never arrived, but "
+                "that post was recorded in channel %s, so no room is told",
+                self._adapter.platform_name,
+                event.message_ref,
+                event.channel_id,
+                mapping.external_channel_id,
+            )
+            return None
+        return mapping
 
     async def _handle_message_deleted(self, event: InboundMessageDeleted) -> None:
         """A post was deleted on the platform: delete the room's copy of it.
@@ -4167,36 +4577,116 @@ class CollaborationCore:
                 # The app is often added by a link that invites an agent in the
                 # same breath (Telegram's startgroup), and the join arrives
                 # first: wait, and say nothing if the agent has come.
-                self._no_agents_notice_soon(room.id, channel_id)
+                self._no_agents_notice_soon(
+                    room.id, channel_id, added_by_external_user_id
+                )
             else:
-                await self._post_no_agents_notice(channel_id)
+                await self._post_no_agents_notice(
+                    room.id, channel_id, added_by_external_user_id
+                )
 
         # Whoever is already in the channel is in the room from the start,
         # not only once they speak.
         self._sync_members_soon([channel_id])
         return (room.id, room.transport_room_id)
 
-    async def _post_no_agents_notice(self, channel_id: str) -> None:
-        await self._adapter.admin_message(
-            channel_id,
-            _no_agents_notice(
-                self._adapter.slash_invite_hint(channel_id),
-                self._adapter.replies_and_commands_hint()
-                if await self._adapter.sees_only_replies_and_commands(channel_id)
-                else None,
+    async def _post_no_agents_notice(
+        self, room_id: str, channel_id: str, added_by: str | None
+    ) -> None:
+        """The agentless room's welcome, with an Invite button for each agent
+        it suggests (`suggested_invites`). `added_by` is the platform account
+        that brought Switch in, None when the platform did not say.
+
+        Posted in the room, as every notice with buttons is, so a press on one
+        of them finds the notice and its offers; the bridge relays it out."""
+        text = _no_agents_notice(
+            self._adapter.slash_invite_hint(channel_id),
+            self._adapter.replies_and_commands_hint()
+            if await self._adapter.sees_only_replies_and_commands(channel_id)
+            else None,
+        )
+        offers = await self._suggested_invites(room_id, added_by)
+        room_ids = self._channel_to_room.get(channel_id)
+        tenant_id = await self._room_tenant(room_id)
+        admin = self._admin_actor(tenant_id)
+        if room_ids is None or admin is None:
+            logger.error(
+                "Posting the no-agents notice straight to channel %s, without its "
+                "Invite buttons: %s",
+                channel_id,
+                "the channel maps to no room"
+                if room_ids is None
+                else f"no admin client is running for tenant {tenant_id}",
+            )
+            await self._adapter.admin_message(
+                channel_id, text, message_type=AdminMessageType.NO_AGENTS
+            )
+            return
+        with tenant_scope(tenant_id):
+            await admin.send_admin(
+                room_ids[1],
+                text,
+                message_type=AdminMessageType.NO_AGENTS,
+                thread_root_id=None,
+                extra_content=invite_offers_content(offers) if offers else None,
+            )
+
+    def _admin_actor(self, tenant_id: str) -> SystemActor | None:
+        """The workspace's system client, which posts Switch's own notices in
+        its rooms; None when none is running in this process."""
+        return next(
+            (
+                client
+                for client in self._client_lifecycle.get_by_type("admin", tenant_id)
+                if isinstance(client, SystemActor)
             ),
-            message_type=AdminMessageType.NO_AGENTS,
+            None,
         )
 
-    def _no_agents_notice_soon(self, room_id: str, channel_id: str) -> None:
+    async def _suggested_invites(
+        self, room_id: str, added_by: str | None
+    ) -> list[InviteOffer]:
+        """`suggested_invites` for the platform account `added_by`, as the
+        invite rule will judge it when it presses: by its `ExternalUser` row
+        and everyone who linked it. An account Switch has not seen yet is
+        nobody known."""
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            account = (
+                await self._external_user_store.get_by_external_id(
+                    session, self._bridge_id, added_by
+                )
+                if added_by is not None
+                else None
+            )
+            claimants = (
+                await self._external_user_store.claimant_ids(session, account.id)
+                if account is not None
+                else []
+            )
+            return await suggested_invites(
+                session,
+                room_id=room_id,
+                sender_id=account.id if account is not None else None,
+                claimant_ids=claimants,
+            )
+
+    def _no_agents_notice_soon(
+        self, room_id: str, channel_id: str, added_by: str | None
+    ) -> None:
         """Post the no-agents notice after a grace, unless an agent came.
 
         Kept with the member syncs so `stop` cancels it the same way."""
-        task = asyncio.create_task(self._run_no_agents_notice(room_id, channel_id))
+        task = asyncio.create_task(
+            self._run_no_agents_notice(room_id, channel_id, added_by)
+        )
         self._member_sync_tasks.add(task)
         task.add_done_callback(self._member_sync_tasks.discard)
 
-    async def _run_no_agents_notice(self, room_id: str, channel_id: str) -> None:
+    async def _run_no_agents_notice(
+        self, room_id: str, channel_id: str, added_by: str | None
+    ) -> None:
         with no_tenant():
             try:
                 await asyncio.sleep(NO_AGENTS_NOTICE_GRACE_SECONDS)
@@ -4205,7 +4695,7 @@ class CollaborationCore:
                 ) as session:
                     if await self._room_store.get_agent_ids(session, room_id):
                         return
-                await self._post_no_agents_notice(channel_id)
+                await self._post_no_agents_notice(room_id, channel_id, added_by)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -4588,12 +5078,22 @@ class CollaborationCore:
             )
             return
         room_id, transport_room_id = room_ids
-        human_actor = await self._ensure_human_in_room(
-            external_user_id=interaction.sender_id,
-            external_username=interaction.sender_name,
-            room_id=room_id,
-            transport_room_id=transport_room_id,
-        )
+        try:
+            human_actor = await self._ensure_human_in_room(
+                external_user_id=interaction.sender_id,
+                external_username=interaction.sender_name,
+                room_id=room_id,
+                transport_room_id=transport_room_id,
+            )
+        except BridgeLimitReached as reached:
+            logger.warning(
+                "Ignoring a card press on %s by %s: %s",
+                card_event_id,
+                interaction.sender_id,
+                reached,
+            )
+            await tell(f"🚫 Your press was not taken. {reached}")
+            return
         if human_actor is None or human_actor.transport is None:
             logger.warning(
                 "Ignoring a card press on %s: no Switch identity for %s on bridge %s",
@@ -4612,6 +5112,20 @@ class CollaborationCore:
             and AGENT_CHANGE_KEY in card.content
         ):
             await self._press_agent_change(interaction, card, card_event_id, tell)
+            return
+        if (
+            card is not None
+            and ADMIN_MARKER in card.content
+            and INVITE_OFFERS_KEY in card.content
+        ):
+            await self._press_invite(
+                interaction,
+                card,
+                card_event_id,
+                (room_id, transport_room_id),
+                human_actor.transport_user_id,
+                tell,
+            )
             return
         spec: UISpec | None = None
         button: ButtonProps | None = None
@@ -4747,6 +5261,223 @@ class CollaborationCore:
             author=card.sender_name,
             spec=spec,
             body=card.content["body"],
+        )
+
+    async def _press_invite(
+        self,
+        interaction: InboundInteraction,
+        card: Message,
+        card_event_id: str,
+        room_ids: tuple[str, str],
+        presser: str,
+        tell: Callable[[str], Awaitable[None]],
+    ) -> None:
+        """Invite pressed on one of Switch's notices (`invite_offers`): run as
+        the presser (`presser`, who they post as here) typing `!invite-agent`
+        for the agent the button's offer names.
+
+        The agent comes from the notice's own offers, never the press, and
+        the rule that decides is the one the command takes
+        (`chat_invite_refusal`). A room that takes no posts (frozen or
+        archived), or a buddy chat (`_is_buddy_chat`), refuses it as it
+        refuses the command. A refusal is told to
+        the presser alone and changes nothing. Once the agent is in, the room
+        is told who added it, the notice is drawn again from who is in the
+        room (`_redraw_invite_notice`), and when the offer names the message
+        that tagged the agent, the agent is handed that message
+        (`Provisioning.hand_over`), whether this press or something else put
+        it in the room. `room_ids` are the notice's room and its transport
+        id."""
+        room_id, transport_room_id = room_ids
+        offer = pressed_offer(
+            invite_offers_in(card.content), interaction.action_id, interaction.value
+        )
+        if offer is None:
+            logger.warning(
+                "Ignoring a press on invite notice %s: %s/%s is not one of its buttons",
+                card_event_id,
+                interaction.action_id,
+                interaction.value,
+            )
+            await tell("That button isn't on this notice, so no agent was invited.")
+            return
+        refusal: str | None = None
+        async with self._session_factory() as session:
+            room = await self._room_store.get(session, room_id)
+            target = await self._agent_store.get(session, offer.agent_id)
+            in_room = target is not None and target.id in (
+                await self._room_store.get_agent_ids(session, room_id)
+            )
+            state = read_only_state(room) if room is not None else None
+            if target is not None and not in_room and state is None:
+                refusal = await chat_invite_refusal(
+                    AddressingResolver(
+                        room_store=self._room_store,
+                        room_role_store=RoomRoleStore(),
+                        client_store=self._client_store,
+                        agent_store=self._agent_store,
+                        external_user_store=self._external_user_store,
+                        live_connection_ids=self._connections.live_connection_ids,
+                    ),
+                    session,
+                    target=target,
+                    room_id=room_id,
+                    sender=presser,
+                    markdown=False,
+                )
+        if state is not None:
+            logger.info(
+                "Refused an invite press in room %s by %s: the room is %s",
+                room_id,
+                interaction.sender_id,
+                state,
+            )
+            await tell(_invite_read_only_notice(state))
+            return
+        if target is None:
+            await tell("That agent no longer exists, so it wasn't invited.")
+            return
+        label = target.display_name or target.name
+        if not in_room:
+            if await self._is_buddy_chat(interaction.channel_id):
+                logger.info(
+                    "Refused an invite press for %s in buddy chat %s by %s",
+                    target.name,
+                    interaction.channel_id,
+                    interaction.sender_id,
+                )
+                await tell(BUDDY_CHAT_REFUSAL)
+                return
+            if refusal is not None:
+                logger.info(
+                    "Refused an invite press for %s in room %s by %s",
+                    target.name,
+                    room_id,
+                    interaction.sender_id,
+                )
+                await tell(refusal)
+                return
+            inviter = _inert(answerer_name(interaction.sender_display_name))
+            added_label = agent_label_with_identifier(target.display_name, target.name)
+
+            async def say_added() -> None:
+                await self._tell_room_changed(
+                    room_id,
+                    transport_room_id,
+                    f"{inviter} added **{added_label}** to this room.",
+                    card.thread_root_event_id or card_event_id,
+                )
+
+            try:
+                added = await self._room_service.add_agents_to_room(
+                    room_id, agent_names=[target.name], once_recorded=say_added
+                )
+            except RoomAgentsFull as full:
+                await tell(f"🚫 {label} can't join this room: {full}")
+                return
+            in_room = not added
+        if in_room:
+            await tell(f"{label} is already in this room.")
+        await self._redraw_invite_notice(interaction.channel_id, card_event_id)
+        if offer.message_id is None:
+            return
+        try:
+            await self._provisioning.hand_over(
+                await self._room_tenant(room_id), room_id, offer.message_id, target.id
+            )
+        except Exception:
+            logger.error(
+                "Agent %s is in room %s but could not be handed message %s",
+                target.name,
+                room_id,
+                offer.message_id,
+                exc_info=True,
+            )
+            await tell(
+                f"{label} is in the room, but Switch couldn't pass it the message "
+                "that tagged it. Mention it again to ask it."
+            )
+
+    async def _tell_room_changed(
+        self, room_id: str, transport_room_id: str, body: str, thread_root_id: str
+    ) -> None:
+        """Say in the room, as Switch, that it changed: what a room command
+        answers once it changed the room. Logged when it cannot be said."""
+        tenant_id = await self._room_tenant(room_id)
+        admin = self._admin_actor(tenant_id)
+        if admin is None:
+            logger.error(
+                "Room %s was not told, as no admin client is running for tenant %s: %s",
+                room_id,
+                tenant_id,
+                body,
+            )
+            return
+        with tenant_scope(tenant_id):
+            await admin.send_admin(
+                transport_room_id,
+                body,
+                message_type=AdminMessageType.ROOM_CHANGE,
+                thread_root_id=thread_root_id,
+            )
+
+    async def _redraw_invite_notice(self, channel_id: str, notice_id: str) -> None:
+        """Draw the invite notice `notice_id` again from who is in its room
+        now: an Invite button for each offered agent still out, and a line for
+        each one in (`invite_card`, `invite_notice_text`).
+
+        What it shows is read from the room, not from what any process drew,
+        so it can be drawn from whichever process took the press. Two presses
+        drawing at once could each draw what they read; so after drawing, the
+        room is read again, and the notice drawn again until what it shows is
+        what the room holds."""
+        drawn: frozenset[str] | None = None
+        for _ in range(_INVITE_REDRAWS):
+            async with self._session_factory() as session:
+                notice = await self._message_store.get_by_transport_event_id(
+                    session, notice_id
+                )
+                agent_ids = (
+                    set(await self._room_store.get_agent_ids(session, notice.room_id))
+                    if notice is not None
+                    else set()
+                )
+            offers = invite_offers_in(notice.content) if notice is not None else []
+            if notice is None or not offers:
+                logger.warning(
+                    "Not drawing invite notice %s in %s again: it is gone or offers "
+                    "nothing",
+                    notice_id,
+                    channel_id,
+                )
+                return
+            in_room = frozenset(
+                offer.agent_id for offer in offers if offer.agent_id in agent_ids
+            )
+            if in_room == drawn:
+                return
+            ref = await self._external_post_for_event(notice_id)
+            if ref is None:
+                logger.warning(
+                    "Invite notice %s has no post in %s, so it stays as it was",
+                    notice_id,
+                    channel_id,
+                )
+                return
+            await self._adapter.update_admin_card(
+                channel_id,
+                ref,
+                invite_notice_text(notice.body or "", offers, in_room),
+                invite_card(offers, in_room),
+                None,
+            )
+            drawn = in_room
+        logger.warning(
+            "Invite notice %s in %s was still changing after %d redraws; it shows "
+            "the room as it was at the last",
+            notice_id,
+            channel_id,
+            _INVITE_REDRAWS,
         )
 
     async def _press_agent_change(
@@ -5559,6 +6290,7 @@ class CollaborationCore:
         if not await self._claim_outbound(channel_id, event.event_id):
             return
         refused: PlatformRefused | None = None
+        cut_short: MessagePartlySent | None = None
         try:
             message_ref = await self._post_outbound_message(
                 channel_id,
@@ -5569,6 +6301,7 @@ class CollaborationCore:
                 is_system=is_system,
             )
         except MessagePartlySent as partial:
+            cut_short = partial
             message_ref = self._partly_posted(event.event_id, channel_id, partial)
         except PlatformRefused as refusal:
             refused = refusal
@@ -5586,9 +6319,20 @@ class CollaborationCore:
             )
         else:
             await self._settle_outbound(event.event_id, message_ref)
-            self._relay_got_through(channel_id, "post", message_ref)
+            await self._relay_reached(
+                channel_id,
+                event,
+                claim_event_id=event.event_id,
+                sender_name=sender_name,
+                ref=message_ref,
+                cut_short=cut_short,
+            )
         settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
-        if admin_marker is not None and isinstance(settled, dict):
+        if (
+            admin_marker is not None
+            and isinstance(settled, dict)
+            and self._adapter.edits_messages
+        ):
             await self._settle_agent_change_notice(channel_id, settled)
 
     async def _settle_agent_change_notice(
@@ -5705,12 +6449,17 @@ class CollaborationCore:
                 and isinstance(settled, dict)
                 and isinstance(settled.get("brief"), str)
                 and self._adapter.draws_admin_cards()
+                and self._adapter.edits_messages
             ):
                 # shortcut: a notice that fell back to text here (too long, or
                 # its buttons refused) also gets the brief, which names no
                 # command; recording how each notice was drawn would fix it.
                 body = settled["brief"]
-            if isinstance(change, dict) and UI_CONTENT_KEY in event_content:
+            if (
+                isinstance(change, dict)
+                and UI_CONTENT_KEY in event_content
+                and self._adapter.draws_admin_cards()
+            ):
                 try:
                     spec = parse_ui_spec(event_content[UI_CONTENT_KEY])
                     text, expires_at = change["text"], change["expires_at"]
@@ -5731,6 +6480,23 @@ class CollaborationCore:
                         event.event_id,
                         error,
                     )
+            offers = invite_offers_in(event_content)
+            invites = (
+                invite_card(offers, ())
+                if offers
+                and self._adapter.draws_admin_cards()
+                and not await self._is_buddy_chat(channel_id)
+                else None
+            )
+            if invites is not None:
+                return await self._adapter.admin_card(
+                    channel_id,
+                    body,
+                    invites,
+                    thread_root_ref,
+                    fallback=body,
+                    expires_at=None,
+                )
             return await self._adapter.admin_message(
                 channel_id,
                 body,
@@ -5983,6 +6749,7 @@ class CollaborationCore:
         if not await self._claim_outbound(channel_id, event.event_id):
             return
         message_ref: str | None
+        cut_short: MessagePartlySent | None = None
         try:
             if data is None or len(data) > self._max_attachment_bytes:
                 size: int | None
@@ -6017,6 +6784,7 @@ class CollaborationCore:
                     thread_root_id=thread_root_ref,
                 )
         except MessagePartlySent as partial:
+            cut_short = partial
             message_ref = self._partly_posted(event.event_id, channel_id, partial)
         except PlatformRefused as refused:
             await self._settle_refused(
@@ -6032,7 +6800,14 @@ class CollaborationCore:
             await asyncio.shield(self._release_outbound(event.event_id))
             raise
         await self._settle_outbound(event.event_id, message_ref)
-        self._relay_got_through(channel_id, "post", message_ref)
+        await self._relay_reached(
+            channel_id,
+            event,
+            claim_event_id=event.event_id,
+            sender_name=sender_name,
+            ref=message_ref,
+            cut_short=cut_short,
+        )
 
     def held_from(self, room_id: str) -> int | None:
         """The first file of a multi-file message in this room still waiting
@@ -6168,6 +6943,7 @@ class CollaborationCore:
                 "It's in the Switch room."
             )
             caption = f"{caption}\n\n{line}" if caption else line
+        cut_short: MessagePartlySent | None = None
         try:
             if pending.parts:
                 message_ref = await self._adapter.send_attachments(
@@ -6185,6 +6961,7 @@ class CollaborationCore:
                     thread_root_id=thread_root_ref,
                 )
         except MessagePartlySent as partial:
+            cut_short = partial
             message_ref = self._partly_posted(claim_event_id, channel_id, partial)
         except PlatformRefused as refused:
             await self._settle_refused(
@@ -6200,7 +6977,14 @@ class CollaborationCore:
             await asyncio.shield(self._release_outbound(claim_event_id))
             raise
         await self._settle_outbound(claim_event_id, message_ref)
-        self._relay_got_through(channel_id, "post", message_ref)
+        await self._relay_reached(
+            channel_id,
+            pending.lead,
+            claim_event_id=claim_event_id,
+            sender_name=sender_name,
+            ref=message_ref,
+            cut_short=cut_short,
+        )
 
     async def _download_media(
         self, client: WorkspaceConsumer, media_uri: str | None, filename: str
@@ -6248,6 +7032,16 @@ class CollaborationCore:
 
         channel_id = mapping.external_channel_id
         message_ref = mapping.external_post_id
+        if not self._adapter.edits_messages:
+            logger.error(
+                "Protection asked to %s message %s in channel %s, but %s cannot "
+                "edit or delete a sent message, so it stays as posted.",
+                "delete" if new_content is None else "edit",
+                message_ref,
+                channel_id,
+                self._adapter.platform_name,
+            )
+            return
         if new_content is None:
             await self._adapter.delete_message(channel_id, message_ref)
             # The post is gone; drop the mapping so it can't resolve later.
@@ -6319,7 +7113,8 @@ class CollaborationCore:
 
         Settled rather than let go: a claim let go is posted again by the next
         delivery, and the parts already in the channel would show twice. What
-        is missing has been said in the channel by the adapter."""
+        is missing has been said in the channel by the adapter, and the room
+        is told once the claim is settled (`_relay_reached`)."""
         logger.error(
             "[BRIDGE-OUT] %s reached channel %s only in part, and is not posted "
             "again: %s",
@@ -6328,6 +7123,45 @@ class CollaborationCore:
             partial,
         )
         return partial.first_ref
+
+    async def _relay_reached(
+        self,
+        channel_id: str,
+        event: TransportMessage,
+        *,
+        claim_event_id: str,
+        sender_name: str | None,
+        ref: str | None,
+        cut_short: MessagePartlySent | None,
+    ) -> None:
+        """A claimed message settled as `ref`: whole, or only in part
+        (`cut_short`).
+
+        Either way something got through, so the next refusal there is a new
+        one. A message cut short tells the room, under it and addressed to
+        the agent that wrote it, as a refused one does
+        (`_tell_room_relay_failed`), but as its own kind, "partial": a
+        refusal told does not keep a cut-short message from being told, nor
+        the other way round. Only a message that gets through whole ends a
+        run of cut-short ones, since a message cut short did get through in
+        part and would otherwise end its own."""
+        self._relay_got_through(channel_id, "post", ref)
+        if cut_short is None:
+            self._relay_got_through(channel_id, "partial", ref)
+            return
+        name = self._adapter.escape_label_for_body(sender_name or "Switch")
+        await self._tell_room_relay_failed(
+            channel_id,
+            event,
+            about_event_id=claim_event_id,
+            what="partial",
+            body=(
+                f"⚠️ Only {cut_short.delivered} of {cut_short.total} parts of "
+                f"{name}'s message reached {self._adapter.platform_name}, so "
+                "people there see it cut short. Until a message gets through "
+                "there whole, Switch won't repeat this notice."
+            ),
+        )
 
     async def _settle_outbound(
         self, transport_event_id: str, external_post_id: str | None
@@ -6454,11 +7288,13 @@ class CollaborationCore:
         event: TransportMessage,
         *,
         about_event_id: str,
-        what: Literal["post", "card"],
+        what: Literal["post", "partial", "card", "late"],
         body: str,
-    ) -> None:
+    ) -> bool:
         """Tell the room, under the message, that it did not reach the
-        platform as sent; addressed to the agent that wrote it.
+        platform as sent; addressed to the agent that wrote it. Whether the
+        room knows: told now, or about an earlier one it was told of, or the
+        message was itself such a notice.
 
         At most once per channel, for each `what` and each agent, until one of
         that kind gets through (`_relay_got_through`): a channel that takes
@@ -6481,7 +7317,7 @@ class CollaborationCore:
             isinstance(admin_marker, dict)
             and admin_marker.get("type") == AdminMessageType.RELAY_FAILED.value
         ):
-            return
+            return True
         rooms = self._channel_to_room.get(channel_id)
         if rooms is None:
             logger.error(
@@ -6490,7 +7326,7 @@ class CollaborationCore:
                 channel_id,
                 about_event_id,
             )
-            return
+            return False
         room_id, transport_room_id = rooms
         tenant_id = await self._room_tenant(room_id)
         agent_id = (
@@ -6506,7 +7342,7 @@ class CollaborationCore:
                 about_event_id,
                 channel_id,
             )
-            return
+            return True
         # Taken before anything is awaited, so two failures at once (a
         # multi-file post given up on from its timer, beside the delivery
         # loop) tell the room once; given back if the room was not told.
@@ -6526,6 +7362,7 @@ class CollaborationCore:
         finally:
             if not told:
                 self._relay_failures_told = self._relay_failures_told - {key}
+        return told
 
     async def _post_relay_failed(
         self,
@@ -6540,14 +7377,7 @@ class CollaborationCore:
         body: str,
     ) -> bool:
         """Post the relay-failure notice; whether the room now has it."""
-        admin = next(
-            (
-                client
-                for client in self._client_lifecycle.get_by_type("admin", tenant_id)
-                if isinstance(client, SystemActor)
-            ),
-            None,
-        )
+        admin = self._admin_actor(tenant_id)
         if admin is None:
             logger.error(
                 "[BRIDGE-OUT] no admin client is running for tenant %s, so room "
@@ -6583,6 +7413,18 @@ class CollaborationCore:
             )
             return False
         return posted is not None
+
+    def _heard_from(self, channel_id: str) -> None:
+        """Someone wrote in `channel_id`, so the next post there that the
+        platform takes and later refuses is told again. Until then a late
+        refusal is told once (`_handle_post_refused`): a platform that refuses
+        every post late, as WhatsApp does outside its 24-hour window, still
+        takes each one first, so a post getting through proves nothing."""
+        self._relay_failures_told = frozenset(
+            told
+            for told in self._relay_failures_told
+            if told[:2] != (channel_id, "late")
+        )
 
     def _relay_got_through(self, channel_id: str, what: str, ref: str | None) -> None:
         """Something of `what` reached the channel as `ref`: the next failure

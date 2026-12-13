@@ -183,6 +183,7 @@ class TestIdentityRoutesAreSelfOrAdmin:
                 user=_user(id="me", role="user"),
                 is_admin=False,
                 bridge_store=_StubGet(object()),  # type: ignore[arg-type]
+                room_service=AsyncMock(),
                 user_id="someone-else",
             )
         assert excinfo.value.status_code == 403
@@ -651,6 +652,7 @@ async def test_release_bridge_identity_cross_tenant_bridge_returns_404() -> None
                 is_admin=True,
                 user_id="usr-tenant-b",
                 bridge_store=bridge_store,
+                room_service=AsyncMock(),
             )
     assert exc.value.status_code == 404
     assert exc.value.detail == "Bridge not found"
@@ -689,6 +691,7 @@ async def test_release_bridge_identity_cross_tenant_external_user_returns_404() 
                 is_admin=True,
                 user_id="usr-tenant-b",
                 bridge_store=bridge_store,
+                room_service=AsyncMock(),
             )
     assert exc.value.status_code == 404
     assert exc.value.detail == "Identity not found"
@@ -879,6 +882,7 @@ async def test_release_bridge_identity_cross_tenant_bridge_is_404(
                 _admin(),
                 True,
                 _BRIDGE_STORE,
+                AsyncMock(),
                 "usr-other",
             )
         assert exc.value.status_code == 404

@@ -11,6 +11,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { useAppSettingsKey } from '@renderer/features/settings/use-app-settings-key';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import { Shortcut } from '@renderer/lib/ui/shortcut';
+import { SWITCH_PRIVACY_POLICY_URL } from '@shared/urls';
 import {
   TELEMETRY_DETAILS_LABEL,
   TELEMETRY_DETAILS_URL,
@@ -91,16 +92,35 @@ export function TelemetryConsentDialog({ onAnswered }: { onAnswered: () => void 
               className="data-checked:bg-foreground-success [&[data-checked]:not([data-disabled]):hover]:bg-foreground-success/85"
             />
           </div>
-          <button
-            type="button"
-            className="inline-flex w-fit cursor-pointer items-center gap-1.5 text-xs text-foreground-tertiary-passive underline-offset-2 transition-colors hover:text-foreground hover:underline"
-            onClick={() => {
-              void openExternalUrl(TELEMETRY_DETAILS_URL, 'Could not open the telemetry document');
-            }}
-          >
-            {TELEMETRY_DETAILS_LABEL}
-            <ExternalLink aria-hidden className="size-3" />
-          </button>
+          <div className="flex items-center gap-2 text-xs text-foreground-tertiary-passive">
+            <button
+              type="button"
+              className="inline-flex w-fit cursor-pointer items-center gap-1.5 underline-offset-2 transition-colors hover:text-foreground hover:underline"
+              onClick={() => {
+                void openExternalUrl(
+                  TELEMETRY_DETAILS_URL,
+                  'Could not open the telemetry document'
+                );
+              }}
+            >
+              {TELEMETRY_DETAILS_LABEL}
+              <ExternalLink aria-hidden className="size-3" />
+            </button>
+            <span aria-hidden>·</span>
+            <button
+              type="button"
+              className="inline-flex w-fit cursor-pointer items-center gap-1.5 underline-offset-2 transition-colors hover:text-foreground hover:underline"
+              onClick={() => {
+                void openExternalUrl(
+                  SWITCH_PRIVACY_POLICY_URL,
+                  'Could not open the privacy policy'
+                );
+              }}
+            >
+              Privacy Policy
+              <ExternalLink aria-hidden className="size-3" />
+            </button>
+          </div>
         </DialogContentArea>
         <DialogFooter>
           <Button disabled={saving} onClick={confirm}>

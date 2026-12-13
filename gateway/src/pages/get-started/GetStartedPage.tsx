@@ -23,6 +23,14 @@ import {
   RemoveOpenAiKeyDialog,
 } from "@switch-console/chat-ui/components/openai-key-panel";
 import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machine-login";
+import {
+  ModelKeyDetails,
+  type ModelKeyDraft,
+  modelKeyDraft,
+  modelKeyDraftReady,
+  ModelKeyProvider,
+} from "@switch-console/chat-ui/components/model-key-fields";
+import { type ModelKeySupport, modelKeyLoginCredential } from "@switch-console/chat-ui/model/model-key-login";
 import { isOpenCodeKey, OpenCodeKeySteps } from "@switch-console/chat-ui/components/opencode-key-steps";
 import {
   type LoginKind,
@@ -30,6 +38,8 @@ import {
   browserSignInOffer,
   loginHint,
   machineProviderOptions,
+  modelKeyOn,
+  offCloudTag,
   providerLoginKinds,
   providerReportSettled,
 } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -61,6 +71,7 @@ import {
   type ProviderInfo,
   cloudMachineLifecycle,
   fetchProviders,
+  providerSupport,
   sendSignInCode,
 } from "../../data/management";
 import {
@@ -72,7 +83,6 @@ import {
 } from "../ai-providers/DeviceProviders";
 import AddMachineDialog from "../machines/AddMachineDialog";
 import {
-  CLOUD_DEVICE_PROVIDERS,
   LOGIN_NOT_TAKEN_UP,
   buddyOf,
   createBuddy,
@@ -449,6 +459,10 @@ export default function GetStartedPage() {
           readError={error}
           provider={page.provider}
           name={providerName(providers, page.provider)}
+          account={browserSignInAccount(
+            providerSupport(providers ?? [], page.provider),
+            providerName(providers, page.provider),
+          )}
           login={page.login}
           person={person}
           path={path}
@@ -823,6 +837,10 @@ type ProviderCard = {
   browserNote: string | null;
   /** Codex on Switch Cloud: an OpenAI API key goes through the key panel, which has the box check it first. */
   apiKeyOnly: boolean;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
+  /** How it takes a model provider key on this device (`modelKeyOn`), or null. */
+  modelKey: ModelKeySupport | null;
 };
 
 /**
@@ -872,25 +890,37 @@ function providerCards(
     ),
   );
   return options.map(({ id, name, ready, problem }) => {
+    const support = providerSupport(providers, id);
     const { kind: browser, note: browserNote } = browserSignInOffer(
-      id,
+      support,
       cloud,
       signsInWithBrowser(controller, cloud),
     );
-    const pasted = providerLoginKinds(id, false, cloud);
+    const pasted = providerLoginKinds(support, false, cloud);
     const logins = browser ? [browser, ...pasted] : pasted;
     const apiKeyOnly = codexOnCloud(id, cloud);
-    const card = { id, name, logins, browserNote, apiKeyOnly };
+    const card = {
+      id,
+      name,
+      logins,
+      browserNote,
+      apiKeyOnly,
+      account: browserSignInAccount(support, name),
+      modelKey: modelKeyOn(support, cloud),
+    };
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
+    const offCloud = cloud ? offCloudTag(support) : null;
+    if (offCloud) return { ...card, tag: offCloud, tone: "plain", disabled: true };
     if (cloud && (problem === "not installed" || problem === "not available"))
       return { ...card, tag: "Coming soon", tone: "plain", disabled: true };
     if (problem === "not installed")
       return { ...card, tag: `Not installed on ${deviceName}`, tone: "plain", disabled: true };
     if (problem === "not available")
       return { ...card, tag: `Not available on ${deviceName}`, tone: "plain", disabled: true };
-    if (problem === "not checked yet" && !(cloud && CLOUD_DEVICE_PROVIDERS.includes(id)))
+    // Every Switch Cloud device installs the providers a box runs, so those can be picked before it reports.
+    if (problem === "not checked yet" && !(cloud && support.cloud !== null))
       return started
         ? { ...card, tag: `Checking ${deviceName}…`, tone: "checking", disabled: true }
         : { ...card, tag: `Available once ${deviceName} has started`, tone: "plain", disabled: true };
@@ -1147,7 +1177,9 @@ function ProviderPage({
                         machineName={deviceName}
                         provider={selected.id}
                         providerName={selected.name}
+                        account={selected.account}
                         kinds={selected.logins.filter((each) => each.value === "browser")}
+                        modelKey={null}
                         thisComputer={false}
                         browser={browserSignInHost(controller, selected.id)}
                         browserNote={null}
@@ -1167,6 +1199,7 @@ function ProviderPage({
                       key="browser"
                       provider={selected.id}
                       name={selected.name}
+                      account={selected.account}
                       kinds={selected.logins.filter((each) => each.value === "browser")}
                       onStart={(login) => onStart(selected.id, login)}
                       onUnusable={(kind) =>
@@ -1231,7 +1264,9 @@ function ProviderPage({
                   key={selected.id}
                   provider={selected.id}
                   name={selected.name}
+                  account={selected.account}
                   kinds={selected.logins}
+                  modelKey={selected.modelKey}
                   onStart={(login) => onStart(selected.id, login)}
                   onUnusable={(kind) =>
                     reportBuddyStep("login_failed", {
@@ -1291,15 +1326,6 @@ function WithCode({ text }: { text: string }) {
   );
 }
 
-/** Whose account a browser sign-in is with, by provider, where it isn't the provider's own name. */
-const SIGN_IN_ACCOUNTS: Record<string, string> = {
-  claude: "Claude",
-  codex: "ChatGPT",
-  opencode: "ChatGPT",
-  cursor: "Cursor",
-  antigravity: "Google",
-};
-
 const INPUT_CLASS =
   "h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-foreground";
 
@@ -1313,14 +1339,20 @@ function typedLogin(kind: "setup-token" | "api-key" | null, credential: string):
 function LoginForm({
   provider,
   name,
+  account,
   kinds,
+  modelKey = null,
   onStart,
   onUnusable,
 }: {
   provider: string;
   name: string;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
   /** The logins it can be given here, the first picked at first. */
   kinds: LoginKindOption[];
+  /** How it takes a model provider key here, where `kinds` offers one. */
+  modelKey?: ModelKeySupport | null;
   onStart: (login: ProviderLogin | "browser") => void;
   /** What was given cannot be used, which is checked here before anything is sent. */
   onUnusable: (kind: LoginKindOption["value"]) => void;
@@ -1334,12 +1366,15 @@ function LoginForm({
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const browser = shown.value === "browser";
-  const account = SIGN_IN_ACCOUNTS[provider] ?? name;
   const vertex = shown.value === "vertex";
   const signInFile = shown.value === "auth-json";
   const typed = shown.value === "setup-token" || shown.value === "api-key" ? shown.value : null;
+  const modelKeyed = shown.value === "model-key" && modelKey !== null;
+  const [draft, setDraft] = useState<ModelKeyDraft | null>(() => (modelKey ? modelKeyDraft(modelKey) : null));
   const ready = browser
     ? true
+    : modelKeyed
+    ? credential.trim() !== "" && draft !== null && modelKeyDraftReady(modelKey, draft)
     : vertex
     ? file !== null && project.trim() !== "" && region.trim() !== ""
     : signInFile
@@ -1365,7 +1400,9 @@ function LoginForm({
             }
           : signInFile
             ? { kind: "auth-json", credential: signInFileCredential(file?.text ?? "") }
-            : typedLogin(typed, credential),
+            : modelKeyed && draft
+              ? { kind: "model-key", credential: modelKeyLoginCredential({ ...draft, key: credential }) }
+              : typedLogin(typed, credential),
       );
     } catch (caught) {
       onUnusable(shown.value);
@@ -1422,7 +1459,7 @@ function LoginForm({
                 ? `Sign in with your ${account} account`
                 : vertex
                 ? `${name} signs in to Google Vertex AI. Pick the JSON key of a service account that can use only Vertex AI (roles/aiplatform.user), or the sign-in \`gcloud auth application-default login\` writes.`
-                : loginHint(provider, name, shown.value, "key")
+                : loginHint(provider, name, shown.value, "key", modelKey?.baseUrl === true)
             }
           />
         </p>
@@ -1456,9 +1493,13 @@ function LoginForm({
       ) : signInFile ? (
         filePicker
       ) : (
+        <>
+          {modelKeyed && draft && (
+            <ModelKeyProvider support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+          )}
         <input
           type="password"
-          aria-label={shown.label}
+          aria-label={modelKeyed ? "API key" : shown.label}
           autoFocus
           placeholder={isOpenCodeKey(provider, shown.value) ? "oc_sk_…" : shown.label}
           autoComplete="off"
@@ -1466,6 +1507,10 @@ function LoginForm({
           value={credential}
           onChange={(event) => setCredential(event.target.value)}
         />
+          {modelKeyed && draft && (
+            <ModelKeyDetails support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+          )}
+        </>
       )}
       {!browser && (
         <p className="text-xs text-foreground-muted">
@@ -1511,6 +1556,7 @@ function SettingUpPage({
   readError,
   provider,
   name,
+  account,
   login,
   person,
   path,
@@ -1528,6 +1574,8 @@ function SettingUpPage({
   provider: string;
   /** The provider's name as Switch lists it. */
   name: string;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
   /** What was given; null to use the sign-in the device already has. */
   login: GivenLogin;
   person: { name: string | null; email: string | null };
@@ -1563,7 +1611,6 @@ function SettingUpPage({
   // buddy's chat opens next: what it needs fetched now, it opens without a wait.
   useEffect(() => {
     void import("../chats/ChatsPage");
-    void import("../chats/WebChatHost");
   }, []);
   const [error, setError] = useState<string | null>(null);
   const [long, setLong] = useState(false);
@@ -1774,7 +1821,7 @@ function SettingUpPage({
     done,
     deviceName,
     providerName: name,
-    account: browserSignInAccount(provider, name),
+    account,
     signIn: signInTurn,
     waitingToStart,
     takingLong,
@@ -1854,6 +1901,7 @@ function SettingUpPage({
                   machineName={deviceName}
                   provider={provider}
                   providerName={name}
+                  account={account}
                   state={signInState}
                   sendCode={(code) => sendSignInCode(signInId, code)}
                   openPage={null}

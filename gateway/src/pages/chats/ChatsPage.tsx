@@ -1,4 +1,4 @@
-import { Alert, Button, Snackbar, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, CircularProgress, Snackbar, Stack, Typography } from "@mui/material";
 import {
   AgentProfileHeader,
   type AgentLine,
@@ -49,7 +49,7 @@ import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Laptop, MessageCircle, Plug, Settings, UserRound } from "lucide-react";
+import { Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -96,6 +96,7 @@ import {
   useFreshOwnManagedAgents,
 } from "./PendingBuddy";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
+import AgentSkillsSection from "../agents/AgentSkillsSection";
 import type { Machine } from "@switch-console/chat-ui/client/agents-client";
 
 const serverId = WEB_SERVER_ID;
@@ -439,7 +440,7 @@ const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   if (chat) return <NotYourChat roomId={roomId} />;
   if (chats.userId === null && !chats.listError)
     return (
-      <Typography color="text.secondary" sx={{ m: "auto" }}>
+      <Typography sx={{ color: "text.secondary", m: "auto" }}>
         Loading the room…
       </Typography>
     );
@@ -526,7 +527,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
     return (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1.5, p: 4 }}>
         <Typography sx={{ fontWeight: 600 }}>Room not found</Typography>
-        <Typography color="text.secondary" sx={{ maxWidth: 420, textAlign: "center" }}>
+        <Typography sx={{ color: "text.secondary", maxWidth: 420, textAlign: "center" }}>
           {mayBeInAnotherWorkspace(404)}
         </Typography>
       </Stack>
@@ -552,7 +553,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
       <Typography sx={{ fontWeight: 600 }}>
         {app ? `This room's conversation is on ${app}` : "This room isn't one of your chats"}
       </Typography>
-      <Typography color="text.secondary" sx={{ maxWidth: 420, textAlign: "center" }}>
+      <Typography sx={{ color: "text.secondary", maxWidth: 420, textAlign: "center" }}>
         {app
           ? `Its people and agents talk in its ${app} channel. Open it there to read and join in.`
           : joinable
@@ -760,6 +761,18 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : setParams({ section: "connectors" })
               }
             />
+            {own && managedAgent.data && (
+              <ProfileButton
+                label="Skills"
+                icon={Sparkles}
+                pressed={section === "skills"}
+                onClick={() =>
+                  section === "skills"
+                    ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
+                    : setParams({ section: "skills" })
+                }
+              />
+            )}
             {managementError && (
               <Alert severity="error" sx={{ mx: 2, mt: 2 }}>
                 Could not read agent management status: {managementError.message}
@@ -851,6 +864,23 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           />
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
+        ) : section === "skills" && own && (managedAgent.isLoading || managedAgent.data) ? (
+          <Box sx={{ p: 3, maxWidth: 840, width: "100%", mx: "auto", overflow: "auto" }}>
+            <Typography variant="h6" sx={{ mb: 2 }}>
+              Skills
+            </Typography>
+            {managedAgent.data ? (
+              <AgentSkillsSection
+                key={agentId}
+                agentId={agentId}
+                managedAgent={managedAgent.data}
+              />
+            ) : (
+              <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
+                <CircularProgress size={24} />
+              </Box>
+            )}
+          </Box>
         ) : shownRoom ? (
           shownChat && isConsoleGroupChatSummary(shownChat) ? (
             <RoomChat key={shownRoom} serverId={serverId} roomId={shownRoom} />
@@ -896,7 +926,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           )
         ) : listed ? (
           <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1 }}>
-            <Typography color="text.secondary">No chat open</Typography>
+            <Typography sx={{ color: "text.secondary" }}>No chat open</Typography>
             <Button variant="contained" onClick={newChat}>
               Start a chat
             </Button>
@@ -980,7 +1010,7 @@ const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) 
     if (!agent) return <ChatPanel key={roomId} serverId={serverId} roomId={roomId} />;
     if (!agents.data)
       return (
-        <Typography color="text.secondary" sx={{ m: "auto" }}>
+        <Typography sx={{ color: "text.secondary", m: "auto" }}>
           Loading the chat…
         </Typography>
       );
@@ -991,7 +1021,7 @@ const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) 
   }
   if (chats.userId === null && !chats.listError)
     return (
-      <Typography color="text.secondary" sx={{ m: "auto" }}>
+      <Typography sx={{ color: "text.secondary", m: "auto" }}>
         Loading the chat…
       </Typography>
     );
@@ -1138,7 +1168,7 @@ const Chats = observer(function Chats() {
     );
   else if (agents.data && agentId)
     main = (
-      <Typography color="text.secondary" sx={{ m: "auto" }}>
+      <Typography sx={{ color: "text.secondary", m: "auto" }}>
         There's no agent here, or you can't see it.
       </Typography>
     );
@@ -1148,7 +1178,7 @@ const Chats = observer(function Chats() {
     main = (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1, p: 4 }}>
         <MessageCircle size={40} style={{ opacity: 0.4 }} />
-        <Typography color="text.secondary">
+        <Typography sx={{ color: "text.secondary" }}>
           {tab === "rooms"
             ? "Pick a room."
             : some
@@ -1217,7 +1247,7 @@ export default function ChatsPage() {
   const web = useWebChats();
   if (!host || !web)
     return (
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         Loading your chats…
       </Typography>
     );

@@ -32,6 +32,7 @@ import {
   loadRoomsWithArchived,
   unarchiveRoom,
 } from "../../data/api";
+import { platformLabel } from "../../theme/format";
 import { NewRoomDialog } from "../chats/NewRoomDialog";
 import { useWebBridgeIcons, useWebChats } from "../chats/WebChatHost";
 import { WEB_SERVER_ID } from "../chats/webServer";
@@ -104,6 +105,7 @@ function toRoomCard(
       archived: room.archived,
     },
     viewer,
+    platformLabel,
   );
 }
 

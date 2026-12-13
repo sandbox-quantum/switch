@@ -5,10 +5,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
     Agent,
+    LegacySkill,
     Model,
-    Skill,
     Tool,
     agent_skills,
+    agent_user_skills,
     require_tenant_id,
     room_agents,
     room_skills,
@@ -228,8 +229,8 @@ class AgentStore:
         agent = await session.get(Agent, agent_id)
         if not agent:
             return
-        owned_skills = select(Skill.id).where(
-            Skill.owner_agent_id == agent_id, Skill.visibility == "private"
+        owned_skills = select(LegacySkill.id).where(
+            LegacySkill.owner_agent_id == agent_id, LegacySkill.visibility == "private"
         )
         await session.execute(
             delete(agent_skills).where(
@@ -242,11 +243,16 @@ class AgentStore:
         await session.execute(
             delete(room_skills).where(room_skills.c.skill_id.in_(owned_skills))
         )
-        await session.execute(delete(Skill).where(Skill.id.in_(owned_skills)))
         await session.execute(
-            update(Skill)
-            .where(Skill.owner_agent_id == agent_id)
+            delete(LegacySkill).where(LegacySkill.id.in_(owned_skills))
+        )
+        await session.execute(
+            update(LegacySkill)
+            .where(LegacySkill.owner_agent_id == agent_id)
             .values(owner_agent_id=None)
+        )
+        await session.execute(
+            delete(agent_user_skills).where(agent_user_skills.c.agent_id == agent_id)
         )
         await session.execute(delete(Tool).where(Tool.agent_id == agent_id))
         await session.execute(delete(Model).where(Model.agent_id == agent_id))

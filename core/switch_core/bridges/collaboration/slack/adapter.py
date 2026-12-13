@@ -786,6 +786,7 @@ class SlackAdapter(PlatformAdapter):
     # A quiet Slack bridge opens no Socket Mode connection. One over the
     # Events API opens none anywhere: Slack posts each event to one process.
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
     # Agents' user groups are made and kept in line by the process holding
     # the bridge; a quiet copy only reads them (`learn_agent_identities`).
     provisions_identities_when_quiet: ClassVar[bool] = False

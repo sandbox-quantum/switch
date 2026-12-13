@@ -161,6 +161,7 @@ async def test_a_grant_naming_the_role_it_signed_in_under_is_write(session_facto
         completion_secret="synthetic-completion",
         owner_label="snowflake-owner",
         choices={},
+        level="write",
     )
     details = flow.stored.details
     assert details["scopes"] == ["refresh_token", "session:role:all"]

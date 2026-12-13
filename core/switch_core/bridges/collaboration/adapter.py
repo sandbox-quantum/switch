@@ -18,6 +18,8 @@ from typing import (
     runtime_checkable,
 )
 
+import httpx
+
 from switch_core.agent_display_name import defuse_label_markup
 from switch_core.agent_icon import (
     generated_icon_url,
@@ -48,6 +50,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    InboundPostRefused,
     InboundReaction,
     InboundUserJoin,
     InboundUserLeave,
@@ -65,6 +68,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     RequestReference,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
+    request_record,
     request_summary,
     turn_summary,
 )
@@ -299,6 +303,13 @@ class RichContentFailed(Exception):
     def __init__(self, message: str, *, text: str) -> None:
         super().__init__(message)
         self.text = text
+
+
+#: `httpx` errors raised before a request left, so nothing reached the
+#: platform and it is safe to send again. Any other transport error, such as
+#: a timeout waiting for the answer, may have come after the platform took
+#: the post: sending it again could show it twice.
+UNSENT_HTTPX_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class MessagePartlySent(Exception):
@@ -641,6 +652,10 @@ class PlatformAdapter(ABC):
     #: the one message it is drawn in; this is the exception, because a failure
     #: has to arrive as something a reader is notified about rather than as an
     #: edit to a message they have already scrolled past.
+    #:
+    #: Where `edits_messages` is False nothing can be reused or cleared, so
+    #: each new problem gets a post of its own and one that goes away gets
+    #: nothing.
     separate_attention_slot: ClassVar[bool] = False
 
     #: Whether a mention is the only way an attention post reaches anyone.
@@ -748,6 +763,28 @@ class PlatformAdapter(ABC):
     #: turn is running or done is a second status nobody needs; the adapter
     #: implements `remove_publication`.
     removes_cleared_attention: ClassVar[bool] = False
+
+    #: Whether a message this bridge sent can be edited or taken back.
+    #:
+    #: False where the platform allows neither (WhatsApp's Cloud API), and
+    #: then the core never calls `update_rich`, `update_message`,
+    #: `delete_message` or `remove_publication` on the adapter. A turn gets no
+    #: status message, only the marks on the asking message; each new problem
+    #: gets an attention post of its own; and a request card, which cannot be
+    #: redrawn as answered, gets one reply saying what became of it
+    #: (`post_request_outcome`). Registration refuses an adapter that says
+    #: False and also sets anything that needs an edit or a removal
+    #: (`redraws_for_elapsed_time`, `removes_finished_status`,
+    #: `removes_cleared_attention`, `removes_answered_cards`).
+    edits_messages: ClassVar[bool] = True
+
+    #: Whether a person's direct chat with the app is the lobby
+    #: (`channel_type` "lobby"), which becomes their room with their
+    #: switch-buddy and reaches it only while they are linked to its owner.
+    #: Where True, a person unlinking the chat account lets that room go at
+    #: once (`RoomService.unbridge_buddy_chats`), rather than on the chat's
+    #: next message.
+    direct_chats_are_buddy_chats: ClassVar[bool] = False
 
     supports_activity_reactions: ClassVar[bool] = False
 
@@ -1001,6 +1038,11 @@ class PlatformAdapter(ABC):
         # post or takes one off, on a platform that tells a bot; unset, the
         # reaction is dropped.
         self._on_reaction: Callable[[InboundReaction], Awaitable[None]] | None = None
+        # Set by set_post_refused_handler. Called when the platform says a post
+        # it took was never delivered after all.
+        self._on_post_refused: (
+            Callable[[InboundPostRefused], Awaitable[None]] | None
+        ) = None
         # Set by set_channel_migration_handler. Called with (old_id, new_id)
         # when the platform reissues a channel's id.
         self._on_channel_migrated: Callable[[str, str], Awaitable[None]] | None = None
@@ -1969,6 +2011,82 @@ class PlatformAdapter(ABC):
         """
         return thread_root_id or message_ref
 
+    def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
+        """How `post_request_outcome` names `external_user_id`, who answered
+        a request from this platform, in `channel_id`. None names them by their
+        Switch identity. Default: None, as this base cannot turn a platform id
+        into a name."""
+        return None
+
+    async def post_request_outcome(
+        self,
+        channel_id: str,
+        agent_name: str,
+        card: RequestCard,
+        card_ref: str,
+        thread_root_id: str | None,
+    ) -> str:
+        """Reply beside a settled request's card with what became of it, on a
+        platform that cannot redraw the card (`edits_messages` False).
+
+        One line, `request_record`'s: the outcome, who decided and which card,
+        so the card above, still asking its question, reads as settled. Sent
+        under the agent's name to `notice_address`, where the card's readers
+        are. `card.request` is settled (resolved or closed); an open one has no
+        outcome and raises `ValueError`.
+
+        The person who answered here is named as `responder_label` says, and
+        by their Switch identity where it says nothing.
+
+        Raises `RichContentFailed` when nothing reached the platform, as
+        `post_rich` does, and `RichContentThrottled` where the platform asked
+        for a wait, so the caller sends it again. `MessagePartlySent` is let
+        through: part of the reply is there, and sending it again would repeat
+        that part. So is a request that went and got no answer (an `httpx`
+        transport error not in `UNSENT_HTTPX_ERRORS`): the reply may be there.
+        """
+        responder = card.responder_external_id
+        text = request_record(
+            card.request,
+            card.reference,
+            escape=self._rich_escape,
+            limit=self.rich_fallback_limit(),
+            markup=self.rich_markup(),
+            responder=self.responder_label(channel_id, responder)
+            if responder
+            else None,
+        )
+        try:
+            ref = await self.send_message(
+                channel_id,
+                agent_name,
+                text,
+                self.notice_address(card_ref, thread_root_id),
+            )
+        except MessagePartlySent:
+            raise
+        except PlatformThrottled as throttled:
+            raise RichContentThrottled(
+                retry_after=throttled.retry_after, text=text
+            ) from throttled
+        except Exception as error:
+            if isinstance(error, httpx.TransportError) and not isinstance(
+                error, UNSENT_HTTPX_ERRORS
+            ):
+                raise
+            raise RichContentFailed(
+                f"{self.platform_name} could not send the outcome of request "
+                f"{card.reference.handle} in channel {channel_id}: {error}",
+                text=text,
+            ) from error
+        if ref is None:
+            raise RichContentFailed(
+                f"{self.platform_name} did not accept the outcome of request "
+                f"{card.reference.handle} in channel {channel_id}.",
+                text=text,
+            )
+        return ref
+
     def rich_fallback_text(self, content: RichContent) -> str:
         """The neutral text form of `content`, for `post_rich` / `update_rich`'s
         base and for any adapter that wants the same fallback rather than its
@@ -2884,6 +3002,45 @@ class PlatformAdapter(ABC):
                 reaction=reaction,
                 custom=custom,
                 added=added,
+            )
+        )
+
+    def set_post_refused_handler(
+        self, handler: Callable[[InboundPostRefused], Awaitable[None]]
+    ) -> None:
+        """Install the callback for a post the platform took and has since
+        said it never delivered.
+
+        An adapter reports one through `report_post_refused`, on a platform
+        that says so after accepting a send (WhatsApp's failed status) rather
+        than by refusing it (`PlatformRefused`)."""
+        self._on_post_refused = handler
+
+    async def report_post_refused(
+        self, channel_id: str | None, message_ref: str, *, reason: str
+    ) -> None:
+        """Tell the bridge the post `message_ref`, a ref a send returned or
+        one of the further parts it took, never reached the platform's
+        people. `reason` completes "it didn't reach <platform>: …", as
+        `PlatformRefused.reason` does. `channel_id` is None when the platform
+        didn't say which chat; the bridge's record of the post does.
+
+        It can take most of a minute to return: a report that comes before
+        the send was recorded waits for the record. An adapter answering a
+        webhook should not hold the answer on it."""
+        if self._on_post_refused is None:
+            logger.error(
+                "%s: no handler for the refusal of %s in %s, so nobody is told "
+                "it never arrived: %s",
+                type(self).__name__,
+                message_ref,
+                channel_id,
+                reason,
+            )
+            return
+        await self._on_post_refused(
+            InboundPostRefused(
+                channel_id=channel_id, message_ref=message_ref, reason=reason
             )
         )
 

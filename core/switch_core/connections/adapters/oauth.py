@@ -766,6 +766,34 @@ class OAuthAdapter:
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return self._client.known_client_id(choice_key(choices))
 
+    async def through_registered(
+        self, client_id: str, choices: Mapping[str, str]
+    ) -> OAuthAdapter | None:
+        """An adapter that acts as `client_id`, a client Core registered for
+        itself, this one's current or an earlier one (the entry's redirects or
+        scopes changed since): the vendor refuses to revoke a sign-in for any
+        other client. Core registers its clients public, so the id alone
+        identifies an earlier one. None for a client the operator registered."""
+        if isinstance(self._client, StaticClient):
+            return None
+        current = await self._client.credentials(
+            await self.endpoints(choices), choice_key(choices)
+        )
+        if current.client_id == client_id:
+            return self
+        return OAuthAdapter(
+            self._definition,
+            StaticClient(
+                OAuthClientCredentials(
+                    client_id=client_id,
+                    client_secret=None,
+                    authentication=None,
+                    pinned_choices={},
+                )
+            ),
+            self._http,
+        )
+
     async def client_id(self, choices: Mapping[str, str]) -> str:
         """The client a sign-in starting now with `choices` goes through."""
         checked = self._checked(choices)

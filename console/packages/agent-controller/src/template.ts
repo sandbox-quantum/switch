@@ -148,6 +148,7 @@ export function buildWatcherTemplate(input: {
     | 'model'
     | 'advanced_config'
     | 'instructions'
+    | 'skills'
     | 'auto_approve'
     | 'auto_mode'
     | 'room_settings'
@@ -217,6 +218,7 @@ export function buildWatcherTemplate(input: {
       codexConfig: launch.codexConfig,
       ...(provider === 'codex' ? { defaultCodexSandbox: true } : {}),
       skill: launch.skill,
+      ...(input.definition.skills?.length ? { skills: input.definition.skills } : {}),
       context: launch.context,
       instructions: launch.instructions,
     },

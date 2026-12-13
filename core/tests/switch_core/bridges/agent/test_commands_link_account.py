@@ -32,6 +32,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.user_store import UserStore
+from tests.buddy_chat_rooms import BuddyChatBridges, bridge_of, chat_room, room_service
 
 _ROOM = SimpleNamespace(room_id="!room:test")
 _STORE = ExternalUserStore()
@@ -48,6 +49,7 @@ class _World:
     ada_chat: str
     bystander_chat: str
     member_chat: str
+    bridges: BuddyChatBridges
 
 
 async def _user(session: AsyncSession, name: str) -> str:
@@ -119,6 +121,8 @@ async def world(session_factory: async_sessionmaker[AsyncSession]) -> _World:
     )
     host._external_user_store = ExternalUserStore()
     host._user_store = UserStore()
+    bridges = BuddyChatBridges()
+    host._room_service = room_service(session_factory, bridges)
     host.reply_command = reply_command  # type: ignore[method-assign]
     return _World(
         host=host,
@@ -130,6 +134,7 @@ async def world(session_factory: async_sessionmaker[AsyncSession]) -> _World:
         ada_chat=ada_chat,
         bystander_chat=bystander_chat,
         member_chat=member.transport_user_id,
+        bridges=bridges,
     )
 
 
@@ -303,3 +308,66 @@ class TestUnlinkAccount:
 
         assert await _claimants(world) == sorted([world.ada, world.bob])
         assert "Only a chat account" in world.replies[0]
+
+
+class TestUnlinkingLetsTheBuddyChatGo:
+    async def _room(self, world: _World, owner_id: str, channel_type: str) -> str:
+        async with world.session_factory() as session:
+            room_id = await chat_room(
+                session,
+                bridge_id=world.ada_account.bridge_id,
+                owner_id=owner_id,
+                chat_client_id=world.ada_account.client_id,
+                channel_type=channel_type,
+            )
+            await session.commit()
+        return room_id
+
+    async def _bridges_of(self, world: _World, *room_ids: str) -> list[str | None]:
+        async with world.session_factory() as session:
+            return [await bridge_of(session, room_id) for room_id in room_ids]
+
+    async def test_only_the_unlinked_persons_own_chat_is_let_go(
+        self, world: _World
+    ) -> None:
+        await TestUnlinkAccount()._link_both(world)
+        adas_chat = await self._room(world, world.ada, "direct")
+        bobs_chat = await self._room(world, world.bob, "direct")
+        adas_channel = await self._room(world, world.ada, "channel_public")
+
+        await _unlink(world, "ada", world.ada_chat)
+
+        bridge_id = world.ada_account.bridge_id
+        assert await self._bridges_of(world, adas_chat, bobs_chat, adas_channel) == [
+            None,
+            bridge_id,
+            bridge_id,
+        ]
+        assert world.bridges.unmapped == [adas_chat]
+        assert world.bridges.changed == [bridge_id]
+
+    async def test_a_platform_without_buddy_chats_keeps_its_direct_chats(
+        self, world: _World
+    ) -> None:
+        await TestUnlinkAccount()._link_both(world)
+        async with world.session_factory() as session:
+            bridge = await session.get(CollaborationBridge, world.ada_account.bridge_id)
+            assert bridge is not None
+            bridge.type = "teams"
+            await session.commit()
+        adas_chat = await self._room(world, world.ada, "direct")
+
+        await _unlink(world, "ada", world.ada_chat)
+
+        assert await _claimants(world) == [world.bob]
+        assert await self._bridges_of(world, adas_chat) == [world.ada_account.bridge_id]
+        assert world.bridges.changed == []
+
+    async def test_listing_the_links_lets_nothing_go(self, world: _World) -> None:
+        await TestUnlinkAccount()._link_both(world)
+        adas_chat = await self._room(world, world.ada, "direct")
+
+        await _unlink(world, "", world.ada_chat)
+
+        assert await self._bridges_of(world, adas_chat) == [world.ada_account.bridge_id]
+        assert world.bridges.changed == []
