@@ -1,4 +1,4 @@
-import { ArrowLeft, Trash2 } from "lucide-react";
+import { ArrowLeft, RefreshCw, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -10,6 +10,7 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
+  Link,
   Stack,
   TextField,
   Typography,
@@ -26,6 +27,14 @@ import {
   validateSkillDescriptionInput,
   validateSkillNameInput,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
+import ImportSkillDialog from "./ImportSkillDialog";
+import SkillFilesEditor, {
+  type EditableCompanionFile,
+  hasWebCompanionFileErrors,
+  webFilesMapFromRows,
+  webRowsFromFilesMap,
+} from "./SkillFilesEditor";
+import { MAX_SKILL_BYTES, utf8ByteLength } from "./skillFiles";
 
 export default function SkillDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -38,12 +47,14 @@ export default function SkillDetailPage() {
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
+  const [fileRows, setFileRows] = useState<EditableCompanionFile[]>([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [reimportOpen, setReimportOpen] = useState(false);
 
   const fetchDetail = useCallback(async () => {
     if (!id) return;
@@ -56,6 +67,7 @@ export default function SkillDetailPage() {
       setSlug(data.slug);
       setDescription(data.description);
       setContent(data.content);
+      setFileRows(webRowsFromFilesMap(data.files ?? {}));
       setDirty(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load skill.");
@@ -70,7 +82,11 @@ export default function SkillDetailPage() {
 
   const nameError = validateSkillNameInput(slug);
   const descriptionError = validateSkillDescriptionInput(description);
-  const formValid = !nameError && !descriptionError && Boolean(content.trim());
+  const mainBytes = utf8ByteLength(content);
+  const mainTooBig = mainBytes > MAX_SKILL_BYTES;
+  const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content);
+  const formValid =
+    !nameError && !descriptionError && Boolean(content.trim()) && !mainTooBig && !filesHaveErrors;
 
   const handleSlugChange = (next: string) => {
     setSlug(next);
@@ -119,12 +135,14 @@ export default function SkillDetailPage() {
         title: title.trim() || slug.trim(),
         description: description.trim(),
         content,
+        files: webFilesMapFromRows(fileRows),
       });
       setSkill(updated);
       setTitle(updated.title);
       setSlug(updated.slug);
       setDescription(updated.description);
       setContent(updated.content);
+      setFileRows(webRowsFromFilesMap(updated.files ?? {}));
       setDirty(false);
       setSaved(true);
     } catch (err) {
@@ -207,20 +225,51 @@ export default function SkillDetailPage() {
             </Stack>
           }
           actions={
-            <Button
-              color="error"
-              variant="outlined"
-              startIcon={<Trash2 size="1em" />}
-              onClick={() => setDeleteOpen(true)}
-            >
-              Delete
-            </Button>
+            <Stack direction="row" spacing={1}>
+              <Button
+                variant="outlined"
+                startIcon={<RefreshCw size="1em" />}
+                onClick={() => setReimportOpen(true)}
+              >
+                Re-import
+              </Button>
+              <Button
+                color="error"
+                variant="outlined"
+                startIcon={<Trash2 size="1em" />}
+                onClick={() => setDeleteOpen(true)}
+              >
+                Delete
+              </Button>
+            </Stack>
           }
         />
         <Typography variant="caption" sx={{ color: "text.secondary" }}>
           Private skill · Updated {formatDateTime(skill.updated_at)}
+          {skill.source_url && (
+            <>
+              {" "}
+              · Imported from{" "}
+              <Link href={skill.source_url} target="_blank" rel="noreferrer" underline="hover">
+                {skill.source_url.replace(/^https?:\/\//, "")}
+              </Link>
+            </>
+          )}
         </Typography>
       </Box>
+
+      {skill.trust_status === "alerted" && (
+        <Alert severity="warning">
+          <strong>Switch Trust flagged this skill when it was saved.</strong>{" "}
+          {skill.trust_note ? `${skill.trust_note}. ` : ""}It&apos;s saved and agents can use it.
+        </Alert>
+      )}
+      {skill.trust_status === "errored" && (
+        <Alert severity="info">
+          Switch Trust couldn&apos;t fully check this skill when it was saved. It&apos;s saved as
+          is.
+        </Alert>
+      )}
 
       <form onSubmit={handleSave}>
         <Stack spacing={2.5}>
@@ -259,12 +308,29 @@ export default function SkillDetailPage() {
           <TextField
             label="SKILL.md"
             value={content}
+            disabled={saving}
             onChange={(e) => handleContentChange(e.target.value)}
+            error={mainTooBig}
+            helperText={
+              mainTooBig
+                ? `SKILL.md is ${Math.ceil(mainBytes / 1024)} KB. It can be up to 64 KB: move some detail into another file.`
+                : "Up to 64 KB."
+            }
             multiline
             minRows={14}
             required
             fullWidth
             sx={{ "& textarea": MONO_SX }}
+          />
+          <SkillFilesEditor
+            rows={fileRows}
+            mainContent={content}
+            disabled={saving}
+            onChange={(next) => {
+              setFileRows(next);
+              setDirty(true);
+              setSaved(false);
+            }}
           />
           <Stack direction="row" spacing={2} sx={{ alignItems: "center", justifyContent: "flex-end" }}>
             {saved && (
@@ -359,6 +425,23 @@ export default function SkillDetailPage() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {reimportOpen && (
+        <ImportSkillDialog
+          open
+          reimportTarget={{
+            id: skill.id,
+            title: skill.title,
+            slug: skill.slug,
+            sourceUrl: skill.source_url,
+          }}
+          onClose={() => setReimportOpen(false)}
+          onReimported={() => {
+            setReimportOpen(false);
+            void fetchDetail();
+          }}
+        />
+      )}
     </Stack>
   );
 }

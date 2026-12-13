@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import { filterWebFolderFiles, validateCompanionFilePath } from "./skillFiles";
+
+function makeWebFile(name: string, relPath: string, body: string): File {
+  const f = new File([body], name, { type: "text/plain" });
+  Object.defineProperty(f, "webkitRelativePath", { value: relPath });
+  return f;
+}
+
+describe("filterWebFolderFiles", () => {
+  it("skips dot-folders and disallowed types locally before upload", () => {
+    const result = filterWebFolderFiles([
+      makeWebFile("SKILL.md", "my-skill/SKILL.md", "# Skill"),
+      makeWebFile("notes.md", "my-skill/refs/notes.md", "# Notes"),
+      makeWebFile("LICENSE", "my-skill/LICENSE", "MIT"),
+      makeWebFile("config", "my-skill/.git/config", "[core]"),
+      makeWebFile("ci.yml", "my-skill/.github/workflows/ci.yml", "name: ci"),
+      makeWebFile("run.py", "my-skill/scripts/run.py", "print(1)"),
+    ]);
+
+    expect(result.folderName).toBe("my-skill");
+    expect(result.entries.map((e) => e.path)).toEqual([
+      "SKILL.md",
+      "refs/notes.md",
+      "LICENSE",
+    ]);
+    expect(result.skippedLocally).toBe(3);
+  });
+
+  it("rejects folders over 512 KB locally", () => {
+    expect(() =>
+      filterWebFolderFiles([
+        makeWebFile("SKILL.md", "big/SKILL.md", "# Big"),
+        makeWebFile("huge.md", "big/huge.md", "x".repeat(520 * 1024)),
+      ]),
+    ).toThrow(/512 KB/);
+  });
+});
+
+describe("validateCompanionFilePath", () => {
+  it("catches script extensions, case collisions, reserved names, and dot prefixes", () => {
+    expect(validateCompanionFilePath("deploy.sh", [])).toContain("Scripts can't be added yet.");
+    expect(validateCompanionFilePath("References/Steps.md", ["references/steps.md"])).toContain(
+      "Names can't differ only in capitals.",
+    );
+    expect(validateCompanionFilePath("CON.txt", [])).toContain("reserved on Windows");
+    expect(validateCompanionFilePath(".github/ci.yml", [])).toContain("start with a dot");
+    expect(validateCompanionFilePath("references/steps.md", ["other.md"])).toBeNull();
+  });
+});

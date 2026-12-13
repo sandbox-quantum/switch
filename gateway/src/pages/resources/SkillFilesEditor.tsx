@@ -1,0 +1,502 @@
+import { ChevronDown, ChevronRight, Plus, Upload } from "lucide-react";
+import { Alert, Box, Button, IconButton, Stack, TextField, Tooltip, Typography } from "@mui/material";
+import { useRef, useState } from "react";
+import { MONO_SX } from "../../theme/format";
+import {
+  MAX_SKILL_EXTRA_FILES,
+  MAX_SKILL_TOTAL_BYTES,
+  SCRIPT_SKILL_FILE_EXTENSIONS,
+  formatSkillBytes,
+  getFileExtension,
+  isAllowedSkillFileName,
+  utf8ByteLength,
+  validateCompanionFilePath,
+} from "./skillFiles";
+
+export interface EditableCompanionFile {
+  id: string;
+  path: string;
+  content: string;
+  removed?: boolean;
+  isNew?: boolean;
+}
+
+interface RefusedAdd {
+  name: string;
+  reason: string;
+}
+
+interface PendingReplace {
+  name: string;
+  content: string;
+  existingId: string;
+}
+
+let nextId = 1;
+export function makeWebCompanionRow(
+  path: string,
+  content: string,
+  opts: { isNew?: boolean } = {},
+): EditableCompanionFile {
+  return { id: `wsf-${nextId++}`, path, content, isNew: opts.isNew };
+}
+
+export function webRowsFromFilesMap(files: Record<string, string>): EditableCompanionFile[] {
+  return Object.entries(files)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, content]) => makeWebCompanionRow(path, content));
+}
+
+export function webFilesMapFromRows(rows: readonly EditableCompanionFile[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const row of rows) {
+    if (row.removed) continue;
+    const trimmed = row.path.trim();
+    if (trimmed) out[trimmed] = row.content;
+  }
+  return out;
+}
+
+export function hasWebCompanionFileErrors(
+  rows: readonly EditableCompanionFile[],
+  mainContent: string,
+): boolean {
+  const active = rows.filter((r) => !r.removed);
+  if (active.length > MAX_SKILL_EXTRA_FILES) return true;
+  const totalBytes =
+    utf8ByteLength(mainContent) + active.reduce((sum, r) => sum + utf8ByteLength(r.content), 0);
+  if (totalBytes > MAX_SKILL_TOTAL_BYTES) return true;
+  for (const row of active) {
+    const others = active.filter((r) => r.id !== row.id).map((r) => r.path.trim());
+    if (validateCompanionFilePath(row.path, others) !== null) return true;
+  }
+  return false;
+}
+
+interface Props {
+  rows: EditableCompanionFile[];
+  mainContent: string;
+  disabled?: boolean;
+  onChange: (next: EditableCompanionFile[]) => void;
+}
+
+export default function SkillFilesEditor({ rows, mainContent, disabled, onChange }: Props) {
+  const [openIds, setOpenIds] = useState<Set<string>>(
+    () => new Set(rows.filter((r) => r.isNew).map((r) => r.id)),
+  );
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [addBanner, setAddBanner] = useState<{ added: number; refused: RefusedAdd[] } | null>(null);
+  const [pendingReplace, setPendingReplace] = useState<PendingReplace | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeRows = rows.filter((r) => !r.removed);
+  const activeCount = activeRows.length;
+  const totalBytes =
+    utf8ByteLength(mainContent) + activeRows.reduce((sum, r) => sum + utf8ByteLength(r.content), 0);
+  const isNearLimit = activeCount >= 16 || totalBytes >= 205 * 1024;
+  const isFull = activeCount >= MAX_SKILL_EXTRA_FILES || totalBytes >= MAX_SKILL_TOTAL_BYTES;
+  const fullTooltip = `${activeCount} of ${MAX_SKILL_EXTRA_FILES} · ${formatSkillBytes(totalBytes)} of 256 KB in total. Remove a file to add another.`;
+
+  const toggleOpen = (id: string) => {
+    setOpenIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleNewFile = () => {
+    if (isFull || disabled) return;
+    const row = makeWebCompanionRow("", "", { isNew: true });
+    onChange([...rows, row]);
+    setOpenIds((prev) => new Set(prev).add(row.id));
+    setRenamingId(row.id);
+    setRenameDraft("");
+  };
+
+  const commitRename = (row: EditableCompanionFile, nextPath: string) => {
+    const trimmed = nextPath.trim();
+    if (!trimmed && row.isNew && !row.content) {
+      onChange(rows.filter((r) => r.id !== row.id));
+      setRenamingId(null);
+      return;
+    }
+    onChange(rows.map((r) => (r.id === row.id ? { ...r, path: trimmed, isNew: false } : r)));
+    setRenamingId(null);
+  };
+
+  const cancelRename = (row: EditableCompanionFile) => {
+    if (row.isNew && !row.path.trim() && !row.content) {
+      onChange(rows.filter((r) => r.id !== row.id));
+    }
+    setRenamingId(null);
+  };
+
+  const handleAddFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+
+    let nextRows = [...rows];
+    let currentCount = activeCount;
+    let currentBytes = totalBytes;
+    let added = 0;
+    const refused: RefusedAdd[] = [];
+
+    for (const file of files) {
+      const name = file.name;
+      if (name.toLowerCase() === "skill.md") {
+        refused.push({ name, reason: "SKILL.md is the main file." });
+        continue;
+      }
+      if (!isAllowedSkillFileName(name)) {
+        const ext = getFileExtension(name);
+        const extra = SCRIPT_SKILL_FILE_EXTENSIONS.has(ext) ? " Scripts can't be added yet." : "";
+        refused.push({ name, reason: `skills can only hold text files.${extra}` });
+        continue;
+      }
+      const buf = await file.arrayBuffer();
+      let text: string;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+      } catch {
+        refused.push({ name, reason: "it isn't plain text." });
+        continue;
+      }
+      if (text.includes("\0")) {
+        refused.push({ name, reason: "it isn't plain text." });
+        continue;
+      }
+      const existing = nextRows.find(
+        (r) => !r.removed && r.path.toLowerCase() === name.toLowerCase(),
+      );
+      if (existing) {
+        setPendingReplace({ name, content: text, existingId: existing.id });
+        continue;
+      }
+      if (currentCount >= MAX_SKILL_EXTRA_FILES) {
+        refused.push({ name, reason: "the skill already has 20 files." });
+        continue;
+      }
+      const byteLen = utf8ByteLength(text);
+      if (currentBytes + byteLen > MAX_SKILL_TOTAL_BYTES) {
+        refused.push({
+          name,
+          reason: `${formatSkillBytes(byteLen)} would take the skill over 256 KB.`,
+        });
+        continue;
+      }
+      nextRows = [...nextRows, makeWebCompanionRow(name, text)];
+      currentCount += 1;
+      currentBytes += byteLen;
+      added += 1;
+    }
+
+    if (added > 0) {
+      nextRows.sort((a, b) => a.path.localeCompare(b.path));
+      onChange(nextRows);
+    }
+    setAddBanner(refused.length > 0 ? { added, refused } : null);
+  };
+
+  return (
+    <Stack spacing={1.25}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
+        <Typography variant="subtitle2">More files</Typography>
+        <Stack direction="row" spacing={1}>
+          <Tooltip title={isFull ? fullTooltip : ""}>
+            <span>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<Plus size="1em" />}
+                disabled={disabled || isFull}
+                onClick={handleNewFile}
+              >
+                New file
+              </Button>
+            </span>
+          </Tooltip>
+          <Tooltip title={isFull ? fullTooltip : ""}>
+            <span>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<Upload size="1em" />}
+                disabled={disabled || isFull}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                Add files…
+              </Button>
+            </span>
+          </Tooltip>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => void handleAddFiles(e.target.files)}
+          />
+        </Stack>
+      </Stack>
+
+      {rows.length === 0 ? (
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+          None yet. Add reference notes, templates or examples the agent can read when it needs them.
+        </Typography>
+      ) : (
+        <Typography
+          variant="caption"
+          sx={{
+            color: isFull ? "error.main" : isNearLimit ? "warning.main" : "text.secondary",
+          }}
+        >
+          {isFull
+            ? fullTooltip
+            : `Other files the agent can read when it needs them. ${activeCount} of ${MAX_SKILL_EXTRA_FILES} · ${formatSkillBytes(totalBytes)} of 256 KB in total`}
+        </Typography>
+      )}
+
+      {pendingReplace && (
+        <Alert
+          severity="info"
+          action={
+            <Stack direction="row" spacing={1}>
+              <Button
+                size="small"
+                onClick={() => {
+                  onChange(
+                    rows.map((r) =>
+                      r.id === pendingReplace.existingId
+                        ? { ...r, content: pendingReplace.content }
+                        : r,
+                    ),
+                  );
+                  setPendingReplace(null);
+                }}
+              >
+                Replace
+              </Button>
+              <Button size="small" color="inherit" onClick={() => setPendingReplace(null)}>
+                Keep mine
+              </Button>
+            </Stack>
+          }
+        >
+          Replace {pendingReplace.name}?
+        </Alert>
+      )}
+
+      {addBanner && (
+        <Alert severity="warning" onClose={() => setAddBanner(null)}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+            {addBanner.added > 0
+              ? `Added ${addBanner.added} ${addBanner.added === 1 ? "file" : "files"}. ${addBanner.refused.length} couldn't be added:`
+              : `${addBanner.refused.length} ${addBanner.refused.length === 1 ? "file couldn't" : "files couldn't"} be added:`}
+          </Typography>
+          <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.5 }}>
+            {addBanner.refused.map((item) => (
+              <li key={item.name}>
+                <Box component="span" sx={MONO_SX}>
+                  {item.name}
+                </Box>
+                : {item.reason}
+              </li>
+            ))}
+          </Box>
+        </Alert>
+      )}
+
+      {rows.length > 0 && (
+        <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden" }}>
+          {rows.map((row, idx) => {
+            const isOpen = openIds.has(row.id) && !row.removed;
+            const isRenaming = renamingId === row.id;
+            const currentPath = isRenaming ? renameDraft : row.path;
+            const otherPaths = rows
+              .filter((r) => !r.removed && r.id !== row.id)
+              .map((r) => r.path.trim());
+            const pathErr = row.removed ? null : validateCompanionFilePath(currentPath, otherPaths);
+
+            return (
+              <Box
+                key={row.id}
+                sx={{
+                  borderTop: idx > 0 ? 1 : 0,
+                  borderColor: "divider",
+                  "& .row-actions": {
+                    opacity: isOpen || isRenaming ? 1 : 0,
+                    transition: "opacity 120ms",
+                  },
+                  "&:hover .row-actions, &:focus-within .row-actions": { opacity: 1 },
+                }}
+              >
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  sx={{ alignItems: "center", px: 1.5, py: 1, cursor: row.removed ? "default" : "pointer" }}
+                  onClick={() => {
+                    if (!isRenaming && !row.removed) toggleOpen(row.id);
+                  }}
+                >
+                  <IconButton
+                    size="small"
+                    disabled={row.removed}
+                    aria-label={isOpen ? `Collapse ${row.path || "file"}` : `Open ${row.path || "file"}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!row.removed) toggleOpen(row.id);
+                    }}
+                  >
+                    {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </IconButton>
+
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    {isRenaming ? (
+                      <TextField
+                        size="small"
+                        autoFocus
+                        disabled={disabled}
+                        value={renameDraft}
+                        placeholder="references/notes.md"
+                        error={Boolean(pathErr)}
+                        slotProps={{ htmlInput: { style: { fontFamily: "monospace", fontSize: 13 } } }}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          setRenameDraft(e.target.value);
+                          onChange(
+                            rows.map((r) =>
+                              r.id === row.id ? { ...r, path: e.target.value } : r,
+                            ),
+                          );
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitRename(row, renameDraft);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            cancelRename(row);
+                          }
+                        }}
+                        onBlur={() => commitRename(row, renameDraft)}
+                        sx={{ maxWidth: 320, width: "100%" }}
+                      />
+                    ) : (
+                      <Typography
+                        variant="body2"
+                        noWrap
+                        sx={{
+                          ...MONO_SX,
+                          textDecoration: row.removed ? "line-through" : "none",
+                          color: row.removed ? "text.secondary" : "text.primary",
+                        }}
+                      >
+                        {row.path || "(unnamed file)"}
+                      </Typography>
+                    )}
+                  </Box>
+
+                  {row.removed ? (
+                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                        Removed when you save.
+                      </Typography>
+                      <Button
+                        size="small"
+                        disabled={disabled}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onChange(
+                            rows.map((r) => (r.id === row.id ? { ...r, removed: false } : r)),
+                          );
+                        }}
+                      >
+                        Undo
+                      </Button>
+                    </Stack>
+                  ) : (
+                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                      <Typography
+                        variant="caption"
+                        sx={{ color: "text.secondary", display: { xs: "none", sm: "inline" } }}
+                      >
+                        {formatSkillBytes(utf8ByteLength(row.content))}
+                      </Typography>
+                      <Stack direction="row" spacing={0.5} className="row-actions">
+                        {!isRenaming && (
+                          <Button
+                            size="small"
+                            disabled={disabled}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRenamingId(row.id);
+                              setRenameDraft(row.path);
+                            }}
+                          >
+                            Rename
+                          </Button>
+                        )}
+                        <Button
+                          size="small"
+                          color="error"
+                          disabled={disabled}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (row.isNew && !row.content) {
+                              onChange(rows.filter((r) => r.id !== row.id));
+                            } else {
+                              onChange(
+                                rows.map((r) => (r.id === row.id ? { ...r, removed: true } : r)),
+                              );
+                            }
+                          }}
+                        >
+                          Remove
+                        </Button>
+                      </Stack>
+                    </Stack>
+                  )}
+                </Stack>
+
+                {isRenaming && !pathErr && (
+                  <Typography variant="caption" sx={{ display: "block", px: 5.5, pb: 1, color: "text.secondary" }}>
+                    Use &quot;/&quot; for folders. Text files only, such as .md, .txt, .json, .yaml or .csv.
+                  </Typography>
+                )}
+                {pathErr && (
+                  <Typography variant="caption" color="error" sx={{ display: "block", px: 5.5, pb: 1 }}>
+                    {pathErr}
+                  </Typography>
+                )}
+
+                {isOpen && (
+                  <Box sx={{ px: 2, pb: 2 }}>
+                    <TextField
+                      value={row.content}
+                      disabled={disabled}
+                      multiline
+                      minRows={6}
+                      fullWidth
+                      placeholder="Write the file here…"
+                      onChange={(e) =>
+                        onChange(
+                          rows.map((r) =>
+                            r.id === row.id ? { ...r, content: e.target.value } : r,
+                          ),
+                        )
+                      }
+                      sx={{ "& textarea": MONO_SX }}
+                    />
+                  </Box>
+                )}
+              </Box>
+            );
+          })}
+        </Box>
+      )}
+    </Stack>
+  );
+}

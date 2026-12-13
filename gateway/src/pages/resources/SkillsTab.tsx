@@ -1,4 +1,5 @@
-import { Box, Link as MuiLink, Typography } from "@mui/material";
+import { Upload } from "lucide-react";
+import { Box, Button, Link as MuiLink, Typography } from "@mui/material";
 import { useMemo } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
@@ -9,6 +10,7 @@ import { ListBody, countColumn, descriptionColumn, useRefetchOnRefresh } from ".
 
 interface Props {
   refreshKey: number;
+  onImport?: () => void;
 }
 
 const NOUN = { one: "skill", other: "skills" };
@@ -20,7 +22,7 @@ const SEARCH = {
   text: (row: SkillSummary) => `${row.title} ${row.slug} ${row.description}`,
 };
 
-export default function SkillsTab({ refreshKey }: Props) {
+export default function SkillsTab({ refreshKey, onImport }: Props) {
   const navigate = useNavigate();
   const { data, error, loading, refetch } = useLoad(loadSkills);
   useRefetchOnRefresh(refreshKey, refetch);
@@ -78,6 +80,18 @@ export default function SkillsTab({ refreshKey }: Props) {
           emptyState={
             <TableEmptyState title="No skills yet">
               Write a private skill here and attach it to any of your managed agents.
+              {onImport && (
+                <Box component="span" sx={{ display: "block", mt: 1.5 }}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<Upload size="1em" />}
+                    onClick={onImport}
+                  >
+                    Import skill
+                  </Button>
+                </Box>
+              )}
             </TableEmptyState>
           }
           onRowClick={(params) => navigate(skillPath(params.row))}

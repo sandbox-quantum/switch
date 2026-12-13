@@ -152,6 +152,9 @@ import {
   fetchAgentSkills,
   fetchSkill,
   fetchSkills,
+  fetchWorkspaceSkillsSettings,
+  importSkill,
+  reimportSkill,
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
@@ -206,6 +209,10 @@ import type {
   LibrarySkillDetail,
   LibrarySkillInput,
   LibrarySkillSummary,
+  SkillImportOutcome,
+  SkillImportSource,
+  SkillReimportOutcome,
+  WorkspaceSkillsSettings,
 } from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
@@ -1381,6 +1388,48 @@ export const workspacesController = createRPCController({
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       deleteSkill(server, params.skillId)
     ),
+
+  getWorkspaceSkillsSettings: (params: { workspaceId: string }): Promise<WorkspaceSkillsSettings> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchWorkspaceSkillsSettings(server)),
+
+  importSkill: (params: {
+    workspaceId: string;
+    source: SkillImportSource;
+    preview?: boolean;
+    confirmSkipped?: boolean;
+  }): Promise<SkillImportOutcome> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      importSkill(server, {
+        source: params.source,
+        preview: params.preview,
+        confirmSkipped: params.confirmSkipped,
+      })
+    ),
+
+  reimportSkill: (params: {
+    workspaceId: string;
+    skillId: string;
+    source: SkillImportSource;
+    confirm?: boolean;
+  }): Promise<SkillReimportOutcome> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      reimportSkill(server, params.skillId, {
+        source: params.source,
+        confirm: params.confirm,
+      })
+    ),
+
+  pickSkillFolder: (): Promise<string | undefined> =>
+    appService.openSelectDirectoryDialog({
+      title: 'Choose a skill folder',
+      message: 'Select a folder containing SKILL.md',
+    }),
+
+  pickSkillZip: (): Promise<string | undefined> =>
+    appService.openSelectZipFileDialog({
+      title: 'Choose a skill .zip archive',
+      message: 'Select a .zip archive containing SKILL.md',
+    }),
 
   listAgentSkills: (params: {
     workspaceId: string;

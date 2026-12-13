@@ -14,7 +14,18 @@ import {
   DropdownMenuTrigger,
 } from '@switch-console/chat-ui/primitives/dropdown-menu';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bot, MoreVertical, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Bot,
+  Info,
+  MoreVertical,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -22,7 +33,16 @@ import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
+import { MAX_SKILL_BYTES, utf8ByteLength } from '@shared/core/skills/file-validation';
 import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
+import {
+  type EditableCompanionFile,
+  filesMapFromRows,
+  hasCompanionFileErrors,
+  rowsFromFilesMap,
+  SkillFilesEditor,
+} from './skill-files-editor';
+import { SkillImportDialog } from './skill-import-dialog';
 
 export const skillsListKey = (workspaceId: string) => ['library-skills', workspaceId] as const;
 export const skillDetailKey = (workspaceId: string, skillId: string) =>
@@ -37,22 +57,30 @@ export function SkillsPanel({
   workspaceId,
   skillId,
   createNonce,
+  importNonce = 0,
   resetNonce = 0,
+  supportsImport = true,
 }: {
   serverId: string;
   workspaceId: string | null;
   skillId: string | null;
   /** Incremented by the Resources page header's "New skill" button. */
   createNonce: number;
+  /** Incremented by the Resources page header's "Import…" menu item. */
+  importNonce?: number;
   /** Incremented when clicking the active Skills tab to return to the list. */
   resetNonce?: number;
+  /** Whether the connected server speaks gateway-api >= 16. */
+  supportsImport?: boolean;
 }) {
   const queryClient = useQueryClient();
   const { navigate } = useNavigate();
   const confirm = useShowModal('confirmActionModal');
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const lastCreateNonceRef = useRef(createNonce);
+  const lastImportNonceRef = useRef(importNonce);
   const lastResetNonceRef = useRef(resetNonce);
 
   useEffect(() => {
@@ -62,6 +90,14 @@ export function SkillsPanel({
       if (skillId) navigate('library', { serverId, kind: 'skills' });
     }
   }, [createNonce, navigate, serverId, skillId]);
+
+  useEffect(() => {
+    if (importNonce > lastImportNonceRef.current) {
+      lastImportNonceRef.current = importNonce;
+      setImportOpen(true);
+      if (skillId) navigate('library', { serverId, kind: 'skills' });
+    }
+  }, [importNonce, navigate, serverId, skillId]);
 
   useEffect(() => {
     if (resetNonce > lastResetNonceRef.current) {
@@ -107,6 +143,7 @@ export function SkillsPanel({
         key={skillId}
         workspaceId={workspaceId}
         skillId={skillId}
+        supportsImport={supportsImport}
         onBack={() => navigate('library', { serverId, kind: 'skills' })}
         onChanged={invalidateAll}
       />
@@ -118,6 +155,7 @@ export function SkillsPanel({
       <SkillEditor
         heading="New skill"
         submitLabel="Create skill"
+        supportsFiles={supportsImport}
         onBack={() => setCreating(false)}
         onSubmit={async (values) => {
           const created = await rpc.workspaces.createSkill({ workspaceId, input: values });
@@ -189,10 +227,18 @@ export function SkillsPanel({
               No skills here yet. Write a reusable skill and attach it to any of your managed
               agents.
             </p>
-            <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
-              <Plus className="size-3.5" />
-              New skill
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
+                <Plus className="size-3.5" />
+                New skill
+              </Button>
+              {supportsImport && (
+                <Button size="sm" variant="outline" onClick={() => setImportOpen(true)}>
+                  <Upload className="size-3.5" />
+                  Import…
+                </Button>
+              )}
+            </div>
           </div>
         ) : (
           <p className="py-2 text-sm text-foreground-muted">No skill matches.</p>
@@ -268,6 +314,22 @@ export function SkillsPanel({
           ))}
         </div>
       )}
+      {importOpen && (
+        <SkillImportDialog
+          workspaceId={workspaceId}
+          onClose={() => setImportOpen(false)}
+          onImported={async (created) => {
+            await invalidateAll();
+            setImportOpen(false);
+            navigate('library', { serverId, kind: 'skills', skillId: created.id });
+          }}
+          onReimported={async (updated) => {
+            await invalidateAll();
+            setImportOpen(false);
+            navigate('library', { serverId, kind: 'skills', skillId: updated.id });
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -275,11 +337,13 @@ export function SkillsPanel({
 function SkillDetailView({
   workspaceId,
   skillId,
+  supportsImport = true,
   onBack,
   onChanged,
 }: {
   workspaceId: string;
   skillId: string;
+  supportsImport?: boolean;
   onBack: () => void;
   onChanged: () => Promise<void>;
 }) {
@@ -288,6 +352,7 @@ function SkillDetailView({
     queryFn: () => rpc.workspaces.getSkill({ workspaceId, skillId }),
   });
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [reimportOpen, setReimportOpen] = useState(false);
 
   const remove = useMutation({
     mutationFn: () => rpc.workspaces.deleteSkill({ workspaceId, skillId }),
@@ -324,14 +389,28 @@ function SkillDetailView({
         </div>
       )}
       <SkillEditor
-        key={skill.id}
+        key={`${skill.id}-${skill.updatedAt}`}
         heading={skill.title}
         submitLabel="Save changes"
+        supportsFiles={supportsImport}
+        sourceUrl={skill.sourceUrl}
+        sourceDate={skill.updatedAt}
+        trustStatus={skill.trustStatus}
+        trustNote={skill.trustNote}
+        headerRight={
+          supportsImport ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => setReimportOpen(true)}>
+              <RefreshCw className="size-3.5" />
+              Re-import…
+            </Button>
+          ) : undefined
+        }
         initial={{
           slug: skill.slug,
           title: skill.title,
           description: skill.description,
           content: skill.content,
+          files: skill.files,
         }}
         onBack={onBack}
         onSubmit={async (values) => {
@@ -406,6 +485,22 @@ function SkillDetailView({
           </ul>
         )}
       </div>
+      {reimportOpen && (
+        <SkillImportDialog
+          workspaceId={workspaceId}
+          reimportTarget={{
+            id: skill.id,
+            title: skill.title,
+            slug: skill.slug,
+            sourceUrl: skill.sourceUrl,
+          }}
+          onClose={() => setReimportOpen(false)}
+          onReimported={async () => {
+            await onChanged();
+            setReimportOpen(false);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -413,6 +508,12 @@ function SkillDetailView({
 function SkillEditor({
   heading,
   submitLabel,
+  supportsFiles = true,
+  sourceUrl,
+  sourceDate,
+  trustStatus,
+  trustNote,
+  headerRight,
   initial,
   onBack,
   onSubmit,
@@ -420,13 +521,26 @@ function SkillEditor({
 }: {
   heading: string;
   submitLabel: string;
-  initial?: { slug: string; title: string; description: string; content: string };
+  supportsFiles?: boolean;
+  sourceUrl?: string | null;
+  sourceDate?: string | null;
+  trustStatus?: 'clean' | 'alerted' | 'errored' | null;
+  trustNote?: string | null;
+  headerRight?: React.ReactNode;
+  initial?: {
+    slug: string;
+    title: string;
+    description: string;
+    content: string;
+    files?: Record<string, string>;
+  };
   onBack: () => void;
   onSubmit: (values: {
     slug: string;
     title: string;
     description: string;
     content: string;
+    files?: Record<string, string>;
   }) => Promise<void>;
   footerLeft?: React.ReactNode;
 }) {
@@ -435,6 +549,9 @@ function SkillEditor({
   const [slugTouched, setSlugTouched] = useState(Boolean(initial?.slug));
   const [description, setDescription] = useState(initial?.description ?? '');
   const [content, setContent] = useState(initial?.content ?? '');
+  const [fileRows, setFileRows] = useState<EditableCompanionFile[]>(() =>
+    rowsFromFilesMap(initial?.files ?? {})
+  );
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -471,10 +588,15 @@ function SkillEditor({
 
   const nameError = slug || dirty ? validateSkillNameInput(slug) : null;
   const descriptionError = description || dirty ? validateSkillDescriptionInput(description) : null;
+  const mainBytes = utf8ByteLength(content);
+  const mainTooBig = mainBytes > MAX_SKILL_BYTES;
+  const filesHaveErrors = supportsFiles && hasCompanionFileErrors(fileRows, content);
   const formValid =
     !validateSkillNameInput(slug) &&
     !validateSkillDescriptionInput(description) &&
-    Boolean(content.trim());
+    Boolean(content.trim()) &&
+    !mainTooBig &&
+    !filesHaveErrors;
 
   const handleTitleChange = (next: string) => {
     setTitle(next);
@@ -556,6 +678,7 @@ function SkillEditor({
         title: title.trim() || slug.trim(),
         description: description.trim(),
         content,
+        ...(supportsFiles ? { files: filesMapFromRows(fileRows) } : {}),
       });
       setDirty(false);
       setSaved(true);
@@ -575,8 +698,46 @@ function SkillEditor({
             Back to skills
           </Button>
         </div>
-        <h2 className="text-base font-semibold text-foreground">{heading}</h2>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-foreground">{heading}</h2>
+            {sourceUrl && (
+              <p className="text-muted-foreground mt-0.5 truncate text-xs">
+                Imported from{' '}
+                <a
+                  href={sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-primary hover:underline"
+                >
+                  {sourceUrl.replace(/^https?:\/\//, '')}
+                </a>
+                {sourceDate ? ` on ${new Date(sourceDate).toLocaleDateString()}` : ''}
+              </p>
+            )}
+          </div>
+          {headerRight}
+        </div>
       </div>
+
+      {trustStatus === 'alerted' && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            <strong>Switch Trust flagged this skill when it was saved.</strong>{' '}
+            {trustNote ? `${trustNote}. ` : ''}It&apos;s saved and agents can use it.
+          </span>
+        </div>
+      )}
+      {trustStatus === 'errored' && (
+        <div className="bg-muted/40 flex items-start gap-2 rounded-md border border-border px-3 py-2 text-xs text-foreground-muted">
+          <Info className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            Switch Trust couldn&apos;t fully check this skill when it was saved. It&apos;s saved as
+            is.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
@@ -639,6 +800,7 @@ function SkillEditor({
           SKILL.md
           <textarea
             value={content}
+            disabled={saving}
             onChange={(e) => handleContentChange(e.target.value)}
             rows={14}
             placeholder={
@@ -647,7 +809,28 @@ function SkillEditor({
             className="border-input rounded-md border bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
             required
           />
+          {mainTooBig ? (
+            <span className="font-normal text-destructive">
+              SKILL.md is {Math.ceil(mainBytes / 1024)} KB. It can be up to 64 KB: move some detail
+              into another file.
+            </span>
+          ) : (
+            <span className="text-muted-foreground font-normal">Up to 64 KB.</span>
+          )}
         </label>
+
+        {supportsFiles && (
+          <SkillFilesEditor
+            rows={fileRows}
+            mainContent={content}
+            disabled={saving}
+            onChange={(next) => {
+              setFileRows(next);
+              setDirty(true);
+              setSaved(false);
+            }}
+          />
+        )}
       </div>
 
       <div className="flex items-center justify-between gap-3">

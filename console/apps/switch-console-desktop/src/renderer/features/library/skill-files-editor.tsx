@@ -1,0 +1,484 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { ChevronDown, ChevronRight, Plus, Upload, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import {
+  formatSkillBytes,
+  getFileExtension,
+  isAllowedSkillFileName,
+  MAX_SKILL_EXTRA_FILES,
+  MAX_SKILL_TOTAL_BYTES,
+  SCRIPT_SKILL_FILE_EXTENSIONS,
+  utf8ByteLength,
+  validateCompanionFilePath,
+} from '@shared/core/skills/file-validation';
+
+export type EditableCompanionFile = {
+  id: string;
+  path: string;
+  content: string;
+  removed?: boolean;
+  isNew?: boolean;
+};
+
+type RefusedAdd = { name: string; reason: string };
+type PendingReplace = { name: string; content: string; existingId: string };
+
+let nextRowId = 1;
+export function makeCompanionFileRow(
+  path: string,
+  content: string,
+  opts: { isNew?: boolean } = {}
+): EditableCompanionFile {
+  return { id: `sf-${nextRowId++}`, path, content, isNew: opts.isNew };
+}
+
+export function rowsFromFilesMap(files: Record<string, string>): EditableCompanionFile[] {
+  return Object.entries(files)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, content]) => makeCompanionFileRow(path, content));
+}
+
+export function filesMapFromRows(rows: readonly EditableCompanionFile[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const row of rows) {
+    if (row.removed) continue;
+    const trimmed = row.path.trim();
+    if (trimmed) {
+      out[trimmed] = row.content;
+    }
+  }
+  return out;
+}
+
+export function hasCompanionFileErrors(
+  rows: readonly EditableCompanionFile[],
+  mainContent: string
+): boolean {
+  const active = rows.filter((r) => !r.removed);
+  if (active.length > MAX_SKILL_EXTRA_FILES) return true;
+  const totalBytes =
+    utf8ByteLength(mainContent) + active.reduce((sum, r) => sum + utf8ByteLength(r.content), 0);
+  if (totalBytes > MAX_SKILL_TOTAL_BYTES) return true;
+  for (const row of active) {
+    const others = active.filter((r) => r.id !== row.id).map((r) => r.path.trim());
+    if (validateCompanionFilePath(row.path, others) !== null) return true;
+  }
+  return false;
+}
+
+export function SkillFilesEditor({
+  rows,
+  mainContent,
+  disabled,
+  onChange,
+}: {
+  rows: EditableCompanionFile[];
+  mainContent: string;
+  disabled?: boolean;
+  onChange: (next: EditableCompanionFile[]) => void;
+}) {
+  const [openIds, setOpenIds] = useState<Set<string>>(
+    () => new Set(rows.filter((r) => r.isNew).map((r) => r.id))
+  );
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [addBanner, setAddBanner] = useState<{ added: number; refused: RefusedAdd[] } | null>(null);
+  const [pendingReplace, setPendingReplace] = useState<PendingReplace | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeRows = rows.filter((r) => !r.removed);
+  const activeCount = activeRows.length;
+  const totalBytes =
+    utf8ByteLength(mainContent) + activeRows.reduce((sum, r) => sum + utf8ByteLength(r.content), 0);
+  const isNearLimit = activeCount >= 16 || totalBytes >= 205 * 1024;
+  const isFull = activeCount >= MAX_SKILL_EXTRA_FILES || totalBytes >= MAX_SKILL_TOTAL_BYTES;
+  const fullTooltip = `${activeCount} of ${MAX_SKILL_EXTRA_FILES} · ${formatSkillBytes(totalBytes)} of 256 KB in total. Remove a file to add another.`;
+
+  const toggleOpen = (id: string) => {
+    setOpenIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleNewFile = () => {
+    if (isFull || disabled) return;
+    const row = makeCompanionFileRow('', '', { isNew: true });
+    onChange([...rows, row]);
+    setOpenIds((prev) => new Set(prev).add(row.id));
+    setRenamingId(row.id);
+    setRenameDraft('');
+  };
+
+  const startRename = (row: EditableCompanionFile) => {
+    setRenamingId(row.id);
+    setRenameDraft(row.path);
+  };
+
+  const commitRename = (row: EditableCompanionFile, nextPath: string) => {
+    const trimmed = nextPath.trim();
+    if (!trimmed && row.isNew && !row.content) {
+      onChange(rows.filter((r) => r.id !== row.id));
+      setRenamingId(null);
+      return;
+    }
+    onChange(rows.map((r) => (r.id === row.id ? { ...r, path: trimmed, isNew: false } : r)));
+    setRenamingId(null);
+  };
+
+  const cancelRename = (row: EditableCompanionFile) => {
+    if (row.isNew && !row.path.trim() && !row.content) {
+      onChange(rows.filter((r) => r.id !== row.id));
+    }
+    setRenamingId(null);
+  };
+
+  const handleAddFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+
+    let nextRows = [...rows];
+    let currentCount = activeCount;
+    let currentBytes = totalBytes;
+    let added = 0;
+    const refused: RefusedAdd[] = [];
+
+    for (const file of files) {
+      const name = file.name;
+      if (name.toLowerCase() === 'skill.md') {
+        refused.push({ name, reason: 'SKILL.md is the main file.' });
+        continue;
+      }
+      if (!isAllowedSkillFileName(name)) {
+        const ext = getFileExtension(name);
+        const extra = SCRIPT_SKILL_FILE_EXTENSIONS.has(ext) ? " Scripts can't be added yet." : '';
+        refused.push({ name, reason: `skills can only hold text files.${extra}` });
+        continue;
+      }
+      const buf = await file.arrayBuffer();
+      let text: string;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      } catch {
+        refused.push({ name, reason: "it isn't plain text." });
+        continue;
+      }
+      if (text.includes('\0')) {
+        refused.push({ name, reason: "it isn't plain text." });
+        continue;
+      }
+
+      const existing = nextRows.find(
+        (r) => !r.removed && r.path.toLowerCase() === name.toLowerCase()
+      );
+      if (existing) {
+        setPendingReplace({ name, content: text, existingId: existing.id });
+        continue;
+      }
+      if (currentCount >= MAX_SKILL_EXTRA_FILES) {
+        refused.push({ name, reason: 'the skill already has 20 files.' });
+        continue;
+      }
+      const byteLen = utf8ByteLength(text);
+      if (currentBytes + byteLen > MAX_SKILL_TOTAL_BYTES) {
+        refused.push({
+          name,
+          reason: `${formatSkillBytes(byteLen)} would take the skill over 256 KB.`,
+        });
+        continue;
+      }
+      const row = makeCompanionFileRow(name, text);
+      nextRows = [...nextRows, row];
+      currentCount += 1;
+      currentBytes += byteLen;
+      added += 1;
+    }
+
+    if (added > 0) {
+      nextRows.sort((a, b) => a.path.localeCompare(b.path));
+      onChange(nextRows);
+    }
+    if (refused.length > 0) {
+      setAddBanner({ added, refused });
+    } else {
+      setAddBanner(null);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2 sm:col-span-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">More files</span>
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled || isFull}
+            title={isFull ? fullTooltip : undefined}
+            onClick={handleNewFile}
+          >
+            <Plus className="size-3.5" />
+            New file
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled || isFull}
+            title={isFull ? fullTooltip : undefined}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload className="size-3.5" />
+            Add files…
+          </Button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => void handleAddFiles(e.target.files)}
+          />
+        </div>
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="text-muted-foreground text-xs">
+          None yet. Add reference notes, templates or examples the agent can read when it needs
+          them.
+        </p>
+      ) : (
+        <p
+          className={
+            isFull
+              ? 'text-xs text-destructive'
+              : isNearLimit
+                ? 'text-xs text-amber-700 dark:text-amber-300'
+                : 'text-muted-foreground text-xs'
+          }
+        >
+          {isFull
+            ? fullTooltip
+            : `Other files the agent can read when it needs them. ${activeCount} of ${MAX_SKILL_EXTRA_FILES} · ${formatSkillBytes(totalBytes)} of 256 KB in total`}
+        </p>
+      )}
+
+      {pendingReplace && (
+        <div className="bg-muted/40 flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs">
+          <span>Replace {pendingReplace.name}?</span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                onChange(
+                  rows.map((r) =>
+                    r.id === pendingReplace.existingId
+                      ? { ...r, content: pendingReplace.content }
+                      : r
+                  )
+                );
+                setPendingReplace(null);
+              }}
+            >
+              Replace
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setPendingReplace(null)}>
+              Keep mine
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {addBanner && (
+        <div className="relative rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
+          <button
+            type="button"
+            aria-label="Dismiss"
+            className="absolute top-2 right-2 text-amber-800 hover:text-amber-950 dark:text-amber-200"
+            onClick={() => setAddBanner(null)}
+          >
+            <X className="size-3.5" />
+          </button>
+          <p className="pr-5 font-medium">
+            {addBanner.added > 0
+              ? `Added ${addBanner.added} ${addBanner.added === 1 ? 'file' : 'files'}. ${addBanner.refused.length} couldn't be added:`
+              : `${addBanner.refused.length} ${addBanner.refused.length === 1 ? "file couldn't" : "files couldn't"} be added:`}
+          </p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            {addBanner.refused.map((item) => (
+              <li key={item.name}>
+                <span className="font-mono">{item.name}</span>: {item.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="divide-y divide-border rounded-md border border-border">
+          {rows.map((row) => {
+            const isOpen = openIds.has(row.id) && !row.removed;
+            const isRenaming = renamingId === row.id;
+            const currentPath = isRenaming ? renameDraft : row.path;
+            const otherPaths = rows
+              .filter((r) => !r.removed && r.id !== row.id)
+              .map((r) => r.path.trim());
+            const pathErr = row.removed ? null : validateCompanionFilePath(currentPath, otherPaths);
+
+            return (
+              <div key={row.id} className="group flex flex-col">
+                <div className="flex items-center gap-2 px-3 py-2 text-xs">
+                  <button
+                    type="button"
+                    disabled={row.removed}
+                    aria-expanded={isOpen}
+                    aria-label={
+                      isOpen ? `Collapse ${row.path || 'file'}` : `Open ${row.path || 'file'}`
+                    }
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    onClick={() => {
+                      if (!isRenaming && !row.removed) toggleOpen(row.id);
+                    }}
+                  >
+                    {isOpen ? (
+                      <ChevronDown className="size-3.5 shrink-0 text-foreground-muted" />
+                    ) : (
+                      <ChevronRight className="size-3.5 shrink-0 text-foreground-muted" />
+                    )}
+                    {isRenaming ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        disabled={disabled}
+                        value={renameDraft}
+                        placeholder="references/notes.md"
+                        className={`w-full max-w-xs rounded border bg-background px-2 py-0.5 font-mono text-xs text-foreground ${
+                          pathErr ? 'border-destructive' : 'border-input'
+                        }`}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          setRenameDraft(e.target.value);
+                          onChange(
+                            rows.map((r) => (r.id === row.id ? { ...r, path: e.target.value } : r))
+                          );
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitRename(row, renameDraft);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            cancelRename(row);
+                          }
+                        }}
+                        onBlur={() => commitRename(row, renameDraft)}
+                      />
+                    ) : (
+                      <span
+                        className={`truncate font-mono ${
+                          row.removed ? 'text-muted-foreground line-through' : 'text-foreground'
+                        }`}
+                      >
+                        {row.path || '(unnamed file)'}
+                      </span>
+                    )}
+                  </button>
+
+                  {row.removed ? (
+                    <div className="flex items-center gap-2">
+                      <span className="text-muted-foreground text-[11px]">
+                        Removed when you save.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        className="font-medium text-foreground hover:underline"
+                        onClick={() =>
+                          onChange(
+                            rows.map((r) => (r.id === row.id ? { ...r, removed: false } : r))
+                          )
+                        }
+                      >
+                        Undo
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="text-muted-foreground hidden sm:inline">
+                        {formatSkillBytes(utf8ByteLength(row.content))}
+                      </span>
+                      <div
+                        className={`flex items-center gap-2 ${
+                          isOpen || isRenaming
+                            ? 'opacity-100'
+                            : 'opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100'
+                        }`}
+                      >
+                        {!isRenaming && (
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            className="text-foreground-muted hover:text-foreground"
+                            onClick={() => startRename(row)}
+                          >
+                            Rename
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          className="text-destructive hover:underline"
+                          onClick={() => {
+                            if (row.isNew && !row.content) {
+                              onChange(rows.filter((r) => r.id !== row.id));
+                            } else {
+                              onChange(
+                                rows.map((r) => (r.id === row.id ? { ...r, removed: true } : r))
+                              );
+                            }
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {isRenaming && !pathErr && (
+                  <p className="text-muted-foreground px-8 pb-1.5 text-[11px]">
+                    Use &quot;/&quot; for folders. Text files only, such as .md, .txt, .json, .yaml
+                    or .csv.
+                  </p>
+                )}
+                {pathErr && <p className="px-8 pb-1.5 text-[11px] text-destructive">{pathErr}</p>}
+
+                {isOpen && (
+                  <div className="px-3 pb-3">
+                    <textarea
+                      value={row.content}
+                      disabled={disabled}
+                      rows={8}
+                      placeholder="Write the file here…"
+                      onChange={(e) =>
+                        onChange(
+                          rows.map((r) => (r.id === row.id ? { ...r, content: e.target.value } : r))
+                        )
+                      }
+                      className="border-input w-full rounded-md border bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
