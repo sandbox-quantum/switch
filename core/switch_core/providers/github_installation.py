@@ -48,6 +48,10 @@ class RepositoryCredential:
     repository_name: str
 
 
+class GitHubPermissionsRejectedError(GitHubError):
+    """GitHub refused the requested installation token permissions (HTTP 422)."""
+
+
 class GitHubInstallationCredentials:
     def __init__(self, client_id: str, private_key: bytes):
         if not client_id:
@@ -195,6 +199,10 @@ class GitHubInstallationCredentials:
             if rate_limited(response) or response.status_code >= 500:
                 raise GitHubUnavailableError(
                     "GitHub is temporarily unavailable or rate limited. Please retry."
+                )
+            if response.status_code == 422:
+                raise GitHubPermissionsRejectedError(
+                    "GitHub rejected the requested installation token permissions (HTTP 422)."
                 )
             if response.status_code != 201:
                 raise GitHubError(

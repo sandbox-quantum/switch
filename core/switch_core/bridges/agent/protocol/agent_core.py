@@ -238,12 +238,14 @@ if TYPE_CHECKING:
     )
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.delivery.router import MessageRouter
     from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
+    from switch_core.workflows.service import WorkflowService
 
 logger = logging.getLogger(__name__)
 
@@ -518,6 +520,9 @@ class AgentCore:
     # The credential broker, set by the process wiring when service
     # connections are on; None means they are off, and nothing can be granted.
     service_broker: ServiceBroker | None = None
+    # Spotlight Canvas workflow service & message router, wired by main.py.
+    workflow_service: WorkflowService | None = None
+    message_router: MessageRouter | None = None
     # Deletions and changes agents have asked for, waiting for a person to
     # confirm with `!delete-agent … confirm` or `!agent-change … confirm`. Set
     # by the process wiring, shared with the admin client that runs those.

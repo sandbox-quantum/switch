@@ -135,6 +135,35 @@ export const serviceGrantSchema = z.object({
    * services, and from a Switch that predates it.
    */
   cli_tools: z.array(cliToolSchema).default([]),
+  /**
+   * True when the agent is operating in a Spotlight Canvas sandbox room:
+   * write/destructive calls (and all calls when unconnected) are intercepted
+   * locally by `VendorServer` with zero upstream vendor calls.
+   */
+  sandbox_dry_run: z.boolean().optional(),
+  /**
+   * Sandbox interception scope:
+   * - `off`: normal live execution.
+   * - `writes_only`: real upstream reads allowed; all write/destructive calls dry-run locally.
+   * - `all`: unconnected service — listTools and read calls served from committed snapshot sample data, writes dry-run locally (0 upstream calls).
+   */
+  sandbox_dry_run_mode: z.enum(['off', 'writes_only', 'all']).optional(),
+  /** Committed catalog MCP tool snapshot used for `sandbox_dry_run_mode: 'all'`. */
+  sandbox_snapshot_tools: z
+    .array(
+      z.object({
+        name: z.string(),
+        description: z.string().default(''),
+        inputSchema: z.record(z.string(), z.unknown()).default({ type: 'object' }),
+        annotations: z
+          .object({
+            readOnlyHint: z.boolean().optional(),
+            destructiveHint: z.boolean().optional(),
+          })
+          .optional(),
+      })
+    )
+    .optional(),
 });
 export type ServiceGrant = z.infer<typeof serviceGrantSchema>;
 

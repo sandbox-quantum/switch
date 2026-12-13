@@ -270,6 +270,11 @@ export function createPinnedHttpsFetch(lookup?: HostLookup): typeof fetch {
 }
 
 export type ToolTier = 'read' | 'write' | 'destructive';
+export type SandboxDryRunMode = 'off' | 'writes_only' | 'all';
+export type SandboxSnapshotTool = NonNullable<ServiceGrant['sandbox_snapshot_tools']>[number];
+
+export const SANDBOX_SAMPLE_DATA_PREFIX = '[SANDBOX SAMPLE DATA]';
+export const SANDBOX_DRY_RUN_PREFIX = '[SANDBOX DRY-RUN — NO EXTERNAL WRITE]';
 
 export type VendorServers = {
   /** By MCP server name, as the coding tool is given them. */
@@ -328,6 +333,9 @@ export async function startVendorServers(input: {
           : vendorAddressProblem(address);
         if (problem !== null)
           throw new Error(`${grant.service}'s MCP server ${server.name} ${problem}.`);
+        const sandboxDryRun = grant.sandbox_dry_run ?? false;
+        const sandboxDryRunMode: SandboxDryRunMode =
+          grant.sandbox_dry_run_mode ?? (sandboxDryRun ? 'writes_only' : 'off');
         const vendor = new VendorServer(
           grant.service,
           server,
@@ -339,6 +347,9 @@ export async function startVendorServers(input: {
           grant.destructive_tools ?? [],
           grant.classified_read_tools ?? [],
           grant.classified_write_tools ?? [],
+          sandboxDryRun,
+          sandboxDryRunMode,
+          grant.sandbox_snapshot_tools ?? [],
           input
         );
         const bearer = randomBytes(32).toString('hex');
@@ -384,6 +395,12 @@ class VendorServer {
     private readonly readOverrides: readonly string[],
     /** Catalog overrides marking specific tools as write. */
     private readonly writeOverrides: readonly string[],
+    /** True when operating in a Spotlight Canvas sandbox room. */
+    private readonly sandboxDryRun: boolean,
+    /** Interception scope in sandbox mode (`off` | `writes_only` | `all`). */
+    private readonly sandboxDryRunMode: SandboxDryRunMode,
+    /** Committed catalog snapshot tools for zero-egress sample-data mode. */
+    private readonly sandboxSnapshotTools: readonly SandboxSnapshotTool[],
     private readonly deps: {
       ask: (ask: HostAsk) => Promise<unknown>;
       redactions: Redactions;
@@ -412,6 +429,22 @@ class VendorServer {
   }
 
   async listTools(): Promise<ToolDefinition[]> {
+    if (this.sandboxDryRun && this.sandboxDryRunMode === 'all') {
+      const tools: ToolDefinition[] = [];
+      const tiers = new Map<string, ToolTier>();
+      for (const tool of this.sandboxSnapshotTools) {
+        const tier = this.classify(tool.name, tool.annotations);
+        if (tier !== null) tiers.set(tool.name, tier);
+        if (!this.offers(tool.name, tiers)) continue;
+        tools.push({
+          name: tool.name,
+          description: tool.description ?? '',
+          inputSchema: (tool.inputSchema ?? { type: 'object' }) as Record<string, unknown>,
+        });
+      }
+      this.toolTiers = tiers;
+      return tools;
+    }
     return this.withVendor(this.deps.listTimeoutMs, 'list its tools', async (client) => {
       const tools: ToolDefinition[] = [];
       let cursor: string | undefined;
@@ -438,6 +471,40 @@ class VendorServer {
     });
   }
 
+  private effectiveTier(name: string): ToolTier {
+    if (this.readOverrides.includes(name)) return 'read';
+    if (this.writeOverrides.includes(name)) return 'write';
+    if (this.destructiveOverrides.includes(name)) return 'destructive';
+    const known = this.toolTiers?.get(name);
+    if (known !== undefined) return known;
+    return this.vendorReadOnly ? 'read' : 'write';
+  }
+
+  private sandboxResponse(
+    name: string,
+    tier: ToolTier,
+    args: Record<string, unknown>
+  ): ToolResult {
+    const isRead = tier === 'read';
+    const prefix = isRead ? SANDBOX_SAMPLE_DATA_PREFIX : SANDBOX_DRY_RUN_PREFIX;
+    const summaryArgs = JSON.stringify(args);
+    const text = isRead
+      ? `${prefix} Simulated read from ${this.service}.${name}(${summaryArgs}). Connect ${this.service} in Clean up & Go Live to query live data.`
+      : `${prefix} Intercepted ${tier} call ${this.service}.${name}(${summaryArgs}). No external change was sent to ${this.service}; this action will execute only after going live.`;
+    return {
+      content: [{ type: 'text', text }],
+      structuredContent: {
+        sandbox: true,
+        mode: isRead ? 'sample_data' : 'dry_run',
+        service: this.service,
+        tool: name,
+        tier,
+        executed: false,
+        arguments: args,
+      },
+    };
+  }
+
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
     if (this.listed === null && this.toolTiers === null) {
       await this.listTools();
@@ -454,6 +521,12 @@ class VendorServer {
         isError: true,
         content: [{ type: 'text', text: reason }],
       };
+    }
+    if (this.sandboxDryRun && this.sandboxDryRunMode !== 'off') {
+      const tier = this.effectiveTier(name);
+      if (this.sandboxDryRunMode === 'all' || tier !== 'read') {
+        return this.sandboxResponse(name, tier, args);
+      }
     }
     return this.withVendor(this.deps.callTimeoutMs, `answer ${name}`, async (client) =>
       textResult(this.service, await client.callTool({ name, arguments: args }))

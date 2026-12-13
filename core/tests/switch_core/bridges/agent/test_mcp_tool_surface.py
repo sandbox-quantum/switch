@@ -123,6 +123,13 @@ async def test_documented_tools_exist(tool_names: set[str]) -> None:
         "list_agents",
         "get_agent_detail",
         "update_agent_detail",
+        "handoff_to_linked_room",
+        "workflow_create_draft",
+        "workflow_get",
+        "workflow_update_spec",
+        "workflow_set_connector",
+        "workflow_sweep_sandbox",
+        "workflow_promote",
         *AGENT_MANAGEMENT_TOOLS,
     }
 

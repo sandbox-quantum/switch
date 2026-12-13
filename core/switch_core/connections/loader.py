@@ -1078,6 +1078,10 @@ class LevelAccess(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     scopes: list[str] | None = None
     permissions: dict[str, AccessLevel] | None = None
+    # Extra GitHub App permissions requested opportunistically on token mint;
+    # if an installation rejects them with HTTP 422, the adapter warns and
+    # retries with only `permissions`.
+    optional_permissions: dict[str, AccessLevel] | None = None
     # The scopes a token answer must name for the sign-in to reach this
     # level, where the vendor answers a scope in its own words: Snowflake
     # answers session:role:all with the role it signed in under.
@@ -1089,6 +1093,19 @@ class LevelAccess(BaseModel):
             raise ValueError("an access level holds scopes or permissions, not both")
         if self.permissions == {}:
             raise ValueError("an access level needs at least one scope or permission")
+        if self.optional_permissions is not None:
+            if self.permissions is None:
+                raise ValueError("optional_permissions needs permissions")
+            if not self.optional_permissions:
+                raise ValueError("optional_permissions needs at least one permission")
+            if "workflows" in self.optional_permissions:
+                raise ValueError("optional_permissions must not request workflows")
+            overlap = set(self.optional_permissions) & set(self.permissions)
+            if overlap:
+                raise ValueError(
+                    "optional_permissions must not repeat required permissions: "
+                    + ", ".join(sorted(overlap))
+                )
         if self.granted_scopes is not None:
             if self.scopes is None:
                 raise ValueError("granted_scopes needs scopes")

@@ -73,6 +73,7 @@ from switch_core.providers.github import (
 from switch_core.providers.github_installation import (
     MAX_REPOSITORIES,
     GitHubInstallationCredentials,
+    GitHubPermissionsRejectedError,
 )
 
 logger = logging.getLogger(__name__)
@@ -571,14 +572,47 @@ class GitHubAdapter:
         permissions = request.reach.get("permissions")
         if not isinstance(permissions, dict):
             raise ServiceAdapterError("GitHub grants name App permissions.")
+        raw_optional = request.reach.get("optional_permissions")
+        optional_permissions = (
+            {
+                str(k): str(v)
+                for k, v in raw_optional.items()
+                if str(k) not in permissions
+            }
+            if isinstance(raw_optional, dict) and raw_optional
+            else {}
+        )
         if self._signer is None:
             raise ServiceAdapterError(
                 "GitHub cannot be granted here: no signing key is configured."
             )
         try:
-            token = await self._signer.mint(
-                resources["installation_id"], resources["repository_ids"], permissions
-            )
+            if optional_permissions:
+                try:
+                    token = await self._signer.mint(
+                        resources["installation_id"],
+                        resources["repository_ids"],
+                        {**permissions, **optional_permissions},
+                    )
+                except GitHubPermissionsRejectedError:
+                    logger.warning(
+                        "GitHub installation %s rejected optional permissions %s "
+                        "(HTTP 422); falling back to required permissions %s.",
+                        resources["installation_id"],
+                        sorted(optional_permissions),
+                        sorted(permissions),
+                    )
+                    token = await self._signer.mint(
+                        resources["installation_id"],
+                        resources["repository_ids"],
+                        permissions,
+                    )
+            else:
+                token = await self._signer.mint(
+                    resources["installation_id"],
+                    resources["repository_ids"],
+                    permissions,
+                )
         except GitHubError as error:
             raise _vendor_error(error) from None
         return IssuedToken(

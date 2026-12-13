@@ -1821,6 +1821,13 @@ Every Switch tool you call in normal operation, one line each.
 - `create_reference` — register an external Reference.
 - `attach_reference_to_room` — attach an existing Reference to a room.
 - `link_rooms` — add a directed pointer between two rooms.
+- `handoff_to_linked_room` — hand off an escalation or work item to an outbound linked room (authorized via `room_links`, max 2 hops).
+- `workflow_create_draft` — create a Spotlight Canvas workflow draft and its isolated sandbox rooms.
+- `workflow_get` — fetch a workflow draft or live workflow, its sandbox rooms, and connector ceilings.
+- `workflow_update_spec` — atomically patch a workflow's rooms, triggers, skills, or handoffs under optimistic locking.
+- `workflow_set_connector` — set a room's connector tier (`off`, `read`, `write`, `destructive`) bounded by its connection ceiling.
+- `workflow_sweep_sandbox` — clear test chatter from a workflow's sandbox rooms (refused on live rooms).
+- `workflow_promote` — verify connectors, sweep sandbox chatter, promote rooms live, and post kickoffs.
 - `unlink_rooms` — remove one.
 - `list_room_schedules` — a room's timed messages to its agents.
 - `create_room_schedule` — set one up, posted as you.

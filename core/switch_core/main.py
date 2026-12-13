@@ -1582,6 +1582,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             client=trust_http, timeout_seconds=config.switch_trust_timeout_seconds
         ),
     )
+    protocol.workflow_service = gateway_app.state.workflow_service
+    protocol.message_router = chat_service.message_router
 
     register_platforms(collab_lifecycle, config.feature_flags)
 
