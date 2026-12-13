@@ -111,8 +111,24 @@ export async function removeSessionSecrets(controllerId: string, sessionId: stri
   await removeSessionSecretsAt(sessionSecretsDir(controllerId, sessionId));
 }
 
-/** Removes the session secrets directory `dir` (`createSessionSecretsDir`'s), if it is there. */
-export async function removeSessionSecretsAt(dir: string): Promise<void> {
+/** Removals under way, by directory. */
+const removing = new Map<string, Promise<void>>();
+
+/**
+ * Removes the session secrets directory `dir` (`createSessionSecretsDir`'s),
+ * if it is there. A call while one for `dir` is under way joins it: on
+ * Windows a second removal of a directory being deleted fails with EPERM.
+ */
+export function removeSessionSecretsAt(dir: string): Promise<void> {
+  let removal = removing.get(dir);
+  if (!removal) {
+    removal = removeNow(dir).finally(() => removing.delete(dir));
+    removing.set(dir, removal);
+  }
+  return removal;
+}
+
+async function removeNow(dir: string): Promise<void> {
   assertSessionDirectoryPath(dir);
   if (!(await baseExists(dirname(dir)))) return;
   let info;

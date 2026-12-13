@@ -18,6 +18,7 @@ import {
   createSessionSecretsDir,
   removeSessionSecretFile,
   removeSessionSecrets,
+  removeSessionSecretsAt,
   sessionSecretsBase,
   sessionSecretsDir,
   sweepSessionSecrets,
@@ -246,6 +247,14 @@ describe('session secret files', () => {
     expect(await readdir(dir)).toEqual(['TWO_KEY']);
     await removeSessionSecrets(CONTROLLER, 'session-1');
     await removeSessionSecrets(CONTROLLER, 'session-1');
+    expect(await exists(dir)).toBe(false);
+  });
+
+  it('runs one removal of a session at a time, which a second call joins', async () => {
+    const dir = await createSessionSecretsDir(CONTROLLER, 'session-1');
+    const first = removeSessionSecretsAt(dir);
+    expect(removeSessionSecretsAt(dir)).toBe(first);
+    await first;
     expect(await exists(dir)).toBe(false);
   });
 
