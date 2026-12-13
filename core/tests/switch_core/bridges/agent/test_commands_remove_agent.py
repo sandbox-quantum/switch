@@ -199,7 +199,7 @@ class TestRemoveAgentCommand:
         )
         await h.run("@Alice-Agent")
         assert h.removed == [("room-1", ["a1"])]
-        assert h.posted == ["Removed **alice-agent (AI agent)** from this room."]
+        assert h.posted == ["Removed **alice-agent** from this room."]
 
     async def test_alias_names_the_agent(self, monkeypatch: pytest.MonkeyPatch) -> None:
         h = _Harness(
@@ -469,7 +469,7 @@ class TestRemoveAgentMarksTheRoomChange:
         )
         await h.run("@alice-agent")
         assert h.removed == [("room-1", ["a1"])]
-        assert h.posted == ["**alice-agent (AI agent)** had left this room already."]
+        assert h.posted == ["**alice-agent** had left this room already."]
         assert h.types == [AdminMessageType.COMMAND_RESULT]
 
     async def test_a_refusal_is_an_ordinary_command_result(

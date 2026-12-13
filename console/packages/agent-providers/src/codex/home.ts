@@ -5,6 +5,12 @@ import { isAbsolute, join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import type { RuntimeMode } from '../adapter';
 import { dirMode } from '../host/host-permissions';
+import {
+  type ManagedSkill,
+  RESERVED_SKILL_NAMES,
+  SKILL_NAME_RE,
+  writeSkillBundle,
+} from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
 import { replaceFile } from '../host/replace-file';
 import type { CodexSandboxMode } from './protocol';
@@ -48,6 +54,8 @@ export async function prepareCodexSessionHome(input: {
   config: string;
   defaultSandbox: CodexSandboxMode | null;
   sandboxNetwork: boolean;
+  /** Switch-managed skills installed into this isolated session home only. */
+  skills?: readonly ManagedSkill[];
 }): Promise<{ home: string; keyringLogin: boolean }> {
   const key = createHash('sha256').update(input.sessionId).digest('hex');
   const home = join(input.root, key);
@@ -80,8 +88,62 @@ export async function prepareCodexSessionHome(input: {
   // Earlier builds wrote the Switch skill here; it now arrives as developer
   // instructions, and a leftover copy would only be read again by shell.
   await rm(join(home, 'skills', 'switch'), { recursive: true, force: true });
-  await linkSkills(join(input.sourceHome, 'skills'), join(home, 'skills'));
+  await syncCodexManagedSkills(home, input.sourceHome, input.skills ?? []);
   return { home, keyringLogin };
+}
+
+const MANAGED_SKILLS_MARKER = '.switch-managed-skills.json';
+
+/**
+ * Link the host's Codex skills into `home/skills` and install Switch-managed
+ * skills beside them without touching the user's `~/.codex/skills`. Previously
+ * Switch-managed skills are pruned before re-linking user skills so removals
+ * take effect and a user's own local skill always wins on a name clash.
+ */
+async function syncCodexManagedSkills(
+  home: string,
+  sourceHome: string,
+  skills: readonly ManagedSkill[]
+): Promise<void> {
+  const skillsDir = join(home, 'skills');
+  const markerPath = join(home, MANAGED_SKILLS_MARKER);
+  const previousRaw = await optionalText(markerPath);
+  if (previousRaw) {
+    try {
+      const prev: unknown = JSON.parse(previousRaw);
+      if (Array.isArray(prev)) {
+        for (const name of prev) {
+          if (typeof name === 'string' && SKILL_NAME_RE.test(name)) {
+            await rm(join(skillsDir, name), { recursive: true, force: true });
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt marker; re-written below.
+    }
+  }
+  await linkSkills(join(sourceHome, 'skills'), skillsDir);
+  if (skills.length === 0) {
+    await rm(markerPath, { force: true });
+    return;
+  }
+  await mkdir(skillsDir, { recursive: true });
+  const installed: string[] = [];
+  for (const skill of skills) {
+    if (!SKILL_NAME_RE.test(skill.name) || RESERVED_SKILL_NAMES.has(skill.name)) continue;
+    const target = join(skillsDir, skill.name);
+    // Local user skill wins on name clash: follow symlinks so a dangling link
+    // from a deleted local skill is cleaned up rather than shadowing forever.
+    const exists = await stat(target).then(
+      () => true,
+      () => false
+    );
+    if (exists) continue;
+    await rm(target, { recursive: true, force: true }).catch(() => undefined);
+    await writeSkillBundle(target, skill);
+    installed.push(skill.name);
+  }
+  await replacePrivateFile(markerPath, JSON.stringify(installed));
 }
 
 export const codexHomeNotAbsolute = (home: string) =>

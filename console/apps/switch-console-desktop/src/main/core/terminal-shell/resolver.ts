@@ -8,6 +8,7 @@ import {
 import type { SshClientProxy } from '@main/core/ssh/lifecycle/ssh-client-proxy';
 import { quoteShellArg } from '@main/utils/shellEscape';
 import {
+  isExplicitTerminalShellId,
   isRuntimeTerminalShellId,
   terminalCommandArgs,
   terminalEnvCaptureArgs,
@@ -442,13 +443,20 @@ async function isRemoteShellAvailable(
   shell: ExplicitTerminalShellId,
   env: Record<string, string>
 ): Promise<boolean> {
-  if (shell === 'cmd' || shell === 'powershell' || shell === 'pwsh' || shell === 'wsl') {
+  if (
+    !isExplicitTerminalShellId(shell) ||
+    shell === 'cmd' ||
+    shell === 'powershell' ||
+    shell === 'pwsh' ||
+    shell === 'wsl'
+  ) {
     return false;
   }
-  const pathPrefix = env.PATH ? `PATH=${quoteShellArg(env.PATH)} ` : '';
-  const command = `${pathPrefix}command -v ${quoteShellArg(shell)} >/dev/null 2>&1`;
+  const command = env.PATH
+    ? `${DEFAULT_REMOTE_SHELL} -c 'PATH="$1" command -v "$2" >/dev/null 2>&1' ${DEFAULT_REMOTE_SHELL} ${quoteShellArg(env.PATH)} ${quoteShellArg(shell)}`
+    : `${DEFAULT_REMOTE_SHELL} -c 'command -v "$1" >/dev/null 2>&1' ${DEFAULT_REMOTE_SHELL} ${quoteShellArg(shell)}`;
   try {
-    const result = await execRemote(proxy, `${DEFAULT_REMOTE_SHELL} -c ${quoteShellArg(command)}`);
+    const result = await execRemote(proxy, command);
     return result.exitCode === 0;
   } catch {
     return false;

@@ -17,6 +17,7 @@ import { rpc } from '@renderer/lib/ipc';
 import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
 import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
+import { useConnectionAgents } from './connectors-queries';
 import { offersAddAgent } from './grant-agents';
 
 /** Where the connect dialog opens: see `ConnectServiceModal`. */
@@ -50,6 +51,9 @@ export function ConnectServiceModal({
   onConnected: (warning: string | null) => void;
 } & BaseModalProps) {
   const calls = workspaceServiceCalls(workspaceId);
+  // Named where moving the connection to Read and write lets them write too.
+  const agents = useConnectionAgents(workspaceId, connection.slug);
+  const agentsOn = (agents.data ?? []).filter((agent) => agent.granted).map((agent) => agent.name);
   const githubToken =
     connection.slug === 'github'
       ? (connection.paste.find((way) => way.method === 'token') ?? null)
@@ -121,7 +125,9 @@ export function ConnectServiceModal({
     <ServiceConnectStep
       calls={calls}
       connection={connection}
+      levels={connection.connect_levels}
       reconnecting={startAt === 'reconnect'}
+      agentsOn={agentsOn}
       startOn={startAt === 'paste_again' ? pasteAgainMethod(connection) : null}
       onBack={onClose}
       onConnected={connected}

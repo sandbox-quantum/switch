@@ -392,6 +392,56 @@ def offered_picks(request: SnapshotRequest) -> list[Control]:
     ]
 
 
+# What a press on a card's option, or on a direct prompt's button, hands back
+# on a platform whose control carries one short string (Telegram's callback
+# data, Discord's custom id, WhatsApp's reply id): the request token and the
+# option's position, and nothing else. Telegram allows 64 bytes for all of it,
+# so the prefix is two characters; every byte spent on it is one the token
+# cannot have.
+OPTION_PRESS_PREFIX = "sw"
+
+
+def option_press_id(token: str, position: int) -> str:
+    """What the control drawn `position`th on the card behind `token` carries."""
+    return f"{OPTION_PRESS_PREFIX}:{token}:{position}"
+
+
+def parse_option_press_id(data: str) -> tuple[str, int] | None:
+    """The request and the control a press names, or None if it is not ours.
+
+    The platform hands back exactly what was put in the control, so this is
+    read as strictly as it is written: the prefix, a token, and a count in
+    ASCII digits from one. Neither value is trusted past its shape — the token
+    is resolved against the record and the position against the form that
+    record holds.
+    """
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != OPTION_PRESS_PREFIX:
+        return None
+    token, digits = parts[1], parts[2]
+    if not token or not digits.isascii() or not digits.isdecimal():
+        return None
+    position = int(digits)
+    return (token, position) if position > 0 else None
+
+
+def numbered_label(control: Control, label_limit: int) -> str:
+    """What a control says: the option's number, and as much of its label as
+    `label_limit` allows, cut at the end where a reader can tell.
+
+    Numbered because the body numbers it. A card is answerable by typing
+    whether or not it has controls, and a reader looking at "2" in the text and
+    "Decline" on a button should not have to work out that they are the same
+    thing. `label_limit` is the number the renderer was given as
+    `control_label_limit`, so an option the control had to cut is one the body
+    keeps.
+    """
+    label = control.label.strip() or f"Option {control.position}"
+    if len(label) > label_limit:
+        label = label[: label_limit - 1].rstrip() + "…"
+    return f"{control.position}. {label}"
+
+
 @dataclass(frozen=True)
 class Drawn:
     """A rendering of a request, and whether it can be answered where it shows.

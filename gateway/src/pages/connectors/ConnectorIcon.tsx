@@ -4,7 +4,12 @@ import BrandTile from "../../components/connectors/BrandTile";
 import { isCustomSlug } from "@switch-console/chat-ui/model/custom-connectors";
 
 /** Pixels for each tile size Switch Console's connector pages draw. */
-const PIXELS: Record<ConnectorIconSize, number> = { md: 36, lg: 44, xl: 64 };
+const PIXELS: Record<ConnectorIconSize, number> = {
+  sm: 20,
+  md: 36,
+  lg: 44,
+  xl: 64,
+};
 
 /** A connector's logo, as the dashboard draws it, at the shared pages' sizes. */
 export default function ConnectorIcon({

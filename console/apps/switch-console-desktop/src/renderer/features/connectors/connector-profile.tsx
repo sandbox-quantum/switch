@@ -13,7 +13,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { CirclePause, ExternalLink, TriangleAlert } from 'lucide-react';
+import { CirclePause, ExternalLink, Replace, TriangleAlert } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -68,17 +68,24 @@ export function ConnectorProfile({
   serverId,
   workspaceId,
   connection,
+  replacements,
+  onOpen,
   viewer,
   justConnected,
-  onBack,
+  back,
 }: {
   serverId: string;
   workspaceId: string;
   connection: ConnectionCatalogEntry;
+  /** The connectors that replace this one (`replaced_by`), as the catalog lists them. */
+  replacements: Pick<ConnectionCatalogEntry, 'slug' | 'name'>[];
+  /** Opens another connector's profile. */
+  onOpen: (slug: string) => void;
   viewer: ConnectorViewer;
   /** Set when the profile opens because the service was just connected, with the warning Switch gave. */
   justConnected: { warning: string | null } | null;
-  onBack: () => void;
+  /** Where the back button goes, and the page it names. */
+  back: { label: string; onBack: () => void };
 }) {
   const reload = useReloadConnectors(workspaceId);
   const { navigate } = useNavigate();
@@ -112,6 +119,8 @@ export function ConnectorProfile({
   const offNotice = workspaceOffNotice(connection, viewer.administers);
   // Whatever the server or workspace says, a connection the person has can be disconnected.
   const hasConnection = isYours(connection);
+  // Other connectors take its place: it isn't connected anew.
+  const superseded = connection.replaced_by.length > 0;
   const connectedAs = connectedAsLine(connection);
   const pasted = pastedConnection(connection);
   const action = profileConnectAction(connection);
@@ -153,6 +162,11 @@ export function ConnectorProfile({
     }
   };
 
+  // As its card says it: replaced, or else limited where it can be used.
+  const replacedBy = connection.replaced_by.length > 0;
+  const usable = state.kind === 'connect' || state.kind === 'connected';
+  const limit = usable && !replacedBy ? connection.access_limit : null;
+
   return (
     <div className="flex flex-col gap-8">
       <ConnectorProfileHeader
@@ -162,13 +176,18 @@ export function ConnectorProfile({
         iconUrl={card.iconUrl}
         badge={card.badge}
         description={card.description}
-        back={{ label: 'Connectors', onBack }}
+        back={back}
         actions={
           <>
             {state.fix === 'set_up' && (
               <Button
                 onClick={() =>
-                  openConnectorAppSetUp(serverId, connection.slug, viewer.appSetUp, navigate)
+                  openConnectorAppSetUp(
+                    serverId,
+                    connection.app?.slug ?? connection.slug,
+                    viewer.appSetUp,
+                    navigate
+                  )
                 }
               >
                 {FIX_LABEL.set_up}
@@ -208,7 +227,7 @@ export function ConnectorProfile({
                 </Button>
                 <Button
                   variant="outline"
-                  onClick={() => showRemove({ workspaceId, connection, onSuccess: onBack })}
+                  onClick={() => showRemove({ workspaceId, connection, onSuccess: back.onBack })}
                 >
                   Remove
                 </Button>
@@ -224,10 +243,42 @@ export function ConnectorProfile({
           </p>
         )}
         {/* The workspace's own notice below says it, with the switch for whoever may. */}
-        {state.detail && state.kind !== 'workspace_off' && (
-          <p className="text-sm text-foreground-muted">{state.detail}</p>
-        )}
+        {/* A replaced connector can't be reconnected; its notice below says so. */}
+        {state.detail &&
+          state.kind !== 'workspace_off' &&
+          !(superseded && state.kind === 'reconnect') && (
+            <p className="text-sm text-foreground-muted">{state.detail}</p>
+          )}
+        {limit !== null && <p className="text-sm text-foreground-muted">{limit}</p>}
       </ConnectorProfileHeader>
+
+      {superseded && (
+        <Alert
+          className="border-border *:[svg]:text-foreground-muted"
+          data-testid="replaced-by-notice"
+        >
+          <Replace aria-hidden />
+          <AlertTitle>{connection.name} is now separate connectors</AlertTitle>
+          <AlertDescription>
+            <p>
+              Connect{' '}
+              {replacements.map((entry, index) => (
+                <span key={entry.slug}>
+                  {index > 0 && (index === replacements.length - 1 ? ' and ' : ', ')}
+                  <button type="button" className="underline" onClick={() => onOpen(entry.slug)}>
+                    {entry.name}
+                  </button>
+                </span>
+              ))}{' '}
+              instead, each for reading or for reading and writing.
+              {state.kind === 'connected' &&
+                ` Your ${connection.name} sign-in keeps working until you disconnect it.`}
+              {state.kind === 'reconnect' &&
+                ` Your ${connection.name} sign-in stopped working, and it can't be reconnected.`}
+            </p>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {replaced && (
         <Alert

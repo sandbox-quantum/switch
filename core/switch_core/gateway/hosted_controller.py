@@ -535,7 +535,7 @@ async def _sweep(
             record_machine_event(session, "stopped", "retained", machine.backend)
         else:
             store.stop(machine, "idle", now)
-            with as_person(machine.owner_id):
+            with as_person(machine.owner_id, on_behalf=True):
                 emit_after_commit(
                     session, current_telemetry(), "cloud_machine_idle_stopped", {}
                 )
@@ -599,7 +599,7 @@ def _report_failure(
     """A machine has failed: product telemetry with `reason`, and the hosted
     metric and log line with `finer` where the operator can tell more
     (`wake_failed`, `stop_failed`) than product telemetry's fixed set says."""
-    with as_person(machine.owner_id):
+    with as_person(machine.owner_id, on_behalf=True):
         emit_after_commit(
             session,
             current_telemetry(),

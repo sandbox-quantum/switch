@@ -179,7 +179,7 @@ export default function ServiceAccessSection({
     <>
       <Divider />
       <Stack spacing={1.5}>
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           What this agent may use of your own connectors. Its sessions are given
           short-lived access for what you grant, and nothing else.
         </Typography>
@@ -237,7 +237,7 @@ export default function ServiceAccessSection({
               (canGrant && (grant.service !== "github" || (githubApp && githubBlocked === null))));
           return (
           <Paper key={grant.service} variant="outlined" sx={{ p: 1.5 }}>
-            <Stack direction="row" alignItems="center" spacing={1}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
               <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                 {grant.name}
               </Typography>
@@ -276,7 +276,7 @@ export default function ServiceAccessSection({
                 Remove
               </Button>
             </Stack>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
               {grant.summary}
             </Typography>
             {grant.access === "write" && readOnlyReasonFor(services, grant.service) && (
@@ -318,7 +318,7 @@ export default function ServiceAccessSection({
           ))}
 
         {grants && canGrant && githubApp && githubBlocked !== null && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {githubService && <BlockedReason reason={githubBlocked} service={githubService} />}
           </Typography>
         )}
@@ -485,7 +485,7 @@ function SetUpLink({ to }: { to: string }) {
 function ConnectFirst({ slug, what, backLabel }: { slug: string; what: string; backLabel: string | null }) {
   const { pathname } = useLocation();
   return (
-    <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+    <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
       {what}.
       <Button
         component={RouterLink}
@@ -525,7 +525,7 @@ function OnOffGrant({
   const blocksOn = grant === null && (!canTurnOn || !connected || blocked !== null);
   return (
     <Paper variant="outlined" sx={{ p: 1.5 }}>
-      <Stack direction="row" alignItems="center" spacing={1}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
         <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
           {service.name}
         </Typography>
@@ -538,25 +538,25 @@ function OnOffGrant({
         />
       </Stack>
       {grant && (
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           {grant.summary}
         </Typography>
       )}
       {/* Only while it works: a broken organization app says why below. */}
       {service.app_source === "organization" && service.unavailable_reason === null && (
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           Signs in through your organization&apos;s {service.name} app.
         </Typography>
       )}
       {blocked && (
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           <BlockedReason reason={blocked} service={service} />
         </Typography>
       )}
       {!grant && !connected && !blocked && (
         <ConnectFirst slug={service.slug} what={`To turn ${service.name} on, first connect it`} backLabel={agentName} />
       )}
-      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+      <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
         {onOffGrantNote(agentName, service)}
       </Typography>
     </Paper>
@@ -655,7 +655,7 @@ export function GitHubGrantForm({
           </div>
         )}
         {github.install_url && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Missing one?{" "}
             <Link href={github.install_url} target="_blank" rel="noopener noreferrer">
               Manage on GitHub
@@ -676,7 +676,7 @@ export function GitHubGrantForm({
           />
         </RadioGroup>
         {readOnlyReason && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {readOnlyReason}
           </Typography>
         )}

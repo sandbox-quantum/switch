@@ -13,6 +13,7 @@ import {
   sealProviderLogin,
   writeDevicePolicy,
 } from '@switch-console/agent-providers';
+import { grokBuildEnabled, setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   type ControllerDeps,
@@ -469,6 +470,41 @@ describe('runController', () => {
 
     expect(pathRefreshes).toBe(1);
     expect(codexIn(core.statusReports.at(-1))).toBe(true);
+  });
+
+  it('makes the cursor provider Grok Build as its server says, and checks the providers again', async () => {
+    const rechecks = new ProviderRechecks();
+    let pathRefreshes = 0;
+    core.setAssignment({ revision: 1, agents: [] });
+    core.featureFlags = { grok_build: true };
+    try {
+      running = runController(
+        {
+          ...deps(),
+          rechecks,
+          refreshPath: async () => {
+            pathRefreshes += 1;
+          },
+        },
+        stop.signal
+      );
+      await waitFor(() => grokBuildEnabled(), 'grok_build turned on');
+      await waitFor(() => pathRefreshes === 1, 'the providers checked again');
+
+      // The next answer turns it off: a recheck reports, and the flag's change checks again.
+      core.featureFlags = { grok_build: false };
+      await rechecks.run();
+      await waitFor(() => !grokBuildEnabled(), 'grok_build turned off');
+      await waitFor(() => pathRefreshes === 3, 'the providers checked again');
+
+      // A server that sends no flags leaves it off, and checks nothing more.
+      core.featureFlags = undefined;
+      await rechecks.run();
+      expect(grokBuildEnabled()).toBe(false);
+      expect(pathRefreshes).toBe(4);
+    } finally {
+      setGrokBuildEnabled(false);
+    }
   });
 
   it('refuses a recheck while the controller is not running', async () => {

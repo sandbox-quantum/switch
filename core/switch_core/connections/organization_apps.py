@@ -46,6 +46,7 @@ from switch_core.connections.app_credentials import (
     cannot_work_here,
     load_saved_app,
 )
+from switch_core.connections.loader import app_owner
 from switch_core.db.models import OrganizationAppCredential, Tenant
 from switch_core.db.stores.organization_app_credential_store import (
     OrganizationAppCredentialStore,
@@ -123,7 +124,11 @@ class OrganizationApps:
         """The app `tenant_id`'s organization saved for `service`, or None
         when it saved none and the server's applies. `session` is bound to
         `tenant_id`; it is read through only when nothing kept answers."""
-        if service not in self._apps.specs:
+        entry = self._apps.catalog.get(service)
+        if entry is None:
+            return None
+        owner = app_owner(entry.definition)
+        if owner not in self._apps.specs:
             return None
         if tenant_id in self._organization_of:
             organization_id = self._organization_of[tenant_id]
@@ -143,7 +148,7 @@ class OrganizationApps:
         key = (organization_id, service)
         generation, epoch = self._generation.get(key, 0), self._epoch
         read_at = time.monotonic()
-        row = await self._store.get(session, organization_id, service)
+        row = await self._store.get(session, organization_id, owner)
         kept = self._kept.get(key)
         if row is None:
             app = None
@@ -154,7 +159,7 @@ class OrganizationApps:
         ):
             app = kept.app
         else:
-            app = self._build(row)
+            app = self._build(row, service)
         if self._generation.get(key, 0) == generation and self._epoch == epoch:
             self._kept[key] = _Kept(app, read_at)
         return app
@@ -168,10 +173,12 @@ class OrganizationApps:
             self._signals.organization_changed(organization_id, service)
 
     def forget(self, organization_id: str, service: str) -> None:
-        """Drop the adapter kept for the organization's app, after it changed."""
-        key = (organization_id, service)
-        self._kept.pop(key, None)
-        self._generation[key] = self._generation.get(key, 0) + 1
+        """Drop the adapters kept for the organization's app, after it
+        changed: `service`'s, and those of the entries that share it."""
+        for user in self._apps.users(service):
+            key = (organization_id, user)
+            self._kept.pop(key, None)
+            self._generation[key] = self._generation.get(key, 0) + 1
 
     def forget_all(self) -> None:
         """Drop every kept adapter, and whatever a read under way would keep:
@@ -180,7 +187,9 @@ class OrganizationApps:
         self._kept.clear()
         self._epoch += 1
 
-    def _build(self, row: OrganizationAppCredential) -> OrganizationApp:
+    def _build(self, row: OrganizationAppCredential, service: str) -> OrganizationApp:
+        """`service`'s adapter over the app saved in `row`: its own, or the
+        one it shares."""
         spec = self._apps.specs[row.service]
         try:
             loaded = load_saved_app(
@@ -215,7 +224,7 @@ class OrganizationApps:
         return OrganizationApp(
             organization_id=row.organization_id,
             adapter=self._apps.build(
-                row.service,
+                service,
                 github_app=loaded.github_app,
                 oauth_client=loaded.oauth_client,
             ),

@@ -339,3 +339,43 @@ describe('status response', () => {
     expect(statusResponseSchema.safeParse({ ...base, controller_release: 42 }).success).toBe(true);
   });
 });
+
+describe('assignment skills', () => {
+  it('accepts skills with files null, empty, omitted, or populated', () => {
+    const parsed = assignmentSchema.parse({
+      revision: 1,
+      server_time: '2026-01-01T00:00:00Z',
+      agents: [
+        {
+          agent_id: 'buddy-1',
+          owner_id: 'u1',
+          revision: 1,
+          desired_state: 'running',
+          definition: {
+            name: 'switch-buddy',
+            display_name: 'Switch Buddy',
+            provider: 'claude',
+            model: null,
+            advanced_config: {},
+            instructions: '',
+            auto_approve: false,
+            auto_mode: false,
+            directory: null,
+            isolation: 'shared',
+            skills: [
+              { name: 'switch-buddy', content: '# Buddy', files: null },
+              { name: 'switch-buddy-console', content: '# Console', files: {} },
+              { name: 'switch-buddy-onboarding', content: '# Onboarding' },
+              { name: 'with-extra', content: '# Extra', files: { 'ref.md': 'ok' } },
+            ],
+          },
+        },
+      ],
+    });
+    const skills = parsed.agents[0]!.definition.skills!;
+    expect(skills[0]!.files).toBeUndefined();
+    expect(skills[1]!.files).toBeUndefined();
+    expect(skills[2]!.files).toBeUndefined();
+    expect(skills[3]!.files).toEqual({ 'ref.md': 'ok' });
+  });
+});

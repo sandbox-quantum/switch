@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { IS_PROCESS_ALIVE } from '@switch-console/agent-providers';
+import { IS_PROCESS_ALIVE, isSafeId } from '@switch-console/agent-providers';
 import type { IExecutionContext } from '@main/core/execution-context/types';
 import { log } from '@main/lib/logger';
 
@@ -25,6 +25,8 @@ function stopLegacySidecar(repoDir, slug) {
 ${IS_PROCESS_ALIVE}const fs = require('node:fs');
 const path = require('node:path');
 const cp = require('node:child_process');
+if (typeof slug !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(slug) || slug.includes('..'))
+  throw new Error('Cannot identify the agent whose superseded sidecar should stop.');
 const directory = path.join(repoDir, '.switchdash', 'agents', slug);
 const read = (name) => {
   try {
@@ -76,7 +78,8 @@ console.log(JSON.stringify(stopLegacySidecar(repoDir, slug)));
 /** The name an earlier sidecar deployment recorded this agent under. */
 export function legacySidecarSlug(credentialsPath: string): string {
   const slug = posix.basename(credentialsPath, '.json');
-  if (!slug) throw new Error('Cannot identify the agent whose superseded sidecar should stop.');
+  if (!isSafeId(slug) || /(^|[\\/])\.\.([\\/]|$)/.test(credentialsPath))
+    throw new Error('Cannot identify the agent whose superseded sidecar should stop.');
   return slug;
 }
 

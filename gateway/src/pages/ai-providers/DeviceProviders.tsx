@@ -8,10 +8,13 @@ import {
 } from "@switch-console/chat-ui/components/machine-providers";
 import { providerAccess } from "@switch-console/chat-ui/model/cloud-machine-state";
 import type { BrowserSignInHost, MachineLoginInput } from "@switch-console/chat-ui/contracts/machine-logins";
+import { browserSignInAccount } from "@switch-console/chat-ui/model/buddy-setup";
 import {
   browserSignInKind,
   browserSignInOffer,
   keptOnCloudDevice,
+  modelKeyOn,
+  type ProviderSupport,
   providerLoginKinds,
 } from "@switch-console/chat-ui/model/provider-catalogue";
 import { failureText } from "@switch-console/chat-ui/model/failures";
@@ -19,6 +22,7 @@ import { localSignInDetail } from "@switch-console/chat-ui/components/remove-pro
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
+import { modelKeyLoginCredential } from "@switch-console/chat-ui/model/model-key-login";
 import { vertexLoginCredential } from "@switch-console/chat-ui/model/vertex-login";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -64,6 +68,7 @@ export function deviceName(device: Controller): string {
 /** The login a device is given, from what was pasted or picked in the form. */
 export function providerLogin(login: MachineLoginInput): ProviderLogin {
   if (login.source === "typed") return { kind: login.kind, credential: login.credential };
+  if (login.source === "model-key") return { kind: "model-key", credential: modelKeyLoginCredential(login) };
   if (login.source === "vertex" && login.credentials.from === "key")
     return {
       kind: "vertex",
@@ -76,11 +81,18 @@ export function providerLogin(login: MachineLoginInput): ProviderLogin {
   throw new Error("A browser can't read this computer's sign-ins. Paste a key or token instead.");
 }
 
-function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: string | null } {
+function signIn(
+  report: ProviderStatus,
+  signedInWarnings: boolean,
+): { tone: Tone; label: string; detail: string | null } {
   const detail = report.auth_problem ?? null;
-  if (report.auth === "ok") return { tone: "ok", label: "Signed in", detail: null };
+  // A signed-in provider's is a warning about the login it uses (Kiro's stored login over its key):
+  // shown only where the experimental providers that say one are on (`signedInWarnings`), so a GA
+  // provider's row reads as before without them.
+  if (report.auth === "ok") return { tone: "ok", label: "Signed in", detail: signedInWarnings ? detail : null };
   if (report.auth === "missing") return { tone: "warning", label: "Not signed in", detail };
   if (report.auth === "expired") return { tone: "warning", label: "Sign-in expired", detail };
+  if (report.auth === "unconfirmed") return { tone: "warning", label: "Sign-in not confirmed", detail };
   if (detail) return { tone: "warning", label: "Sign-in could not be checked", detail };
   return { tone: "idle", label: "Checking sign-in…", detail: null };
 }
@@ -93,24 +105,29 @@ function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: st
  * lists the providers Switch holds a login for, which can be removed; a cloud
  * device's own Cursor or Antigravity sign-in can be too, signed out there.
  * Giving one needs the device to keep a key to seal it to. Whether the device
- * can be reached now is the table's `access`.
+ * can be reached now is the table's `access`. `signedInWarnings`: a signed-in
+ * provider's row also says what the device said of the login it uses, as it
+ * does with the `additional_agent_providers` flag on.
  */
 export function providerRows(
   device: Controller,
   label: (provider: string) => string,
+  support: (provider: string) => ProviderSupport,
   given: readonly string[] = [],
+  signedInWarnings = false,
 ): MachineProviderRow[] {
   const cloud = device.kind === "ec2";
   return (device.status?.providers ?? []).map((report) => {
+    const can = support(report.provider);
     // Cursor's or Antigravity's sign-in a cloud device keeps itself: removed by signing it out there.
-    const keptOnDevice = cloud && keptOnCloudDevice(report.provider) && report.auth === "ok";
+    const keptOnDevice = cloud && keptOnCloudDevice(can) && report.auth === "ok";
     return {
       provider: report.provider,
       name: label(report.provider),
       icon: <ProviderIcon provider={report.provider} size={14} />,
       installed: report.installed,
       version: report.version,
-      signIn: signIn(report),
+      signIn: signIn(report, signedInWarnings),
       source:
         report.installed && report.auth === "ok" && report.auth_source
           ? report.auth_source === "sealed"
@@ -132,8 +149,8 @@ export function providerRows(
         report.auth !== "ok" &&
         !given.includes(report.provider) &&
         Boolean(device.public_key) &&
-        (browserSignInOffer(report.provider, cloud, device.browser_sign_in).kind !== null ||
-          providerLoginKinds(report.provider, false, cloud).length > 0),
+        (browserSignInOffer(can, cloud, device.browser_sign_in).kind !== null ||
+          providerLoginKinds(can, false, cloud).length > 0),
       canRecheck: report.installed,
       canRemove: given.includes(report.provider) || (report.installed && keptOnDevice),
     };
@@ -141,10 +158,8 @@ export function providerRows(
 }
 
 /** Whether this page can give `provider` a login: a browser sign-in, or what can be pasted or picked here, that the device takes. */
-export function loginOffered(provider: string, cloud = false): boolean {
-  return (
-    browserSignInKind(provider, cloud) !== null || providerLoginKinds(provider, false, cloud).length > 0
-  );
+export function loginOffered(provider: ProviderSupport, cloud = false): boolean {
+  return browserSignInKind(provider, cloud) !== null || providerLoginKinds(provider, false, cloud).length > 0;
 }
 
 /** A provider as a device last reported it: ready, or why not, in a few words. */
@@ -157,7 +172,9 @@ export function providerReport(report: ProviderStatus) {
         ? "not signed in"
         : report.auth === "expired"
           ? "sign-in expired"
-          : report.auth_problem
+          : report.auth === "unconfirmed"
+            ? "sign-in not confirmed"
+            : report.auth_problem
             ? "sign-in could not be checked"
             : "sign-in not checked yet";
   return { provider: report.provider, ready: problem === null, problem };
@@ -200,23 +217,22 @@ export function DeviceLoginForm({
   device,
   provider,
   providerName,
+  support,
   onClose,
   ready,
 }: {
   device: Controller;
   provider: string;
   providerName: string;
+  /** What Switch can do for the provider, as the server's providers list says. */
+  support: ProviderSupport;
   onClose: () => void;
   /** Awaited before anything is sent to the device: Switch Cloud stopped is started first, after asking. */
   ready: () => Promise<void>;
 }) {
-  const { kind: browser, note: browserNote } = browserSignInOffer(
-    provider,
-    device.kind === "ec2",
-    device.browser_sign_in,
-  );
+  const { kind: browser, note: browserNote } = browserSignInOffer(support, device.kind === "ec2", device.browser_sign_in);
   // A cloud box takes only the pasted logins its provider gateway fronts (Codex: an OpenAI API key).
-  const pasted = providerLoginKinds(provider, false, device.kind === "ec2");
+  const pasted = providerLoginKinds(support, false, device.kind === "ec2");
   if (!browser && pasted.length === 0) return null;
   const name = deviceName(device);
   return (
@@ -224,7 +240,9 @@ export function DeviceLoginForm({
       machineName={name}
       provider={provider}
       providerName={providerName}
+      account={browserSignInAccount(support, providerName)}
       kinds={browser ? [browser, ...pasted] : pasted}
+      modelKey={modelKeyOn(support, device.kind === "ec2")}
       thisComputer={false}
       browser={browser ? readyFirst(browserSignInHost(device, provider), ready) : null}
       browserNote={browserNote}
@@ -250,9 +268,19 @@ export function DeviceLoginForm({
  * A device's AI providers, as Switch Console shows a machine's: whether each
  * is installed and signed in, with Sign in (sealed in this browser for the
  * device alone), Recheck, and Remove for a login Switch gave it. Needs
- * `providersQueryClient` above it.
+ * `providersQueryClient` above it. `signedInWarnings`: as `providerRows`.
  */
-export function DeviceProviders({ device, label }: { device: Controller; label: (provider: string) => string }) {
+export function DeviceProviders({
+  device,
+  label,
+  support,
+  signedInWarnings = false,
+}: {
+  device: Controller;
+  label: (provider: string) => string;
+  support: (provider: string) => ProviderSupport;
+  signedInWarnings?: boolean;
+}) {
   const name = deviceName(device);
   // Read with the devices, so a login given or removed shows here at the next read.
   const given = useQuery({
@@ -282,6 +310,7 @@ export function DeviceProviders({ device, label }: { device: Controller; label: 
         device={device}
         provider={provider}
         providerName={label(provider)}
+        support={support(provider)}
         onClose={onClose}
         ready={ready}
       />
@@ -294,7 +323,7 @@ export function DeviceProviders({ device, label }: { device: Controller; label: 
     <div className={SHARED_UI_CLASS}>
       <MachineProvidersTable
         machineName={name}
-        rows={providerRows(device, label, given.data)}
+        rows={providerRows(device, label, support, given.data, signedInWarnings)}
         host={host}
         access={access}
       />

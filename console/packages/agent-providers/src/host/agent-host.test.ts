@@ -1525,6 +1525,50 @@ it('starts the session serving a room again when its host has gone, instead of a
   expect((await AgentHostAssignments.open(root)).sessions()).toHaveLength(1);
 });
 
+it("runs a session in a room where its agent has settings of its own under that room's definition", () => {
+  const root = '/state';
+  const template = watchable(root);
+  template.start.input.model = { id: 'fable' };
+  template.execution!.context = 'Be brief.';
+  template.execution!.instructions = 'Be brief.';
+  template.rooms = {
+    'room-opus': {
+      model: { id: 'opus', options: { effort: 'high' } },
+      codexConfig: '',
+      skill: template.execution!.skill,
+      context: 'Be brief.\n\nIn this room: review carefully.',
+      instructions: 'Be brief.\n\nIn this room: review carefully.',
+    },
+  };
+  const saved = watchable(root);
+  saved.session = {
+    ...saved.session,
+    agentId: template.session.agentId,
+    sessionId: 'room-session',
+  };
+  saved.start.input.sessionId = 'room-session';
+
+  const inRoom = withDefinitionOf(saved, template, 'room-opus');
+  const elsewhere = withDefinitionOf(saved, template, 'room-other');
+
+  expect(inRoom.start.input.model).toEqual({ id: 'opus', options: { effort: 'high' } });
+  expect(inRoom.execution!.instructions).toBe('Be brief.\n\nIn this room: review carefully.');
+  expect(elsewhere.start.input.model).toEqual({ id: 'fable' });
+  expect(elsewhere.execution!.instructions).toBe('Be brief.');
+  // A session never carries the rooms map, and is in step once refreshed.
+  expect(inRoom).not.toHaveProperty('rooms');
+  expect(definitionChanged(inRoom, template, 'room-opus')).toBe(false);
+  // The room's settings changing is a new definition for that room's session only.
+  template.rooms['room-opus']!.model = { id: 'sonnet' };
+  expect(definitionChanged(inRoom, template, 'room-opus')).toBe(true);
+  expect(definitionChanged(elsewhere, template, 'room-other')).toBe(false);
+  // Its settings removed, the room's session goes back to the agent's own.
+  delete template.rooms;
+  expect(withDefinitionOf(inRoom, template, 'room-opus').start.input.model).toEqual({
+    id: 'fable',
+  });
+});
+
 it('takes the model, approval mode, instructions and advanced configuration from the template', () => {
   const root = '/state';
   const edited = watchable(root);
@@ -1545,10 +1589,10 @@ it('takes the model, approval mode, instructions and advanced configuration from
   saved.start.input.model = { id: 'haiku' };
   saved.start.input.resume = { nativeSessionId: 'native' };
 
-  const refreshed = withDefinitionOf(saved, edited);
+  const refreshed = withDefinitionOf(saved, edited, null);
 
-  expect(definitionChanged(saved, edited)).toBe(true);
-  expect(definitionChanged(refreshed, edited)).toBe(false);
+  expect(definitionChanged(saved, edited, null)).toBe(true);
+  expect(definitionChanged(refreshed, edited, null)).toBe(false);
   expect(refreshed.start.input).toMatchObject({
     sessionId: 'room-session',
     model: { id: 'claude-sonnet-4-6', options: { effort: 'high' } },
@@ -1571,7 +1615,7 @@ it('takes the model, approval mode, instructions and advanced configuration from
   delete edited.start.input.agentName;
   delete edited.start.input.agentDefinition;
   delete edited.execution!.defaultCodexSandbox;
-  const cleared = withDefinitionOf(refreshed, edited);
+  const cleared = withDefinitionOf(refreshed, edited, null);
   expect(cleared.execution).not.toHaveProperty('defaultCodexSandbox');
   expect(cleared.start.input.model).toBeUndefined();
   expect(cleared.start.input).not.toHaveProperty('agentName');
@@ -1590,15 +1634,15 @@ it('gives a session the provider login its agent signs in with now, keeping its 
   };
   saved.start.input.env = { SWITCHDASH_SESSION_ID: 'room-session', CURSOR_API_KEY: 'crsr_old' };
 
-  const refreshed = withDefinitionOf(saved, controller);
+  const refreshed = withDefinitionOf(saved, controller, null);
 
-  expect(definitionChanged(saved, controller)).toBe(true);
+  expect(definitionChanged(saved, controller, null)).toBe(true);
   expect(refreshed.start.input.env).toEqual({
     CURSOR_API_KEY: 'crsr_given',
     SWITCHDASH_SESSION_ID: 'room-session',
   });
   delete controller.start.input.env.CURSOR_API_KEY;
-  expect(withDefinitionOf(refreshed, controller).start.input.env).toEqual({
+  expect(withDefinitionOf(refreshed, controller, null).start.input.env).toEqual({
     SWITCHDASH_SESSION_ID: 'room-session',
   });
 });
@@ -1617,9 +1661,9 @@ it('gives a session the credentials and binary of whoever runs its watcher now',
   saved.execution!.credentialsPath = '/work/agent/.switch/agents/agent.json';
   delete saved.execution!.binaryPath;
 
-  const refreshed = withDefinitionOf(saved, controller);
+  const refreshed = withDefinitionOf(saved, controller, null);
 
-  expect(definitionChanged(saved, controller)).toBe(true);
+  expect(definitionChanged(saved, controller, null)).toBe(true);
   expect(refreshed.execution).toMatchObject({
     credentialsPath: '/data/agents/agent-1/credentials.json',
     binaryPath: '/usr/local/bin/claude',
@@ -1639,7 +1683,7 @@ it('leaves a session that runs as a definition file on disk as the agent it runs
   };
   saved.execution!.agentDefinition = { name: 'helper', path: '.claude/agents/helper.md' };
 
-  const refreshed = withDefinitionOf(saved, edited);
+  const refreshed = withDefinitionOf(saved, edited, null);
 
   expect(refreshed.start.input).not.toHaveProperty('agentName');
   expect(refreshed.start.input).not.toHaveProperty('agentDefinition');

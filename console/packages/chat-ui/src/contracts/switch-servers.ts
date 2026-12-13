@@ -181,6 +181,12 @@ export type MessagingAppType = {
   channelCreationSupported: boolean;
   /** Whether its people can be searched, which linking an account needs. */
   directorySearchSupported: boolean;
+  /** Whether its connections receive the platform's events on an address of their own,
+   * which the platform has to be able to reach. */
+  receivesWebhooks: boolean;
+  /** For a type that receives webhooks, whether the server has a public address for
+   * the platform to send them to; null where the server doesn't say. */
+  publicAddress: boolean | null;
 };
 
 /** A platform whose chats are connected one at a time with a link or code (the Switch Telegram app). */

@@ -41,6 +41,13 @@ from tests.switch_core.connections.adapters.test_github import _app_files, _conf
 from tests.switch_core.connections.standing import connectable, sign_in
 
 PUBLIC_URL = "https://switch.example.test"
+GOOGLE_PRODUCTS = (
+    "google-drive",
+    "google-docs",
+    "google-sheets",
+    "google-slides",
+    "google-calendar",
+)
 GOOGLE_VARIABLE = "GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH"
 
 
@@ -141,6 +148,13 @@ def _broker(session_factory: async_sessionmaker[AsyncSession]) -> ServiceBroker:
 
 
 class TestSpecs:
+    def test_an_entry_sharing_another_s_app_has_none_of_its_own(
+        self, session_factory
+    ) -> None:
+        specs = _apps(session_factory).specs
+        assert "google-workspace" in specs
+        assert not set(GOOGLE_PRODUCTS) & set(specs)
+
     def test_the_catalogs_apps_are_github_and_the_oauth_clients(self, session_factory):
         specs = _apps(session_factory).specs
         assert {slug: spec.kind for slug, spec in specs.items()} == {
@@ -410,6 +424,33 @@ class TestApply:
             await session.commit()
         await apps.apply("google-workspace", broker=broker, state=State())
         assert await connectable(broker, "google-workspace") is False
+
+    async def test_a_saved_client_is_in_use_at_once_for_the_entries_sharing_it(
+        self, session_factory
+    ) -> None:
+        """The Google products sign in through Google Workspace's app: one
+        save puts it to work for all of them."""
+        apps = _apps(session_factory)
+        await apps.load()
+        broker = _broker(session_factory)
+        users = apps.users("google-workspace")
+        assert set(users) == {"google-workspace", *GOOGLE_PRODUCTS}
+        for slug in users:
+            assert await connectable(broker, slug) is False
+
+        await _save(
+            session_factory,
+            "google-workspace",
+            client_id="saved-client-id",
+            secrets={"client_secret": "example-secret-1111"},
+        )
+        await apps.apply("google-workspace", broker=broker, state=State())
+
+        for slug in users:
+            assert await connectable(broker, slug) is True
+            assert apps.effective(slug).values is not None
+            assert apps.effective(slug).values.client_id == "saved-client-id"
+        assert set(apps.oauth_clients()) == set(users)
 
     async def test_the_saved_github_app_is_swapped_in_place(
         self, session_factory

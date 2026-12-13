@@ -20,12 +20,18 @@ _FENCE = "```"
 
 
 def _cut(text: str, limit: int) -> int:
-    """The best place to cut `text` at or before `limit`."""
+    """The best place to cut `text` at or before `limit`.
+
+    A cut mid-word never lands inside a run of backticks: half a fence on
+    each side would leave both pieces miscounting which blocks are open."""
     for separator in ("\n\n", "\n", " "):
         at = text.rfind(separator, 0, limit)
         if at > limit // 2:
             return at
-    return limit
+    cut = limit
+    while 0 < cut < len(text) and text[cut - 1] == "`" and text[cut] == "`":
+        cut -= 1
+    return cut or limit
 
 
 def _drop_separator(text: str) -> str:

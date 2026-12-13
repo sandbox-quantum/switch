@@ -1304,7 +1304,8 @@ HOSTED_ROLLOUT_STAGE = _spec(
     "gauge",
     "{stage}",
     "1 for the stage the box operator's image update is at, 0 for the rest, "
-    "by `stage`: `dropped`, `canary`, `ten_percent`, `rest`, `done` (every "
+    "by `stage`: `dropped`, `canary`, `rest`, `critical` (a critical update, "
+    "which moves every asleep box at once), `done` (every "
     "live box on the target) or `idle` (no target, or no boxes). Absent until "
     "it sends one.",
     "stage",
@@ -1314,7 +1315,7 @@ HOSTED_ROLLOUT_BOXES = _spec(
     "gauge",
     "{box}",
     "Boxes the box operator's image update has moved to the target, by "
-    "`stage` (`dropped`, `canary`, `ten_percent`, `rest`) and `state`: "
+    "`stage` (`dropped`, `canary`, `rest`, `critical`) and `state`: "
     "`moved` (all of them), `waiting_to_wake` (not woken since) and `ready` "
     "(woken and ready on the new image). Never which box.",
     "stage",
@@ -1390,8 +1391,13 @@ HOSTED_START_SECONDS = _spec(
     "(`yes`, `no` or `none`). `since_box_request` times a first start from its "
     "box request instead, which may predate the click (a sign-up); "
     "`first_reply` and `reply_after_ready` time the agent's first message, from "
-    "the click and from ready, and aren't part of `total`. Never a user, "
-    "workspace or machine.",
+    "the click and from ready: both include however long the person took to "
+    "write to the agent, so neither says the agent was slow. "
+    "`reply_after_message` does: the agent's first message timed from the "
+    "first message addressed to it since the click, or from ready when that "
+    "message came before the box was ready; nothing when the agent spoke "
+    "without being written to. None of the three is part of `total`. Never a "
+    "user, workspace or machine.",
     "case",
     "stage",
     "from_pool",

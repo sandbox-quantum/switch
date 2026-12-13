@@ -122,7 +122,7 @@ export function customCardView(
   };
 }
 
-export type ConnectorIconSize = 'md' | 'lg' | 'xl';
+export type ConnectorIconSize = 'sm' | 'md' | 'lg' | 'xl';
 
 /** A connector's logo on its tile, drawn by the app from its own marks, or from `iconUrl` where given. */
 export type ConnectorIcon = ComponentType<{

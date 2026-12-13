@@ -1,6 +1,11 @@
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isSafeId } from '@switch-console/agent-providers';
+
+async function isSymlink(path: string): Promise<boolean> {
+  const info = await lstat(path).catch(() => null);
+  return info !== null && info.isSymbolicLink();
+}
 
 /**
  * Sync template/agent skills into `<cwd>/.switch/skills/<name>/SKILL.md`,
@@ -14,19 +19,31 @@ export async function syncDefinitionSkills(
   skills: ReadonlyArray<{ name: string; content: string }>
 ): Promise<void> {
   const switchDir = join(cwd, '.switch');
+  const gitignorePath = join(switchDir, '.gitignore');
   const skillsRoot = join(switchDir, 'skills');
+  if (
+    (await isSymlink(switchDir)) ||
+    (await isSymlink(gitignorePath)) ||
+    (await isSymlink(skillsRoot))
+  ) {
+    return;
+  }
   const existing = await readdir(skillsRoot, { withFileTypes: true }).catch(() => null);
   if (skills.length === 0) {
     if (existing) {
-      for (const entry of existing) {
-        await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
+      // Only clean `.switch/skills` when `.switch/.gitignore` confirms Switch created it.
+      const gitignore = await readFile(gitignorePath, 'utf8').catch(() => null);
+      if (gitignore !== null && gitignore.trim() === '*') {
+        for (const entry of existing) {
+          await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
+        }
       }
     }
     return;
   }
   const wanted = new Set(skills.map((s) => s.name));
   await mkdir(skillsRoot, { recursive: true });
-  await writeFile(join(switchDir, '.gitignore'), '*\n', 'utf8');
+  await writeFile(gitignorePath, '*\n', 'utf8');
   for (const skill of skills) {
     if (!isSafeId(skill.name)) continue;
     const dir = join(skillsRoot, skill.name);

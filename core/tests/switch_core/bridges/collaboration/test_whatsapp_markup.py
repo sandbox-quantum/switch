@@ -37,15 +37,17 @@ class TestOutbound:
             ("`**literal**`", "`**literal**`"),
             ("```python\nx = **1**\n```", "```x = **1**```"),
             ("> quoted", "> quoted"),
+            ("**see https://example.com/a_b**", "*see https://example.com/a_b*"),
+            ("~~https://example.com~~", "~https://example.com~"),
         ],
     )
     def test_markdown_renders_in_whatsapps_markup(
         self, markdown: str, whatsapp: str
     ) -> None:
-        assert to_whatsapp(markdown) == whatsapp
+        assert to_whatsapp(markdown, {}) == whatsapp
 
     def test_a_link_inside_bold_keeps_its_address_intact(self) -> None:
-        assert to_whatsapp("**see [a_b](https://x.y/a_b_c)**") == (
+        assert to_whatsapp("**see [a_b](https://x.y/a_b_c)**", {}) == (
             "*see a_b (https://x.y/a_b_c)*"
         )
 
@@ -66,11 +68,53 @@ class TestOutbound:
         assert "switchdash://" not in rendered
         assert "https://gw.example" in rendered
 
+    @pytest.mark.parametrize(
+        ("markdown", "whatsapp"),
+        [
+            ("@AdaLovelace_US.1349 can you look?", "Ada Lovelace can you look?"),
+            ("thanks @AdaLovelace_US.1349.", "thanks Ada Lovelace."),
+            ("ask @GraceHopper_US.2222", "ask GraceHopper"),
+            ("ask @US.3333", "ask WhatsApp user"),
+            ("ask @switch-buddy", "ask @switch-buddy"),
+            ("mail ada@example.com", "mail ada@example.com"),
+            ("`@AdaLovelace_US.1349`", "`@AdaLovelace_US.1349`"),
+            (
+                "see https://example.com/@AdaLovelace_US.1349",
+                "see https://example.com/@AdaLovelace_US.1349",
+            ),
+            (
+                "[her page](https://example.com/@AdaLovelace_US.1349)",
+                "her page (https://example.com/@AdaLovelace_US.1349)",
+            ),
+            (
+                "[profile](https://example.com/?u=@AdaLovelace_US.1349)",
+                "profile (https://example.com/?u=@AdaLovelace_US.1349)",
+            ),
+            (
+                "<https://example.com/#@AdaLovelace_US.1349>",
+                "https://example.com/#@AdaLovelace_US.1349",
+            ),
+            (
+                "see https://example.com/?u=@AdaLovelace_US.1349 now",
+                "see https://example.com/?u=@AdaLovelace_US.1349 now",
+            ),
+            (
+                "[@AdaLovelace_US.1349](https://example.com/a)",
+                "Ada Lovelace (https://example.com/a)",
+            ),
+        ],
+    )
+    def test_a_person_is_named_never_by_the_id_switch_gave_them(
+        self, markdown: str, whatsapp: str
+    ) -> None:
+        people = {"AdaLovelace_US.1349": "Ada Lovelace"}
+        assert to_whatsapp(markdown, people) == whatsapp
+
     def test_nested_placeholders_do_not_expand_exponentially(self) -> None:
         blocks = ["```\n" + f"\x00{i}\x00" * 10 + "\n```" for i in range(1, 16)]
         blocks.append("```\nATTACK\n```")
         payload = "\n".join(blocks)
-        result = to_whatsapp(payload)
+        result = to_whatsapp(payload, {})
         assert len(result) < 10000
         assert "ATTACK" in result
 
@@ -120,7 +164,7 @@ class TestRoundTrip:
         ],
     )
     def test_markdown_survives_the_trip_through_whatsapp(self, markdown: str) -> None:
-        assert to_markdown(to_whatsapp(markdown)) == markdown
+        assert to_markdown(to_whatsapp(markdown, {})) == markdown
 
 
 class TestChunking:
@@ -143,6 +187,13 @@ class TestChunking:
         chunks = chunk_message(run)
         assert all(len(c) <= MAX_MESSAGE for c in chunks)
         assert "".join(chunks) == run
+
+    def test_a_hard_cut_never_splits_a_fence(self) -> None:
+        body = "y" * (MAX_MESSAGE - 6) + "```" + "z" * 50 + "```"
+        chunks = chunk_message(body)
+        assert all(len(c) <= MAX_MESSAGE for c in chunks)
+        assert not chunks[0].endswith("`") or chunks[0].endswith("```")
+        assert all(c.count("`") % 3 == 0 for c in chunks)
 
     def test_a_code_block_cut_in_two_is_closed_and_reopened(self) -> None:
         code = "\n".join(f"    line {i}" for i in range(600))

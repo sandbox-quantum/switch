@@ -64,17 +64,24 @@ export async function resolveLocationSettingsTarget(
   request: Pick<WriteLocationConfigRequest, 'target'>,
   resolvedTargets: LocationSettingsResolvedTarget[]
 ): Promise<LocationSettingsResolvedTarget | null> {
+  if (
+    request.target.type === 'location-runtime' &&
+    request.target.locationId !== location.locationId
+  ) {
+    return null;
+  }
+
   const target = resolvedTargets.find(
     (candidate) => targetKey(stripTarget(candidate)) === targetKey(request.target)
   );
   if (target) return target;
 
   if (request.target.type === 'location-runtime') {
-    const runtime = resolveLocationRuntime(request.target.locationId);
+    const runtime = resolveLocationRuntime(location.locationId);
     return runtime
       ? {
           type: 'location-runtime',
-          locationId: request.target.locationId,
+          locationId: location.locationId,
           label: 'Location runtime',
           path: runtime.path,
           fs: runtime.fs,

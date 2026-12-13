@@ -186,7 +186,10 @@ async def test_a_status_report_reads_and_locks_only_with_a_box_cluster(
     svc.user_changes = SimpleNamespace(publish=lambda *_: None)
     svc.telemetry = None
     svc.settings = SimpleNamespace(
-        status_interval_seconds=30, wait_limit_seconds=600, controller_release=None
+        status_interval_seconds=30,
+        wait_limit_seconds=600,
+        controller_release=None,
+        feature_flags={},
     )
     report = fixture("status_request.json")
     report["agents"][0]["session"] = "active"

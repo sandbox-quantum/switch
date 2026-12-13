@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { expect, it, vi } from 'vitest';
-import { fenceDeadOwner } from './process-fence';
+import { fenceDeadOwner, killProcessTree } from './process-fence';
 
 function terminateGroup(pid: number): void {
   try {
@@ -137,4 +137,53 @@ it.skipIf(process.platform === 'win32')(
     }
   },
   10000
+);
+
+it.each([1, 0, -1, Number.NaN])(
+  'rejects invalid owner PID %s without signaling any process',
+  async (pid) => {
+    const kill = vi.spyOn(process, 'kill');
+    try {
+      await expect(fenceDeadOwner(pid, pid, null)).rejects.toThrow(
+        'Invalid shared host owner PID.'
+      );
+      await expect(killProcessTree(pid)).rejects.toThrow('Invalid process to kill.');
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
+  }
+);
+
+it.skipIf(process.platform === 'win32')(
+  'kills a process tree across detached process groups',
+  async () => {
+    const parent = spawn(
+      process.execPath,
+      [
+        '-e',
+        `
+    const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    console.log(child.pid);
+    setInterval(() => {}, 1000);
+  `,
+      ],
+      { detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const parentPid = parent.pid!;
+    let childPid = 0;
+    try {
+      const [line] = await once(parent.stdout!, 'data');
+      childPid = Number(String(line).trim());
+      const exited = once(parent, 'exit');
+      await killProcessTree(parentPid);
+      await exited;
+      expect(() => process.kill(parentPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      expect(() => process.kill(childPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+    } finally {
+      terminateGroup(parentPid);
+      if (childPid > 1) terminateGroup(childPid);
+    }
+  }
 );

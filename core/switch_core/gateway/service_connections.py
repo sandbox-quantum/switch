@@ -35,15 +35,20 @@ from switch_core.connections.broker import (
     get_service_broker,
 )
 from switch_core.connections.custom import CustomEntry, icon_data_url
-from switch_core.connections.flows import ServiceFlows, get_service_flows
+from switch_core.connections.flows import (
+    ServiceFlows,
+    connect_levels,
+    get_service_flows,
+)
 from switch_core.connections.loader import (
-    CATALOG,
     AccessLevel,
     ApiKeyField,
     ConnectionDefinition,
     ConnectionMethod,
     PasteMethod,
     PasteMethodName,
+    app_name,
+    app_owner,
 )
 from switch_core.connections.oauth_clients import core_callback
 from switch_core.db.models import (
@@ -171,7 +176,7 @@ async def list_service_connections(
     }
     switches = await broker.workspace_switches(session)
     entries = []
-    for entry in CATALOG.values():
+    for entry in broker.catalog.values():
         definition = entry.definition
         entries.append(
             {
@@ -335,7 +340,7 @@ async def _listed(
         "app_in_review": standing.source == "server"
         and unavailable is None
         and standing.sign_in_unavailable is None
-        and flows.app_in_review(definition.slug),
+        and flows.app_in_review(app_owner(definition)),
         # The GitHub App it signs in through, as its URL names it
         # (github.com/apps/<slug>), so a person can tell which; null
         # for any other service, or with no App.
@@ -389,6 +394,26 @@ async def _listed(
         # where it returns only to Switch Console's listener, and for
         # a key.
         "web_sign_in": web_sign_in,
+        # The levels a person may connect at, lowest first, for a
+        # client to offer before signing in; the sign-in asks for the
+        # highest where none is named.
+        "connect_levels": connect_levels(definition),
+        # The entries that replace this one: it is not connected
+        # anew, and its connections keep working until moved.
+        "replaced_by": list(definition.replaced_by),
+        # The connector app it signs in through, as Connector apps
+        # lists it: its own, or the entry's whose app it shares.
+        "app": {
+            "slug": app_owner(definition),
+            "name": app_name(broker.catalog, definition)
+            if app_owner(definition) in broker.catalog
+            else definition.name,
+        },
+        # What the levels offered leave out, in one line for people
+        # to read (an access profile's limit); null for most services.
+        "access_limit": (
+            None if definition.access is None else definition.access.limit
+        ),
         # What the vendor's admin must allow before a web sign-in can
         # come back here, with this server's callback to allow; null
         # where the vendor needs nothing, or the web can't sign in.
@@ -682,7 +707,7 @@ def web_allow_list(
         "admin": oauth.allow_list.admin,
         "steps": oauth.allow_list.steps,
         "docs": oauth.allow_list.docs,
-        "callback_url": core_callback(flows.public_url, definition.slug),
+        "callback_url": core_callback(flows.public_url, app_owner(definition)),
     }
 
 
@@ -738,6 +763,7 @@ async def connect_with_key(
     try:
         broker.require_usable(service, user.id)
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         await session.commit()
         checked = await broker.check_key(service, body.fields)
     except ServiceError as error:
@@ -791,6 +817,7 @@ async def connect_with_paste(
     """
     try:
         await broker.require_workspace_enabled(session, service)
+        broker.require_connectable_anew(service)
         checked = await broker.check_paste(
             session, service, body.method, body.fields, body.choices
         )
