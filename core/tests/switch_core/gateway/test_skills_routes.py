@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -771,3 +773,429 @@ class TestSkillsCRUDAndAttachments:
                 row, agent, workspace_archived=False, room_settings={}
             )
             assert all("files" not in s for s in entry["definition"]["skills"])
+
+
+class TestSkillsPhase2PR1Routes:
+    async def test_zip_import_confirm_edited_since_import_and_reimport_diff(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        import io
+        import json
+        import zipfile
+        from types import SimpleNamespace
+
+        from starlette.requests import Request
+
+        from switch_core.gateway.skills import (
+            import_skill,
+            reimport_skill,
+        )
+
+        def _zip_bytes(items: list[tuple[str, str]]) -> bytes:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                for name, text in items:
+                    zf.writestr(name, text)
+            return buf.getvalue()
+
+        def _multipart_request(
+            zip_data: bytes, fields: dict[str, str], filename: str = "skill.zip"
+        ) -> Request:
+            boundary = "----testboundary123"
+            body = bytearray()
+            for k, v in fields.items():
+                body.extend(
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                )
+            body.extend(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\nContent-Type: application/zip\r\n\r\n'.encode()
+            )
+            body.extend(zip_data)
+            body.extend(f"\r\n--{boundary}--\r\n".encode())
+            raw = bytes(body)
+            sent = False
+
+            async def receive() -> dict[str, object]:
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": raw, "more_body": False}
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            scope = {
+                "type": "http",
+                "method": "POST",
+                "path": "/gateway/skills/import",
+                "headers": [
+                    (
+                        b"content-type",
+                        f"multipart/form-data; boundary={boundary}".encode(),
+                    )
+                ],
+            }
+            return Request(scope, receive)
+
+        cfg: Any = SimpleNamespace(
+            feature_flags={"skills_github_import": False},
+            outbound_allowed_private_hosts="",
+        )
+        v1_zip = _zip_bytes(
+            [
+                (
+                    "SKILL.md",
+                    "---\nname: release-kit\ndescription: v1\n---\n\n# Release kit\n",
+                ),
+                ("notes.md", "v1 notes"),
+                ("old.md", "to be removed"),
+                ("scripts/run.sh", "echo nope"),
+            ]
+        )
+        v2_zip = _zip_bytes(
+            [
+                (
+                    "SKILL.md",
+                    "---\nname: renamed-kit\ndescription: v2\n---\n\n# Release kit v2\n",
+                ),
+                ("notes.md", "v2 notes"),
+                ("new.md", "brand new"),
+            ]
+        )
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-p2")
+            agent = await add_agent(session, name="rel-bot", owner_id=alice.id)
+
+            # Step 1: skipped file requires confirmation (200) and writes nothing.
+            r1 = await import_skill(
+                _multipart_request(v1_zip, {}),
+                alice,
+                session,
+                session_factory,
+                _SKILL_STORE,
+                cfg,
+            )
+            assert r1.status_code == 200
+            p1 = json.loads(bytes(r1.body))
+            assert p1["requires_confirmation"] is True
+            assert len(p1["skipped_files"]) == 1
+            assert p1["skipped_files"][0]["path"] == "scripts/run.sh"
+            assert await list_skills(alice, session, _SKILL_STORE) == []
+
+            # Step 2: confirm_skipped=true persists (201) with edited_since_import=False.
+            r2 = await import_skill(
+                _multipart_request(v1_zip, {"confirm_skipped": "true"}),
+                alice,
+                session,
+                session_factory,
+                _SKILL_STORE,
+                cfg,
+            )
+            assert r2.status_code == 201
+            created = json.loads(bytes(r2.body))
+            assert created["slug"] == "release-kit"
+            assert created["edited_since_import"] is False
+            assert created["source_kind"] == "zip"
+
+            await attach_skill_to_agent(
+                agent.id, created["id"], alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+
+            # Manual edit flips edited_since_import to True.
+            edited = await update_skill(
+                created["id"],
+                SkillUpdateRequest(
+                    files={"notes.md": "edited by hand", "old.md": "to be removed"}
+                ),
+                alice,
+                session,
+                _SKILL_STORE,
+                session_factory,
+            )
+            assert edited.edited_since_import is True
+
+            # Re-import without confirm=true ALWAYS returns confirmation with diff & edited_since_import.
+            r3 = await reimport_skill(
+                created["id"],
+                _multipart_request(v2_zip, {}),
+                alice,
+                session,
+                session_factory,
+                _SKILL_STORE,
+                cfg,
+            )
+            assert r3.status_code == 200
+            p3 = json.loads(bytes(r3.body))
+            assert p3["requires_confirmation"] is True
+            assert p3["edited_since_import"] is True
+            assert p3["renamed_from"] == "renamed-kit"
+            assert p3["diff"] == {"changed": 2, "added": 1, "removed": 1}
+
+            # Re-import with confirm=true preserves id/slug/attachments and resets edited_since_import.
+            r4 = await reimport_skill(
+                created["id"],
+                _multipart_request(v2_zip, {"confirm": "true"}),
+                alice,
+                session,
+                session_factory,
+                _SKILL_STORE,
+                cfg,
+            )
+            assert r4.status_code == 200
+            p4 = json.loads(bytes(r4.body))
+            assert p4["id"] == created["id"]
+            assert p4["slug"] == "release-kit"
+            assert p4["edited_since_import"] is False
+            assert "name: release-kit" in p4["content"]
+            assert len(p4["attached_agents"]) == 1
+            assert p4["attached_agents"][0]["id"] == agent.id
+
+    async def test_chunked_trust_check_blocks_past_20k_and_records_errored(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from switch_core.db.models import require_tenant_id
+        from switch_core.trust.client import TrustCheckResult, TrustFinding
+        from switch_core.trust.skills import (
+            SkillTrustBlockedError,
+            check_skill_bundle_trust,
+            skills_trust_session_id,
+        )
+
+        class _FakeTrustClient:
+            def __init__(self, mode: str) -> None:
+                self.mode = mode
+                self.seen_room_ids: list[str] = []
+                self.chunk_count = 0
+
+            async def is_active(self, tenant_id: str) -> bool:
+                return True
+
+            async def check(
+                self,
+                *,
+                tenant_id: str,
+                role: str,
+                room_id: str,
+                content: str,
+            ) -> TrustCheckResult:
+                self.seen_room_ids.append(room_id)
+                self.chunk_count += 1
+                if self.mode == "block_secret" and "SECRET_PAYLOAD" in content:
+                    return TrustCheckResult(
+                        outcome="blocked",
+                        policy_id="p1",
+                        policy_name="Default",
+                        findings=(
+                            TrustFinding(
+                                category="secrets",
+                                detector_name="api_key",
+                                severity="high",
+                            ),
+                        ),
+                    )
+                if self.mode == "partial_error" and self.chunk_count == 2:
+                    return TrustCheckResult(
+                        outcome="errored", policy_id="p1", policy_name="Default"
+                    )
+                if self.mode == "alert" and "FLAG_ME" in content:
+                    return TrustCheckResult(
+                        outcome="alerted",
+                        policy_id="p1",
+                        policy_name="Default",
+                        findings=(
+                            TrustFinding(
+                                category="pii",
+                                detector_name="email",
+                                severity="medium",
+                            ),
+                        ),
+                    )
+                return TrustCheckResult(
+                    outcome="ok", policy_id="p1", policy_name="Default"
+                )
+
+        tenant_id = require_tenant_id()
+        # Payload placed at char 22,000 (past 20k limit) is caught by chunking.
+        long_body = ("a" * 22_000) + "SECRET_PAYLOAD" + ("b" * 100)
+        client_block = _FakeTrustClient("block_secret")
+        with pytest.raises(SkillTrustBlockedError) as exc:
+            await check_skill_bundle_trust(
+                sessions=session_factory,
+                tenant_id=tenant_id,
+                slug="big-skill",
+                title="Big",
+                description="desc",
+                content=long_body,
+                files={},
+                client=client_block,  # type: ignore[arg-type]
+            )
+        assert exc.value.file_path == "SKILL.md"
+        assert all(
+            rid == skills_trust_session_id(tenant_id)
+            for rid in client_block.seen_room_ids
+        )
+
+        # Partial error saves as "errored", never "clean".
+        client_err = _FakeTrustClient("partial_error")
+        outcome_err = await check_skill_bundle_trust(
+            sessions=session_factory,
+            tenant_id=tenant_id,
+            slug="err-skill",
+            title="Err",
+            description="desc",
+            content="safe content",
+            files={"a.md": "more"},
+            client=client_err,  # type: ignore[arg-type]
+        )
+        assert outcome_err.status == "errored"
+
+        # Alerted verdict saves as "alerted" with note.
+        client_alert = _FakeTrustClient("alert")
+        outcome_alert = await check_skill_bundle_trust(
+            sessions=session_factory,
+            tenant_id=tenant_id,
+            slug="alert-skill",
+            title="Alert",
+            description="FLAG_ME in description",
+            content="safe body",
+            files={},
+            client=client_alert,  # type: ignore[arg-type]
+        )
+        assert outcome_alert.status == "alerted"
+        assert outcome_alert.note is not None
+
+    async def test_github_three_gate_settings_org_preserves_workspace_value(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from types import SimpleNamespace
+
+        from sqlalchemy import select
+
+        from switch_core.db.models import (
+            AuditEvent,
+            Organization,
+            OrganizationAuditEvent,
+            OrganizationMember,
+            Tenant,
+            require_tenant_id,
+        )
+        from switch_core.db.stores.organization_store import OrganizationStore
+        from switch_core.gateway.skills import (
+            SkillsGitHubImportToggleRequest,
+            get_organization_skills_settings,
+            get_workspace_skills_settings,
+            update_organization_skills_settings,
+            update_workspace_skills_settings,
+        )
+
+        org_store = OrganizationStore()
+        cfg_off: Any = SimpleNamespace(
+            feature_flags={"skills_github_import": False},
+            outbound_allowed_private_hosts="",
+        )
+        cfg_on: Any = SimpleNamespace(
+            feature_flags={"skills_github_import": True},
+            outbound_allowed_private_hosts="",
+        )
+
+        async with session_factory() as session:
+            admin = await add_user(session, name="org-admin")
+            tenant = await session.get(Tenant, require_tenant_id())
+            assert tenant is not None
+            org = Organization(slug="acme-p2", name="Acme")
+            session.add(org)
+            await session.flush()
+            tenant.organization_id = org.id
+            session.add(
+                OrganizationMember(
+                    organization_id=org.id, user_id=admin.id, role="org_admin"
+                )
+            )
+            await session.commit()
+
+            # Flag off -> effective github_import_enabled is False.
+            s_off = await get_workspace_skills_settings(admin, session, cfg_off)
+            assert s_off.server_flag_enabled is False
+            assert s_off.github_import_enabled is False
+
+            # Flag on -> effective is True (both org and workspace default True).
+            s_on = await get_workspace_skills_settings(admin, session, cfg_on)
+            assert s_on.server_flag_enabled is True
+            assert s_on.github_import_enabled is True
+
+            # Turn org off -> workspace effective becomes False, workspace own value stays True!
+            org_off = await update_organization_skills_settings(
+                SkillsGitHubImportToggleRequest(github_import_enabled=False),
+                admin,
+                session,
+                _USER_STORE,
+                org_store,
+                cfg_on,
+            )
+            assert org_off.github_import_enabled is False
+            ws_after_org_off = await get_workspace_skills_settings(
+                admin, session, cfg_on
+            )
+            assert ws_after_org_off.org_github_import_enabled is False
+            assert ws_after_org_off.workspace_github_import_enabled is True
+            assert ws_after_org_off.github_import_enabled is False
+
+            # Workspace admin cannot turn workspace on while org is off.
+            with pytest.raises(HTTPException) as exc:
+                await update_workspace_skills_settings(
+                    SkillsGitHubImportToggleRequest(github_import_enabled=True),
+                    admin,
+                    session,
+                    cfg_on,
+                )
+            assert exc.value.status_code == 403
+
+            # Turning org back on restores workspace's True value.
+            await update_organization_skills_settings(
+                SkillsGitHubImportToggleRequest(github_import_enabled=True),
+                admin,
+                session,
+                _USER_STORE,
+                org_store,
+                cfg_on,
+            )
+            ws_restored = await get_workspace_skills_settings(admin, session, cfg_on)
+            assert ws_restored.github_import_enabled is True
+
+            # Workspace admin toggles workspace off and writes audit event.
+            ws_off = await update_workspace_skills_settings(
+                SkillsGitHubImportToggleRequest(github_import_enabled=False),
+                admin,
+                session,
+                cfg_on,
+            )
+            assert ws_off.github_import_enabled is False
+
+            org_read = await get_organization_skills_settings(
+                admin, session, _USER_STORE, org_store, cfg_on
+            )
+            assert org_read.github_import_enabled is True
+
+            ws_audits = list(
+                (
+                    await session.scalars(
+                        select(AuditEvent).where(
+                            AuditEvent.tenant_id == tenant.id,
+                            AuditEvent.action
+                            == "workspace_skills.github_import_changed",
+                        )
+                    )
+                ).all()
+            )
+            assert len(ws_audits) >= 1
+            org_audits = list(
+                (
+                    await session.scalars(
+                        select(OrganizationAuditEvent).where(
+                            OrganizationAuditEvent.organization_id == org.id,
+                            OrganizationAuditEvent.action
+                            == "organization.skills_github_import_changed",
+                        )
+                    )
+                ).all()
+            )
+            assert len(org_audits) >= 2

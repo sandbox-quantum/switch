@@ -121,6 +121,10 @@ ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 # status answer carries it (CONTROLLER_FEATURE_FLAGS).
 GROK_BUILD = "grok_build"
 
+# Importing skills from public GitHub repositories via codeload.github.com.
+# Off unless the deployment lists it; zip and folder upload are always on.
+SKILLS_GITHUB_IMPORT = "skills_github_import"
+
 # Flags a machine's agent controller acts on itself, what it looks for and
 # runs on the machine: every status answer carries each one's value
 # (`management/service.py`). A controller treats one it is not sent as off.
@@ -195,5 +199,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
         GROK_BUILD,
+        SKILLS_GITHUB_IMPORT,
     }
 )

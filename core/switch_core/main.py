@@ -1026,6 +1026,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     # ── Switch Trust guardrails ──────────────────────────────────────────────
     trust_client, trust_http = build_trust_client(session_factory, config)
+    from switch_core.trust.skills import set_skills_trust_client
+
+    set_skills_trust_client(trust_client)
     trust_signals = TrustSettingsSignals(client=trust_client, bus=signal_bus)
 
     # ── Decision routing ─────────────────────────────────────────────────────

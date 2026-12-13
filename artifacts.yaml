@@ -301,12 +301,16 @@ contracts:
     # `StartWebFlow`). A client sends it only for an entry whose
     # `connect_levels` the server listed, which a server without it never does.
     #
+    # Revision 16 adds Library skill import/re-import routes, source/trust/
+    # edited_since_import fields on skills, and dedicated workspace/org GitHub
+    # skill-import settings (`SkillsGitHubImportToggleRequest`).
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 15, accepts: 2 }
-      switch-console: { speaks: 15, accepts: 1 }
+      switch-core: { speaks: 16, accepts: 2 }
+      switch-console: { speaks: 16, accepts: 1 }
 
   stack-compose:
     description: >-

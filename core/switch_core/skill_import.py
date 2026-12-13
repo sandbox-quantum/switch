@@ -10,6 +10,7 @@ import stat
 import tarfile
 import zipfile
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -287,7 +288,9 @@ def _assemble_skill_bundle(
         issue = classify_skill_file_path_issue(path, allow_main=False)
         if issue is not None:
             code, _ = issue
-            label = _SKIP_REASON_LABELS.get(code, _SKIP_REASON_LABELS["disallowed_type"])
+            label = _SKIP_REASON_LABELS.get(
+                code, _SKIP_REASON_LABELS["disallowed_type"]
+            )
             skipped.append(SkippedFile(path=path, reason=label))
             continue
 
@@ -351,9 +354,9 @@ def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
     return stat.S_ISLNK(mode)
 
 
-def _read_bounded(stream: io.BufferedIOBase | object, limit: int) -> tuple[bytes, bool]:
+def _read_bounded(stream: Any, limit: int) -> tuple[bytes, bool]:
     """Read at most ``limit + 1`` bytes. Returns ``(data, exceeded)``."""
-    chunk = stream.read(limit + 1)  # type: ignore[attr-defined]
+    chunk: bytes = stream.read(limit + 1)
     if len(chunk) > limit:
         return chunk[:limit], True
     return chunk, False
@@ -624,9 +627,7 @@ def _encode_ref(segments: tuple[str, ...]) -> str:
     return "/".join(quote(seg, safe="") for seg in segments)
 
 
-def _canonical_github_url(
-    parsed: ParsedGitHubUrl, ref: str, subpath: str
-) -> str:
+def _canonical_github_url(parsed: ParsedGitHubUrl, ref: str, subpath: str) -> str:
     base = f"https://github.com/{parsed.owner}/{parsed.repo}"
     if parsed.kind == "root":
         return base

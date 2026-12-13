@@ -708,6 +708,7 @@ async def record_verdict(
     tenant_id: str,
     role: Role,
     room_id: str,
+    target_type: str = "room",
 ) -> None:
     """A verdict other than `ok` as a security event: the policy, the room,
     the outcome, the sender's role and what each finding was, never the text
@@ -739,10 +740,10 @@ async def record_verdict(
             SecuritySignal.TRUST_VERDICT,
             tenant_id=tenant_id,
             actor_user_id=context.user_id,
-            target_type="room",
+            target_type=target_type,
             target_id=room_id,
             agent_id=context.agent_id,
-            room_id=room_id,
+            room_id=room_id if target_type == "room" else None,
             details=details,
         )
         return
@@ -752,7 +753,7 @@ async def record_verdict(
             tenant_id=tenant_id,
             actor_user_id=context.user_id,
             action=action,
-            target_type="room",
+            target_type=target_type,
             target_id=room_id,
             details={**details, "agent_id": context.agent_id},
         )

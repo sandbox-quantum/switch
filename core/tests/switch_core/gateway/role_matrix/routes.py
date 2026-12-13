@@ -219,6 +219,28 @@ ROUTES: dict[str, Case] = {
         owner(),
         "Skills are private to their owner; others are told 404.",
     ),
+    "GET /gateway/skills/settings": get(
+        f"{G}/skills/settings",
+        anyone(),
+        why="Every member reads whether GitHub skill import is available; only admins change it.",
+    ),
+    "PATCH /gateway/skills/settings": patch(
+        f"{G}/skills/settings",
+        admins(),
+        json={"github_import_enabled": True},
+    ),
+    "POST /gateway/skills/import": post(
+        f"{G}/skills/import",
+        anyone(ok=403),
+        json={"url": "https://not-github.example/x"},
+        why="GitHub import is off by default; any authenticated member reaches the route.",
+    ),
+    "POST /gateway/skills/{skill_id}/reimport": post(
+        f"{G}/skills/{{skill}}/reimport",
+        owner(ok=403),
+        json={"url": "https://not-github.example/x"},
+        why="Skills are private to their owner; others are told 404.",
+    ),
     "POST /gateway/agents/register": post(
         f"{G}/agents/register",
         SELF,
@@ -666,6 +688,14 @@ ROUTES: dict[str, Case] = {
     ),
     "GET /gateway/organizations/current/guardrails": get(
         f"{G}/organizations/current/guardrails", org_admin()
+    ),
+    "GET /gateway/organizations/current/skills-settings": get(
+        f"{G}/organizations/current/skills-settings", org_admin()
+    ),
+    "PATCH /gateway/organizations/current/skills-settings": patch(
+        f"{G}/organizations/current/skills-settings",
+        org_admin(),
+        json={"github_import_enabled": True},
     ),
     "PUT /gateway/organizations/current/guardrails": put(
         f"{G}/organizations/current/guardrails",

@@ -125,7 +125,7 @@ def classify_skill_file_path_issue(
         if _OS_INVALID_CHARS_RE.search(seg) or seg.endswith((".", " ")):
             return (
                 "os_invalid_name",
-                'Names can\'t contain < > : " | ? * or end with a dot or space.',
+                "Names can't contain < > : \" | ? * or end with a dot or space.",
             )
         stem = seg.split(".", 1)[0].upper()
         if stem in _WINDOWS_RESERVED_NAMES:
@@ -159,7 +159,7 @@ def normalize_skill_file_path(rel_path: str, *, allow_main: bool = False) -> str
         or "\x00" in rel_path
     ):
         raise ValueError(f"invalid skill file path: {rel_path!r}")
-    if any(seg in {"", ".", ".."} for seg in rel_path.split("/")):
+    if any(seg == ".." for seg in rel_path.split("/")):
         raise ValueError(f"invalid skill file path: {rel_path!r}")
     normalized = posixpath.normpath(rel_path)
     if (
@@ -234,10 +234,10 @@ def compute_skill_bundle_sha256(content: str, files: dict[str, str] | None) -> s
     """Canonical SHA-256 of SKILL.md plus sorted (path, content_sha256) pairs."""
     hasher = hashlib.sha256()
     main_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    hasher.update(f"SKILL.md\0{main_hash}\n".encode("utf-8"))
+    hasher.update(f"SKILL.md\0{main_hash}\n".encode())
     for path, text in sorted((files or {}).items()):
         file_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        hasher.update(f"{path}\0{file_hash}\n".encode("utf-8"))
+        hasher.update(f"{path}\0{file_hash}\n".encode())
     return hasher.hexdigest()
 
 
