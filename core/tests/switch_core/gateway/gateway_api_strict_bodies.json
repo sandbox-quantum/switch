@@ -1,5 +1,5 @@
 {
-  "revision": 16,
+  "revision": 17,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -121,6 +121,7 @@
     "switch_core.gateway.rooms.TemplateDocumentRunBody": [
       "filled",
       "inputs",
+      "skill_resolutions",
       "template",
       "template_id",
       "template_name"
@@ -229,6 +230,9 @@
     ],
     "switch_core.gateway.skills.SkillsGitHubImportToggleRequest": [
       "github_import_enabled"
+    ],
+    "switch_core.gateway.templates.TemplatePreviewRequest": [
+      "template"
     ],
     "switch_core.gateway.workspace_services.SwitchBody": [
       "enabled"

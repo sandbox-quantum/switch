@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace as dataclass_replace
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -37,6 +38,7 @@ from switch_core.db.stores.collaboration_bridge_store import CollaborationBridge
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_store import LINKED_CHANNEL_NAME_KEY, RoomStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.decision.room import (
@@ -116,6 +118,10 @@ from switch_core.gateway.schemas import (
     RoomUsersRemoved,
     RoomUsersRequest,
 )
+from switch_core.gateway.skills import (
+    _notify_agent_skills_changed,
+    _nudge_after_commit,
+)
 from switch_core.gateway.templates import readable_template
 from switch_core.private_channel_rooms import notice_poster
 from switch_core.providers.registry import (
@@ -173,6 +179,13 @@ from switch_core.template_runs import (
     one_buddy_per_person,
     opening_rooms_as_made,
     room_ids_of,
+)
+from switch_core.template_skills import (
+    TemplateSkillMissingError,
+    TemplateSkillTrustBlockedError,
+    extract_agent_skills_from_yaml,
+    is_buddy_template,
+    prepare_and_import_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
 
@@ -952,6 +965,8 @@ class TemplateDocumentRunBody(BaseModel):
     # the template's; a Switch Console that does not send it still has a run
     # of an official template recognised by its document.
     template_id: str | None = None
+    # Per-skill clash resolutions from the preview: { "<slot>:<slug>" or "<slug>": "suffix" | "use_existing" }.
+    skill_resolutions: dict[str, str] = Field(default_factory=dict)
 
 
 @router.post("/from-template-document", status_code=201, response_model=None)
@@ -1030,13 +1045,53 @@ async def run_template_document(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     template_id = None if source is None else source.template_id
+    # Validate, Trust-check, and import template skills BEFORE creating any agents or rooms.
+    # switch-buddy's bundled skills remain system skills and bypass Library import.
+    library_skill_ids_by_slot: dict[str, list[str]] = {}
+    new_agent_plans = list(plan.new_agents)
+    if not is_buddy_template(template_id):
+        agent_skills = extract_agent_skills_from_yaml(body.template)
+        if agent_skills:
+            # Close any open read transaction before running Switch Trust checks.
+            await session.commit()
+            try:
+                (
+                    system_by_slot,
+                    library_skill_ids_by_slot,
+                ) = await prepare_and_import_template_skills(
+                    protocol.session_factory,
+                    tenant_id=require_tenant_id(),
+                    owner_id=user.id,
+                    template_id=template_id,
+                    template_slug=body.template_name,
+                    agent_skills=agent_skills,
+                    skill_resolutions=body.skill_resolutions,
+                )
+            except TemplateSkillTrustBlockedError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error_code": "trust_blocked",
+                        "message": str(exc),
+                        "slug": exc.slug,
+                    },
+                ) from exc
+            except (TemplateSkillMissingError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            # Replace inline skills on AgentDefinition with only resolved system skills;
+            # Library skills are attached via agent_user_skills once the agents exist.
+            new_agent_plans = [
+                dataclass_replace(ap, skills=tuple(system_by_slot.get(ap.slot, ())))
+                for ap in new_agent_plans
+            ]
+
     try:
         async with one_buddy_per_person(
             protocol.session_factory,
             require_tenant_id(),
             user.id,
             template_id,
-            plan.new_agents,
+            new_agent_plans,
         ):
             with making_from_template(template_id):
                 result = await _run_as_person(
@@ -1044,12 +1099,32 @@ async def run_template_document(
                     protocol,
                     user,
                     is_admin,
-                    plans=plan.new_agents,
+                    plans=new_agent_plans,
                     document=plan.document,
                     inputs=plan.inputs or None,
                     template_name=body.template_name,
                     room_addressing=plan.room_addressing,
                 )
+            if library_skill_ids_by_slot and isinstance(result, dict):
+                skill_store = SkillStore()
+                attached_agent_ids: list[str] = []
+                async with protocol.session_factory() as attach_session:
+                    for created in result.get("created_agents") or []:
+                        slot = created.get("slot")
+                        aid = created.get("agent_id")
+                        if not slot or not aid:
+                            continue
+                        sids = library_skill_ids_by_slot.get(slot)
+                        if not sids:
+                            continue
+                        for sid in sids:
+                            await skill_store.attach_to_agent(attach_session, aid, sid)
+                        attached_agent_ids.append(aid)
+                    revs = await _notify_agent_skills_changed(
+                        attach_session, attached_agent_ids
+                    )
+                    await attach_session.commit()
+                    _nudge_after_commit(revs)
             if source is not None and isinstance(result, dict):
                 await record_install(
                     protocol.session_factory,
@@ -1059,7 +1134,7 @@ async def run_template_document(
                     document=body.template,
                     inputs=inputs,
                     builtins=builtins,
-                    plans=plan.new_agents,
+                    plans=new_agent_plans,
                     created=result["created_agents"],
                     telemetry=protocol.telemetry,
                     created_by_kind="user",

@@ -305,12 +305,16 @@ contracts:
     # edited_since_import fields on skills, and dedicated workspace/org GitHub
     # skill-import settings (`SkillsGitHubImportToggleRequest`).
     #
+    # Revision 17 adds agent skill provenance & template update fields on skills,
+    # template skill preview (`POST /gateway/templates/{template_id}/preview`),
+    # and `skill_resolutions` on `TemplateDocumentRunBody`.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 16, accepts: 2 }
-      switch-console: { speaks: 16, accepts: 1 }
+      switch-core: { speaks: 17, accepts: 2 }
+      switch-console: { speaks: 17, accepts: 1 }
 
   stack-compose:
     description: >-

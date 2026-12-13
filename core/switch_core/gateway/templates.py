@@ -17,9 +17,10 @@ import logging
 from collections import OrderedDict
 from collections.abc import Sequence
 from functools import lru_cache
-from typing import Annotated, NamedTuple
+from typing import Annotated, Any, NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.agent_templates import TemplateCounts, template_counts
@@ -79,6 +80,10 @@ from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.snapshot import normalise_template_kind
 from switch_core.telemetry.templates import template_of_run
 from switch_core.template_lint import lint_template
+from switch_core.template_skills import (
+    build_template_skill_plan,
+    extract_agent_skills_from_yaml,
+)
 
 router = APIRouter()
 
@@ -579,6 +584,48 @@ async def get_template_content(
             "Content-Security-Policy": UNTRUSTED_FILE_CSP,
         },
     )
+
+
+class TemplatePreviewRequest(BaseModel):
+    """Optional template document override for previewing a template's skill plan."""
+
+    model_config = ConfigDict(extra="forbid")
+    template: str | None = None
+
+
+class TemplatePreviewResponse(BaseModel):
+    skill_plan: list[dict[str, Any]] = Field(default_factory=list)
+
+
+@router.post("/templates/{template_id}/preview", response_model=TemplatePreviewResponse)
+async def preview_template(
+    template_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    template_store: Annotated[TemplateStore, Depends(get_template_store)],
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    body: TemplatePreviewRequest | None = None,
+) -> TemplatePreviewResponse:
+    """Preview which skills a template will attach or import for the current user."""
+    template: Template | OfficialTemplate | None = await _official_or_none(
+        template_id, session, template_store
+    )
+    if template is None:
+        template = await _load_for(
+            "read", session, template_store, template_id, user, is_admin
+        )
+    document = body.template if body is not None and body.template else template.content
+    agent_skills = extract_agent_skills_from_yaml(document)
+    if not agent_skills:
+        return TemplatePreviewResponse(skill_plan=[])
+    plans = await build_template_skill_plan(
+        session,
+        owner_id=user.id,
+        template_id=template.id,
+        template_slug=template.name,
+        agent_skills=agent_skills,
+    )
+    return TemplatePreviewResponse(skill_plan=[p.as_dict() for p in plans])
 
 
 @router.post("/templates/{template_id}/runs", status_code=201)

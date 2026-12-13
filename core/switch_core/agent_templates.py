@@ -44,6 +44,7 @@ from switch_core.template_runs import (
     NewAgentPlan,
     Problem,
 )
+from switch_core.template_skills import parse_template_skill_entries
 from switch_core.template_v2 import compile_v2, is_v2, resource_types
 from switch_core.template_yaml import load_template_yaml
 
@@ -886,25 +887,13 @@ class _Planner:
 
         skills_raw = entry.get("skills") or []
         skills: list[dict[str, str]] = []
-        if not isinstance(skills_raw, list):
-            self.problem(slot, "invalid_skills", "skills is not a list.")
+        skill_specs, skills_err = parse_template_skill_entries(skills_raw)
+        if skills_err is not None:
+            self.problem(slot, "invalid_skills", skills_err)
         else:
-            for item in skills_raw:
-                if (
-                    not isinstance(item, dict)
-                    or not isinstance(item.get("name"), str)
-                    or not item["name"].strip()
-                    or not isinstance(item.get("content"), str)
-                ):
-                    self.problem(
-                        slot,
-                        "invalid_skills",
-                        "each skill must be a mapping with string name and content.",
-                    )
-                    break
-                skills.append(
-                    {"name": item["name"].strip(), "content": item["content"]}
-                )
+            for spec in skill_specs:
+                if spec.kind == "inline":
+                    skills.append({"name": spec.name, "content": spec.content})
 
         if len(self.problems) > before:
             return None

@@ -20,6 +20,7 @@ from switch_core.bridges.agent.operations.context import get_agent_id, get_proto
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.db.models import Agent, AgentDefinition, require_tenant_id
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.official_templates import official_template
 from switch_core.template_installs import (
@@ -32,6 +33,7 @@ from switch_core.template_installs import (
 )
 
 _STORE = TemplateInstallStore()
+_SKILL_STORE = SkillStore()
 
 
 @operation
@@ -82,6 +84,12 @@ async def get_template_status() -> dict[str, Any]:
                 )
             )
         ).scalar_one_or_none()
+        attached_skills = await _SKILL_STORE.list_agent_skills(session, agent_id)
+        skills_with_updates = [
+            {"id": s.id, "slug": s.slug, "title": s.title}
+            for s in attached_skills
+            if s.template_id == install.template_id and s.template_update_available
+        ]
         await _STORE.set_notice(session, resource.id, None)
         await session.commit()
     if official is None or agent is None:
@@ -117,4 +125,5 @@ async def get_template_status() -> dict[str, Any]:
             if name in yours and yours[name] != recommended[name]
         ],
         "permissions": [asdict(held) for held in held_permissions(plan, agent)],
+        "skills_with_updates": skills_with_updates,
     }

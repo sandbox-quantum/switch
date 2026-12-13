@@ -69,6 +69,7 @@ from switch_core.template_installs import (
     render_plans,
 )
 from switch_core.template_runs import NewAgentPlan
+from switch_core.template_skills import update_official_template_imported_skills
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -155,6 +156,16 @@ class TemplateUpdates:
                     for template in official_templates():
                         if template.kind == "agent":
                             await self.update_installs(tenant_id, template)
+                        async with tenant_session(
+                            self._session_factory, tenant_id
+                        ) as skill_session:
+                            affected = await update_official_template_imported_skills(
+                                skill_session,
+                                template_id=template.id,
+                                document=template.content,
+                            )
+                            if affected:
+                                await skill_session.commit()
             except Exception:
                 logger.error(
                     "Could not update the agents of official templates in tenant %s",
