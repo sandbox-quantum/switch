@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import os
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -27,13 +28,16 @@ from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
+    AgentConnectionRecord,
     AgentController,
     AgentDefinition,
     AgentSecret,
     AgentSecretDelivery,
     AgentSecretGrant,
     AgentSessionActivityItem,
+    AgentSessionPlacement,
     AuditEvent,
+    SwitchCoreProcess,
     Tool,
     User,
 )
@@ -652,32 +656,43 @@ class TestHost:
         assert entry["room_id"] is None
         assert "ciphertext" not in log.text
 
+    @pytest.mark.parametrize("lookup", ["placement", "activity"])
+    async def test_a_delivery_names_its_room_only_while_the_agent_is_still_the_owners(
+        self, harness: Harness, client: httpx.AsyncClient, lookup: str
+    ) -> None:
+        setup = await _setup(harness, client)
+        recorded = await client.post(
+            f"/agents/{setup.agent_id}/secret-deliveries",
+            json=_deliveries(await _granted(client, setup)),
+            headers=setup.controller.headers,
+        )
+        assert recorded.status_code == 200, recorded.text
         room_id = await add_room(harness.session_factory, setup.agent_id)
+        await _session_in(harness, setup.agent_id, "session-1", room_id, lookup)
+
+        async def logged_room() -> str | None:
+            log = await client.get(
+                "/gateway/agent-secrets/deliveries", cookies=setup.cookies
+            )
+            [entry] = log.json()["deliveries"]
+            assert entry["session_id"] == "session-1"
+            return entry["room_id"]
+
+        assert await logged_room() == room_id
+
+        # Transfer is refused for a managed agent, so the owner moves in the DB.
+        other = await add_member(harness.session_factory, "grace")
+        later_room = await add_room(harness.session_factory, setup.agent_id)
         async with harness.session_factory() as session:
-            at = datetime.now(UTC)
-            session.add(
-                AgentSessionActivityItem(
-                    tenant_id=TENANT_ZERO_ID,
-                    agent_id=setup.agent_id,
-                    session_id="session-1",
-                    turn_id="turn-1",
-                    item_id="turn",
-                    kind="turn",
-                    revision=1,
-                    status="completed",
-                    title="",
-                    text="",
-                    room_id=room_id,
-                    occurred_at=at,
-                    updated_at=at,
-                )
+            await session.execute(
+                update(Agent)
+                .where(Agent.id == setup.agent_id)
+                .values(owner_id=other.id)
             )
             await session.commit()
-        log = await client.get(
-            "/gateway/agent-secrets/deliveries", cookies=setup.cookies
-        )
-        [entry] = log.json()["deliveries"]
-        assert entry["room_id"] == room_id
+        await _session_in(harness, setup.agent_id, "session-1", later_room, lookup)
+
+        assert await logged_room() is None
 
     async def test_a_grant_replaced_since_it_was_read_is_not_recorded(
         self, harness: Harness, client: httpx.AsyncClient
@@ -717,6 +732,67 @@ class TestHost:
         assert "another machine" in from_new.text
         assert from_old.status_code == 403, from_old.text
         assert await _delivery_rows(harness) == []
+
+
+async def _session_in(
+    harness: Harness, agent_id: str, session_id: str, room_id: str, lookup: str
+) -> None:
+    """`session_id` in `room_id`: placed there now, or having acted there last."""
+    async with harness.session_factory() as session:
+        if lookup == "placement":
+            process_id = f"proc-{uuid.uuid4().hex[:8]}"
+            connection_id = f"conn-{uuid.uuid4().hex[:8]}"
+            session.add(SwitchCoreProcess(id=process_id))
+            await session.flush()
+            session.add(
+                AgentConnectionRecord(
+                    tenant_id=TENANT_ZERO_ID,
+                    id=connection_id,
+                    agent_id=agent_id,
+                    process_id=process_id,
+                    incarnation=1,
+                    scope="all",
+                    delivery_filter="addressed",
+                    spawn_capable=False,
+                    transport="sse",
+                )
+            )
+            await session.flush()
+            await session.execute(
+                delete(AgentSessionPlacement).where(
+                    AgentSessionPlacement.agent_id == agent_id,
+                    AgentSessionPlacement.session_id == session_id,
+                )
+            )
+            session.add(
+                AgentSessionPlacement(
+                    tenant_id=TENANT_ZERO_ID,
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    room_id=room_id,
+                    connection_id=connection_id,
+                )
+            )
+        else:
+            at = datetime.now(UTC)
+            session.add(
+                AgentSessionActivityItem(
+                    tenant_id=TENANT_ZERO_ID,
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    turn_id=f"turn-{uuid.uuid4().hex[:8]}",
+                    item_id="turn",
+                    kind="turn",
+                    revision=1,
+                    status="completed",
+                    title="",
+                    text="",
+                    room_id=room_id,
+                    occurred_at=at,
+                    updated_at=at,
+                )
+            )
+        await session.commit()
 
 
 def _deliveries(*grants: dict[str, Any]) -> dict[str, Any]:

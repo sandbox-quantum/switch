@@ -10,11 +10,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
+    Agent,
     AgentDefinition,
     AgentSecret,
     AgentSecretDelivery,
@@ -271,7 +272,8 @@ class AgentSecretStore:
     ) -> list[tuple[AgentSecretDelivery, str | None]]:
         """The owner's delivery records, newest first, each with the room
         its session is placed in now, else the last one it acted in; None
-        when neither is known."""
+        when neither is known, or when the agent no longer belongs to the
+        owner, whose old record must not name its new owner's rooms."""
         tenant_id = require_tenant_id()
         placed = (
             select(AgentSessionPlacement.room_id)
@@ -296,7 +298,15 @@ class AgentSecretStore:
             .scalar_subquery()
         )
         rows = await session.execute(
-            select(AgentSecretDelivery, func.coalesce(placed, acted))
+            select(
+                AgentSecretDelivery,
+                case((Agent.owner_id == owner_user_id, func.coalesce(placed, acted))),
+            )
+            .outerjoin(
+                Agent,
+                (Agent.tenant_id == AgentSecretDelivery.tenant_id)
+                & (Agent.id == AgentSecretDelivery.agent_id),
+            )
             .where(
                 AgentSecretDelivery.tenant_id == require_tenant_id(),
                 AgentSecretDelivery.owner_user_id == owner_user_id,
