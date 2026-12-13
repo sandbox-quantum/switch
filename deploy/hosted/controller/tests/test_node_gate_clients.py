@@ -487,3 +487,75 @@ def test_check_namespaces_carry_their_own_label_for_squid_never_the_users():
         assert labels["switch.dev/check"] == ns.removeprefix("agents-")
         assert re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?", labels["switch.dev/check"])
         assert "switch.dev/user" not in labels
+
+
+@pytest.mark.parametrize("with_login", [False, True])
+def test_proxy_check_script_routes_both_http_and_https_via_proxy_when_configured(
+    monkeypatch, capsys, with_login
+):
+    import time
+    import urllib.request as u
+
+    from switch_hosted_controller.node_gate_jobs import PROXY
+
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    login = "http://gate-check:" + "a" * 43 + "@squid.egress-proxy.svc:3128"
+    expected_proxy = login if with_login else "http://squid.egress-proxy.svc:3128"
+    plan = [
+        ["DENY", "direct the responder", "http://gate-responder.switch-node-gate.svc:8080/", False],
+        ["DENY", "via proxy the responder", "http://gate-responder.switch-node-gate.svc:8080/", True],
+        ["ALLOW", "pypi", "https://pypi.org/simple/", True],
+    ]
+    monkeypatch.setenv("NODE_IP", "10.0.0.17")
+    monkeypatch.setenv("PROXY_HOST", "squid.egress-proxy.svc")
+    monkeypatch.setenv("PROXY_PORT", "3128")
+    monkeypatch.setenv("PLAN", json.dumps(plan))
+    if with_login:
+        monkeypatch.setenv("PROXY_URL", login)
+    else:
+        monkeypatch.delenv("PROXY_URL", raising=False)
+
+    observed = []
+    real_build_opener = u.build_opener
+
+    def spy_build_opener(*handlers):
+        proxy_handler = next(h for h in handlers if isinstance(h, u.ProxyHandler))
+        opener = real_build_opener(*handlers)
+
+        def fake_open(url, timeout=8):
+            req = u.Request(url)
+            if url.startswith("http://") and hasattr(proxy_handler, "http_open"):
+                proxy_handler.http_open(req)
+            elif url.startswith("https://") and hasattr(proxy_handler, "https_open"):
+                proxy_handler.https_open(req)
+            observed.append((url, dict(proxy_handler.proxies), req.host, req._tunnel_host))
+            raise OSError("refused")
+
+        opener.open = fake_open
+        return opener
+
+    monkeypatch.setattr(u, "build_opener", spy_build_opener)
+    exec(PROXY, {})
+    assert observed == [
+        (
+            "http://gate-responder.switch-node-gate.svc:8080/",
+            {},
+            "gate-responder.switch-node-gate.svc:8080",
+            None,
+        ),
+        (
+            "http://gate-responder.switch-node-gate.svc:8080/",
+            {"http": expected_proxy, "https": expected_proxy},
+            "squid.egress-proxy.svc:3128",
+            None,
+        ),
+        (
+            "https://pypi.org/simple/",
+            {"http": expected_proxy, "https": expected_proxy},
+            "squid.egress-proxy.svc:3128",
+            "pypi.org",
+        ),
+    ]
+    out = capsys.readouterr().out
+    assert "DENY   via proxy the responder" in out
+
