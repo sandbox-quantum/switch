@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertNoShadowingServers,
+  PI_BASE_URL_ENV,
   PI_EXTENSION_SOURCE,
   PI_SESSION_ENV,
   PI_SESSION_KEY,
@@ -74,6 +75,21 @@ describe('the Switch extension', () => {
     await expect(stat(session)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(process.env[PI_SESSION_ENV]).toBeUndefined();
     expect((await load()).registered).toEqual([['switch', remote]]);
+  });
+
+  it('points Pi’s Anthropic and OpenAI providers at the endpoints a login names, keeping their models', async () => {
+    await withSession({});
+    const providers: Array<[string, unknown]> = [];
+    const registerProvider = (name: string, config: unknown) => providers.push([name, config]);
+    await load({ registerProvider });
+    expect(providers).toEqual([]);
+    vi.stubEnv(PI_BASE_URL_ENV.anthropic, 'http://127.0.0.1:7000/anthropic');
+    vi.stubEnv(PI_BASE_URL_ENV.openai, 'http://127.0.0.1:7000/openai/v1');
+    await load({ registerProvider });
+    expect(providers).toEqual([
+      ['anthropic', { baseUrl: 'http://127.0.0.1:7000/anthropic' }],
+      ['openai', { baseUrl: 'http://127.0.0.1:7000/openai/v1' }],
+    ]);
   });
 
   it('lets a tool call run only when the adapter says yes, tied to the turn', async () => {

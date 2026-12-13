@@ -122,7 +122,8 @@ PUT /v1/management/controllers/{id}/status
   → 200 {
       assignment_revision: number,                 // tells the controller if it's behind
       report_within_s: number,
-      controller_release: ControllerRelease | null // the release to run; null = none named
+      controller_release: ControllerRelease | null, // the release to run; null = none named
+      feature_flags?: Record<string, boolean>      // the deployment's flags a controller acts on itself
     }
 ```
 
@@ -147,6 +148,13 @@ Switch Console updates is always told null: one of kind `console` (Console's own
 or one whose last status said `controller.updated_by: "console"` (one Console runs
 on an SSH host, which enrolls as a `daemon`). It ships with Console and updates
 with it.
+
+`feature_flags` carries the flags a controller acts on itself
+(`CONTROLLER_FEATURE_FLAGS` in Core), each on or off: today only `grok_build`,
+which makes the `cursor` provider Grok Build on the machine (it looks for
+`grok` before Cursor's `agent`, installs Grok Build's CLI and takes an xAI API
+key). A controller treats a flag it is not sent as off, and one older than the
+field ignores it.
 
 ```ts
 type StatusReport = {

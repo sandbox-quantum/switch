@@ -3100,3 +3100,85 @@ def test_the_egress_check_never_writes_a_rule_for_a_box_that_has_none():
     assert ("NetworkPolicy", POOL_NS, "agent-egress") not in kube.objects
     assert kube.created == created
     assert "replaced" not in kube.__dict__
+
+
+class MovableRefusingCore(FakeCore):
+    """A Core from before `rollout_movable` only: it takes the inventory and the summary, and refuses that key."""
+
+    def claim(self, report=None):  # type: ignore[no-untyped-def]
+        self.reports.append(report)
+        if report and "rollout_movable" in report:
+            raise _http(422)
+        return self.actions.pop(0) if self.actions else None
+
+
+def _with_rollout(op):  # type: ignore[no-untyped-def]
+    op._rollout_summary = {"image": "a" * 12, "stage": "canary", "boxes": {}, "blocked": []}
+    return op
+
+
+def test_a_core_that_refuses_only_the_movable_boxes_keeps_the_inventory():
+    """Deploying the operator before Core: the claim goes again at once without the movable list, with the inventory
+    and the summary still in it, and the list isn't offered again for an hour."""
+    clock = {"now": 0.0}
+    core = MovableRefusingCore(
+        [{"action_id": "a1", "machine_id": MACHINE, "user_keyed_id": USER, "claim_token": TOKEN}]
+    )
+    op = _with_rollout(
+        BoxOperator(core, FakeKube(), cfg(), clock=lambda: clock["now"], sleep=lambda s: None)
+    )
+    assert op.run_once() is True
+    assert "rollout_movable" in core.reports[0]
+    kept = core.reports[1]
+    assert "rollout_movable" not in kept
+    assert {"boxes_live", "ceiling", "boxes", "rollout"} <= set(kept)
+    before = len(core.reports)
+    op.run_once()
+    assert len(core.reports) == before + 1  # one claim: no refusal, nothing dropped
+    assert "rollout_movable" not in core.reports[-1] and "boxes" in core.reports[-1]
+    clock["now"] += 3601
+    op.run_once()
+    assert "rollout_movable" in core.reports[-2] and "boxes" in core.reports[-1]
+
+
+def test_a_core_that_refuses_the_whole_report_still_gets_the_claim():
+    """An even older Core refuses the inventory too: after dropping the movable list, the old fallback still runs."""
+    core = InventoryRefusingCore(
+        [{"action_id": "a1", "machine_id": MACHINE, "user_keyed_id": USER, "claim_token": TOKEN}]
+    )
+    op = _with_rollout(BoxOperator(core, FakeKube(), cfg(), sleep=lambda s: None))
+    assert op.run_once() is True
+    assert [("rollout_movable" in r, "boxes" in r) for r in core.reports] == [
+        (True, True),
+        (False, True),
+        (False, False),
+    ]
+
+
+def test_a_core_from_before_takes_a_critical_rollout_in_its_own_words():
+    """A critical rollout's summary uses the `critical` stage, which a Core from before refuses with the movable list:
+    the retry sends it as `rest`, with the inventory kept."""
+
+    class OldWordsCore(FakeCore):
+        def claim(self, report=None):  # type: ignore[no-untyped-def]
+            self.reports.append(report)
+            rollout = (report or {}).get("rollout") or {}
+            if "rollout_movable" in (report or {}) or "critical" in repr(rollout):
+                raise _http(422)
+            return self.actions.pop(0) if self.actions else None
+
+    core = OldWordsCore(
+        [{"action_id": "a1", "machine_id": MACHINE, "user_keyed_id": USER, "claim_token": TOKEN}]
+    )
+    op = BoxOperator(core, FakeKube(), cfg(), sleep=lambda s: None)
+    op._rollout_summary = {
+        "image": "a" * 12,
+        "stage": "critical",
+        "boxes": {"critical": {"moved": 2, "waiting_to_wake": 2, "ready": 0}},
+        "blocked": [],
+    }
+    assert op.run_once() is True
+    kept = core.reports[1]
+    assert kept["rollout"]["stage"] == "rest" and "boxes" in kept
+    op.run_once()
+    assert core.reports[-1]["rollout"]["stage"] == "rest"  # sent in its words from then on

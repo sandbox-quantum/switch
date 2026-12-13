@@ -9,7 +9,9 @@ Switch Console is a cross-platform, local-first Electron app for orchestrating m
 coding agents in parallel. Each agent runs in its own session in its location's directory
 (there are no Git worktrees). An agent runs either locally or — when configured remote — on an
 SSH host — through a persistent SDK host. The supported providers are Claude Code,
-Codex, OpenCode, Antigravity, Cursor, DeepSeek Harness, Pi, Kiro CLI and Junie. Local and SSH sessions use the same
+Codex, OpenCode, Antigravity and Cursor, and, as experimental providers behind the server's
+`additional_agent_providers` flag, DeepSeek Harness, Pi, GitHub Copilot, Kiro CLI, Mistral Vibe,
+Goose, Qwen Code, Factory Droid, Cline and Junie. Local and SSH sessions use the same
 adapters, durable commands and transcript recovery. See [SDK sessions](docs/sdk-sessions.md).
 
 ## The name: display vs identity (CHOO-2008)
@@ -253,7 +255,7 @@ pnpm run reset
 
 ## Code Style & Conventions
 
-- Use Node `24.14.0` from `.nvmrc` and `pnpm@10.28.2`.
+- Use Node `24.24.0` from `.nvmrc` and `pnpm@10.28.2`.
 - Use `pnpm` for root project work; do not introduce npm or yarn lockfile churn.
 - Format with `oxfmt`; config is `.oxfmtrc.json`.
 - Keep formatted lines near the configured `printWidth` of 100 characters.

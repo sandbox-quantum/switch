@@ -292,6 +292,18 @@ class RoomDetail(RoomSummary):
     observe_config: dict[str, Any] | None
     agent_ids: list[str]
     agent_statuses: dict[str, str]
+    # What each agent runs with in this room in place of its own settings
+    # (`model`, `advanced_config`, `instructions`, each only when set), by
+    # agent id; an agent that runs here as it does everywhere is left out.
+    agent_room_settings: dict[str, dict[str, Any]] = {}
+    # The agents whose settings for this room the caller may change
+    # (`PUT /rooms/{id}/agents/{agent_id}/settings`): managed agents, for the
+    # room's owner or a room admin, or the agent's own owner.
+    agent_settings_editable: list[str] = []
+    # For each of those agents, its provider's advanced settings a room may
+    # set, as `GET /management/advanced-config` describes a field: what the
+    # form offers, with a select's choices.
+    agent_settings_fields: dict[str, list[dict[str, Any]]] = {}
     roles: list[RoomRoleDetail] = []
     # Agent ids configured to receive `room_join` and `room_leave` events in this room.
     join_event_listeners: list[str] = []
@@ -366,6 +378,16 @@ class RoomAgentsRequest(BaseModel):
 class RoomAgentUpdateRequest(BaseModel):
     # Whether this agent receives `room_join` and `room_leave` events in the room.
     receives_join_events: bool
+
+
+class RoomAgentSettingsRequest(BaseModel):
+    """What an agent runs with in one room in place of its own settings, whole:
+    a field left out is the agent's own again, and none at all has it run in
+    the room as it does everywhere."""
+
+    model: str | None = None
+    advanced_config: dict[str, Any] = {}
+    instructions: str | None = None
 
 
 # The most rooms one bulk request may name. The request is answered once
@@ -1101,6 +1123,11 @@ class BridgeTypeInfo(BaseModel):
     # address of their own (`/messaging/bridges/<id>/events`), which the operator has to
     # give the platform.
     receives_webhooks: bool
+    # For a type that receives webhooks, whether this server has a public
+    # address for the platform to send them to (`MESSAGING_PUBLIC_URL`):
+    # without one its connections show no address and refuse to start. None
+    # for a type that receives none.
+    public_address: bool | None
     config_schema: dict[str, Any]
     # Whether this platform can create channels at all. Read from the adapter
     # class, so it is answerable before any connection of this type exists —
@@ -2134,8 +2161,9 @@ class MemberDetail(BaseModel):
     # What the caller may do with this member (`authz.can_change_workspace_member`):
     # an admin of the workspace, their own row included, never on an
     # organization admin's; and not the workspace's last admin, nor making the
-    # registration service account an admin. That someone still owning agents
-    # can't be removed is checked when it is asked.
+    # registration service account an admin, nor removing it from the
+    # default workspace. That someone still owning agents can't be removed is
+    # checked when it is asked.
     can_change_role: bool
     # Why not, set only when the caller administers the workspace and the
     # flag beside it is false for one of the reasons above.
@@ -2174,6 +2202,9 @@ class OrganizationMemberWorkspace(BaseModel):
     name: str
     role: str
     archived: bool
+    # Why they can't be removed from it, whoever asks: set only for the
+    # agent-registration service account in the default workspace.
+    remove_blocked_reason: str | None
 
 
 class OrganizationMemberAddRequest(BaseModel):

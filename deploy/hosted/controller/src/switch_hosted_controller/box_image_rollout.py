@@ -2,16 +2,22 @@
 
 A box is only ever moved while it's asleep (its `box` StatefulSet at 0 replicas, read again just before the patch,
 so a wake in between is never raced), through `BoxImageKubeApi.update_image`, the one write the cluster lets the
-operator make to an existing box. Order: a box whose image has dropped off `allowed_images` first, then the canary
-boxes, then 10% of the rest, then everything. A batch only starts once every box moved in the batches before it has
-come ready after its next wake; a box that doesn't within `ready_within_s` stops the rollout (an alert) until the
-target changes. `paused` stops it at the next pass.
+operator make to an existing box.
+
+How it moves depends on the update's urgency:
+
+- `low` and `high`: a box whose image has dropped off `allowed_images` first, then the canary boxes, then everyone
+  else. A batch only starts once every box moved in the batches before it has come ready after its next wake.
+- `critical`: no batches. Every asleep box that isn't on the target yet moves on each pass, canaries or not, without
+  waiting for the boxes moved before it, so a box that went quiet fast never waits behind a stage.
+
+Whatever the urgency, a moved box that doesn't come ready within `ready_within_s` of its wake stops the rollout (an
+alert) until the target changes, and `paused` stops it at the next pass.
 """
 
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -21,7 +27,10 @@ from .box_image_update import BoxChanged
 logger = logging.getLogger(__name__)
 
 DEFAULT_READY_WITHIN_S = 15 * 60.0
-STAGES = ("dropped", "canary", "tenth", "rest")
+STAGES = ("dropped", "canary", "rest", "critical")
+URGENCIES = ("critical", "high", "low")
+# A stage the operator once had, as kept in a saved rollout from before: what it stands for now.
+OLD_STAGES = {"tenth": "rest"}
 
 
 class RolloutKube(Protocol):
@@ -40,6 +49,9 @@ class RolloutSettings:
     canary: frozenset[str] = frozenset()  # box namespaces to move first
     paused: bool = False
     ready_within_s: float = DEFAULT_READY_WITHIN_S
+    urgency: str = (
+        "low"  # `URGENCIES`: `critical` moves every asleep box at once, the others go in batches
+    )
 
 
 @dataclass
@@ -66,6 +78,9 @@ class Rollout:
     # `waiting_on_canaries`).
     stage: str | None = None
     blocked: str | None = None
+    # The boxes the last pass would have moved had they been asleep (not saved): Core only puts those to sleep for
+    # the update, so a box waiting its turn isn't stopped and woken again on its old image.
+    movable: frozenset[str] = frozenset()
 
 
 def _images(sts: dict) -> list[Any]:
@@ -116,6 +131,7 @@ def rollout_pass(
     """One pass over the live boxes. Returns the state to keep."""
     if state.image != settings.image:
         state = Rollout(image=settings.image)
+    state.movable = frozenset()
     if settings.paused:
         logger.info("Box image rollout paused.")
         return state
@@ -170,68 +186,102 @@ def rollout_pass(
         for ns, sts in current.items()
         if any(image != settings.image for image in _images(sts))
     }
+    if settings.urgency == "critical":
+        state.movable = frozenset(pending)
+        state.stage = _critical_pass(kube, sorted(pending), settings, state, now) or (
+            "done" if current else "idle"
+        )
+        return state
     stages: dict[str, list[str]] = {s: [] for s in STAGES}
-    later: list[str] = []
     for ns, sts in pending.items():
         stage = _stage_of(ns, _images(sts), settings)
-        (later if stage == "later" else stages[stage]).append(ns)
-    # The 10% batch is taken once; after it, everything left is the last batch.
-    tenth_done = any(m.stage == "tenth" for m in state.moved.values())
-    tenth = 0 if tenth_done or not later else math.ceil(len(later) * 0.1)
-    stages["tenth"], stages["rest"] = later[:tenth], later[tenth:]
-    for stage in STAGES:
+        stages["rest" if stage == "later" else stage].append(ns)
+    movable = set(stages["dropped"])
+    for stage in ("dropped", "canary", "rest"):
         # Dropped images move at once; each later stage waits for every earlier move to come ready.
         if stage != "dropped" and waiting:
             at = max((m.stage for m in waiting), key=STAGES.index)
             break
-        if stage in ("tenth", "rest") and _canary_unproven(state, settings, current):
+        if stage == "rest" and _canary_unproven(state, settings, current):
             # The canary must actually run the new image once before anyone else gets it: a canary that only
             # slept past the wait proves nothing.
-            if stages["tenth"] or stages["rest"]:
+            if stages["rest"]:
                 at, state.blocked = "canary", "waiting_on_canaries"
             break
-        moved_now = 0
-        for ns in stages[stage]:
-            sts = kube.statefulset(ns)  # again, just before the write
-            if sts is None or not _asleep(sts):
-                continue
-            try:
-                # At the version just read (replicas 0): a wake since then
-                # makes the API server refuse it, and the box waits a pass.
-                kube.update_image(ns, settings.image, sts)
-            except BoxChanged:
-                logger.info("Box changed before its image update; next pass: namespace=%s", ns)
-                continue
-            state.moved[ns] = Moved(ns, stage, now)
-            moved_now += 1
-            logger.info("Box moved to the target image: namespace=%s stage=%s", ns, stage)
+        movable.update(stages[stage])
+        moved_now = _move_asleep(kube, stages[stage], stage, settings, state, now)
         if stages[stage]:
             at = stage
             state.blocked = None if moved_now else "no_boxes_asleep"
         if stage != "dropped" and stages[stage]:
-            # One stage per pass, then wait for it. A stage whose boxes are all awake (a canary that never
-            # sleeps) can't move: say so once it has held the rollout up for a while.
-            if moved_now:
-                state.blocked_since = None
-            elif state.blocked_since is None:
-                state.blocked_since = now
-            elif (
-                not state.stalled_alerted
-                and now - state.blocked_since > 2 * settings.ready_within_s
-            ):
-                state.stalled_alerted = True
-                logger.error(
-                    "Box operator ALERT: the box image rollout stage is stalled: stage=%s boxes=%d, none asleep",
-                    stage,
-                    len(stages[stage]),
-                )
+            # One stage per pass, then wait for it.
+            _note_stall(state, stage, len(stages[stage]), moved_now, settings, now)
             break
+    state.movable = frozenset(movable)
     state.stage = at or ("done" if current else "idle")
     return state
 
 
+def _critical_pass(
+    kube: RolloutKube, pending: list[str], settings: RolloutSettings, state: Rollout, now: float
+) -> str | None:
+    """A critical update: every pending box that's asleep moves now, canaries or not, whatever the boxes moved before
+    it are doing. The stage it's at, or None with nothing left to move."""
+    if not pending:
+        return None
+    moved_now = _move_asleep(kube, pending, "critical", settings, state, now)
+    state.blocked = None if moved_now else "no_boxes_asleep"
+    _note_stall(state, "critical", len(pending), moved_now, settings, now)
+    return "critical"
+
+
+def _move_asleep(
+    kube: RolloutKube,
+    namespaces: list[str],
+    stage: str,
+    settings: RolloutSettings,
+    state: Rollout,
+    now: float,
+) -> int:
+    """Move each of `namespaces` that is asleep to the target image. How many moved."""
+    moved_now = 0
+    for ns in namespaces:
+        sts = kube.statefulset(ns)  # again, just before the write
+        if sts is None or not _asleep(sts):
+            continue
+        try:
+            # At the version just read (replicas 0): a wake since then
+            # makes the API server refuse it, and the box waits a pass.
+            kube.update_image(ns, settings.image, sts)
+        except BoxChanged:
+            logger.info("Box changed before its image update; next pass: namespace=%s", ns)
+            continue
+        state.moved[ns] = Moved(ns, stage, now)
+        moved_now += 1
+        logger.info("Box moved to the target image: namespace=%s stage=%s", ns, stage)
+    return moved_now
+
+
+def _note_stall(
+    state: Rollout, stage: str, boxes: int, moved_now: int, settings: RolloutSettings, now: float
+) -> None:
+    """A stage whose boxes are all awake (a canary that never sleeps) can't move: say so once it has held the
+    rollout up for a while."""
+    if moved_now:
+        state.blocked_since = None
+    elif state.blocked_since is None:
+        state.blocked_since = now
+    elif not state.stalled_alerted and now - state.blocked_since > 2 * settings.ready_within_s:
+        state.stalled_alerted = True
+        logger.error(
+            "Box operator ALERT: the box image rollout stage is stalled: stage=%s boxes=%d, none asleep",
+            stage,
+            boxes,
+        )
+
+
 # The rollout's stage words as the metrics name them (`switch.hosted.rollout_stage` in Core).
-SUMMARY_STAGES = {"dropped": "dropped", "canary": "canary", "tenth": "ten_percent", "rest": "rest"}
+SUMMARY_STAGES = {"dropped": "dropped", "canary": "canary", "rest": "rest", "critical": "critical"}
 
 
 def short_digest(image: str) -> str | None:
@@ -268,9 +318,26 @@ def rollout_summary(state: Rollout, paused: bool) -> dict[str, Any]:
         blocked.append("stopped_box_not_ready")
     if state.blocked is not None and not paused and state.stopped is None:
         blocked.append(state.blocked)
+    if not boxes["critical"]["moved"]:
+        del boxes[
+            "critical"
+        ]  # only a critical update has it, so a Core from before never sees it otherwise
     return {
         "image": short_digest(state.image),
         "stage": SUMMARY_STAGES.get(stage, stage),
         "boxes": boxes,
         "blocked": blocked,
     }
+
+
+def summary_for_older_core(summary: dict[str, Any]) -> dict[str, Any]:
+    """The summary in the words a Core from before the `critical` stage takes: a critical update's boxes counted
+    as `rest`, as is its stage."""
+    boxes = {word: dict(counts) for word, counts in summary["boxes"].items() if word != "critical"}
+    critical = summary["boxes"].get("critical")
+    if critical is not None:
+        rest = boxes.setdefault("rest", {"moved": 0, "waiting_to_wake": 0, "ready": 0})
+        for key, value in critical.items():
+            rest[key] = rest.get(key, 0) + value
+    stage = "rest" if summary["stage"] == "critical" else summary["stage"]
+    return {**summary, "stage": stage, "boxes": boxes}

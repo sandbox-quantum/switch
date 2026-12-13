@@ -14,7 +14,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useNavigate, useParams, useSearchParams } from "react-router";
 import { agentPath } from "../../data/agentPaths";
 import {
   type AgentDetail,
@@ -24,6 +24,7 @@ import {
   updateAgentOptions,
 } from "../../data/api";
 import { useAgent, useKnownAgentTypes } from "../../data/hooks";
+import { useManagedAgent } from "../../data/useManagedAgent";
 import {
   EM_DASH,
   MONO_SX,
@@ -39,6 +40,7 @@ import { sessionPlace, sessionRunner } from "./sessionLabels";
 import AgentAddressingSetting from "./AgentAddressingSetting";
 import MidTurnDeliverySection from "./MidTurnDeliverySection";
 import AgentManagementSection from "./AgentManagementSection";
+import AgentSkillsSection from "./AgentSkillsSection";
 import ServiceAccessSection from "./ServiceAccessSection";
 
 // Presence of an agent within a room — mirrors the room detail page so the two
@@ -76,14 +78,26 @@ function StatusDot({ color, title }: { color: string; title?: string }) {
 
 export default function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { data: agent, loading, error, errorStatus, refetch } = useAgent(agentId);
-  const { user } = useAuth();
+  const { user, capabilities } = useAuth();
+  const ownedByViewer = Boolean(agent && agent.owner_id !== null && agent.owner_id === user?.id);
+  const { data: managedAgent } = useManagedAgent(
+    capabilities.features.agent_management && ownedByViewer && agent ? agent.id : null,
+  );
+  const showSkills = Boolean(ownedByViewer && managedAgent);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameNotice, setRenameNotice] = useState<{
     severity: "success" | "warning";
     lines: string[];
   } | null>(null);
+
+  useEffect(() => {
+    if (showSkills && searchParams.get("section") === "skills") {
+      document.getElementById("skills")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [showSkills, searchParams]);
 
   if (loading) {
     return (
@@ -121,7 +135,7 @@ export default function AgentDetailPage() {
 
   return (
     <Box>
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton onClick={() => navigate("/agents")} size="small" aria-label="Back to agents">
           <ArrowLeft size="1em" />
         </IconButton>
@@ -207,6 +221,13 @@ export default function AgentDetailPage() {
           canGrant={agent.can_grant_services}
           onAgentUpdated={refetch}
         />
+        {showSkills && (
+          <>
+            <Divider />
+            <Typography variant="h6">Skills</Typography>
+            <AgentSkillsSection agentId={agent.id} managedAgent={managedAgent} />
+          </>
+        )}
         {agent.known_agent_type && (
           <>
             <Divider />
@@ -267,7 +288,7 @@ function InfoLine({
   mono?: boolean;
 }) {
   return (
-    <Typography variant="body2" color="text.secondary">
+    <Typography variant="body2" sx={{ color: "text.secondary" }}>
       <strong>{label}:</strong>{" "}
       {value ? (
         <Box component="span" sx={mono ? MONO_SX : undefined}>
@@ -385,7 +406,7 @@ function OptionsSection({
       {!agent.can_manage ? (
         // The server sends its options, which hold where it runs on its
         // owner's machine, to its owner (or the operator) alone.
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Only the agent's owner can see its options.
         </Typography>
       ) : typesLoading ? (
@@ -402,7 +423,7 @@ function OptionsSection({
       ) : (
         <>
           {!canEdit && (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Only the agent's owner can edit these options.
             </Typography>
           )}
@@ -444,7 +465,7 @@ export function SessionsSection({ sessions }: { sessions: AgentSessionDetail[] }
         Sessions ({liveCount} live / {sessions.length})
       </Typography>
       {sessions.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No active sessions.
         </Typography>
       ) : (
@@ -470,12 +491,10 @@ function SessionRow({ session }: { session: AgentSessionDetail }) {
   return (
     <Stack
       direction="row"
-      alignItems="center"
       spacing={1.5}
-      onClick={
-        clickable ? () => navigate(`/rooms/${session.room_id}`) : undefined
-      }
+      onClick={clickable ? () => navigate(`/rooms/${session.room_id}`) : undefined}
       sx={{
+        alignItems: "center",
         px: 1.5,
         py: 0.75,
         borderRadius: 1,
@@ -484,6 +503,7 @@ function SessionRow({ session }: { session: AgentSessionDetail }) {
         borderLeft: isLive ? `4px solid ${meta.color}` : undefined,
         bgcolor: isLive ? "action.hover" : undefined,
         opacity: isLive ? 1 : 0.55,
+
         ...(clickable && {
           cursor: "pointer",
           "&:hover": { bgcolor: "action.hover" },
@@ -527,11 +547,11 @@ function SessionRow({ session }: { session: AgentSessionDetail }) {
           }}
         />
       ) : (
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
           {meta.label}
         </Typography>
       )}
-      <Typography variant="caption" color="text.secondary">
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
         last seen {formatDateTime(session.last_seen_at)}
       </Typography>
     </Stack>
@@ -545,7 +565,7 @@ function RoomsSection({ rooms }: { rooms: AgentRoomMembership[] }) {
         Rooms ({rooms.length})
       </Typography>
       {rooms.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Not in any room.
         </Typography>
       ) : (
@@ -568,10 +588,10 @@ function RoomRow({ room }: { room: AgentRoomMembership }) {
   return (
     <Stack
       direction="row"
-      alignItems="center"
       spacing={1.5}
       onClick={() => navigate(`/rooms/${room.room_id}`)}
       sx={{
+        alignItems: "center",
         px: 1.5,
         py: 0.75,
         borderRadius: 1,
@@ -596,7 +616,7 @@ function RoomRow({ room }: { room: AgentRoomMembership }) {
       {room.archived && (
         <Chip label="archived" size="small" variant="outlined" />
       )}
-      <Typography variant="caption" color="text.secondary">
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
         {meta.label}
       </Typography>
     </Stack>
@@ -618,11 +638,11 @@ function ListSection({
         {title}
       </Typography>
       {items.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {empty}
         </Typography>
       ) : (
-        <Stack direction="row" flexWrap="wrap" gap={0.5}>
+        <Stack direction="row" sx={{ flexWrap: "wrap", gap: 0.5 }}>
           {items.map((item) => (
             <Chip
               key={item.name}
@@ -645,7 +665,7 @@ function SubagentsSection({ children }: { children: AgentSummary[] }) {
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Subagents ({children.length})
       </Typography>
-      <Stack direction="row" flexWrap="wrap" gap={0.5}>
+      <Stack direction="row" sx={{ flexWrap: "wrap", gap: 0.5 }}>
         {children.map((child) => (
           <Chip
             key={child.id}

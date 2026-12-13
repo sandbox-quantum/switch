@@ -210,7 +210,9 @@ export function ConnectionsStep({
       <ServiceConnectStep
         calls={serverServiceCalls(serverId)}
         connection={opened}
+        levels={opened.connect_levels}
         reconnecting={false}
+        agentsOn={[]}
         startOn={null}
         onBack={back}
       />

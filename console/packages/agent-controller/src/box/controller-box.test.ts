@@ -8,6 +8,7 @@ import {
   generateSealingKeyPair,
   HUB_CLOSE,
   HUB_PROTOCOL,
+  providerRuntimeIds,
   sealProviderLogin,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -289,7 +290,18 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
-  it('holds a login given while a turn runs, then restarts once, unasked, within a status poll of the turn ending', async () => {
+  it('holds a login change given while a turn runs, then restarts once, unasked, within a status poll of the turn ending', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.sealedLogins.set('claude', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'claude',
+        login: { kind: 'setup-token', credential: 'sk-ant-oat-first' },
+      }),
+    });
     runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
@@ -300,7 +312,7 @@ describe('runController in box mode', () => {
     health.busy = ['session-1'];
 
     core.sealedLogins.set('claude', {
-      revision: 1,
+      revision: 2,
       sealed: sealProviderLogin({
         publicKey: core.publicKey!,
         controllerId: core.controllerId,
@@ -312,7 +324,7 @@ describe('runController in box mode', () => {
       id: 'op-give',
       kind: 'provider.login',
       agent_id: null,
-      params: { provider: 'claude', method: 'sealed', revision: 1 },
+      params: { provider: 'claude', method: 'sealed', revision: 2 },
       created_at: '2026-01-01T00:00:00Z',
     });
     core.push('operation.pending', {
@@ -383,8 +395,12 @@ describe('runController in box mode', () => {
     runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(boxDeps(), stop.signal);
+    // The credentials are written before the host launches, so wait for the
+    // launch itself before counting.
     await waitFor(
-      () => runtime.credentials.get('agent-1')?.providerLogin?.revision === '1',
+      () =>
+        runtime.launches('agent-1').at(-1)?.template.start.input.env.CLAUDE_CODE_OAUTH_TOKEN ===
+        'sk-ant-oat-given',
       'the agent on the given login'
     );
     const launches = runtime.launches('agent-1').length;
@@ -411,9 +427,15 @@ describe('runController in box mode', () => {
       () => runtime.credentials.get('agent-1')?.providerLogin === null,
       'the credentials without the login'
     );
-    await waitFor(() => runtime.launches('agent-1').length > launches, 'the host restarted');
-    expect(runtime.launches('agent-1').at(-1)!.template.start.input.env).not.toHaveProperty(
-      'CLAUDE_CODE_OAUTH_TOKEN'
+    // A launch already under way with the login may land first on a loaded
+    // machine; the host is restarted without it after that.
+    await waitFor(
+      () =>
+        runtime.launches('agent-1').length > launches &&
+        !(
+          'CLAUDE_CODE_OAUTH_TOKEN' in runtime.launches('agent-1').at(-1)!.template.start.input.env
+        ),
+      'the host restarted without the login'
     );
     stop.abort();
     expect(await running).toBe('stopped');
@@ -421,7 +443,15 @@ describe('runController in box mode', () => {
 
   it('refuses a browser sign-in for a provider the box does not carry', async () => {
     core.setAssignment({ revision: 1, agents: [] });
+    // Pi offered (its server's flag on), but signed in on a box only with a key.
+    core.offeredProviders = providerRuntimeIds();
     running = runController(boxDeps(), stop.signal);
+    // Until a status answer names the flagged providers, the box runs none of
+    // them and would refuse Pi for that instead.
+    await waitFor(
+      () => core.statusReports.some((report) => report.providers.some((p) => p.provider === 'pi')),
+      'Pi offered'
+    );
     const refused = ['pi'];
     for (const provider of refused) {
       core.addOperation({
@@ -868,6 +898,16 @@ describe('runController on a split box with the provider gateway', () => {
     expect(JSON.stringify(probe.env)).not.toContain('REAL');
     expect(probe.env.ANTHROPIC_API_KEY?.startsWith('swpg_')).toBe(true);
     probe.done();
+    // A key its provider's agents hold on a box is checked as they hold it.
+    const kept = (await probeEnv!('copilot', {
+      status: 'connected',
+      provider: 'copilot',
+      revision: '1',
+      kind: 'api-key',
+      credential: 'github_pat_given',
+    } as never)) as { env: Record<string, string>; done: () => void };
+    expect(kept.env).toEqual({ COPILOT_GITHUB_TOKEN: 'github_pat_given' });
+    kept.done();
   });
 });
 
@@ -911,10 +951,99 @@ describe('runController with the provider gateway, for agents of two people', ()
     stop.abort();
     expect(await running).toBe('stopped');
   });
+
+  it('offers no flagged provider until its server names it: none of its operations or agents run', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.sealedLogins.set('copilot', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'copilot',
+        login: { kind: 'api-key', credential: 'github_pat_given' },
+      }),
+      sealed_by: 'user-ada',
+    } as never);
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    const ada = agent(1, { owner_id: 'user-ada' });
+    core.setAssignment({
+      revision: 1,
+      agents: [{ ...ada, definition: { ...ada.definition, provider: 'copilot' } }],
+    });
+    // A server with `additional_agent_providers` off names only the five.
+    core.offeredProviders = ['claude', 'codex', 'opencode', 'cursor', 'antigravity'];
+    running = runController(boxDeps({ providerGateway: true }), stop.signal);
+    core.addOperation({
+      id: 'op-copilot',
+      kind: 'provider.login',
+      agent_id: null,
+      params: { provider: 'copilot', method: 'sealed' },
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-copilot',
+      kind: 'provider.login',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-copilot'), 'the login answered');
+    expect(core.results.get('op-copilot')).toMatchObject({
+      outcome: 'failed',
+      error: { code: 'validation_error' },
+    });
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    for (const report of core.statusReports)
+      expect(report.providers.map((p) => p.provider)).not.toContain('copilot');
+    expect(runtime.launches('agent-1')).toEqual([]);
+    expect(runtime.loginProbes.some((login) => login.provider === 'copilot')).toBe(false);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('hands a kept provider’s given key to its agents’ environment, and no gateway token', async () => {
+    core.offeredProviders = providerRuntimeIds();
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.sealedLogins.set('copilot', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'copilot',
+        login: { kind: 'api-key', credential: 'github_pat_given' },
+      }),
+      sealed_by: 'user-ada',
+    } as never);
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    const ada = agent(1, { owner_id: 'user-ada' });
+    core.setAssignment({
+      revision: 1,
+      agents: [{ ...ada, definition: { ...ada.definition, provider: 'copilot' } }],
+    });
+    running = runController(boxDeps({ providerGateway: true }), stop.signal);
+    await waitFor(
+      () =>
+        runtime
+          .launches('agent-1')
+          .some((launch) => launch.template.start.input.env?.COPILOT_GITHUB_TOKEN),
+      'the agent started on the given key'
+    );
+    expect(runtime.credentials.get('agent-1')?.gateway).toBeUndefined();
+    expect(runtime.credentials.get('agent-1')?.providerLogin).toMatchObject({
+      provider: 'copilot',
+      kind: 'api-key',
+    });
+    expect(runtime.launches('agent-1').at(-1)!.template.start.input.env).toMatchObject({
+      COPILOT_GITHUB_TOKEN: 'github_pat_given',
+    });
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
 });
 
 describe('frontable', () => {
-  it('takes as usable exactly the logins the gateway fronts', () => {
+  it('takes as usable exactly the logins the gateway fronts, and kept keys', () => {
     const gateway = {
       vertex: new VertexTokenCache(),
       chatgpt: new ChatgptTokenCache(
@@ -936,5 +1065,16 @@ describe('frontable', () => {
     expect(frontable(given('claude', 'api-key', 'sk-ant-api'), gateway)).toBe(true);
     // Unreadable: left to the usual sign-in check, which says what is wrong.
     expect(frontable(given('claude', 'vertex', 'not json'), gateway)).toBe(true);
+    // A key its provider's agents hold on the box; but no key for a provider a box signs in by browser.
+    const other = (provider: string) =>
+      ({
+        status: 'connected',
+        provider,
+        revision: '1',
+        kind: 'api-key',
+        credential: 'k',
+      }) as GivenLogin;
+    expect(frontable(other('copilot'), gateway)).toBe(true);
+    expect(frontable(other('cursor'), gateway)).toBe(false);
   });
 });

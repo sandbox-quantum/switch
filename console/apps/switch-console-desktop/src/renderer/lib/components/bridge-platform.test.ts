@@ -106,6 +106,7 @@ describe('platforms a server describes', () => {
     docsSlug: 'dummy-chat',
     iconSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"></svg>',
     receivesWebhooks: true,
+    publicAddress: true,
     fields: [],
     channelCreationSupported: false,
     directorySearchSupported: false,

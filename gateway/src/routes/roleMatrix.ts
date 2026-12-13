@@ -94,6 +94,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/resources/references/:id", EVERYONE),
   page("/resources/documents/:id", EVERYONE),
   page("/resources/packages/:id", EVERYONE),
+  page("/resources/skills/:id", EVERYONE),
   page("/templates", EVERYONE),
   page("/templates/:id", EVERYONE),
   page("/agents", EVERYONE),

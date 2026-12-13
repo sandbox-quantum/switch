@@ -452,4 +452,4 @@ async def test_a_press_discord_would_not_acknowledge_is_not_acted_on(
         await adapter._handle_interaction(press)  # type: ignore[arg-type]
 
     assert seen == []
-    assert "not acknowledged in time" in caplog.text
+    assert "would not accept the acknowledgement" in caplog.text

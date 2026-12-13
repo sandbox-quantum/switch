@@ -1796,6 +1796,7 @@ class RoomService:
             "room_created",
             as_owners(buddy.owner) if buddy is not None else current_attribution(),
             {
+                "room_ref": room.id,
                 "template": template_of_room(
                     config.from_template, config.template_name
                 ),
@@ -2052,6 +2053,7 @@ class RoomService:
             self._telemetry,
             "room_deleted",
             {
+                "room_ref": room.id,
                 "bridge_platform": await self._bridge_platform(bridge_id),
                 "channel_type": normalise_channel_type(room.channel_type),
                 "created_by_kind": normalise_actor_kind(
@@ -2489,6 +2491,7 @@ class RoomService:
             self._telemetry,
             "room_archived",
             {
+                "room_ref": room.id,
                 "bridge_platform": await self._bridge_platform(room.bridge_id),
                 "age_days": age_days(room.created_at),
                 "was_ever_active": await self._was_ever_active(room.tenant_id, room_id),
@@ -2537,6 +2540,7 @@ class RoomService:
                 self._telemetry,
                 "room_archived",
                 {
+                    "room_ref": room.id,
                     "bridge_platform": platforms[room.bridge_id],
                     "age_days": age_days(room.created_at),
                     "was_ever_active": await self._was_ever_active(tenant_id, room.id),
@@ -2985,6 +2989,55 @@ class RoomService:
             await self._tell_channel_setup(room, channel_setup_note)
 
         logger.info("Linked bridge %s to room %s", bridge_id, room_id)
+
+    async def unbridge_buddy_chats(
+        self, session: AsyncSession, account: ExternalUser, owner_id: str
+    ) -> list[tuple[str, str]]:
+        """Unbridge, in `session`, each room that is `owner_id`'s chat with
+        their switch-buddy, reached from the chat account `account`, as that
+        account stops leading to them: the chat is no longer theirs, and
+        nothing more of the room reaches it. Only on a platform whose direct
+        chats with the app are buddy chats (`direct_chats_are_buddy_chats`);
+        the room stays, as a room of Switch alone.
+
+        The rooms and their transport ids, for `buddy_chats_unbridged` once
+        `session` has committed."""
+        bridge = await self._collab_bridge_store.get(session, account.bridge_id)
+        if bridge is None:
+            raise ValueError(f"Bridge not found: {account.bridge_id}")
+        # A platform switched off here carries none of its chats; once it is
+        # back on, a chat's next message lets its room go.
+        adapter = self._collab_lifecycle.adapter_class(bridge.type)
+        if adapter is None or not adapter.direct_chats_are_buddy_chats:
+            return []
+        rooms = await self._room_store.direct_rooms_reached_from(
+            session,
+            bridge_id=account.bridge_id,
+            client_id=account.client_id,
+            owner_id=owner_id,
+        )
+        for room in rooms:
+            await self._room_store.clear_bridge(session, room.id)
+        return [(room.id, room.transport_room_id) for room in rooms]
+
+    def buddy_chats_unbridged(
+        self, bridge_id: str, rooms: list[tuple[str, str]]
+    ) -> None:
+        """Stop carrying the rooms `unbridge_buddy_chats` unbridged, here and
+        in every other process, once that has committed."""
+        if not rooms:
+            return
+        collaboration_core = self._collab_lifecycle.get(bridge_id)
+        if collaboration_core:
+            for room_id, transport_room_id in rooms:
+                collaboration_core.remove_room_mapping(room_id, transport_room_id)
+        self._collab_lifecycle.rooms_changed(bridge_id)
+        logger.info(
+            "Unlinked bridge %s from buddy chat rooms %s: their owner unlinked "
+            "the chat account",
+            bridge_id,
+            ", ".join(room_id for room_id, _ in rooms),
+        )
 
     async def unlink_bridge_from_room(self, room_id: str) -> None:
         async with self._session_factory() as session:

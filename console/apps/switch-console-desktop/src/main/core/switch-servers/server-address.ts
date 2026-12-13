@@ -202,7 +202,7 @@ function registrableDomain(hostname: string): string | null {
  * `switch-gateway.example.com` beside `switch-api.example.com`, but not
  * `evil.ngrok.app` beside `acme.ngrok.app`, nor `evil.co.uk` beside
  * `acme.co.uk`. */
-function onTheSameDomain(a: string, b: string): boolean {
+export function onTheSameDomain(a: string, b: string): boolean {
   const [hostA, hostB] = [new URL(a).hostname, new URL(b).hostname];
   if (hostA === hostB) return true;
   const domain = registrableDomain(hostA);

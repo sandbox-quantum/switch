@@ -52,7 +52,7 @@ export type ConnectorCardView = {
   busy: boolean;
 };
 
-export type ConnectorIconSize = 'md' | 'lg' | 'xl';
+export type ConnectorIconSize = 'sm' | 'md' | 'lg' | 'xl';
 
 /** A connector's logo on its tile, drawn by the app from its own marks. */
 export type ConnectorIcon = ComponentType<{ slug: string; name: string; size: ConnectorIconSize }>;

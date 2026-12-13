@@ -1,0 +1,47 @@
+
+    __( O)>  ● new session · openai test-model
+   \____)    20261209_3 · /work
+     L L     goose is ready
+{
+  "messages": [
+    {
+      "id": null,
+      "role": "user",
+      "created": 1796839301,
+      "content": [
+        {
+          "type": "text",
+          "text": "Reply with the word OK and nothing else."
+        }
+      ],
+      "metadata": {
+        "userVisible": true,
+        "agentVisible": true
+      }
+    },
+    {
+      "id": "msg_9e80ce9b-72c2-435a-826c-bdfe547ca0fe",
+      "role": "assistant",
+      "created": 1796839308,
+      "content": [
+        {
+          "type": "error",
+          "kind": "other",
+          "message": "Network error: Could not connect to 127.0.0.1:9 — check your network connection and try again.\n\nPlease resend your message to try again."
+        }
+      ],
+      "metadata": {
+        "userVisible": true,
+        "agentVisible": false
+      }
+    }
+  ],
+  "metadata": {
+    "total_tokens": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "status": "error"
+  }
+}

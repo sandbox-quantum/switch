@@ -124,6 +124,27 @@ describe('LauncherRunner', () => {
       ]);
   });
 
+  it('lets a kept provider’s own key through for an agent on that provider only', async () => {
+    const key = { COPILOT_GITHUB_TOKEN: 'github_pat_real' };
+    expect(credentialsCrossing(key, ['COPILOT_GITHUB_TOKEN'])).toEqual([]);
+    expect(credentialsCrossing(key)).toEqual(['COPILOT_GITHUB_TOKEN']);
+    // Only the named variable: anything else with it is still refused.
+    expect(
+      credentialsCrossing({ ...key, ANTHROPIC_API_KEY: 'sk-ant-real' }, ['COPILOT_GITHUB_TOKEN'])
+    ).toEqual(['ANTHROPIC_API_KEY']);
+    const launch = (provider: string) =>
+      ({
+        start: { provider, input: { cwd: '/data/workspaces/a', env: { ...key } } },
+      }) as unknown as SharedHostConfig;
+    const { runner, orders } = setup();
+    await runner.launch(AGENT, launch('copilot'), options);
+    expect(orders).toHaveLength(1);
+    await expect(runner.launch(AGENT, launch('claude'), options)).rejects.toThrow(
+      /COPILOT_GITHUB_TOKEN/
+    );
+    expect(orders).toHaveLength(1);
+  });
+
   it('leaves variables that carry no credential alone', () => {
     expect(
       credentialsCrossing({
@@ -233,6 +254,16 @@ describe('LauncherRunner', () => {
       observation: { alive: false, health: null, failure: 'rm -rf / please', outdated: false },
     }));
     expect((await words.runner.observe(AGENT)).failure).toBe('The agent host reported a failure.');
+    for (const proto of ['toString', 'valueOf', 'constructor', '__proto__']) {
+      const protoFailure = setup(() => ({
+        ok: true,
+        observation: { alive: false, health: null, failure: proto, outdated: false },
+      }));
+      expect((await protoFailure.runner.observe(AGENT)).failure).toBe(
+        'The agent host reported a failure.'
+      );
+      expect(failureLine(proto)).toBe('The agent host reported a failure.');
+    }
     // An extra field, or a failure past 64 characters: not taken at all.
     for (const observation of [
       { alive: true, health: null, failure: null, outdated: false, configured: { cwd: '/etc' } },

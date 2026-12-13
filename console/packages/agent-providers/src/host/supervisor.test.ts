@@ -196,5 +196,18 @@ it('kills a worker that will not stop when asked, and everything it started', as
   await supervising;
 
   expect(Date.now() - started).toBeGreaterThanOrEqual(CHILD_STOP_GRACE_MS - 500);
-  expect(() => process.kill(pid, 0)).toThrow();
+  // Killed, it lingers as a zombie until whoever inherited it reaps it.
+  await expect
+    .poll(
+      () => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 5_000 }
+    )
+    .toBe(false);
 }, 30_000);

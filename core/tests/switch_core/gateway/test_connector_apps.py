@@ -64,7 +64,11 @@ from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_SECRET,
     FakeGoogle,
 )
-from tests.switch_core.connections.service_harness import agent_with_key, bound_to
+from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
+    agent_with_key,
+    bound_to,
+)
 from tests.switch_core.connections.standing import read_only, reconnect_reason
 from tests.switch_core.management.harness import Harness, build_harness, cookies_for
 
@@ -262,7 +266,7 @@ class World:
         # Settings beyond the public URL, such as a configured GitHub App.
         self.config: dict[str, object] = {}
         # The catalog as the server offers it, after SERVICE_ACCESS_PROFILES.
-        self.catalog: dict[str, Connection] = CATALOG
+        self.catalog: dict[str, Connection] = BEFORE_SPLIT_CATALOG
         self.harness: Harness = build_harness(session_factory)
         self.session_factory = session_factory
 
@@ -1463,7 +1467,7 @@ class TestImportAndRemove:
         assert google["server_setup_needed"] is True
         assert google["unavailable_code"] == "app_not_set_up"
         assert google["unavailable_reason"] == (
-            "Google Workspace's connector app isn't set up on this server yet. "
+            "Google's connector app isn't set up on this server yet. "
             "Whoever runs Switch can set it up."
         )
         assert [event.action for event in await _audit(session_factory)] == [
@@ -1598,6 +1602,61 @@ class TestCheckAndImpact:
         ) == (3, 2, 2)
         assert google["created_at"] is not None
         assert google["stale_connections"] == 0
+
+
+class TestTheSharedGoogleApp:
+    async def test_it_lists_counts_and_asks_for_every_product_on_it(
+        self, world: World, operator, session_factory
+    ) -> None:
+        """With Google's products split out, they sign in through Google
+        Workspace's app: its card names them, lists every scope they ask
+        for, and counts their connections as its own."""
+        world.catalog = CATALOG
+        await world.install()
+        store = ServiceConnectionStore()
+        ada = await _user(session_factory, "ada")
+        async with session_factory() as session:
+            tenant_id = await _tenant_id(session, "default")
+        async with tenant_session(session_factory, tenant_id) as session:
+            for service in ("google-docs", "google-calendar"):
+                await store.save_connection(
+                    session,
+                    user_id=ada.id,
+                    service=service,
+                    consent="read",
+                    granted_scopes=[],
+                    account_id="account-ada",
+                    external_identity="ada@example.invalid",
+                    encrypted_secret=TEST_KEYRING.encrypt("{}"),
+                    oauth_client_id=STATIC_CLIENT_ID,
+                    method="oauth",
+                    choices={},
+                )
+            await session.commit()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            await client.put(f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies)
+            listed = await client.get(APPS, cookies=cookies)
+            impact = await client.get(
+                f"{APPS}/{GOOGLE}/impact",
+                params={"client_id": "another-client-id"},
+                cookies=cookies,
+            )
+        apps = {entry["slug"]: entry for entry in listed.json()["apps"]}
+        assert not {"google-docs", "google-calendar"} & set(apps)
+        google = apps[GOOGLE]
+        assert google["serves"] == [
+            "Google Calendar",
+            "Google Docs",
+            "Google Drive",
+            "Google Sheets",
+            "Google Slides",
+        ]
+        assert "https://www.googleapis.com/auth/calendar.readonly" in (google["scopes"])
+        assert len(google["scopes"]) == len(set(google["scopes"]))
+        assert google["connected_members"] == 1
+        assert impact.json()["connected_members"] == 1
+        assert apps["gitlab"]["serves"] == []
 
 
 class TestNoSecretLeaves:

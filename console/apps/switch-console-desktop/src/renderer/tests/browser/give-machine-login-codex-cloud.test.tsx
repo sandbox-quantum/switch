@@ -21,13 +21,17 @@ vi.hoisted(() => {
 });
 
 vi.mock('@renderer/lib/ipc', () => ({
-  rpc: { managedAgents: { giveMachineLogin, machineLoginOutcome, machineSealingKey } },
+  rpc: {
+    featureFlags: { get: async () => ({ success: false }) },
+    managedAgents: { giveMachineLogin, machineLoginOutcome, machineSealingKey },
+  },
   events: { on: () => () => {}, emit: () => {} },
 }));
 
 import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
 import { GiveMachineLogin } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import { providerSupport } from '@shared/core/providers/agent-provider-registry';
 import '@renderer/index.css';
 
 const FINGERPRINT = '6668 7aad f862 bd77 6c8f c18b 8e9f 8e20';
@@ -97,7 +101,9 @@ async function render(machine: OwnedMachine): Promise<HTMLElement> {
 
 describe('giving Codex a login on Switch Cloud', () => {
   it("offers a cloud box only an OpenAI API key, never Codex's own sign-in", async () => {
-    expect(providerLoginKinds('codex', true, true).map((kind) => kind.value)).toEqual(['api-key']);
+    expect(
+      providerLoginKinds(providerSupport('codex'), true, true).map((kind) => kind.value)
+    ).toEqual(['api-key']);
     const el = await render(BOX);
     expect(el.textContent).not.toContain("This computer's sign-in");
     expect(el.textContent).toContain('Paste an OpenAI API key.');

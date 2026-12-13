@@ -276,6 +276,10 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     workspace_enabled: true,
     organization_locked: false,
     ...overrides,
@@ -918,6 +922,72 @@ it('says on the profile when re-reading the catalog fails, with Retry', async ()
   await act(async () => button(/^retry$/i, page)!.click());
   await vi.waitFor(() => expect(button(/^Connect Atlassian$/, page)).toBeDefined());
   expect(page.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('points a connection others replace at them, offering only to disconnect it', async () => {
+  workspaces.getServiceConnections.mockResolvedValue(
+    CATALOG.map((item) =>
+      item.slug === 'atlassian' ? { ...item, replaced_by: ['example'] } : item
+    )
+  );
+  const page = await render();
+  await vi.waitFor(() => expect(button(/^Atlassian/, grid(page)!)).toBeDefined());
+  const card = button(/^Atlassian/, grid(page)!)!.closest('li, article, div')?.textContent;
+  expect(card).toContain('Legacy');
+  expect(card).toContain('Now separate connectors. Yours keeps working.');
+  await act(async () => button(/^Atlassian/, grid(page)!)!.click());
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Atlassian'));
+
+  const notice = page.querySelector<HTMLElement>('[data-testid="replaced-by-notice"]')!;
+  expect(notice.textContent).toContain('Atlassian is now separate connectors');
+  expect(notice.textContent).toContain(
+    'Your Atlassian sign-in keeps working until you disconnect it.'
+  );
+  expect(button(/^(Connect Atlassian|Reconnect)/, page)).toBeUndefined();
+  expect(button(/^Disconnect$/, page)).toBeDefined();
+  await act(async () => button(/^Example$/, notice)!.click());
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Example'));
+});
+
+it('says a lapsed connection others replace stopped working, and offers no way to reconnect it', async () => {
+  workspaces.getServiceConnections.mockResolvedValue(
+    CATALOG.map((item) =>
+      item.slug === 'atlassian'
+        ? { ...item, replaced_by: ['example'], status: 'needs_reauthorization' as const }
+        : item
+    )
+  );
+  const page = await render();
+  await vi.waitFor(() => expect(button(/^Atlassian/, grid(page)!)).toBeDefined());
+  const card = button(/^Atlassian/, grid(page)!)!.closest('li, article, div')?.textContent;
+  expect(card).toContain('Now separate connectors. Yours stopped working; connect them instead.');
+  expect(card).not.toContain('keeps working');
+  await act(async () => button(/^Atlassian/, grid(page)!)!.click());
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Atlassian'));
+
+  const notice = page.querySelector<HTMLElement>('[data-testid="replaced-by-notice"]')!;
+  expect(notice.textContent).toContain(
+    "Your Atlassian sign-in stopped working, and it can't be reconnected."
+  );
+  expect(page.textContent).not.toContain('Connect again.');
+  expect(button(/^(Connect Atlassian|Reconnect)/, page)).toBeUndefined();
+  expect(button(/^Disconnect$/, page)).toBeDefined();
+});
+
+it('marks a connector that reaches less than the whole service, on its card and profile', async () => {
+  const limit = 'Reaches only files created through this connection.';
+  workspaces.getServiceConnections.mockResolvedValue(
+    CATALOG.map((item) => (item.slug === 'atlassian' ? { ...item, access_limit: limit } : item))
+  );
+  const page = await render();
+  await vi.waitFor(() => expect(button(/^Atlassian/, grid(page)!)).toBeDefined());
+  const card = button(/^Atlassian/, grid(page)!)!.closest('li, article, div')?.textContent;
+  expect(card).toContain('Limited');
+  expect(card).toContain(limit);
+  await act(async () => button(/^Atlassian/, grid(page)!)!.click());
+  await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Atlassian'));
+  expect(page.textContent).toContain('Limited');
+  expect(page.textContent).toContain(limit);
 });
 
 /** The paragraphs under General on Atlassian's profile, with `note` as its agent access note. */

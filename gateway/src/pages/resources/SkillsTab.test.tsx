@@ -1,0 +1,80 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Session, SkillSummary } from "../../data/api";
+import { useAuth } from "../../data/AuthContext";
+import { answerFetch as answer } from "../../test/answerFetch";
+import ResourcesPage from "./ResourcesPage";
+
+vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
+
+function skill(id: string, extra: Partial<SkillSummary> = {}): SkillSummary {
+  return {
+    id,
+    slug: id,
+    title: "Release checklist",
+    description: "Verify, tag, and announce a release.",
+    owner_id: "u1",
+    owner_name: "Ada",
+    attached_agents_count: 2,
+    file_count: 1,
+    created_at: "2026-12-09T10:00:00+00:00",
+    updated_at: "2026-12-09T11:00:00+00:00",
+    ...extra,
+  };
+}
+
+describe("Resources → Skills tab", () => {
+  beforeEach(() => {
+    const tenant = { id: "t1", slug: "acme", name: "Acme", role: "member" };
+    vi.mocked(useAuth).mockReturnValue({
+      session: { user: { id: "u1", name: "Ada" }, tenant, tenants: [tenant], state: "ready" } as unknown as Session,
+      capabilities: { administersWorkspace: false },
+    } as ReturnType<typeof useAuth>);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders the user's skills with short name, description, and agent count", async () => {
+    answer({
+      "GET /skills": [200, [skill("release-checklist")]],
+    });
+    render(
+      <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+        <ResourcesPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("Release checklist")).toBeTruthy());
+    expect(screen.getByText("release-checklist")).toBeTruthy();
+    expect(screen.getByText("Verify, tag, and announce a release.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /New skill/i })).toBeTruthy();
+  });
+
+  it("renders the empty state when the user has no skills yet", async () => {
+    answer({
+      "GET /skills": [200, []],
+    });
+    render(
+      <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+        <ResourcesPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("No skills yet")).toBeTruthy());
+  });
+
+  it("shows an error alert instead of empty state when loading fails", async () => {
+    answer({
+      "GET /skills": [503, { detail: "Skills service unavailable." }],
+    });
+    render(
+      <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+        <ResourcesPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText(/Skills service unavailable/)).toBeTruthy());
+    expect(screen.queryByText("No skills yet")).toBeNull();
+  });
+});

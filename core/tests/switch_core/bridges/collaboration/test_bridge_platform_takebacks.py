@@ -562,12 +562,16 @@ def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
         def set_reaction_handler(self, handler: Any) -> None:
             installed["on_reaction"] = handler
 
+        def set_post_refused_handler(self, handler: Any) -> None:
+            installed["on_post_refused"] = handler
+
         async def start(self, **kwargs: Any) -> None:
             assert set(installed) == {
                 "on_message_deleted",
                 "on_message_edited",
                 "on_channel_removed",
                 "on_reaction",
+                "on_post_refused",
             }
 
     core = CollaborationCore.__new__(CollaborationCore)
@@ -588,4 +592,5 @@ def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
         "on_message_edited",
         "on_channel_removed",
         "on_reaction",
+        "on_post_refused",
     }
