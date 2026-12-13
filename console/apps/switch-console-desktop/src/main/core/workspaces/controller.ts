@@ -155,7 +155,10 @@ import {
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
-import { updateBridgeOnServer } from '@main/core/switch-servers/update-bridge';
+import {
+  restartBridgeOnServer,
+  updateBridgeOnServer,
+} from '@main/core/switch-servers/update-bridge';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import { bridgePlatformOfType } from '@main/core/telemetry/bridge-platform';
 import type {
@@ -820,6 +823,16 @@ export const workspacesController = createRPCController({
         bridgeId: params.bridgeId,
         channelCreationEnabled: params.channelCreationEnabled,
       })
+    ),
+
+  /**
+   * Restart a messaging app in every server process, so it learns its
+   * platform again: a Slack workspace that has since allowed user groups gets
+   * one per agent. Admin-only.
+   */
+  restartBridge: (params: { workspaceId: string; bridgeId: string }): Promise<UpdateBridgeResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      restartBridgeOnServer(server, params.bridgeId)
     ),
 
   /**

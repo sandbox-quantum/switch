@@ -1490,6 +1490,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/collaborations/{bridge_id}/restart",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/collaborations/{bridge_id}/teams/{team_id}",
       "auth": "session",
       "flags": []

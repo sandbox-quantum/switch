@@ -1265,6 +1265,9 @@ ROUTES: dict[str, Case] = {
     "POST /gateway/collaborations/{bridge_id}/default": post(
         f"{G}/collaborations/{{bridge}}/default", admins()
     ),
+    "POST /gateway/collaborations/{bridge_id}/restart": post(
+        f"{G}/collaborations/{{bridge}}/restart", admins()
+    ),
     "DELETE /gateway/collaborations/{bridge_id}": delete(
         f"{G}/collaborations/{{bridge}}", admins()
     ),
