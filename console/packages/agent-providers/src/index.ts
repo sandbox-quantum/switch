@@ -219,8 +219,6 @@ export {
   type SealingKeyPair,
 } from './sealed-login';
 export {
-  DEFAULT_SECRET_SESSION_MAX_SECONDS,
-  MAX_SECRET_SESSION_MAX_SECONDS,
   MAX_SECRET_CIPHERTEXT_BYTES,
   MAX_SECRET_VALUE_BYTES,
   openAgentSecret,
@@ -233,7 +231,6 @@ export {
   secretLeaseEnded,
   type SecretScope,
   sealAgentSecret,
-  secretDeliveryDeadline,
   secretNameProblem,
   validateSecretScope,
 } from './sealed-secret';

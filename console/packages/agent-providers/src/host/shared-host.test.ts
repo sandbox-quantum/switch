@@ -2078,7 +2078,6 @@ async function launchFailingWithSecrets() {
                     name: 'EXAMPLE_DB_PASSWORD',
                     delivery: 'file',
                     expiresAt: null,
-                    sessionMaxSeconds: 3600,
                   },
                   value: 'example-secret-value',
                 },
@@ -2119,13 +2118,10 @@ async function launchFailingWithSecrets() {
 }
 
 it('removes the session’s secret files when its launch fails after they were written', async () => {
-  const { root, asked, launched } = await launchFailingWithSecrets();
+  const { asked, launched } = await launchFailingWithSecrets();
   await expect(launched).rejects.toThrow('Shared SDK host provider mismatch.');
   expect(asked).toEqual([{ type: 'agent-secrets' }]);
-  // Delivered and written before the launch failed: the record says so, and the files are gone.
-  expect(JSON.parse(await readFile(join(root, 'secrets.json'), 'utf8'))).toMatchObject({
-    deliveredAt: { 'grant-file': expect.any(String) },
-  });
+  // Written before the launch failed, and gone.
   await expect(access(sessionSecretsDir('controller-1', 'session'))).rejects.toMatchObject({
     code: 'ENOENT',
   });

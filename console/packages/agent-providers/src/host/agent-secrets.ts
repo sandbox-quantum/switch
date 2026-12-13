@@ -1,5 +1,3 @@
-import { readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { z } from 'zod';
 import { type SealedLogin, sealedLoginSchema } from '../sealed-login';
@@ -61,7 +59,6 @@ export const secretScopeSchema: z.ZodType<SecretScope> = z.strictObject({
   name: z.string(),
   delivery: z.enum(['env', 'file']),
   expiresAt: z.string().nullable(),
-  sessionMaxSeconds: z.number(),
 });
 
 /** A secret as the session host is handed it. */
@@ -202,8 +199,6 @@ function leaseEndedWhy(lease: SecretLease, scope: SecretScope, at: SecretInstant
       return 'Switch could not be reached to confirm it for an hour';
     case 'expired':
       return `it expired at ${scope.expiresAt}`;
-    case 'session-limit':
-      return 'its time in this session is up';
   }
 }
 
@@ -241,8 +236,8 @@ export class SecretLeases {
    * them: a grant gone or at another revision was revoked or changed, and one
    * still there is confirmed. A read that fails confirms nothing, so a
    * session Switch cannot confirm for an hour is ended too, as is one past
-   * its secret's session limit or expiry. Sessions whose host is no longer
-   * `live` are forgotten first, and nothing is read when none holds a secret.
+   * its secret's expiry. Sessions whose host is no longer `live` are
+   * forgotten first, and nothing is read when none holds a secret.
    *
    * Returns, per session to end, what to tell it. One found earlier whose
    * host is still live is returned again, with nothing more to tell it, so
@@ -304,30 +299,15 @@ function secretEndedNotice(name: string, why: string): string {
   return `This session was stopped because it holds the secret ${name} and ${why}. Its next start gets the agent's secrets as they are then.`;
 }
 
-/** What is persisted of when each grant was first delivered into the session at `sessionRoot`. */
-async function readDeliveredAt(sessionRoot: string): Promise<Record<string, string>> {
-  try {
-    return deliveredRecordSchema.parse(
-      JSON.parse(await readFile(join(sessionRoot, DELIVERED_FILE), 'utf8'))
-    ).deliveredAt;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-    throw error;
-  }
-}
-
 /**
  * The secrets for one session start. Every value is added to `redactions`
  * as it is opened, before the delivery is recorded or anything is answered.
- * A secret whose time in this session is up, counted from its first delivery
- * into it (`keepDeliveredAt`), is not delivered again. What is delivered is
- * held in `leases` before the answer is returned, so no delivered secret goes
- * unchecked.
+ * What is delivered is held in `leases` before the answer is returned, so no
+ * delivered secret goes unchecked.
  */
 export async function deliverAgentSecrets(input: {
   endpoint: ServiceEndpoint;
   sessionId: string;
-  sessionRoot: string;
   /** Null where this process holds no sealing key. */
   openSecret: SecretOpener | null;
   redactions: Redactions;
@@ -356,7 +336,6 @@ export async function deliverAgentSecrets(input: {
         `This session started without its agent's secrets (${namesOf(grants)}): this machine runs it where secrets cannot be opened yet.`,
       ],
     };
-  const deliveredAt = await readDeliveredAt(input.sessionRoot);
   const distinct = withoutCaseCollisions(grants, (grant) => {
     const scope = secretScopeSchema.safeParse(grant.scope);
     return scope.success ? scope.data.name : null;
@@ -368,9 +347,7 @@ export async function deliverAgentSecrets(input: {
     try {
       const scope = secretScopeSchema.parse(grant.scope);
       name = scope.name;
-      const first = deliveredAt[grant.grant_id];
       const lease = {
-        deliveredAt: first === undefined ? readAt.wall : new Date(first),
         heldSince: readAt,
         lastConfirmedMono: readAt.mono,
       };
@@ -409,11 +386,6 @@ export async function deliverAgentSecrets(input: {
       ],
     };
   }
-  await keepDeliveredAt(
-    input.sessionRoot,
-    opened.map((secret) => secret.grantId),
-    readAt.wall
-  );
   input.leases.hold(
     input.sessionId,
     opened.map(({ grantId, revision, scope, lease }) => ({ grantId, revision, scope, lease }))
@@ -422,29 +394,6 @@ export async function deliverAgentSecrets(input: {
     secrets: opened.map(({ grantId, scope, value }) => ({ grantId, scope, value })),
     notices,
   };
-}
-
-const DELIVERED_FILE = 'secrets.json';
-const deliveredRecordSchema = z.strictObject({ deliveredAt: z.record(z.string(), z.string()) });
-
-/**
- * When each grant was first delivered into the session at `sessionRoot`, ISO-8601:
- * an earlier time already recorded is kept, so a host restarted, or started
- * once without its secrets, does not move a secret's session limit.
- * Timestamps only, never a value.
- */
-export async function keepDeliveredAt(
-  sessionRoot: string,
-  grantIds: string[],
-  now: Date
-): Promise<Record<string, string>> {
-  const path = join(sessionRoot, DELIVERED_FILE);
-  const deliveredAt = await readDeliveredAt(sessionRoot);
-  for (const grantId of grantIds) deliveredAt[grantId] ??= now.toISOString();
-  const temporary = `${path}.next`;
-  await writeFile(temporary, JSON.stringify({ deliveredAt }), { mode: 0o600 });
-  await rename(temporary, path);
-  return deliveredAt;
 }
 
 /** A session's secrets as its host starts it. */
@@ -458,22 +407,19 @@ export type SessionSecrets = {
 
 /**
  * The session host's half: asks its parent for the session's secrets, adds
- * each value to `redactions` before anything else uses it, writes the file
- * ones into the session's private folder and records when each was first
- * delivered. A parent that cannot answer (no room watcher runs for the
- * agent, say) starts the session without them, and it says so unless
- * `readGrants` shows the agent has none. Removing the folder is the
- * caller's, when the session ends.
+ * each value to `redactions` before anything else uses it and writes the
+ * file ones into the session's private folder. A parent that cannot answer
+ * (no room watcher runs for the agent, say) starts the session without them,
+ * and it says so unless `readGrants` shows the agent has none. Removing the
+ * folder is the caller's, when the session ends.
  */
 export async function receiveSessionSecrets(input: {
-  root: string;
   sessionId: string;
   ask: (ask: HostAsk) => Promise<unknown>;
   /** The agent's secret grants as Switch lists them, sealed; never opened here. */
   readGrants: () => Promise<unknown[]>;
   redactions: Redactions;
   notices: ServiceNotices;
-  now: Date;
 }): Promise<SessionSecrets> {
   let answer: AgentSecretsAnswer;
   try {
@@ -513,12 +459,6 @@ export async function receiveSessionSecrets(input: {
     if (filesDir !== null) await removeSessionSecretsAt(filesDir);
     throw error;
   }
-  if (answer.secrets.length > 0)
-    await keepDeliveredAt(
-      input.root,
-      answer.secrets.map((secret) => secret.grantId),
-      input.now
-    );
   for (const notice of answer.notices) input.notices.raise(notice);
   return {
     env,

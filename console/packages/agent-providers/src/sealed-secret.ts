@@ -7,7 +7,7 @@ import { openEnvelope, type SealedLogin, type SealingKeyPair, sealEnvelope } fro
  * as a provider login (`sealed-login.ts`) with an HKDF info of its own, so a
  * login never opens as a secret nor a secret as a login. The AAD binds every
  * field of the grant's scope, so Core, which relays the scope in the clear,
- * cannot change the agent, delivery or lifetime a value opens for.
+ * cannot change the agent, delivery or expiry a value opens for.
  *
  * The AAD is `switch-agent-secret-v1` and then each scope field in
  * `AAD_FIELDS` order, joined by `\n`, an absent field as an empty string. No
@@ -23,12 +23,8 @@ const AAD_FIELDS = [
   'name',
   'delivery',
   'expiresAt',
-  'sessionMaxSeconds',
 ] as const;
 
-/** How long a delivered secret lasts in one session unless its owner sets another limit. */
-export const DEFAULT_SECRET_SESSION_MAX_SECONDS = 24 * 60 * 60;
-export const MAX_SECRET_SESSION_MAX_SECONDS = 30 * 24 * 60 * 60;
 /** How long a machine that cannot reach Core goes on using a secret after its last confirmed check. */
 export const SECRET_OFFLINE_GRACE_MS = 60 * 60 * 1000;
 /** The most UTF-8 bytes a secret's value may hold. */
@@ -52,7 +48,6 @@ export type SecretScope = {
   delivery: SecretDelivery;
   /** When the stored secret expires, ISO-8601, or null when it does not. */
   expiresAt: string | null;
-  sessionMaxSeconds: number;
 };
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,199}$/;
@@ -113,14 +108,6 @@ export function validateSecretScope(scope: SecretScope): void {
     !(ISO_8601.test(scope.expiresAt) && !isNaN(Date.parse(scope.expiresAt)))
   )
     throw new Error(`The secret's expiry '${scope.expiresAt}' is not an ISO-8601 time.`);
-  if (
-    !Number.isInteger(scope.sessionMaxSeconds) ||
-    scope.sessionMaxSeconds <= 0 ||
-    scope.sessionMaxSeconds > MAX_SECRET_SESSION_MAX_SECONDS
-  )
-    throw new Error(
-      `The secret's session limit must be a whole number of seconds from 1 to ${MAX_SECRET_SESSION_MAX_SECONDS}, not ${scope.sessionMaxSeconds}.`
-    );
   if (scope.delivery !== 'env' && scope.delivery !== 'file')
     throw new Error(`The secret's delivery '${String(scope.delivery)}' is not env or file.`);
 }
@@ -191,17 +178,6 @@ export function openAgentSecret(input: {
 }
 
 /**
- * When a secret delivered at `deliveredAt` stops being usable in its session:
- * the session limit after delivery, or the stored secret's expiry when that
- * is sooner. `deliveredAt` is the session's first delivery; rechecks keep it.
- */
-export function secretDeliveryDeadline(input: { deliveredAt: Date; scope: SecretScope }): Date {
-  const limit = input.deliveredAt.getTime() + input.scope.sessionMaxSeconds * 1000;
-  const expiry = input.scope.expiresAt === null ? Infinity : Date.parse(input.scope.expiresAt);
-  return new Date(Math.min(limit, expiry));
-}
-
-/**
  * A moment on two clocks: the wall clock, which Switch's times are in, and a
  * monotonic one (milliseconds, `performance.now()`), which setting the
  * machine's clock does not move.
@@ -214,15 +190,13 @@ export function secretInstantNow(): SecretInstant {
 
 /** A secret delivered in one session's running host. */
 export type SecretLease = {
-  /** When it was first delivered into the session, by the wall clock: kept across the session's hosts. */
-  deliveredAt: Date;
   /** When this host of the session was delivered it. */
   heldSince: SecretInstant;
   /** When Core last confirmed its grant, on the monotonic clock. */
   lastConfirmedMono: number;
 };
 
-/** The lease after a grant check at `at`: only one Core confirmed moves the last confirmation, and none moves the delivery. */
+/** The lease after a grant check at `at`: only one Core confirmed moves the last confirmation. */
 export function recordSecretCheck(
   lease: SecretLease,
   check: { confirmed: boolean; at: SecretInstant }
@@ -233,24 +207,25 @@ export function recordSecretCheck(
 
 /**
  * Which bound ends a leased secret at `now`, or null while none has. The
- * hour without Core and the time this host has held it are measured on the
- * monotonic clock, as is what was left until the stored expiry and the
- * session limit when this host was delivered it, so turning the wall clock
- * back extends none of them; those two are wall-clock times and are checked
- * as such too, so the first bound reached ends it.
+ * hour without Core is measured on the monotonic clock, as is what was left
+ * until the stored expiry when this host was delivered it, so turning the
+ * wall clock back extends neither; the expiry is a wall-clock time and is
+ * checked as such too, so the first bound reached ends it.
  */
 export function secretLeaseEnded(
   lease: SecretLease,
   scope: SecretScope,
   now: SecretInstant
-): 'offline' | 'expired' | 'session-limit' | null {
-  // A wall-clock time reached by the wall clock, or by counting down monotonically what was left of it when this host was delivered it.
-  const reached = (time: number) =>
-    now.wall.getTime() >= time ||
-    now.mono - lease.heldSince.mono >= time - lease.heldSince.wall.getTime();
+): 'offline' | 'expired' | null {
   if (now.mono - lease.lastConfirmedMono >= SECRET_OFFLINE_GRACE_MS) return 'offline';
-  if (scope.expiresAt !== null && reached(Date.parse(scope.expiresAt))) return 'expired';
-  if (reached(lease.deliveredAt.getTime() + scope.sessionMaxSeconds * 1000)) return 'session-limit';
+  if (scope.expiresAt === null) return null;
+  // Reached by the wall clock, or by counting down monotonically what was left of it when this host was delivered it.
+  const expiry = Date.parse(scope.expiresAt);
+  if (
+    now.wall.getTime() >= expiry ||
+    now.mono - lease.heldSince.mono >= expiry - lease.heldSince.wall.getTime()
+  )
+    return 'expired';
   return null;
 }
 

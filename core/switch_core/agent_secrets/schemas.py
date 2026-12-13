@@ -30,7 +30,6 @@ from pydantic import (
 
 from switch_core.sealed_envelope import SealedLogin, _decoded
 
-MAX_SESSION_MAX_SECONDS = 30 * 24 * 60 * 60
 MAX_NAME_LENGTH = 128
 MAX_NOTE_LENGTH = 2000
 # Must match MAX_SECRET_CIPHERTEXT_BYTES in console/packages/agent-providers/src/sealed-secret.ts.
@@ -60,7 +59,6 @@ class SecretScope(BaseModel):
     name: str
     delivery: Delivery
     expiresAt: str | None
-    sessionMaxSeconds: int
 
 
 def secret_name_problem(name: str) -> str | None:
@@ -108,11 +106,6 @@ def validate_scope(raw: dict[str, Any]) -> SecretScope:
             raise SecretScopeError(
                 f"The scope's expiresAt '{scope.expiresAt}' is not an ISO-8601 time."
             ) from None
-    if not 1 <= scope.sessionMaxSeconds <= MAX_SESSION_MAX_SECONDS:
-        raise SecretScopeError(
-            "The scope's sessionMaxSeconds must be a whole number of seconds from "
-            f"1 to {MAX_SESSION_MAX_SECONDS}, not {scope.sessionMaxSeconds}."
-        )
     return scope
 
 

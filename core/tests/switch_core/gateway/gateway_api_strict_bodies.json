@@ -30,8 +30,7 @@
       "delivery",
       "expiresAt",
       "name",
-      "secretId",
-      "sessionMaxSeconds"
+      "secretId"
     ],
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",

@@ -335,7 +335,6 @@ export function sessionToolAnswerer(deps: {
       return deliverAgentSecrets({
         endpoint: deps.identity,
         sessionId: caller.sessionId,
-        sessionRoot: caller.root,
         openSecret: deps.openSecret,
         redactions: deps.redactions,
         leases: deps.secretLeases,

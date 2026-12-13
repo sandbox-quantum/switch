@@ -128,7 +128,6 @@ class Setup:
             "name": self.secret["name"],
             "delivery": "env",
             "expiresAt": self.secret["expires_at"],
-            "sessionMaxSeconds": 86400,
             **overrides,
         }
 
@@ -327,8 +326,6 @@ class TestGrants:
             ({"name": f"{NAME}\nX"}, "line break"),
             ({"url": "https://mcp.example.com/mcp"}, "url"),
             ({"name": "SWITCH_API_TOKEN"}, "reserved"),
-            ({"sessionMaxSeconds": 0}, "sessionMaxSeconds"),
-            ({"sessionMaxSeconds": 30 * 86400 + 1}, "sessionMaxSeconds"),
             ({"delivery": "hidden"}, "delivery"),
             ({"extra": "field"}, "extra"),
         ],
@@ -434,7 +431,6 @@ class TestGrants:
                         "name": NAME,
                         "delivery": "env",
                         "expiresAt": None,
-                        "sessionMaxSeconds": 86400,
                     },
                     "sealed": _sealed(_b64(32)),
                 },

@@ -13,8 +13,6 @@ export type AgentSecretGrant = {
   controller_id: string;
   delivery: SecretDelivery;
   revision: number;
-  /** The scope the value was sealed for. */
-  scope: { sessionMaxSeconds: number };
   created_at: string;
   updated_at: string;
 };
@@ -54,7 +52,6 @@ export type GiveAgentSecretInput = {
   note: string;
   expiresAt: string | null;
   delivery: SecretDelivery;
-  sessionMaxSeconds: number;
 };
 
 /**

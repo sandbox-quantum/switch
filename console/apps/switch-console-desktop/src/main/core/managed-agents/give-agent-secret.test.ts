@@ -88,7 +88,6 @@ function input(extra: Partial<GiveAgentSecretInput> = {}): GiveAgentSecretInput 
     note: 'for the example API',
     expiresAt: '2026-12-31T00:00:00.000Z',
     delivery: 'env',
-    sessionMaxSeconds: 3600,
     ...extra,
   };
 }
@@ -154,7 +153,6 @@ describe('giving an agent a secret', () => {
       name: 'EXAMPLE_API_KEY',
       delivery: 'env',
       expiresAt: STORED_EXPIRY,
-      sessionMaxSeconds: 3600,
     });
     expect(JSON.stringify(grant)).not.toContain(VALUE);
     expect(
@@ -222,7 +220,7 @@ describe('giving an agent a secret', () => {
   it('keeps the value out of every error', async () => {
     mocks.putAgentSecretGrant.mockRejectedValue(new Error('Switch refused the grant.'));
     const failures = await Promise.all(
-      [input(), input({ name: 'PATH' }), input({ sessionMaxSeconds: 0 })].map((given) =>
+      [input(), input({ name: 'PATH' }), input({ expiresAt: 'tomorrow' })].map((given) =>
         give(given).catch((error: unknown) => error)
       )
     );

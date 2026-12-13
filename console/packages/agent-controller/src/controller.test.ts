@@ -253,7 +253,6 @@ describe('runController', () => {
       name: 'EXAMPLE_API_KEY',
       delivery: 'env' as const,
       expiresAt: null,
-      sessionMaxSeconds: 3600,
     };
     const value = 'example-secret-value';
     const sealedFor = (sealedScope: typeof scope) => ({

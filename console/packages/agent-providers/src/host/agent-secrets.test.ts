@@ -12,7 +12,6 @@ import {
 import {
   type AgentSecretsAnswer,
   deliverAgentSecrets,
-  keepDeliveredAt,
   receiveSessionSecrets,
   SecretLeases,
   type SecretOpener,
@@ -36,7 +35,6 @@ const BASE = {
   secretId: 'secret-1',
   name: 'EXAMPLE_API_KEY',
   expiresAt: null,
-  sessionMaxSeconds: 3600,
 };
 const ENV: SecretScope = { ...BASE, delivery: 'env' };
 const FILE: SecretScope = {
@@ -53,15 +51,11 @@ const UPPER: SecretScope = {
 };
 
 let keys: SealingKeyPair;
-/** The delivered session's root, where when each grant was first delivered is kept. */
-let sessionRoot: string;
-beforeEach(async () => {
+beforeEach(() => {
   keys = generateSealingKeyPair();
-  sessionRoot = await mkdtemp(join(tmpdir(), 'agent-secrets-session-'));
 });
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
-  await rm(sessionRoot, { recursive: true, force: true });
 });
 
 /** The opener the controller binds: its own controller and agent, never what Switch names. */
@@ -112,7 +106,6 @@ async function deliver(
   return deliverAgentSecrets({
     endpoint: ENDPOINT,
     sessionId: 'session-1',
-    sessionRoot,
     openSecret,
     redactions,
     leases,
@@ -211,7 +204,7 @@ describe('delivering an agent’s secrets at launch', () => {
   it.each<[string, () => ReturnType<typeof grant>, SecretOpener | null, RegExp]>([
     [
       'tampered with',
-      () => ({ ...grant('grant-env', ENV), scope: { ...ENV, sessionMaxSeconds: 7200 } }),
+      () => ({ ...grant('grant-env', ENV), scope: { ...ENV, expiresAt: '2030-01-01T00:00:00Z' } }),
       null,
       /does not open for this scope/,
     ],
@@ -268,7 +261,6 @@ describe('a session host receiving its secrets', () => {
 
   function receive(
     answer: AgentSecretsAnswer | Error,
-    now = NOW,
     readGrants: () => Promise<unknown[]> = async () => {
       throw new Error('Switch could not be reached.');
     }
@@ -282,7 +274,6 @@ describe('a session host receiving its secrets', () => {
       redactions,
       shown,
       received: receiveSessionSecrets({
-        root: base,
         sessionId: 'session-1',
         ask: async (ask) => {
           expect(ask).toEqual({ type: 'agent-secrets' });
@@ -292,7 +283,6 @@ describe('a session host receiving its secrets', () => {
         readGrants,
         redactions,
         notices,
-        now,
       }),
     };
   }
@@ -372,24 +362,10 @@ describe('a session host receiving its secrets', () => {
   it('says nothing when its parent does not answer and Switch lists no secrets for the agent', async () => {
     const { received, shown } = receive(
       new Error('No room watcher is running for agent agent-1 here.'),
-      NOW,
       async () => []
     );
     expect((await received).context).toEqual([]);
     expect(shown).toEqual([]);
-  });
-
-  it('keeps when each secret was first delivered across a restart of its host', async () => {
-    const answer = { secrets: [{ grantId: 'grant-env', scope: ENV, value: VALUE }], notices: [] };
-    await receive(answer).received;
-    await receive(answer, new Date('2026-06-01T13:00:00Z')).received;
-    await keepDeliveredAt(base, ['grant-file'], new Date('2026-06-01T14:00:00Z'));
-    expect(JSON.parse(await readFile(join(base, 'secrets.json'), 'utf8'))).toEqual({
-      deliveredAt: {
-        'grant-env': NOW.toISOString(),
-        'grant-file': '2026-06-01T14:00:00.000Z',
-      },
-    });
   });
 });
 
@@ -474,44 +450,17 @@ describe('rechecking the secrets running sessions hold', () => {
   });
 
   it('keeps a session Switch cannot confirm for an hour after it last did, and no longer', async () => {
-    const leases = await delivered([grant('grant-env', { ...ENV, sessionMaxSeconds: 86_400 })]);
+    const leases = await delivered([grant('grant-env', ENV)]);
     const unreachable = new Error('connect ECONNREFUSED');
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(await recheck(leases, unreachable, at(30)).ended).toEqual(new Map());
     // A check Switch answers moves the hour on; a failed one never does.
-    expect(
-      await recheck(leases, [grant('grant-env', { ...ENV, sessionMaxSeconds: 86_400 })], at(40))
-        .ended
-    ).toEqual(new Map());
+    expect(await recheck(leases, [grant('grant-env', ENV)], at(40)).ended).toEqual(new Map());
     expect(await recheck(leases, unreachable, at(99)).ended).toEqual(new Map());
     const ended = await recheck(leases, unreachable, at(100)).ended;
     expect(ended.get('session-1')).toEqual([
       expect.stringMatching(/Switch could not be reached to confirm it for an hour/),
     ]);
-  });
-
-  it('ends a session at its secret’s session limit, and a restarted host is not given it again', async () => {
-    const scope: SecretScope = { ...ENV, sessionMaxSeconds: 600 };
-    const leases = await delivered([grant('grant-env', scope)]);
-    expect(await recheck(leases, [grant('grant-env', scope)], at(9)).ended).toEqual(new Map());
-    const ended = await recheck(leases, [grant('grant-env', scope)], at(10)).ended;
-    expect(ended.get('session-1')).toEqual([
-      expect.stringMatching(/EXAMPLE_API_KEY and its time in this session is up/),
-    ]);
-
-    const { fetchImpl, deliveries } = core([grant('grant-env', scope)]);
-    const again = await deliver(fetchImpl, opener(), new Redactions(), leases, at(11));
-    expect(again).toEqual({
-      secrets: [],
-      notices: [
-        'The secret EXAMPLE_API_KEY was not delivered to this session: its time in this session is up.',
-      ],
-    });
-    expect(deliveries).toEqual([]);
-    expect(leases.size).toBe(0);
-    expect(JSON.parse(await readFile(join(sessionRoot, 'secrets.json'), 'utf8'))).toEqual({
-      deliveredAt: { 'grant-env': NOW.toISOString() },
-    });
   });
 
   it('ends a session when its secret’s stored expiry passes', async () => {
@@ -525,12 +474,10 @@ describe('rechecking the secrets running sessions hold', () => {
   });
 
   it('is not kept longer by setting the clock back, and still ends at the expiry when it is set forward', async () => {
-    const scope: SecretScope = { ...ENV, sessionMaxSeconds: 600 };
+    const scope: SecretScope = { ...ENV, expiresAt: at(10).wall.toISOString() };
     const limited = await delivered([grant('grant-env', scope)]);
     const back = await recheck(limited, [grant('grant-env', scope)], at(10, -60)).ended;
-    expect(back.get('session-1')).toEqual([
-      expect.stringMatching(/its time in this session is up/),
-    ]);
+    expect(back.get('session-1')).toEqual([expect.stringMatching(/it expired at/)]);
 
     const offline = await delivered([grant('grant-env', ENV)]);
     vi.spyOn(console, 'warn').mockImplementation(() => {});

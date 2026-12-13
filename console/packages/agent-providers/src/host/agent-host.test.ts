@@ -2145,7 +2145,6 @@ it.each([0, 1])(
       secretId: 'secret-1',
       name: 'EXAMPLE_API_KEY',
       expiresAt: null,
-      sessionMaxSeconds: 3600,
       delivery: 'env',
     };
     const granted = {

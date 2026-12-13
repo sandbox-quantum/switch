@@ -6,7 +6,6 @@ import {
   sealProviderLogin,
 } from './sealed-login';
 import {
-  DEFAULT_SECRET_SESSION_MAX_SECONDS,
   MAX_SECRET_CIPHERTEXT_BYTES,
   MAX_SECRET_VALUE_BYTES,
   openAgentSecret,
@@ -16,7 +15,6 @@ import {
   SECRET_OFFLINE_GRACE_MS,
   type SecretScope,
   sealAgentSecret,
-  secretDeliveryDeadline,
   secretNameProblem,
 } from './sealed-secret';
 
@@ -30,7 +28,6 @@ const BASE = {
   secretId: 'secret-1',
   name: 'EXAMPLE_API_KEY',
   expiresAt: '2026-07-01T00:00:00Z',
-  sessionMaxSeconds: DEFAULT_SECRET_SESSION_MAX_SECONDS,
 };
 const ENV: SecretScope = { ...BASE, delivery: 'env' };
 const FILE: SecretScope = { ...BASE, delivery: 'file', expiresAt: null };
@@ -58,7 +55,6 @@ describe('sealed agent secrets', () => {
     ['delivery', { delivery: 'file' }],
     ['expiresAt', { expiresAt: '2026-08-01T00:00:00Z' }],
     ['expiresAt (removed)', { expiresAt: null }],
-    ['sessionMaxSeconds', { sessionMaxSeconds: 3600 }],
   ])('refuses a scope whose %s changed after sealing', (_field, change) => {
     const keys = generateSealingKeyPair();
     const sealed = sealAgentSecret({ publicKey: keys.publicKey, scope: ENV, value: VALUE });
@@ -150,9 +146,6 @@ describe('sealed agent secrets', () => {
     ['a bad delivery', { delivery: 'stdin' }],
     ['an unparseable expiry', { expiresAt: 'tomorrow' }],
     ['an impossible expiry', { expiresAt: '2026-13-01T00:00:00Z' }],
-    ['a zero session limit', { sessionMaxSeconds: 0 }],
-    ['a fractional session limit', { sessionMaxSeconds: 1.5 }],
-    ['an absurd session limit', { sessionMaxSeconds: 365 * 24 * 60 * 60 }],
     ['the removed hidden delivery', { delivery: 'hidden' }],
     ['a line break', { secretId: 'secret-1\nagent-2' }],
   ])('refuses to seal %s', (_case, change) => {
@@ -208,7 +201,6 @@ describe('sealed agent secrets', () => {
           'EXAMPLE_API_KEY',
           'env',
           '2026-07-01T00:00:00Z',
-          '86400',
         ].join('\n')
       ),
       plaintext: Buffer.from(JSON.stringify({ value: 'x'.repeat(MAX_SECRET_VALUE_BYTES + 1) })),
@@ -300,25 +292,12 @@ describe('secret names', () => {
 describe('secret lifetime', () => {
   const delivered = new Date('2026-06-01T00:00:00Z');
 
-  it('ends a delivered secret at the session limit or the expiry, whichever is first', () => {
-    expect(secretDeliveryDeadline({ deliveredAt: delivered, scope: FILE })).toEqual(
-      new Date('2026-06-02T00:00:00Z')
-    );
-    expect(
-      secretDeliveryDeadline({
-        deliveredAt: delivered,
-        scope: { ...ENV, expiresAt: '2026-06-01T06:00:00Z' },
-      })
-    ).toEqual(new Date('2026-06-01T06:00:00Z'));
-  });
-
   /** `minutes` into the session on the monotonic clock, with the wall clock moved by `shift` minutes. */
   const at = (minutes: number, shift = 0) => ({
     wall: new Date(delivered.getTime() + (minutes + shift) * 60_000),
     mono: minutes * 60_000,
   });
   const lease: SecretLease = {
-    deliveredAt: delivered,
     heldSince: at(0),
     lastConfirmedMono: 0,
   };
@@ -329,35 +308,19 @@ describe('secret lifetime', () => {
     expect(secretLeaseEnded(lease, FILE, at(60))).toBe('offline');
   });
 
-  it('moves the last confirmation only on a confirmed check, and never the delivery', () => {
+  it('moves the last confirmation only on a confirmed check', () => {
     expect(recordSecretCheck(lease, { confirmed: false, at: at(30) })).toEqual(lease);
     const confirmed = recordSecretCheck(lease, { confirmed: true, at: at(30) });
     expect(confirmed).toEqual({ ...lease, lastConfirmedMono: at(30).mono });
     expect(secretLeaseEnded(confirmed, FILE, at(89))).toBeNull();
     expect(secretLeaseEnded(confirmed, FILE, at(90))).toBe('offline');
-    const rechecked = recordSecretCheck(confirmed, { confirmed: true, at: at(23 * 60 + 59) });
-    expect(rechecked.deliveredAt).toEqual(delivered);
-    expect(secretLeaseEnded(rechecked, FILE, at(24 * 60))).toBe('session-limit');
-  });
-
-  it('ends at the session limit counted from the first delivery, across hosts', () => {
-    // A host started 23 h into the session has an hour of it left.
-    const later: SecretLease = {
-      ...lease,
-      heldSince: at(23 * 60),
-      lastConfirmedMono: at(23 * 60 + 30).mono,
-    };
-    expect(secretLeaseEnded(later, FILE, at(23 * 60 + 59))).toBeNull();
-    expect(secretLeaseEnded(later, FILE, at(24 * 60))).toBe('session-limit');
   });
 
   it('is not extended by setting the clock back', () => {
-    const short = { ...FILE, sessionMaxSeconds: 600 };
-    expect(secretLeaseEnded(lease, short, at(10, -60))).toBe('session-limit');
     expect(secretLeaseEnded(lease, FILE, at(60, -60))).toBe('offline');
   });
 
-  it('ends at the stored expiry when the clock is set back, before the session limit or the hour', () => {
+  it('ends at the stored expiry when the clock is set back, before the hour', () => {
     const expiring = { ...FILE, expiresAt: '2026-06-01T00:05:00Z' };
     expect(secretLeaseEnded(lease, expiring, at(4, -60))).toBeNull();
     expect(secretLeaseEnded(lease, expiring, at(5, -60))).toBe('expired');

@@ -132,7 +132,6 @@ it('scrubs a delivered secret from messages, cards and captions it sends to Swit
     name: 'EXAMPLE_API_KEY',
     delivery: 'env' as const,
     expiresAt: null,
-    sessionMaxSeconds: 3600,
   };
   vi.stubGlobal(
     'fetch',
@@ -217,7 +216,6 @@ it('scrubs a delivered secret from every outgoing tool call, through the product
     name: 'EXAMPLE_API_KEY',
     delivery: 'env' as const,
     expiresAt: null,
-    sessionMaxSeconds: 3600,
   };
   vi.stubGlobal(
     'fetch',
@@ -289,13 +287,11 @@ it('scrubs a delivered secret from every outgoing tool call, through the product
     const hostRedactions = new Redactions();
     host.onRedactions((values) => values.forEach((v) => hostRedactions.add(v)));
     await receiveSessionSecrets({
-      root: session.root,
       sessionId: session.sessionId,
       ask: host.ask,
       readGrants: async () => [],
       redactions: hostRedactions,
       notices: { raise: () => {} } as never,
-      now: new Date(),
     });
     expect(hostRedactions.text(value)).toBe('[REDACTED]');
 

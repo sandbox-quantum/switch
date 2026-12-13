@@ -49,7 +49,7 @@ describe('a secret Core sealed', () => {
       openAgentSecret({
         keys,
         expected,
-        scope: { ...scope, sessionMaxSeconds: scope.sessionMaxSeconds + 1 },
+        scope: { ...scope, name: `${scope.name}_2` },
         sealed,
         now,
       })

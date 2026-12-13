@@ -34,7 +34,6 @@ const OWNED: AgentSecret = {
       controller_id: 'controller-1',
       delivery: 'file',
       revision: 1,
-      scope: { sessionMaxSeconds: 86400 },
       created_at: '2026-12-01T00:00:00+00:00',
       updated_at: '2026-12-01T00:00:00+00:00',
     },
@@ -108,7 +107,6 @@ describe("an agent's Secrets section", () => {
           ...OWNED.grants[0]!,
           grant_id: 'grant-3',
           delivery: 'env',
-          scope: { sessionMaxSeconds: 3600 },
         },
       ],
     };
@@ -214,7 +212,6 @@ describe("an agent's Secrets section", () => {
       note: '',
       expiresAt: null,
       delivery: 'env',
-      sessionMaxSeconds: 86400,
     });
     expect(
       await screen.findByText('EXAMPLE_API_KEY was given to Helper. Its next session gets it.')
@@ -256,9 +253,7 @@ describe("an agent's Secrets section", () => {
     await openAdd();
     await userEvent.type(screen.getByLabelText('Name'), 'EXAMPLE_API_KEY');
     expect(screen.getByText(/You already have EXAMPLE_API_KEY/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: /More options/ }));
-    expect(screen.queryByLabelText('Note')).toBeNull();
-    expect(screen.getByLabelText('Longest session (hours)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /More options/ })).toBeNull();
     await userEvent.type(screen.getByLabelText('Value'), VALUE);
     await waitFor(() => expect(submit()).toBeEnabled());
     await userEvent.click(submit());
@@ -342,7 +337,7 @@ describe("an agent's Secrets section", () => {
     expect(await screen.findByText('1 grant of EXAMPLE_API_KEY was revoked.')).toBeInTheDocument();
   });
 
-  it('keeps the note, expiry and session limit under More options, and says an expiry stops delivery only', async () => {
+  it('keeps the note and expiry under More options, and says an expiry stops delivery only', async () => {
     renderTab();
     await openAdd();
     const more = screen.getByRole('button', { name: /More options/ });
@@ -350,7 +345,6 @@ describe("an agent's Secrets section", () => {
     expect(screen.queryByLabelText('Expires (optional)')).toBeNull();
     await userEvent.click(more);
     expect(screen.getByLabelText('Expires (optional)')).toBeInTheDocument();
-    expect(screen.getByLabelText('Longest session (hours)')).toHaveValue(24);
     expect(screen.getByText(/does not revoke the key at its vendor/)).toBeInTheDocument();
   });
 

@@ -305,7 +305,6 @@ it("answers a host's ask for its secrets, sharing each value with its agent's ho
           name: 'EXAMPLE_API_KEY',
           delivery: 'env',
           expiresAt: null,
-          sessionMaxSeconds: 3600,
         },
         value,
       },

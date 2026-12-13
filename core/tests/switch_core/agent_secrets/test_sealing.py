@@ -73,7 +73,6 @@ ENV_SCOPE = {
     "name": "EXAMPLE_API_KEY",
     "delivery": "env",
     "expiresAt": "2030-01-01T00:00:00+00:00",
-    "sessionMaxSeconds": 86400,
 }
 FILE_SCOPE = {
     "controllerId": "controller-example",
@@ -82,7 +81,6 @@ FILE_SCOPE = {
     "name": "EXAMPLE_DB_PASSWORD",
     "delivery": "file",
     "expiresAt": None,
-    "sessionMaxSeconds": 3600,
 }
 
 
@@ -126,7 +124,7 @@ def test_a_sealed_secret_opens_for_its_scope_only(scope: dict[str, Any]) -> None
     assert sealed["alg"] == "X25519-HKDF-SHA256-A256GCM"
     assert VALUE not in json.dumps(sealed)
     assert _open(keys, scope, sealed) == VALUE
-    for field in ("agentId", "name", "sessionMaxSeconds"):
+    for field in ("agentId", "name", "delivery"):
         changed = {**scope, field: scope[field] * 2}
         with pytest.raises(InvalidTag):
             _open(keys, changed, sealed)

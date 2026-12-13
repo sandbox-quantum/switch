@@ -451,7 +451,6 @@ export const managedAgentsController = createRPCController({
         name: given.name,
         delivery: given.delivery,
         expiresAt,
-        sessionMaxSeconds: given.sessionMaxSeconds,
       });
       // Checked before a new secret is created, so a refused grant leaves none behind.
       validateSecretScope(scopeFor('new', given.expiresAt));

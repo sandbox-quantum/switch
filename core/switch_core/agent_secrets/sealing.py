@@ -46,11 +46,9 @@ AAD_FIELDS = (
     "name",
     "delivery",
     "expiresAt",
-    "sessionMaxSeconds",
 )
-# Must match MAX_SECRET_VALUE_BYTES and DEFAULT_SECRET_SESSION_MAX_SECONDS in sealed-secret.ts.
+# Must match MAX_SECRET_VALUE_BYTES in sealed-secret.ts.
 MAX_SECRET_VALUE_BYTES = 16384
-DEFAULT_SESSION_MAX_SECONDS = 24 * 60 * 60
 
 
 def _aad(scope: dict[str, Any]) -> bytes:
@@ -108,9 +106,8 @@ async def grant_from_value(
 ) -> dict[str, Any]:
     """Give `owner`'s `secret` to their `agent` from its value, sealed here
     to the key of the machine that runs the agent now, for the scope Console
-    would build: that machine, the stored expiry as Core writes it, and
-    Console's default session limit. Commits, answers the agent's waiting
-    request for it, and returns what `put_secret_grant` does. Raises
+    would build: that machine and the stored expiry as Core writes it.
+    Commits, answers the agent's waiting request for it, and returns what `put_secret_grant` does. Raises
     `HTTPException` with the reason the grant is refused, as that route does.
     The caller has checked that `owner` owns `agent` and `secret`."""
     controller = await sealing_machine(session, agent, owner)
@@ -124,7 +121,6 @@ async def grant_from_value(
         "expiresAt": None
         if secret.expires_at is None
         else secret.expires_at.isoformat(),
-        "sessionMaxSeconds": DEFAULT_SESSION_MAX_SECONDS,
     }
     try:
         sealed = SealedSecret.model_validate(

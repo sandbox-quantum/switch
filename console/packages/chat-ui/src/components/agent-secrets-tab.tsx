@@ -48,10 +48,8 @@ const DELIVERY_LABEL: Record<SecretDelivery, string> = {
   env: 'Variable',
   file: 'File',
 };
-const DEFAULT_SESSION_HOURS = 24;
 export const UNTOLD =
   'Your answer was saved, but the agent could not be told; it will see it in list_my_secrets.';
-const MAX_SESSION_HOURS = 30 * 24;
 
 /** How a value is best delivered: a file for one that is several lines, PEM or JSON. */
 export function inferDelivery(value: string): SecretDelivery {
@@ -604,7 +602,6 @@ function GiveSecretDialog({
   const [value, setValue] = useState('');
   const [note, setNoteText] = useState(prefill?.note ?? '');
   const [expiry, setExpiry] = useState('');
-  const [hours, setHours] = useState(String(DEFAULT_SESSION_HOURS));
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -618,19 +615,12 @@ function GiveSecretDialog({
   });
   const nameProblem = nameCheck.data ? `${trimmed} ${nameCheck.data}.` : null;
   const existing = owned.find((secret) => secret.name === trimmed) ?? null;
-  const sessionHours = Number(hours);
-  const hoursValid =
-    Number.isInteger(sessionHours) && sessionHours >= 1 && sessionHours <= MAX_SESSION_HOURS;
   const delivery = inferDelivery(value);
   const expires = existing ? existing.expires_at !== null : expiry !== '';
   const warnings = secretWarnings({ agentName, addressingOpen, cloud, expires });
-  const complete = trimmed !== '' && nameCheck.data === null && value !== '' && hoursValid;
+  const complete = trimmed !== '' && nameCheck.data === null && value !== '';
   const canGive = canAdd && complete && !busy;
-  const summary = [
-    existing ? null : note.trim() || null,
-    expires ? 'expires' : 'never expires',
-    `${hours} h per session`,
-  ]
+  const summary = [note.trim() || null, expiry ? 'expires' : 'never expires']
     .filter((part) => part !== null)
     .join(' · ');
 
@@ -644,7 +634,6 @@ function GiveSecretDialog({
         note: existing ? existing.note : note,
         expiresAt: existing ? existing.expires_at : expiry ? new Date(expiry).toISOString() : null,
         delivery,
-        sessionMaxSeconds: sessionHours * 3600,
       });
       onClose();
       onGiven(`${trimmed} was given to ${agentName}. Its next session gets it.`);
@@ -727,16 +716,16 @@ function GiveSecretDialog({
                 ))}
               </AlertDescription>
             </Alert>
-            <div>
-              <DisclosureRow
-                open={more}
-                title="More options"
-                summary={summary}
-                onToggle={() => setMore((now) => !now)}
-              />
-              {more && (
-                <div className="flex flex-col gap-4 pt-3">
-                  {!existing && (
+            {!existing && (
+              <div>
+                <DisclosureRow
+                  open={more}
+                  title="More options"
+                  summary={summary}
+                  onToggle={() => setMore((now) => !now)}
+                />
+                {more && (
+                  <div className="flex flex-col gap-4 pt-3">
                     <Field>
                       <FieldLabel htmlFor="secret-note">Note</FieldLabel>
                       <Input
@@ -746,8 +735,6 @@ function GiveSecretDialog({
                         onChange={(event) => setNoteText(event.target.value)}
                       />
                     </Field>
-                  )}
-                  {!existing && (
                     <Field>
                       <FieldLabel htmlFor="secret-expiry">Expires (optional)</FieldLabel>
                       <Input
@@ -760,29 +747,10 @@ function GiveSecretDialog({
                         {EXPIRY_NOTE}
                       </FieldDescription>
                     </Field>
-                  )}
-                  <Field>
-                    <FieldLabel htmlFor="secret-session-hours">Longest session (hours)</FieldLabel>
-                    <Input
-                      id="secret-session-hours"
-                      type="number"
-                      min={1}
-                      max={MAX_SESSION_HOURS}
-                      value={hours}
-                      aria-invalid={!hoursValid}
-                      onChange={(event) => setHours(event.target.value)}
-                    />
-                    {hoursValid ? (
-                      <FieldDescription className="text-foreground-muted">
-                        Switch stops a session that runs longer.
-                      </FieldDescription>
-                    ) : (
-                      <FieldError>From 1 to {MAX_SESSION_HOURS} hours.</FieldError>
-                    )}
-                  </Field>
-                </div>
-              )}
-            </div>
+                  </div>
+                )}
+              </div>
+            )}
             {sealingNote}
           </DialogContentArea>
           {error && (

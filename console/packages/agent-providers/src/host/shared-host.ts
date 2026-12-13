@@ -1413,7 +1413,6 @@ export async function hostSessionProcess(input: {
       epoch: config.session.epoch,
     });
     const secrets = await receiveSessionSecrets({
-      root: input.root,
       sessionId: config.session.sessionId,
       ask: parent.ask,
       readGrants: async () => {
@@ -1426,7 +1425,6 @@ export async function hostSessionProcess(input: {
       },
       redactions,
       notices: serviceNotices,
-      now: new Date(),
     });
     secretsDir = secrets.filesDir;
     const { grants, unavailable } = input.services;
