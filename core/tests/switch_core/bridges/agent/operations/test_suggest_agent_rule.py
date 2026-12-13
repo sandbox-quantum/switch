@@ -124,3 +124,12 @@ async def test_a_room_that_does_not_exist_is_refused(env: dict[str, Any]) -> Non
             user_names=["sam"],
             room_ids=["nope"],
         )
+
+
+async def test_another_agent_needs_can_manage_agents(env: dict[str, Any]) -> None:
+    with pytest.raises(PermissionError, match="not allowed to manage agents"):
+        await _suggest(
+            env,
+            agent_name="claude-code.bob",
+            user_names=["sam"],
+        )

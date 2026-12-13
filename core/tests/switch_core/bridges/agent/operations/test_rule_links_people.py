@@ -30,6 +30,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.room_group_store import resolve_group_reference
+from switch_core.tenant_context import tenant_scope
 
 
 def _eval_expr(expr: Any, row: dict[str, Any]) -> bool:
@@ -567,3 +568,117 @@ async def test_request_and_suggest_agent_rule_reject_cross_tenant_rooms_groups_a
         assert suggested["agent_id"] == "agent-a"
         assert "allow_agent=agent-peer-a" in suggested["link"]
         assert "in_group=group-local-id" in suggested["link"]
+
+
+@pytest.mark.asyncio
+async def test_suggest_agent_rule_enforces_owner_and_management_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner_a = User(id="owner-a", name="ada", email="ada@example.invalid", role="user")
+    owner_b = User(id="owner-b", name="bob", email="bob@example.invalid", role="user")
+    solo_agent = Agent(
+        id="agent-solo",
+        tenant_id="tenant-a",
+        name="solo_agent",
+        description="desc",
+        agent_type="always_on",
+        connector_type="claude_code",
+        integration_profile={"connection_model": "always_on"},
+        client_id="client-solo",
+        api_key_id="key-solo",
+        owner_id="owner-a",
+        can_manage_agents=False,
+        addressing_policy=addressing_policy_for("owner_only"),
+    )
+    manager_agent = Agent(
+        id="agent-manager",
+        tenant_id="tenant-a",
+        name="manager_agent",
+        description="desc",
+        agent_type="always_on",
+        connector_type="claude_code",
+        integration_profile={"connection_model": "always_on"},
+        client_id="client-manager",
+        api_key_id="key-manager",
+        owner_id="owner-a",
+        can_manage_agents=True,
+        addressing_policy=addressing_policy_for("owner_only"),
+    )
+    sibling_agent = Agent(
+        id="agent-sibling",
+        tenant_id="tenant-a",
+        name="sibling_agent",
+        description="desc",
+        agent_type="always_on",
+        connector_type="claude_code",
+        integration_profile={"connection_model": "always_on"},
+        client_id="client-sibling",
+        api_key_id="key-sibling",
+        owner_id="owner-a",
+        can_manage_agents=False,
+        addressing_policy=addressing_policy_for("owner_only"),
+    )
+    victim_agent = Agent(
+        id="agent-victim",
+        tenant_id="tenant-a",
+        name="victim_agent",
+        description="desc",
+        agent_type="always_on",
+        connector_type="claude_code",
+        integration_profile={"connection_model": "always_on"},
+        client_id="client-victim",
+        api_key_id="key-victim",
+        owner_id="owner-b",
+        can_manage_agents=False,
+        addressing_policy=addressing_policy_for("owner_only"),
+    )
+    _install_protocol(
+        monkeypatch,
+        users=[owner_a, owner_b],
+        memberships=[
+            TenantMember(tenant_id="tenant-a", user_id="owner-a", role="member"),
+            TenantMember(tenant_id="tenant-a", user_id="owner-b", role="member"),
+        ],
+        external_users=[],
+        agents=[solo_agent, manager_agent, sibling_agent, victim_agent],
+    )
+
+    with tenant_scope("tenant-a"):
+        with call_context(
+            CallContext(agent_id="agent-solo", session_key="conn-1", session=None)
+        ):
+            own = await suggest_agent_rule(
+                agent_name="solo_agent", user_names=["sam"]
+            )
+            assert own["agent_id"] == "agent-solo"
+
+            with pytest.raises(
+                PermissionError, match="not allowed to manage agents"
+            ):
+                await suggest_agent_rule(
+                    agent_name="sibling_agent", user_names=["sam"]
+                )
+
+            with pytest.raises(
+                PermissionError, match="not allowed to manage agents"
+            ):
+                await suggest_agent_rule(
+                    agent_name="victim_agent", user_names=["sam"]
+                )
+
+        with call_context(
+            CallContext(agent_id="agent-manager", session_key="conn-2", session=None)
+        ):
+            managed = await suggest_agent_rule(
+                agent_name="sibling_agent", user_names=["sam"]
+            )
+            assert managed["agent_id"] == "agent-sibling"
+            assert "agent-sibling?allow_username=sam" in managed["link"]
+
+            with pytest.raises(
+                ValueError, match="Your owner has no agent named 'victim_agent'"
+            ) as exc_info:
+                await suggest_agent_rule(
+                    agent_name="victim_agent", user_names=["sam"]
+                )
+            assert "agent-victim" not in str(exc_info.value)
