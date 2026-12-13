@@ -57,4 +57,16 @@ describe("validateCompanionFilePath", () => {
     expect(validateCompanionFilePath(".github/ci.yml", [])).toContain("start with a dot");
     expect(validateCompanionFilePath("references/steps.md", ["other.md"])).toBeNull();
   });
+
+  it("accepts unchanged existing disallowed paths while still blocking traversal and new scripts", () => {
+    expect(
+      validateCompanionFilePath("scripts/run.py", [], { allowExistingPath: true }),
+    ).toBeNull();
+    expect(
+      validateCompanionFilePath("../escape.py", [], { allowExistingPath: true }),
+    ).not.toBeNull();
+    expect(
+      validateCompanionFilePath("scripts/new.py", [], { allowExistingPath: false }),
+    ).toContain("Scripts can't be added yet.");
+  });
 });

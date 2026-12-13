@@ -63,19 +63,10 @@ function PreviewFileList({
   onShowAllSkipped: () => void;
 }) {
   return (
-    <div className="divide-y divide-border rounded-md border border-border text-xs">
-      {files.map((f) => (
-        <div key={f.path} className="flex items-center justify-between gap-2 px-3 py-1.5">
-          <span className="flex min-w-0 items-center gap-1.5 font-mono text-foreground">
-            <Check className="size-3.5 shrink-0 text-emerald-600" />
-            <span className="truncate">{f.path}</span>
-          </span>
-          <span className="text-muted-foreground shrink-0">{formatSkillBytes(f.sizeBytes)}</span>
-        </div>
-      ))}
+    <div className="max-h-[40vh] divide-y divide-border overflow-y-auto rounded-md border border-border text-xs">
       {(showAllSkipped ? skippedFiles : skippedFiles.slice(0, 8)).map((s) => (
         <div
-          key={s.path}
+          key={`skip:${s.path}`}
           className="text-muted-foreground flex items-center justify-between gap-2 px-3 py-1.5"
         >
           <span className="flex min-w-0 items-center gap-1.5 font-mono">
@@ -91,9 +82,18 @@ function PreviewFileList({
           className="text-muted-foreground w-full px-3 py-1.5 text-left text-[11px] hover:text-foreground"
           onClick={onShowAllSkipped}
         >
-          and {skippedFiles.length - 8} more
+          and {skippedFiles.length - 8} more left out
         </button>
       )}
+      {files.map((f) => (
+        <div key={f.path} className="flex items-center justify-between gap-2 px-3 py-1.5">
+          <span className="flex min-w-0 items-center gap-1.5 font-mono text-foreground">
+            <Check className="size-3.5 shrink-0 text-emerald-600" />
+            <span className="truncate">{f.path}</span>
+          </span>
+          <span className="text-muted-foreground shrink-0">{formatSkillBytes(f.sizeBytes)}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -331,7 +331,7 @@ export function SkillImportDialog({
         if (!open) handleClose();
       }}
     >
-      <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto p-5">
+      <DialogContent className="flex max-h-[85vh] max-w-lg flex-col overflow-hidden p-5">
         {!importPreview && !reimportPreview ? (
           <div className="flex flex-col gap-4">
             <DialogHeader className="pr-6">

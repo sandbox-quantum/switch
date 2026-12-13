@@ -106,7 +106,8 @@ export function formatSkillBytes(bytes: number): string {
  */
 export function validateCompanionFilePath(
   rawPath: string,
-  otherPaths: readonly string[]
+  otherPaths: readonly string[],
+  opts?: { allowExistingPath?: boolean }
 ): string | null {
   const trimmed = rawPath.trim();
   if (!trimmed) {
@@ -123,26 +124,28 @@ export function validateCompanionFilePath(
     return 'SKILL.md is the main file. Choose another name.';
   }
 
-  for (const seg of segments) {
-    if (seg.startsWith('.')) {
-      return "Names can't start with a dot (.github, .env).";
+  if (!opts?.allowExistingPath) {
+    for (const seg of segments) {
+      if (seg.startsWith('.')) {
+        return "Names can't start with a dot (.github, .env).";
+      }
+      if (OS_INVALID_CHARS_RE.test(seg) || seg.endsWith('.') || seg.endsWith(' ')) {
+        return 'Names can\'t contain < > : " | ? * or end with a dot or space.';
+      }
+      const stem = seg.split('.', 1)[0].toUpperCase();
+      if (WINDOWS_RESERVED_NAMES.has(stem)) {
+        return `"${seg}" is reserved on Windows. Choose another name.`;
+      }
     }
-    if (OS_INVALID_CHARS_RE.test(seg) || seg.endsWith('.') || seg.endsWith(' ')) {
-      return 'Names can\'t contain < > : " | ? * or end with a dot or space.';
-    }
-    const stem = seg.split('.', 1)[0].toUpperCase();
-    if (WINDOWS_RESERVED_NAMES.has(stem)) {
-      return `"${seg}" is reserved on Windows. Choose another name.`;
-    }
-  }
 
-  const basename = segments[segments.length - 1];
-  if (!isAllowedSkillFileName(basename)) {
-    const ext = getFileExtension(basename);
-    if (SCRIPT_SKILL_FILE_EXTENSIONS.has(ext)) {
-      return "Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv. Scripts can't be added yet.";
+    const basename = segments[segments.length - 1];
+    if (!isAllowedSkillFileName(basename)) {
+      const ext = getFileExtension(basename);
+      if (SCRIPT_SKILL_FILE_EXTENSIONS.has(ext)) {
+        return "Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv. Scripts can't be added yet.";
+      }
+      return 'Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv.';
     }
-    return 'Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv.';
   }
 
   const lower = trimmed.toLowerCase();

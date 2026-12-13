@@ -22,6 +22,8 @@ export type EditableCompanionFile = {
   id: string;
   path: string;
   content: string;
+  /** Original path already stored on the server; unchanged existing paths bypass the new-file allowlist. */
+  existingPath?: string;
   removed?: boolean;
   isNew?: boolean;
 };
@@ -33,15 +35,21 @@ let nextRowId = 1;
 export function makeCompanionFileRow(
   path: string,
   content: string,
-  opts: { isNew?: boolean } = {}
+  opts: { isNew?: boolean; existingPath?: string } = {}
 ): EditableCompanionFile {
-  return { id: `sf-${nextRowId++}`, path, content, isNew: opts.isNew };
+  return {
+    id: `sf-${nextRowId++}`,
+    path,
+    content,
+    existingPath: opts.existingPath,
+    isNew: opts.isNew,
+  };
 }
 
 export function rowsFromFilesMap(files: Record<string, string>): EditableCompanionFile[] {
   return Object.entries(files)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([path, content]) => makeCompanionFileRow(path, content));
+    .map(([path, content]) => makeCompanionFileRow(path, content, { existingPath: path }));
 }
 
 export function filesMapFromRows(rows: readonly EditableCompanionFile[]): Record<string, string> {
@@ -67,7 +75,8 @@ export function hasCompanionFileErrors(
   if (totalBytes > MAX_SKILL_TOTAL_BYTES) return true;
   for (const row of active) {
     const others = active.filter((r) => r.id !== row.id).map((r) => r.path.trim());
-    if (validateCompanionFilePath(row.path, others) !== null) return true;
+    const allowExistingPath = Boolean(row.existingPath && row.path.trim() === row.existingPath);
+    if (validateCompanionFilePath(row.path, others, { allowExistingPath }) !== null) return true;
   }
   return false;
 }
@@ -349,7 +358,12 @@ export function SkillFilesEditor({
             const otherPaths = rows
               .filter((r) => !r.removed && r.id !== row.id)
               .map((r) => r.path.trim());
-            const pathErr = row.removed ? null : validateCompanionFilePath(currentPath, otherPaths);
+            const allowExistingPath = Boolean(
+              row.existingPath && currentPath.trim() === row.existingPath
+            );
+            const pathErr = row.removed
+              ? null
+              : validateCompanionFilePath(currentPath, otherPaths, { allowExistingPath });
 
             return (
               <div key={row.id} className="group flex flex-col">

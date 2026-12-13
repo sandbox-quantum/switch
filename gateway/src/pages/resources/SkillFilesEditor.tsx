@@ -28,6 +28,8 @@ export interface EditableCompanionFile {
   id: string;
   path: string;
   content: string;
+  /** Original path already stored on the server; unchanged existing paths bypass the new-file allowlist. */
+  existingPath?: string;
   removed?: boolean;
   isNew?: boolean;
 }
@@ -47,15 +49,21 @@ let nextId = 1;
 export function makeWebCompanionRow(
   path: string,
   content: string,
-  opts: { isNew?: boolean } = {},
+  opts: { isNew?: boolean; existingPath?: string } = {},
 ): EditableCompanionFile {
-  return { id: `wsf-${nextId++}`, path, content, isNew: opts.isNew };
+  return {
+    id: `wsf-${nextId++}`,
+    path,
+    content,
+    existingPath: opts.existingPath,
+    isNew: opts.isNew,
+  };
 }
 
 export function webRowsFromFilesMap(files: Record<string, string>): EditableCompanionFile[] {
   return Object.entries(files)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([path, content]) => makeWebCompanionRow(path, content));
+    .map(([path, content]) => makeWebCompanionRow(path, content, { existingPath: path }));
 }
 
 export function webFilesMapFromRows(rows: readonly EditableCompanionFile[]): Record<string, string> {
@@ -79,7 +87,8 @@ export function hasWebCompanionFileErrors(
   if (totalBytes > MAX_SKILL_TOTAL_BYTES) return true;
   for (const row of active) {
     const others = active.filter((r) => r.id !== row.id).map((r) => r.path.trim());
-    if (validateCompanionFilePath(row.path, others) !== null) return true;
+    const allowExistingPath = Boolean(row.existingPath && row.path.trim() === row.existingPath);
+    if (validateCompanionFilePath(row.path, others, { allowExistingPath }) !== null) return true;
   }
   return false;
 }
@@ -347,7 +356,12 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
             const otherPaths = rows
               .filter((r) => !r.removed && r.id !== row.id)
               .map((r) => r.path.trim());
-            const pathErr = row.removed ? null : validateCompanionFilePath(currentPath, otherPaths);
+            const allowExistingPath = Boolean(
+              row.existingPath && currentPath.trim() === row.existingPath,
+            );
+            const pathErr = row.removed
+              ? null
+              : validateCompanionFilePath(currentPath, otherPaths, { allowExistingPath });
 
             return (
               <Box

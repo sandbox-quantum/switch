@@ -94,40 +94,26 @@ function PreviewFileList({
   showAllSkipped: boolean;
   onShowAllSkipped: () => void;
 }) {
+  const visibleSkipped = showAllSkipped ? skippedFiles : skippedFiles.slice(0, 8);
+  const hasSkipped = visibleSkipped.length > 0;
   return (
-    <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden" }}>
-      {files.map((f, idx) => (
+    <Box
+      sx={{
+        border: 1,
+        borderColor: "divider",
+        borderRadius: 1,
+        maxHeight: "38vh",
+        overflowY: "auto",
+      }}
+    >
+      {visibleSkipped.map((s, idx) => (
         <Stack
-          key={f.path}
+          key={`skip:${s.path}`}
           direction="row"
           sx={{
             px: 1.5,
             py: 0.75,
             borderTop: idx > 0 ? 1 : 0,
-            borderColor: "divider",
-            justifyContent: "space-between",
-            alignItems: "center",
-          }}
-        >
-          <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0 }}>
-            <Check size={14} />
-            <Typography variant="caption" noWrap sx={MONO_SX}>
-              {f.path}
-            </Typography>
-          </Stack>
-          <Typography variant="caption" sx={{ color: "text.secondary" }}>
-            {formatSkillBytes(f.size_bytes)}
-          </Typography>
-        </Stack>
-      ))}
-      {(showAllSkipped ? skippedFiles : skippedFiles.slice(0, 8)).map((s) => (
-        <Stack
-          key={s.path}
-          direction="row"
-          sx={{
-            px: 1.5,
-            py: 0.75,
-            borderTop: 1,
             borderColor: "divider",
             justifyContent: "space-between",
             alignItems: "center",
@@ -148,10 +134,34 @@ function PreviewFileList({
       {!showAllSkipped && skippedFiles.length > 8 && (
         <Box sx={{ borderTop: 1, borderColor: "divider", px: 1.5, py: 0.5 }}>
           <Link component="button" type="button" variant="caption" onClick={onShowAllSkipped}>
-            and {skippedFiles.length - 8} more
+            and {skippedFiles.length - 8} more left out
           </Link>
         </Box>
       )}
+      {files.map((f, idx) => (
+        <Stack
+          key={f.path}
+          direction="row"
+          sx={{
+            px: 1.5,
+            py: 0.75,
+            borderTop: idx > 0 || hasSkipped ? 1 : 0,
+            borderColor: "divider",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0 }}>
+            <Check size={14} />
+            <Typography variant="caption" noWrap sx={MONO_SX}>
+              {f.path}
+            </Typography>
+          </Stack>
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
+            {formatSkillBytes(f.size_bytes)}
+          </Typography>
+        </Stack>
+      ))}
     </Box>
   );
 }
