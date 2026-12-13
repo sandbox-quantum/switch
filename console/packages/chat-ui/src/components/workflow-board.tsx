@@ -1,9 +1,10 @@
-import { ChevronDown, ChevronRight, FileText, Lock, Plus, X } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type {
   ConnectorStatusView,
   ConnectorTier,
   WorkflowAgentSpec,
+  WorkflowConnectorResourcesView,
   WorkflowRoomSpec,
   WorkflowSpec,
   WorkflowTriggerSpec,
@@ -19,9 +20,13 @@ export interface WorkflowBoardProps {
   isSandbox?: boolean;
   activeHandoffKey?: string | null;
   renderConnectorLogo?: (service: string, size: number) => ReactNode;
-  onSetConnectorTier?: (roomKey: string, service: string, tier: ConnectorTier) => void;
+  onSetConnectorTier?: (roomKey: string, service: string, tier: ConnectorTier, scope?: string) => void;
+  onRemoveConnector?: (roomKey: string, service: string) => void;
   onConnectService?: (service: string) => void;
+  loadConnectorResources?: (service: string) => Promise<WorkflowConnectorResourcesView>;
   onUpdateRoom?: (roomKey: string, updated: WorkflowRoomSpec) => void;
+  onRemoveRoom?: (roomKey: string) => void;
+  onRemoveHandoff?: (fromRoom: string, toRoom: string) => void;
   onAddRoom?: () => void;
 }
 
@@ -61,8 +66,12 @@ export function WorkflowBoard({
   activeHandoffKey = null,
   renderConnectorLogo,
   onSetConnectorTier,
+  onRemoveConnector,
   onConnectService,
+  loadConnectorResources,
   onUpdateRoom,
+  onRemoveRoom,
+  onRemoveHandoff,
   onAddRoom,
 }: WorkflowBoardProps) {
   const [expandedKey, setExpandedKey] = useState<string>(spec.rooms[0]?.key ?? "");
@@ -74,6 +83,8 @@ export function WorkflowBoard({
     roomKey: string;
     index: number;
   } | null>(null);
+  const [editingBehaviorRoom, setEditingBehaviorRoom] = useState<string | null>(null);
+  const [behaviorDraft, setBehaviorDraft] = useState("");
   const [previewDoc, setPreviewDoc] = useState<{
     roomKey: string;
     index: number;
@@ -121,6 +132,14 @@ export function WorkflowBoard({
     onUpdateRoom(room.key, {
       ...room,
       skills: room.skills.filter((_, i) => i !== idx),
+    });
+  };
+
+  const removeTrigger = (room: WorkflowRoomSpec, idx: number) => {
+    if (!onUpdateRoom) return;
+    onUpdateRoom(room.key, {
+      ...room,
+      triggers: room.triggers.filter((_, i) => i !== idx),
     });
   };
 
@@ -226,7 +245,19 @@ export function WorkflowBoard({
                           ? (tier) => onSetConnectorTier(room.key, conn.service, tier)
                           : undefined
                       }
+                      onChangeScope={
+                        onSetConnectorTier
+                          ? (nextScope) =>
+                              onSetConnectorTier(room.key, conn.service, conn.tier, nextScope)
+                          : undefined
+                      }
+                      onRemoveConnector={
+                        onRemoveConnector
+                          ? () => onRemoveConnector(room.key, conn.service)
+                          : undefined
+                      }
                       onConnectService={onConnectService}
+                      loadResources={loadConnectorResources}
                     />
                   ))}
                 </div>
@@ -367,8 +398,32 @@ export function WorkflowBoard({
                         </span>
                       ) : (
                         room.triggers.map((trigger, idx) => (
-                          <span key={`${trigger.kind}-${idx}`} style={pillStyle}>
+                          <span
+                            key={`${trigger.kind}-${idx}`}
+                            style={{ ...pillStyle, cursor: "default" }}
+                          >
                             {triggerLabel(trigger)}
+                            {onUpdateRoom && (
+                              <button
+                                type="button"
+                                aria-label={`Remove trigger ${triggerLabel(trigger)}`}
+                                title="Remove trigger"
+                                onClick={() => removeTrigger(room, idx)}
+                                style={{
+                                  border: "none",
+                                  background: "transparent",
+                                  padding: 0,
+                                  marginLeft: 2,
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  cursor: "pointer",
+                                  opacity: 0.55,
+                                  color: "inherit",
+                                }}
+                              >
+                                <X size={11} aria-hidden />
+                              </button>
+                            )}
                           </span>
                         ))
                       )}
@@ -480,32 +535,98 @@ export function WorkflowBoard({
                   <div style={rowStyle}>
                     <span style={rowLabelStyle}>Behavior</span>
                     <div style={{ ...rowValueStyle, justifyContent: "space-between", flex: 1 }}>
-                      <span style={{ fontSize: 12.5 }}>
-                        {room.role || "No instructions set yet."}
-                      </span>
-                      {onUpdateRoom && (
-                        <label
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 5,
-                            fontSize: 11.5,
-                            opacity: 0.78,
-                            cursor: "pointer",
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={room.require_private}
-                            onChange={(e) =>
-                              onUpdateRoom(room.key, {
-                                ...room,
-                                require_private: e.target.checked,
-                              })
-                            }
+                      {editingBehaviorRoom === room.key && onUpdateRoom ? (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, width: "100%" }}>
+                          <textarea
+                            aria-label={`Instructions for ${room.name}`}
+                            rows={3}
+                            value={behaviorDraft}
+                            onChange={(e) => setBehaviorDraft(e.target.value)}
+                            style={{
+                              ...inputStyle,
+                              marginTop: 0,
+                              resize: "vertical",
+                              fontFamily: "inherit",
+                              lineHeight: 1.45,
+                            }}
                           />
-                          Private channel only
-                        </label>
+                          <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                            <button
+                              type="button"
+                              onClick={() => setEditingBehaviorRoom(null)}
+                              style={quietActionStyle}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onUpdateRoom(room.key, {
+                                  ...room,
+                                  role: behaviorDraft.trim(),
+                                });
+                                setEditingBehaviorRoom(null);
+                              }}
+                              style={{ ...quietActionStyle, fontWeight: 600 }}
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 160 }}>
+                            <span style={{ fontSize: 12.5 }}>
+                              {room.role || "No instructions set yet."}
+                            </span>
+                            {onUpdateRoom && (
+                              <button
+                                type="button"
+                                aria-label={`Edit behavior for ${room.name}`}
+                                title="Edit room instructions"
+                                onClick={() => {
+                                  setBehaviorDraft(room.role ?? "");
+                                  setEditingBehaviorRoom(room.key);
+                                }}
+                                style={{
+                                  border: "none",
+                                  background: "transparent",
+                                  cursor: "pointer",
+                                  opacity: 0.52,
+                                  padding: 2,
+                                  color: "inherit",
+                                  display: "inline-flex",
+                                }}
+                              >
+                                <Pencil size={11} aria-hidden />
+                              </button>
+                            )}
+                          </div>
+                          {onUpdateRoom && (
+                            <label
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 5,
+                                fontSize: 11.5,
+                                opacity: 0.78,
+                                cursor: "pointer",
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={room.require_private}
+                                onChange={(e) =>
+                                  onUpdateRoom(room.key, {
+                                    ...room,
+                                    require_private: e.target.checked,
+                                  })
+                                }
+                              />
+                              Private channel only
+                            </label>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -520,8 +641,9 @@ export function WorkflowBoard({
                         room.connectors.map((conn) => {
                           const st = statusByService.get(conn.service);
                           return (
-                            <span key={conn.service} style={pillStyle}>
+                            <span key={conn.service} style={{ ...pillStyle, cursor: "default" }}>
                               {conn.service}: {conn.tier}
+                              {conn.scope ? ` · ${conn.scope}` : ""}
                               {st?.dry_run && conn.tier !== "off" ? " · Sample data" : ""}
                             </span>
                           );
@@ -592,6 +714,30 @@ export function WorkflowBoard({
                       </div>
                     </div>
                   )}
+                  {onRemoveRoom && spec.rooms.length > 1 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "flex-end",
+                        paddingTop: 8,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onRemoveRoom(room.key)}
+                        style={{
+                          ...quietActionStyle,
+                          color: "var(--sw-destructive, #dc2626)",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          fontSize: 11.5,
+                        }}
+                      >
+                        <Trash2 size={11} aria-hidden /> Remove room
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -600,6 +746,11 @@ export function WorkflowBoard({
               <HandoffPill
                 handoff={outboundHandoff}
                 active={activeHandoffKey === `${outboundHandoff.from_room}->${outboundHandoff.to_room}`}
+                onRemove={
+                  onRemoveHandoff
+                    ? () => onRemoveHandoff(outboundHandoff.from_room, outboundHandoff.to_room)
+                    : undefined
+                }
               />
             )}
           </div>

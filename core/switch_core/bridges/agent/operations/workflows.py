@@ -335,13 +335,14 @@ async def workflow_create_draft(
 
 @operation
 async def workflow_get(workflow_id: str) -> dict[str, Any]:
-    """Fetch a workflow draft or live workflow by id, including sandbox rooms and connector ceilings.
+    """Fetch a workflow draft or live workflow by id, including sandbox rooms,
+    connector ceilings, provisioned agents, granted connectors, and recent sandbox messages.
 
     Args:
         workflow_id: The workflow's UUID.
 
     Returns:
-        Full WorkflowDetailView dictionary.
+        Full WorkflowDetailView dictionary plus `sandbox_conversations` (last 10 messages per room).
     """
     agent_id = get_agent_id()
     protocol = get_protocol()
@@ -354,9 +355,14 @@ async def workflow_get(workflow_id: str) -> dict[str, Any]:
             detail = await service.get_workflow(
                 session, workflow_id=workflow_id, user=owner
             )
+            sandbox_conversations = await service.get_sandbox_room_messages(
+                session, workflow_id=workflow_id, user=owner, limit=10
+            )
         except WorkflowError as exc:
             raise _translate_workflow_error(exc) from None
-        return detail.model_dump(mode="json")
+        payload = detail.model_dump(mode="json")
+        payload["sandbox_conversations"] = sandbox_conversations
+        return payload
 
 
 @operation
@@ -395,6 +401,7 @@ async def workflow_update_spec(
                 patch=validated_patch,
                 is_admin=is_admin,
                 is_operator=is_operator,
+                broker=getattr(protocol, "service_broker", None),
             )
         except WorkflowError as exc:
             raise _translate_workflow_error(exc) from None
@@ -447,10 +454,53 @@ async def workflow_set_connector(
                 tier=cast(ConnectorTier, tier),
                 scope=scope,
                 expected_revision=expected_revision,
+                broker=getattr(protocol, "service_broker", None),
             )
         except WorkflowError as exc:
             raise _translate_workflow_error(exc) from None
         return detail.model_dump(mode="json")
+
+
+@operation
+async def workflow_inject_sandbox_event(
+    workflow_id: str,
+    room_key: str,
+    body: str,
+    reaction: str | None = None,
+) -> dict[str, Any]:
+    """Inject a simulated test message (and optional reaction) into a workflow's sandbox room.
+
+    Use this during self-check to exercise triggers, handoffs, and agent replies,
+    then call `workflow_get` to inspect `sandbox_conversations` and refine the spec.
+
+    Args:
+        workflow_id: The workflow's UUID.
+        room_key: Key of the sandbox room (e.g. "reviews", "triage").
+        body: Sample event body text (e.g. a PR URL or alert message).
+        reaction: Optional emoji reaction to simulate (e.g. "👀", "🚨").
+
+    Returns:
+        SandboxEventResult dictionary with matched triggers and handoffs.
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    service = _workflow_service()
+    tenant_id = require_tenant_id()
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        _, owner, _, _ = await _owner_for_caller(session, agent_id)
+        try:
+            result = await service.inject_sandbox_event(
+                session,
+                workflow_id=workflow_id,
+                user=owner,
+                room_key=room_key,
+                body=body,
+                reaction=reaction,
+            )
+        except WorkflowError as exc:
+            raise _translate_workflow_error(exc) from None
+        return result.model_dump(mode="json")
 
 
 @operation

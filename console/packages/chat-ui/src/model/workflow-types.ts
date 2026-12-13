@@ -21,6 +21,7 @@ export interface WorkflowAgentSpec {
   auto_approve: boolean;
   addressing: AgentAddressing;
   directory?: string | null;
+  instructions?: string;
 }
 
 export interface WorkflowTriggerSpec {
@@ -85,6 +86,8 @@ export interface WorkflowSpec {
   params?: Record<string, WorkflowParamSpec>;
   rooms: WorkflowRoomSpec[];
   handoffs: WorkflowHandoffSpec[];
+  buddy_room_id?: string | null;
+  verification_scenarios?: string[];
 }
 
 export interface WorkflowSpecPatch {
@@ -93,6 +96,8 @@ export interface WorkflowSpecPatch {
   params?: Record<string, WorkflowParamSpec>;
   rooms?: WorkflowRoomSpec[];
   handoffs?: WorkflowHandoffSpec[];
+  buddy_room_id?: string | null;
+  verification_scenarios?: string[];
 }
 
 export interface WorkflowCounts {
@@ -121,6 +126,9 @@ export interface WorkflowRoomView {
   external_channel_id?: string | null;
   channel_type?: string | null;
   message_count: number;
+  agent_count?: number;
+  agent_names?: string[];
+  granted_connectors?: string[];
 }
 
 export interface WorkflowSummaryView {
@@ -189,4 +197,58 @@ export interface WorkflowPromoteResult {
   messages_swept: number;
   kickoffs_posted: Record<string, string>;
   saved_template_id?: string | null;
+}
+
+export interface WorkflowStarterSampleEvent {
+  room_key: string;
+  label: string;
+  body: string;
+  reaction?: string | null;
+}
+
+export interface WorkflowStarterView {
+  id: string;
+  title: string;
+  subtitle: string;
+  logos: string[];
+  sample_event: WorkflowStarterSampleEvent;
+  spec: WorkflowSpec;
+}
+
+export interface WorkflowProvisionedAgentView {
+  room_key: string;
+  room_id: string;
+  declared_name: string;
+  agent_id: string;
+  agent_name: string;
+  provider: string;
+  controller_name?: string | null;
+  status: "created" | "already_in_room";
+}
+
+export interface SandboxAgentsProvisionResult {
+  workflow_id: string;
+  controller_id: string;
+  controller_name: string;
+  agents: WorkflowProvisionedAgentView[];
+  notes: string[];
+}
+
+export interface WorkflowConnectorResourceItem {
+  id: string;
+  label: string;
+  group?: string | null;
+}
+
+export interface WorkflowConnectorResourcesView {
+  service: string;
+  resource_kind: string;
+  items: WorkflowConnectorResourceItem[];
+  hint?: string | null;
+}
+
+export interface WorkflowExportView {
+  workflow_id: string;
+  filename: string;
+  yaml_text: string;
 }

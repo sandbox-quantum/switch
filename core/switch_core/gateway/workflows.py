@@ -14,31 +14,50 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.connections.broker import (
+    ServiceBroker,
+    ServiceError,
+    get_service_broker,
+)
 from switch_core.db.models import User
 from switch_core.gateway.auth import (
     caller_principal,
     get_current_user,
     get_tenant_is_admin,
 )
-from switch_core.gateway.dependencies import get_session
+from switch_core.gateway.dependencies import get_protocol, get_session
+from switch_core.management.dependencies import get_management
+from switch_core.management.service import ManagementService
+from switch_core.workflows.compiler import parse_imported_workflow_yaml
 from switch_core.workflows.models import (
     ConnectorTier,
     RoomChannelBinding,
+    SandboxAgentsProvisionResult,
     SandboxEventResult,
     SandboxSweepResult,
+    WorkflowConnectorResourceItem,
+    WorkflowConnectorResourcesView,
     WorkflowDetailView,
+    WorkflowExportView,
     WorkflowPromoteResult,
     WorkflowSpec,
     WorkflowSpecPatch,
     WorkflowSummaryView,
 )
 from switch_core.workflows.service import WorkflowError, WorkflowService
+from switch_core.workflows.starters import WorkflowStarterView, list_workflow_starters
 
 router = APIRouter()
 
 
 def get_workflow_service(request: Request) -> WorkflowService:
     return request.app.state.workflow_service  # type: ignore[no-any-return]
+
+
+def get_optional_service_broker(request: Request) -> ServiceBroker | None:
+    broker = getattr(request.app.state, "service_broker", None)
+    return broker if isinstance(broker, ServiceBroker) else None
 
 
 def workflow_error_response(_request: Request, exc: Exception) -> JSONResponse:
@@ -58,6 +77,10 @@ class WorkflowCreateRequest(BaseModel):
     source_template_id: str | None = None
 
 
+class WorkflowImportRequest(BaseModel):
+    yaml_text: str = Field(min_length=1)
+
+
 class WorkflowPatchRequest(BaseModel):
     expected_revision: int = Field(ge=1)
     patch: WorkflowSpecPatch
@@ -73,6 +96,10 @@ class SandboxEventRequest(BaseModel):
     room_key: str = Field(min_length=1)
     body: str = Field(min_length=1)
     reaction: str | None = None
+
+
+class SandboxAgentsProvisionRequest(BaseModel):
+    controller_id: str | None = None
 
 
 class WorkflowPromoteRequest(BaseModel):
@@ -117,6 +144,73 @@ async def list_workflows(
     )
 
 
+@router.get("/starters")
+async def list_starters(
+    _user: Annotated[User, Depends(get_current_user)],
+) -> list[WorkflowStarterView]:
+    return list(list_workflow_starters())
+
+
+@router.post("/import", status_code=201)
+async def import_workflow_yaml(
+    req: WorkflowImportRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    service: Annotated[WorkflowService, Depends(get_workflow_service)],
+) -> WorkflowDetailView:
+    try:
+        spec = parse_imported_workflow_yaml(req.yaml_text)
+    except Exception as exc:
+        raise WorkflowError(
+            str(exc), status_code=422, code="invalid_workflow_yaml"
+        ) from exc
+    principal = caller_principal(user, is_admin)
+    return await service.create_draft(
+        session,
+        user=user,
+        spec=spec,
+        source_template_id="imported",
+        is_admin=principal.is_admin,
+        is_operator=principal.is_operator,
+    )
+
+
+@router.get("/connectors/{service_slug}/resources")
+async def list_workflow_connector_resources(
+    service_slug: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+) -> WorkflowConnectorResourcesView:
+    try:
+        result = await broker.list_grant_resources(
+            session, owner_id=user.id, service=service_slug
+        )
+    except ServiceError as exc:
+        raise WorkflowError(
+            exc.message, status_code=exc.status_code, code=exc.code
+        ) from exc
+    if result is None:
+        return WorkflowConnectorResourcesView(
+            service=service_slug, resource_kind="account", items=[]
+        )
+    items: list[WorkflowConnectorResourceItem] = []
+    for group in result.groups:
+        for item in group.items:
+            items.append(
+                WorkflowConnectorResourceItem(
+                    id=item.id, label=item.label, group=group.label
+                )
+            )
+    return WorkflowConnectorResourcesView(
+        service=service_slug,
+        resource_kind=result.resource_kind,
+        items=items,
+        hint=result.hint,
+    )
+
+
 @router.get("/{workflow_id}")
 async def get_workflow(
     workflow_id: str,
@@ -135,6 +229,7 @@ async def patch_workflow(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
+    broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
 ) -> WorkflowDetailView:
     principal = caller_principal(user, is_admin)
     return await service.update_spec(
@@ -145,6 +240,7 @@ async def patch_workflow(
         patch=req.patch,
         is_admin=principal.is_admin,
         is_operator=principal.is_operator,
+        broker=broker,
     )
 
 
@@ -158,6 +254,26 @@ async def archive_workflow(
     return await service.archive_workflow(session, workflow_id=workflow_id, user=user)
 
 
+@router.post("/{workflow_id}/restore")
+async def restore_workflow(
+    workflow_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    service: Annotated[WorkflowService, Depends(get_workflow_service)],
+) -> WorkflowDetailView:
+    return await service.restore_workflow(session, workflow_id=workflow_id, user=user)
+
+
+@router.get("/{workflow_id}/export")
+async def export_workflow_yaml_route(
+    workflow_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    service: Annotated[WorkflowService, Depends(get_workflow_service)],
+) -> WorkflowExportView:
+    return await service.export_workflow(session, workflow_id=workflow_id, user=user)
+
+
 @router.put("/{workflow_id}/rooms/{room_key}/connectors/{service_slug}")
 async def set_workflow_connector(
     workflow_id: str,
@@ -167,6 +283,7 @@ async def set_workflow_connector(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
+    broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
 ) -> WorkflowDetailView:
     return await service.set_connector(
         session,
@@ -177,6 +294,7 @@ async def set_workflow_connector(
         tier=req.tier,
         scope=req.scope,
         expected_revision=req.expected_revision,
+        broker=broker,
     )
 
 
@@ -206,6 +324,28 @@ async def sweep_workflow_sandbox(
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
 ) -> SandboxSweepResult:
     return await service.sweep_sandbox(session, workflow_id=workflow_id, user=user)
+
+
+@router.post("/{workflow_id}/sandbox/agents", status_code=201)
+async def provision_workflow_sandbox_agents(
+    workflow_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    service: Annotated[WorkflowService, Depends(get_workflow_service)],
+    management: Annotated[ManagementService, Depends(get_management)],
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+    broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
+    req: SandboxAgentsProvisionRequest | None = None,
+) -> SandboxAgentsProvisionResult:
+    return await service.provision_sandbox_agents(
+        session,
+        workflow_id=workflow_id,
+        user=user,
+        management=management,
+        protocol=protocol,
+        controller_id=req.controller_id if req is not None else None,
+        broker=broker,
+    )
 
 
 @router.post("/{workflow_id}/promote")

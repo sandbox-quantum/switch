@@ -1,4 +1,5 @@
-"""Compile a canonical `WorkflowSpec` into Switch Template v2 YAML.
+"""Compile a canonical `WorkflowSpec` into Switch Template v2 YAML, plus
+deterministic secret-free `.workflow.yaml` import/export.
 
 Single-room workflows compile to a `room` document (with `type: agent` +
 `type: room` resources). Multi-room workflows compile to a `group` document
@@ -14,9 +15,14 @@ from typing import Any, cast
 
 import yaml
 
-from switch_core.workflows.models import WorkflowRoomSpec, WorkflowSpec
+from switch_core.workflows.models import (
+    WorkflowAgentSpec,
+    WorkflowRoomSpec,
+    WorkflowSpec,
+)
 
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
+WORKFLOW_BUNDLE_SCHEMA = "switch.workflow/v1"
 
 
 class _WorkflowYamlDumper(yaml.SafeDumper):
@@ -57,6 +63,55 @@ def _agent_connections(room: WorkflowRoomSpec) -> list[dict[str, str]]:
         access = "write" if conn.tier in ("write", "destructive") else "read"
         out.append({"service": conn.service, "access": access})
     return out
+
+
+def _template_room_instructions(room: WorkflowRoomSpec, spec: WorkflowSpec) -> str:
+    """Build deterministic room instructions embedded into Template v2 YAML."""
+    lines: list[str] = [f"Workflow: {spec.title}", f"Room: {room.name}"]
+    if room.role:
+        lines.extend(["", "### Behavior", room.role])
+    if room.triggers:
+        lines.extend(["", "### Triggers"])
+        for t in room.triggers:
+            if t.kind == "url_pattern" and t.pattern:
+                lines.append(f"- Watch for `{t.pattern}` URLs.")
+            elif t.kind == "reaction" and t.emojis:
+                lines.append(f"- Act when reactions {', '.join(t.emojis)} are added.")
+            elif t.kind == "schedule" and t.cron:
+                lines.append(f"- Scheduled run: `{t.cron}` ({t.timezone}).")
+    if room.skills:
+        lines.extend(["", "### Skills"])
+        for skill in room.skills:
+            if skill.overrides:
+                ov = ", ".join(f"{k}={v}" for k, v in sorted(skill.overrides.items()))
+                lines.append(f"- `{skill.id}` ({ov})")
+            else:
+                lines.append(f"- `{skill.id}`")
+    active_conns = [c for c in room.connectors if c.tier != "off"]
+    if active_conns:
+        lines.extend(["", "### Connectors"])
+        for c in active_conns:
+            scope_str = f" (scope: {c.scope})" if c.scope else ""
+            lines.append(f"- `{c.service}`: {c.tier}{scope_str}")
+    outbound = [h for h in spec.handoffs if h.from_room == room.key]
+    if outbound:
+        lines.extend(["", "### Handoffs"])
+        for h in outbound:
+            criteria = h.agent_criteria or h.label
+            lines.append(f"- Escalate to `{h.to_room}` when: {criteria}")
+    return "\n".join(lines).strip()
+
+
+def _template_agent_instructions(
+    agent: WorkflowAgentSpec, room: WorkflowRoomSpec, spec: WorkflowSpec
+) -> str:
+    parts = [
+        f"You are @{agent.name} for {spec.title}, operating in {room.name}.",
+    ]
+    if agent.instructions:
+        parts.append(agent.instructions.strip())
+    parts.append(_template_room_instructions(room, spec))
+    return "\n\n".join(p for p in parts if p)
 
 
 def compile_workflow_to_template_v2(spec: WorkflowSpec) -> str:
@@ -125,6 +180,7 @@ def compile_workflow_to_template_v2(spec: WorkflowSpec) -> str:
                     if agent.addressing == "room"
                     else agent.addressing
                 ),
+                "instructions": _template_agent_instructions(agent, room, spec),
             }
             if skills:
                 agent_res["skills"] = list(skills)
@@ -136,6 +192,7 @@ def compile_workflow_to_template_v2(spec: WorkflowSpec) -> str:
             "type": "room",
             "name": room.name,
             "description": room.role or room.name,
+            "instructions": _template_room_instructions(room, spec),
         }
         if is_multi_room:
             room_res["group"] = group_key
@@ -182,3 +239,55 @@ def compile_workflow_to_template_v2(spec: WorkflowSpec) -> str:
             default_flow_style=False,
         ),
     )
+
+
+def export_workflow_yaml(spec: WorkflowSpec) -> str:
+    """Export a secret-free portable `switch.workflow/v1` YAML bundle."""
+    raw = spec.model_dump(mode="json", exclude={"buddy_room_id"})
+    for room in raw.get("rooms", []):
+        room.pop("room_id", None)
+    bundle = {"schema": WORKFLOW_BUNDLE_SCHEMA, **raw}
+    return cast(
+        str,
+        yaml.dump(
+            bundle,
+            Dumper=_WorkflowYamlDumper,
+            sort_keys=False,
+            allow_unicode=True,
+            default_flow_style=False,
+        ),
+    )
+
+
+def parse_imported_workflow_yaml(yaml_text: str) -> WorkflowSpec:
+    """Deterministically parse a portable `.workflow.yaml` into a validated `WorkflowSpec`.
+
+    Strips any environment-specific IDs (`room_id`, `buddy_room_id`) and rejects
+    malformed YAML or invalid schemas loudly.
+    """
+    if not yaml_text or not yaml_text.strip():
+        raise ValueError("Workflow YAML must not be empty.")
+    try:
+        parsed = yaml.safe_load(yaml_text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML syntax: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("Workflow YAML must be a mapping with 'title' and 'rooms'.")
+
+    nested_spec = parsed.get("spec")
+    payload = dict(nested_spec) if isinstance(nested_spec, dict) else dict(parsed)
+    payload.pop("schema", None)
+    payload.pop("buddy_room_id", None)
+    rooms_raw = payload.get("rooms")
+    if isinstance(rooms_raw, list):
+        cleaned_rooms = []
+        for room in rooms_raw:
+            if isinstance(room, dict):
+                r = dict(room)
+                r.pop("room_id", None)
+                cleaned_rooms.append(r)
+            else:
+                cleaned_rooms.append(room)
+        payload["rooms"] = cleaned_rooms
+
+    return WorkflowSpec.model_validate(payload)

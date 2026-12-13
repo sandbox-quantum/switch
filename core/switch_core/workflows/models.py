@@ -52,6 +52,7 @@ class WorkflowAgentSpec(BaseModel):
     auto_approve: bool = False
     addressing: AgentAddressing = "room"
     directory: str | None = None
+    instructions: str = ""
 
 
 class WorkflowTriggerSpec(BaseModel):
@@ -186,6 +187,8 @@ class WorkflowSpec(BaseModel):
     params: dict[str, WorkflowParamSpec] = Field(default_factory=dict)
     rooms: list[WorkflowRoomSpec] = Field(min_length=1, max_length=MAX_WORKFLOW_ROOMS)
     handoffs: list[WorkflowHandoffSpec] = Field(default_factory=list)
+    buddy_room_id: str | None = None
+    verification_scenarios: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_graph(self) -> WorkflowSpec:
@@ -222,6 +225,8 @@ class WorkflowSpecPatch(BaseModel):
     params: dict[str, WorkflowParamSpec] | None = None
     rooms: list[WorkflowRoomSpec] | None = None
     handoffs: list[WorkflowHandoffSpec] | None = None
+    buddy_room_id: str | None = None
+    verification_scenarios: list[str] | None = None
 
 
 class RoomChannelBinding(BaseModel):
@@ -264,6 +269,9 @@ class WorkflowRoomView(BaseModel):
     external_channel_id: str | None = None
     channel_type: str | None = None
     message_count: int = 0
+    agent_count: int = 0
+    agent_names: list[str] = Field(default_factory=list)
+    granted_connectors: list[str] = Field(default_factory=list)
 
 
 class WorkflowSummaryView(BaseModel):
@@ -340,3 +348,51 @@ class WorkflowPromoteResult(BaseModel):
     messages_swept: int
     kickoffs_posted: dict[str, str] = Field(default_factory=dict)
     saved_template_id: str | None = None
+
+
+class WorkflowProvisionedAgentView(BaseModel):
+    """One dedicated workflow agent provisioned and joined to a workflow room."""
+
+    room_key: str
+    room_id: str
+    declared_name: str
+    agent_id: str
+    agent_name: str
+    provider: str
+    controller_name: str | None = None
+    status: Literal["created", "already_in_room"]
+
+
+class SandboxAgentsProvisionResult(BaseModel):
+    """Result of `POST /gateway/workflows/{id}/sandbox/agents`."""
+
+    workflow_id: str
+    controller_id: str
+    controller_name: str
+    agents: list[WorkflowProvisionedAgentView] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class WorkflowConnectorResourceItem(BaseModel):
+    """One selectable resource (e.g. GitHub repo `owner/name`) for a connector."""
+
+    id: str
+    label: str
+    group: str | None = None
+
+
+class WorkflowConnectorResourcesView(BaseModel):
+    """Selectable resources from a user's connected service account."""
+
+    service: str
+    resource_kind: str
+    items: list[WorkflowConnectorResourceItem] = Field(default_factory=list)
+    hint: str | None = None
+
+
+class WorkflowExportView(BaseModel):
+    """Secret-free portable `.workflow.yaml` export for a workflow."""
+
+    workflow_id: str
+    filename: str
+    yaml_text: str

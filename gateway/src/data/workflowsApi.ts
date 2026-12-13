@@ -1,12 +1,16 @@
 import type {
   ConnectorTier,
   RoomChannelBinding,
+  SandboxAgentsProvisionResult,
   SandboxEventResult,
   SandboxSweepResult,
+  WorkflowConnectorResourcesView,
   WorkflowDetailView,
+  WorkflowExportView,
   WorkflowPromoteResult,
   WorkflowSpec,
   WorkflowSpecPatch,
+  WorkflowStarterView,
   WorkflowSummaryView,
 } from "@switch-console/chat-ui/model/workflow-types";
 import { gatewayFetch } from "./gatewayFetch";
@@ -53,6 +57,11 @@ async function parseOrThrow<T>(res: Response): Promise<T> {
   throw new WorkflowApiError(res.status, body);
 }
 
+export async function listWorkflowStarters(): Promise<WorkflowStarterView[]> {
+  const res = await gatewayFetch(`${BASE}/starters`);
+  return parseOrThrow<WorkflowStarterView[]>(res);
+}
+
 export async function listWorkflows(includeArchived = false): Promise<WorkflowSummaryView[]> {
   const qs = includeArchived ? "?include_archived=true" : "";
   const res = await gatewayFetch(`${BASE}${qs}`);
@@ -96,6 +105,36 @@ export async function archiveWorkflow(workflowId: string): Promise<WorkflowSumma
   return parseOrThrow<WorkflowSummaryView>(res);
 }
 
+export async function restoreWorkflow(workflowId: string): Promise<WorkflowDetailView> {
+  const res = await gatewayFetch(`${BASE}/${encodeURIComponent(workflowId)}/restore`, {
+    method: "POST",
+  });
+  return parseOrThrow<WorkflowDetailView>(res);
+}
+
+export async function importWorkflowYaml(yamlText: string): Promise<WorkflowDetailView> {
+  const res = await gatewayFetch(`${BASE}/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ yaml_text: yamlText }),
+  });
+  return parseOrThrow<WorkflowDetailView>(res);
+}
+
+export async function exportWorkflowYaml(workflowId: string): Promise<WorkflowExportView> {
+  const res = await gatewayFetch(`${BASE}/${encodeURIComponent(workflowId)}/export`);
+  return parseOrThrow<WorkflowExportView>(res);
+}
+
+export async function listConnectorResources(
+  serviceSlug: string,
+): Promise<WorkflowConnectorResourcesView> {
+  const res = await gatewayFetch(
+    `${BASE}/connectors/${encodeURIComponent(serviceSlug)}/resources`,
+  );
+  return parseOrThrow<WorkflowConnectorResourcesView>(res);
+}
+
 export async function setWorkflowConnector(
   workflowId: string,
   roomKey: string,
@@ -137,6 +176,18 @@ export async function sweepWorkflowSandbox(workflowId: string): Promise<SandboxS
     method: "POST",
   });
   return parseOrThrow<SandboxSweepResult>(res);
+}
+
+export async function provisionSandboxAgents(
+  workflowId: string,
+  controllerId?: string | null,
+): Promise<SandboxAgentsProvisionResult> {
+  const res = await gatewayFetch(`${BASE}/${encodeURIComponent(workflowId)}/sandbox/agents`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ controller_id: controllerId ?? null }),
+  });
+  return parseOrThrow<SandboxAgentsProvisionResult>(res);
 }
 
 export async function promoteWorkflow(

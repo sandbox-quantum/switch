@@ -2,6 +2,7 @@ import type {
   SandboxEventResult,
   WorkflowDetailView,
   WorkflowPromoteResult,
+  WorkflowStarterView,
   WorkflowSummaryView,
 } from "@switch-console/chat-ui/model/workflow-types";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -11,6 +12,21 @@ import { WORKFLOW_STARTERS } from "./starters";
 import WorkflowsPage from "./WorkflowsPage";
 
 const INCIDENT_STARTER = WORKFLOW_STARTERS[0];
+const API_STARTERS: WorkflowStarterView[] = WORKFLOW_STARTERS.filter((s) => s.id !== "blank").map(
+  (s) => ({
+    id: s.id,
+    title: s.title,
+    subtitle: s.subtitle,
+    logos: s.logos,
+    sample_event: {
+      room_key: s.sampleEvent.roomKey,
+      label: s.sampleEvent.label,
+      body: s.sampleEvent.body,
+      reaction: s.sampleEvent.reaction ?? null,
+    },
+    spec: s.spec,
+  }),
+);
 
 function makeDetail(overrides: Partial<WorkflowDetailView> = {}): WorkflowDetailView {
   return {
@@ -128,7 +144,12 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
   });
 
   it("renders Spotlight entry view with 3 starter cards and exact room/agent counts", async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse([]));
+    fetchMock.mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/gateway/workflows/starters") return jsonResponse(API_STARTERS);
+      if (url === "/gateway/workflows") return jsonResponse([]);
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
 
     renderWorkflows("/workflows");
 
@@ -145,6 +166,9 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
       if (url === "/gateway/workflows" && method === "GET") {
         return jsonResponse([makeSummary(detail)]);
       }
@@ -198,8 +222,14 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
       if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(detail)]);
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
+      if (url === "/gateway/workflows/connectors/datadog/resources" && method === "GET") {
+        return jsonResponse({ service: "datadog", resource_kind: "monitor", items: [], hint: null });
+      }
       if (url === "/gateway/workflows/wf-1/rooms/incident/connectors/datadog" && method === "PUT") {
         putPayload = JSON.parse(String(init?.body ?? "{}"));
         return jsonResponse(updatedDetail);
@@ -265,6 +295,9 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
       if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(detail)]);
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
       if (url === "/gateway/workflows/wf-1/sandbox/events" && method === "POST") {
@@ -305,6 +338,9 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
       if (url === "/gateway/workflows" && method === "GET") {
         return jsonResponse([makeSummary(unconnected)]);
       }
@@ -350,6 +386,9 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
       if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(ready)]);
       if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(ready);
       if (url === "/gateway/workflows/wf-1/promote" && method === "POST") {
@@ -412,6 +451,9 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
       if (url === "/gateway/workflows" && method === "GET") return jsonResponse([makeSummary(live)]);
       if (url === "/gateway/workflows/wf-live" && method === "GET") return jsonResponse(live);
       if (url === "/gateway/workflows/wf-live/fork-sandbox" && method === "POST") {
@@ -431,5 +473,186 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     fireEvent.click(applyBtn);
 
     expect(await screen.findByRole("button", { name: /Test change in Sandbox/i })).toBeTruthy();
+  });
+
+  it("toggles the resizable right-hand Switch Buddy drawer from the circular avatar button", async () => {
+    const detail = makeDetail();
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
+      if (url === "/gateway/workflows" && method === "GET") {
+        return jsonResponse([makeSummary(detail)]);
+      }
+      if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows/wf-1");
+
+    const buddyBtn = await screen.findByRole("button", { name: /Toggle Switch Buddy/i });
+    expect(screen.queryByRole("separator", { name: /Resize Switch Buddy panel/i })).toBeNull();
+
+    fireEvent.click(buddyBtn);
+    expect(await screen.findByRole("separator", { name: /Resize Switch Buddy panel/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Close Switch Buddy panel/i }));
+    expect(screen.queryByRole("separator", { name: /Resize Switch Buddy panel/i })).toBeNull();
+  });
+
+  it("deletes a workflow draft from the entry list and restores it via Undo", async () => {
+    const detail = makeDetail();
+    let listItems = [makeSummary(detail)];
+    let deleteCalls = 0;
+    let restoreCalls = 0;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
+      if (url === "/gateway/workflows" && method === "GET") {
+        return jsonResponse(listItems);
+      }
+      if (url === "/gateway/workflows/wf-1" && method === "DELETE") {
+        deleteCalls += 1;
+        listItems = [];
+        return jsonResponse({ ...makeSummary(detail), lifecycle: "archived" });
+      }
+      if (url === "/gateway/workflows/wf-1/restore" && method === "POST") {
+        restoreCalls += 1;
+        listItems = [makeSummary(detail)];
+        return jsonResponse(detail);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows");
+
+    const delBtn = await screen.findByRole("button", {
+      name: /Delete PagerDuty & Incident Response/i,
+    });
+    fireEvent.click(delBtn);
+
+    await waitFor(() => {
+      expect(deleteCalls).toBe(1);
+    });
+    const undoBtn = await screen.findByRole("button", { name: /Undo/i });
+    fireEvent.click(undoBtn);
+
+    await waitFor(() => {
+      expect(restoreCalls).toBe(1);
+    });
+  });
+
+  it("imports a portable .workflow.yaml bundle directly into the non-blocking Board", async () => {
+    const imported = makeDetail({
+      id: "wf-imported",
+      title: "Imported PR Reviewer",
+      source_template_id: null,
+      spec: WORKFLOW_STARTERS[1].spec,
+      rooms: [
+        {
+          key: "reviews",
+          room_id: "room-rev-1",
+          name: "#pr-reviews",
+          is_sandbox: true,
+          require_private: false,
+          message_count: 0,
+        },
+      ],
+    });
+
+    let importedBody: unknown = null;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
+      if (url === "/gateway/workflows" && method === "GET") {
+        return jsonResponse([]);
+      }
+      if (url === "/gateway/workflows/import" && method === "POST") {
+        importedBody = JSON.parse(String(init?.body ?? "{}"));
+        return jsonResponse(imported, 201);
+      }
+      if (url === "/gateway/workflows/wf-imported" && method === "GET") {
+        return jsonResponse(imported);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows");
+
+    fireEvent.click(await screen.findByRole("button", { name: /Import YAML/i }));
+    const dialog = await screen.findByRole("dialog", { name: /Import workflow YAML/i });
+    const textarea = within(dialog).getByLabelText("Workflow YAML content");
+    fireEvent.change(textarea, {
+      target: { value: "schema: switch.workflow/v1\ntitle: Imported PR Reviewer\nrooms: []\n" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Import workflow/i }));
+
+    await waitFor(() => {
+      expect(importedBody).toEqual({
+        yaml_text: "schema: switch.workflow/v1\ntitle: Imported PR Reviewer\nrooms: []",
+      });
+    });
+    expect(await screen.findByText("#pr-reviews")).toBeTruthy();
+
+    // Switch to Sandbox Room and confirm room-aware 👀 React button for PR Review Express.
+    fireEvent.click(screen.getByRole("tab", { name: /Sandbox Room/i }));
+    expect(await screen.findByRole("button", { name: /👀 React/i })).toBeTruthy();
+  });
+
+  it("removes a handoff on the Board and restores it via Undo", async () => {
+    const detail = makeDetail();
+    const afterRemove = makeDetail({
+      revision: 2,
+      spec: { ...detail.spec, handoffs: [] },
+    });
+    const afterUndo = makeDetail({
+      revision: 3,
+      spec: detail.spec,
+    });
+
+    let patchCalls = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") {
+        return jsonResponse(API_STARTERS);
+      }
+      if (url === "/gateway/workflows" && method === "GET") {
+        return jsonResponse([makeSummary(detail)]);
+      }
+      if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
+      if (url === "/gateway/workflows/wf-1" && method === "PATCH") {
+        patchCalls += 1;
+        return jsonResponse(patchCalls === 1 ? afterRemove : afterUndo);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows/wf-1");
+
+    const removeHandoffBtn = await screen.findByRole("button", { name: /Remove handoff/i });
+    fireEvent.click(removeHandoffBtn);
+
+    await waitFor(() => {
+      expect(patchCalls).toBe(1);
+    });
+    expect(screen.queryByText(/when 5xx error rate > 2% or 🚨/i)).toBeNull();
+
+    const undoButtons = await screen.findAllByRole("button", { name: /^Undo$/i });
+    fireEvent.click(undoButtons[undoButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(patchCalls).toBe(2);
+    });
+    expect(await screen.findByText(/when 5xx error rate > 2% or 🚨/i)).toBeTruthy();
   });
 });

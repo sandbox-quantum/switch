@@ -797,3 +797,27 @@ class TestWorkflowGatewayRoutes:
                 )
                 assert apply_resp.status_code == 200
                 assert apply_resp.json()["lifecycle"] == "live"
+
+                # 8. Export portable YAML, re-import into a new draft, delete & restore (Undo)
+                export_resp = await client.get(f"/workflows/{wf_id}/export")
+                assert export_resp.status_code == 200
+                export_body = export_resp.json()
+                assert export_body["filename"].endswith(".workflow.yaml")
+                assert "switch.workflow/v1" in export_body["yaml_text"]
+
+                import_resp = await client.post(
+                    "/workflows/import",
+                    json={"yaml_text": export_body["yaml_text"]},
+                )
+                assert import_resp.status_code == 201, import_resp.text
+                imported_id = import_resp.json()["id"]
+                assert imported_id != wf_id
+                assert import_resp.json()["lifecycle"] == "draft"
+
+                del_resp = await client.delete(f"/workflows/{imported_id}")
+                assert del_resp.status_code == 200
+                assert del_resp.json()["lifecycle"] == "archived"
+
+                restore_resp = await client.post(f"/workflows/{imported_id}/restore")
+                assert restore_resp.status_code == 200, restore_resp.text
+                assert restore_resp.json()["lifecycle"] == "draft"

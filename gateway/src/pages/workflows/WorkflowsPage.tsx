@@ -1,4 +1,7 @@
+import { ChatPanel } from "@switch-console/chat-ui/components/chat-panel";
 import { WorkflowBoard } from "@switch-console/chat-ui/components/workflow-board";
+import { findBuddy } from "@switch-console/chat-ui/model/buddy";
+import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type {
   ConnectorTier,
   RoomChannelBinding,
@@ -9,40 +12,61 @@ import type {
   WorkflowSummaryView,
 } from "@switch-console/chat-ui/model/workflow-types";
 import {
-  ArrowLeft,
   ArrowUp,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronLeft,
   Code,
+  Copy,
+  Download,
   Eraser,
-  FlaskConical,
   GitBranch,
+  Lock,
+  MoreHorizontal,
   Play,
   RefreshCw,
   Sparkles,
+  Trash2,
+  Undo2,
+  Upload,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import BrandTile from "../../components/connectors/BrandTile";
+import { loadAgents } from "../../data/api";
 import {
   WorkflowApiError,
   applyWorkflowForkToLive,
+  archiveWorkflow,
   createWorkflow,
+  exportWorkflowYaml,
   forkWorkflowSandbox,
   getWorkflow,
+  importWorkflowYaml,
   injectSandboxEvent,
+  listConnectorResources,
+  listWorkflowStarters,
   listWorkflows,
   patchWorkflow,
   promoteWorkflow,
+  provisionSandboxAgents,
+  restoreWorkflow,
   setWorkflowConnector,
   sweepWorkflowSandbox,
 } from "../../data/workflowsApi";
+import { useWebChats } from "../chats/WebChatHost";
+import { WEB_SERVER_ID } from "../chats/webServer";
 import { GoLiveSheet } from "./GoLiveSheet";
-import { WORKFLOW_STARTERS, type WorkflowStarter, buildSpecFromPrompt } from "./starters";
-
-interface BuddyTurn {
-  id: string;
-  role: "buddy" | "user";
-  text: string;
-}
+import { WorkflowBuddyPane } from "./WorkflowBuddyPane";
+import {
+  WORKFLOW_AI_SCHEMA_PROMPT,
+  WORKFLOW_STARTERS,
+  type WorkflowStarter,
+  buildSpecFromPrompt,
+  starterFromApi,
+} from "./starters";
 
 interface SandboxEntry {
   id: string;
@@ -52,33 +76,204 @@ interface SandboxEntry {
   matchedHandoffs: string[];
 }
 
+interface UndoEntry {
+  label: string;
+  previousSpec: WorkflowSpec;
+}
+
+interface ToastState {
+  message: string;
+  undoLabel?: string;
+  onUndo?: () => Promise<void>;
+}
+
+const REACTION_GLYPHS: Record<string, string> = {
+  eyes: "👀",
+  rotating_light: "🚨",
+  fire: "🔥",
+  rocket: "🚀",
+  white_check_mark: "✅",
+  thumbsup: "👍",
+  "+1": "👍",
+  warning: "⚠️",
+};
+
+function reactionGlyph(token: string): string {
+  const clean = token.trim().replace(/^:|:$/g, "");
+  return REACTION_GLYPHS[clean] ?? clean;
+}
+
+function primaryRoomReaction(
+  room: WorkflowRoomSpec | undefined,
+  handoffs: WorkflowSpec["handoffs"],
+): string {
+  if (!room) return "🚨";
+  for (const t of room.triggers) {
+    if (t.kind === "reaction" && t.emojis?.length) {
+      return reactionGlyph(t.emojis[0]);
+    }
+  }
+  const outbound = handoffs.find((h) => h.from_room === room.key);
+  if (outbound?.deterministic_reactions?.length) {
+    return reactionGlyph(outbound.deterministic_reactions[0]);
+  }
+  return room.connectors.some((c) => c.service === "github" && c.tier !== "off") ? "👀" : "🚨";
+}
+
+function sampleEventForRoom(
+  room: WorkflowRoomSpec,
+  starter?: WorkflowStarter,
+): { label: string; body: string; reaction?: string } {
+  const gh = room.connectors.find((c) => c.service === "github" && c.tier !== "off");
+  const hasPrTrigger = room.triggers.some(
+    (t) => t.kind === "url_pattern" && t.pattern === "github_pr",
+  );
+  if (gh?.scope && gh.scope.includes("/") && hasPrTrigger) {
+    return {
+      label: `Simulate PR (${gh.scope})`,
+      body: `Ready for review: https://github.com/${gh.scope}/pull/1`,
+      reaction: "👀",
+    };
+  }
+  if (starter?.sampleEvent && starter.sampleEvent.roomKey === room.key) {
+    return {
+      label: starter.sampleEvent.label,
+      body: starter.sampleEvent.body,
+      reaction: starter.sampleEvent.reaction,
+    };
+  }
+  return {
+    label: "Send sample event",
+    body: `Sample event in ${room.name}`,
+  };
+}
+
+const AGENT_AVATAR_PALETTE: { bg: string; fg: string }[] = [
+  { bg: "#fce7f3", fg: "#9d174d" },
+  { bg: "#e0f2fe", fg: "#0369a1" },
+  { bg: "#ede9fe", fg: "#5b21b6" },
+  { bg: "#fef3c7", fg: "#92400e" },
+];
+
+function agentInitials(name: string): string {
+  const parts = name.split(/[-_\s]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+  }
+  return name.slice(0, 2).toUpperCase();
+}
+
 export default function WorkflowsPage() {
   const { workflowId } = useParams<{ workflowId?: string }>();
   const navigate = useNavigate();
+  const web = useWebChats();
 
   const [workflows, setWorkflows] = useState<WorkflowSummaryView[]>([]);
+  const [starters, setStarters] = useState<readonly WorkflowStarter[]>(WORKFLOW_STARTERS);
   const [active, setActive] = useState<WorkflowDetailView | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [promptText, setPromptText] = useState("");
+  const [pendingBuddyPrompt, setPendingBuddyPrompt] = useState<string | null>(null);
   const [paneMode, setPaneMode] = useState<"board" | "sandbox">("board");
   const [showYaml, setShowYaml] = useState(false);
   const [goLiveOpen, setGoLiveOpen] = useState(false);
   const [goLiveError, setGoLiveError] = useState<string | null>(null);
 
-  const [buddyInput, setBuddyInput] = useState("");
-  const [buddyTurns, setBuddyTurns] = useState<BuddyTurn[]>([]);
+  // Right-hand resizable Switch Buddy drawer state
+  const [buddyOpen, setBuddyOpen] = useState(false);
+  const [buddyWidth, setBuddyWidth] = useState(350);
+  const [buddyOnline, setBuddyOnline] = useState(false);
+  const [draggingSplit, setDraggingSplit] = useState(false);
 
+  // Sandbox room switcher & actions
   const [sandboxRoomKey, setSandboxRoomKey] = useState<string>("");
+  const [overflowRoomsOpen, setOverflowRoomsOpen] = useState(false);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [sandboxInput, setSandboxInput] = useState("");
   const [sandboxEntries, setSandboxEntries] = useState<SandboxEntry[]>([]);
   const [activeHandoffKey, setActiveHandoffKey] = useState<string | null>(null);
+  const [provisioningAgents, setProvisioningAgents] = useState(false);
+  const [provisionNotes, setProvisionNotes] = useState<string[]>([]);
+
+  // Import YAML modal, AI schema copy, Undo stack & toast
+  const [importOpen, setImportOpen] = useState(false);
+  const [importYamlText, setImportYamlText] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const [schemaCopied, setSchemaCopied] = useState(false);
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const overflowRef = useRef<HTMLDivElement>(null);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((next: ToastState) => {
+    setToast(next);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 8500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!web || !active) {
+      setBuddyOnline(false);
+      return;
+    }
+    let cancelled = false;
+    loadAgents()
+      .then((agents) => {
+        if (cancelled) return;
+        const own = agents.filter((a) => a.owner_id === active.owner_id);
+        setBuddyOnline((findBuddy(own) ?? findBuddy(agents)) !== null);
+      })
+      .catch(() => {
+        if (!cancelled) setBuddyOnline(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [web, active]);
+
+  useEffect(() => {
+    if (!overflowRoomsOpen && !actionsMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (overflowRef.current && !overflowRef.current.contains(e.target as Node)) {
+        setOverflowRoomsOpen(false);
+      }
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setActionsMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [overflowRoomsOpen, actionsMenuOpen]);
 
   const refreshList = useCallback(async () => {
-    const items = await listWorkflows(false);
+    const [items, remoteStarters] = await Promise.all([
+      listWorkflows(false),
+      listWorkflowStarters(),
+    ]);
     setWorkflows(items);
+    const blankCard = WORKFLOW_STARTERS.find((s) => s.id === "blank");
+    setStarters([
+      ...remoteStarters.map(starterFromApi),
+      ...(blankCard ? [blankCard] : []),
+    ]);
   }, []);
 
   const loadWorkflow = useCallback(async (id: string) => {
@@ -88,18 +283,36 @@ export default function WorkflowsPage() {
       const detail = await getWorkflow(id);
       setActive(detail);
       setSandboxRoomKey(detail.spec.rooms[0]?.key ?? "");
-      setBuddyTurns([
-        {
-          id: "intro",
-          role: "buddy",
-          text: `Loaded "${detail.title}" (${detail.counts.rooms} ${detail.counts.rooms === 1 ? "room" : "rooms"} · ${detail.counts.agents} ${detail.counts.agents === 1 ? "agent" : "agents"}). Tweak anything on the board or pick a quick adjustment below.`,
-        },
-      ]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load workflow.");
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  const syncActiveWorkflow = useCallback(async () => {
+    if (!active) return;
+    try {
+      const latest = await getWorkflow(active.id);
+      setActive((prev) => {
+        if (
+          prev &&
+          prev.id === latest.id &&
+          prev.revision === latest.revision &&
+          prev.lifecycle === latest.lifecycle &&
+          prev.compiled_yaml === latest.compiled_yaml
+        ) {
+          return prev;
+        }
+        return latest;
+      });
+    } catch {
+      // Ignore transient poll errors; explicit actions surface errors cleanly.
+    }
+  }, [active]);
+
+  const handleBuddyStatusChange = useCallback((online: boolean) => {
+    setBuddyOnline(online);
   }, []);
 
   useEffect(() => {
@@ -127,7 +340,11 @@ export default function WorkflowsPage() {
     };
   }, [workflowId, loadWorkflow, refreshList]);
 
-  const startFromSpec = async (spec: WorkflowSpec, sourceId?: string) => {
+  const startFromSpec = async (
+    spec: WorkflowSpec,
+    sourceId?: string,
+    userPromptForBuddy?: string,
+  ) => {
     setBusy(true);
     setError(null);
     try {
@@ -137,13 +354,10 @@ export default function WorkflowsPage() {
       setSandboxRoomKey(created.spec.rooms[0]?.key ?? "");
       setSandboxEntries([]);
       setActiveHandoffKey(null);
-      setBuddyTurns([
-        {
-          id: "welcome",
-          role: "buddy",
-          text: `Draft "${created.title}" is ready in Sandbox (${created.counts.rooms} ${created.counts.rooms === 1 ? "room" : "rooms"} · ${created.counts.agents} ${created.counts.agents === 1 ? "agent" : "agents"}). Every change updates the live board and YAML in sync.`,
-        },
-      ]);
+      setPendingBuddyPrompt(userPromptForBuddy ?? null);
+      if (userPromptForBuddy) {
+        setBuddyOpen(true);
+      }
       await refreshList();
       navigate(`/workflows/${created.id}`);
     } catch (err) {
@@ -156,26 +370,91 @@ export default function WorkflowsPage() {
   const handlePromptSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!promptText.trim() || busy) return;
-    const spec = buildSpecFromPrompt(promptText);
+    const rawPrompt = promptText.trim();
+    const spec = buildSpecFromPrompt(rawPrompt);
     setPromptText("");
-    await startFromSpec(spec);
+    await startFromSpec(spec, undefined, rawPrompt);
+  };
+
+  const pushUndo = useCallback((label: string, previousSpec: WorkflowSpec) => {
+    setUndoStack((prev) => [...prev.slice(-14), { label, previousSpec }]);
+  }, []);
+
+  const restoreSpecSnapshot = useCallback(
+    async (workflowIdToRestore: string, revision: number, snapshot: WorkflowSpec, msg: string) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const restored = await patchWorkflow(workflowIdToRestore, revision, {
+          title: snapshot.title,
+          description: snapshot.description,
+          rooms: snapshot.rooms,
+          handoffs: snapshot.handoffs,
+        });
+        setActive(restored);
+        setToast(null);
+        showToast({ message: `Undid: ${msg}` });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not undo last change.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleUndoBoardEdit = async () => {
+    if (!active || busy || undoStack.length === 0) return;
+    const last = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    await restoreSpecSnapshot(active.id, active.revision, last.previousSpec, last.label);
   };
 
   const handleSetConnectorTier = async (
     roomKey: string,
     service: string,
     tier: ConnectorTier,
+    scope?: string,
   ) => {
     if (!active || busy) return;
+    const previousSpec = active.spec;
     setBusy(true);
     setError(null);
     try {
       const updated = await setWorkflowConnector(active.id, roomKey, service, tier, {
+        scope,
         expectedRevision: active.revision,
       });
+      pushUndo(`Updated ${service}`, previousSpec);
       setActive(updated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update connector tier.");
+      setError(err instanceof Error ? err.message : "Could not update connector access.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveConnector = async (roomKey: string, service: string) => {
+    if (!active || busy) return;
+    const previousSpec = active.spec;
+    setBusy(true);
+    setError(null);
+    try {
+      const nextRooms = active.spec.rooms.map((r) =>
+        r.key === roomKey
+          ? { ...r, connectors: r.connectors.filter((c) => c.service !== service) }
+          : r,
+      );
+      const updated = await patchWorkflow(active.id, active.revision, { rooms: nextRooms });
+      pushUndo(`Removed ${service}`, previousSpec);
+      setActive(updated);
+      showToast({
+        message: `Removed ${service} from room`,
+        undoLabel: "Undo",
+        onUndo: () => restoreSpecSnapshot(updated.id, updated.revision, previousSpec, `Removed ${service}`),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove connector.");
     } finally {
       setBusy(false);
     }
@@ -183,12 +462,28 @@ export default function WorkflowsPage() {
 
   const handleUpdateRoom = async (roomKey: string, updatedRoom: WorkflowRoomSpec) => {
     if (!active || busy) return;
+    const previousSpec = active.spec;
+    const prevRoom = previousSpec.rooms.find((r) => r.key === roomKey);
+    const removedSomething =
+      prevRoom !== undefined &&
+      (updatedRoom.agents.length < prevRoom.agents.length ||
+        updatedRoom.skills.length < prevRoom.skills.length ||
+        updatedRoom.triggers.length < prevRoom.triggers.length);
     setBusy(true);
     setError(null);
     try {
       const nextRooms = active.spec.rooms.map((r) => (r.key === roomKey ? updatedRoom : r));
       const updated = await patchWorkflow(active.id, active.revision, { rooms: nextRooms });
+      pushUndo(`Updated ${updatedRoom.name}`, previousSpec);
       setActive(updated);
+      if (removedSomething) {
+        showToast({
+          message: `Updated ${updatedRoom.name}`,
+          undoLabel: "Undo",
+          onUndo: () =>
+            restoreSpecSnapshot(updated.id, updated.revision, previousSpec, `Updated ${updatedRoom.name}`),
+        });
+      }
     } catch (err) {
       if (err instanceof WorkflowApiError && err.code === "revision_conflict") {
         setError("This workflow changed elsewhere — refreshed to the latest version.");
@@ -200,6 +495,174 @@ export default function WorkflowsPage() {
       setBusy(false);
     }
   };
+
+  const handleRemoveRoom = async (roomKey: string) => {
+    if (!active || busy || active.spec.rooms.length <= 1) return;
+    const previousSpec = active.spec;
+    const target = previousSpec.rooms.find((r) => r.key === roomKey);
+    const label = `Removed ${target?.name ?? roomKey}`;
+    setBusy(true);
+    setError(null);
+    try {
+      const nextRooms = active.spec.rooms.filter((r) => r.key !== roomKey);
+      const nextHandoffs = active.spec.handoffs.filter(
+        (h) => h.from_room !== roomKey && h.to_room !== roomKey,
+      );
+      const updated = await patchWorkflow(active.id, active.revision, {
+        rooms: nextRooms,
+        handoffs: nextHandoffs,
+      });
+      pushUndo(label, previousSpec);
+      setActive(updated);
+      if (sandboxRoomKey === roomKey) {
+        setSandboxRoomKey(updated.spec.rooms[0]?.key ?? "");
+      }
+      showToast({
+        message: label,
+        undoLabel: "Undo",
+        onUndo: () => restoreSpecSnapshot(updated.id, updated.revision, previousSpec, label),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove room.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveHandoff = async (fromRoom: string, toRoom: string) => {
+    if (!active || busy) return;
+    const previousSpec = active.spec;
+    const label = "Removed handoff";
+    setBusy(true);
+    setError(null);
+    try {
+      const nextHandoffs = active.spec.handoffs.filter(
+        (h) => !(h.from_room === fromRoom && h.to_room === toRoom),
+      );
+      const updated = await patchWorkflow(active.id, active.revision, {
+        handoffs: nextHandoffs,
+      });
+      pushUndo(label, previousSpec);
+      setActive(updated);
+      showToast({
+        message: label,
+        undoLabel: "Undo",
+        onUndo: () => restoreSpecSnapshot(updated.id, updated.revision, previousSpec, label),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove handoff.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteWorkflow = async (
+    wf: { id: string; title: string; lifecycle: string },
+    exitWorkspace = false,
+  ) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setActionsMenuOpen(false);
+    try {
+      await archiveWorkflow(wf.id);
+      if (exitWorkspace) {
+        setActive(null);
+        setUndoStack([]);
+        navigate("/workflows");
+      }
+      await refreshList();
+      const verb = wf.lifecycle === "live" ? "Archived" : "Deleted";
+      showToast({
+        message: `${verb} "${wf.title}"`,
+        undoLabel: "Undo",
+        onUndo: async () => {
+          const restored = await restoreWorkflow(wf.id);
+          await refreshList();
+          setToast(null);
+          if (exitWorkspace) {
+            setActive(restored);
+            navigate(`/workflows/${restored.id}`);
+          }
+        },
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete workflow.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportYamlSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = importYamlText.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    setImportError(null);
+    try {
+      const created = await importWorkflowYaml(text);
+      setImportOpen(false);
+      setImportYamlText("");
+      setActive(created);
+      setUndoStack([]);
+      setPaneMode("board");
+      setSandboxRoomKey(created.spec.rooms[0]?.key ?? "");
+      setSandboxEntries([]);
+      await refreshList();
+      navigate(`/workflows/${created.id}`);
+      showToast({ message: `Imported "${created.title}"` });
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : "Could not import workflow YAML.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportYaml = async () => {
+    if (!active || busy) return;
+    setActionsMenuOpen(false);
+    try {
+      const exported = await exportWorkflowYaml(active.id);
+      const blob = new Blob([exported.yaml_text], { type: "application/x-yaml" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = exported.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      showToast({ message: `Exported ${exported.filename}` });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not export workflow YAML.");
+    }
+  };
+
+  const handleCopyAiSchema = async () => {
+    try {
+      await navigator.clipboard.writeText(WORKFLOW_AI_SCHEMA_PROMPT);
+      setSchemaCopied(true);
+      window.setTimeout(() => setSchemaCopied(false), 2200);
+      showToast({ message: "Copied workflow YAML schema for any AI assistant" });
+    } catch {
+      setError("Could not copy to clipboard.");
+    }
+  };
+
+  const handleLinkBuddyRoom = useCallback(
+    async (roomId: string | null) => {
+      if (!active) return;
+      try {
+        const updated = await patchWorkflow(active.id, active.revision, {
+          buddy_room_id: roomId,
+        });
+        setActive(updated);
+      } catch {
+        // Non-fatal: localStorage retains the thread link until next sync.
+      }
+    },
+    [active],
+  );
 
   const handleAddRoom = async () => {
     if (!active || busy) return;
@@ -252,57 +715,12 @@ export default function WorkflowsPage() {
     }
   };
 
-  const handleBuddyChip = async (label: string, action: () => Promise<void>) => {
-    setBuddyTurns((prev) => [...prev, { id: `u-${Date.now()}`, role: "user", text: label }]);
-    await action();
-    setBuddyTurns((prev) => [
-      ...prev,
-      { id: `b-${Date.now() + 1}`, role: "buddy", text: `Updated the board: ${label}.` },
-    ]);
-  };
-
-  const handleBuddySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = buddyInput.trim();
-    if (!text || !active || busy) return;
-    setBuddyInput("");
-    setBuddyTurns((prev) => [...prev, { id: `u-${Date.now()}`, role: "user", text }]);
-    const lower = text.toLowerCase();
-    if (lower.includes("private")) {
-      const first = active.spec.rooms[0];
-      if (first) {
-        await handleUpdateRoom(first.key, { ...first, require_private: true });
-      }
-      setBuddyTurns((prev) => [
-        ...prev,
-        {
-          id: `b-${Date.now() + 1}`,
-          role: "buddy",
-          text: "Enabled Private channel only on the primary room.",
-        },
-      ]);
-      return;
+  const handleRequirePrivateFirstRoom = async () => {
+    if (!active) return;
+    const first = active.spec.rooms[0];
+    if (first && !first.require_private) {
+      await handleUpdateRoom(first.key, { ...first, require_private: true });
     }
-    if (lower.includes("add room") || lower.includes("escalation")) {
-      await handleAddRoom();
-      setBuddyTurns((prev) => [
-        ...prev,
-        {
-          id: `b-${Date.now() + 1}`,
-          role: "buddy",
-          text: "Added an escalation room and linked handoff to the board.",
-        },
-      ]);
-      return;
-    }
-    setBuddyTurns((prev) => [
-      ...prev,
-      {
-        id: `b-${Date.now() + 1}`,
-        role: "buddy",
-        text: "Noted. You can refine any room card, logo orb, or test it live in Sandbox Room.",
-      },
-    ]);
   };
 
   const handleInjectSandbox = async (roomKey: string, body: string, reaction?: string) => {
@@ -322,9 +740,7 @@ export default function WorkflowsPage() {
           id: res.message_id,
           roomKey,
           body,
-          matchedTriggers: res.matched_triggers.map(
-            (t) => t.pattern || t.reaction || t.kind,
-          ),
+          matchedTriggers: res.matched_triggers.map((t) => t.pattern || t.reaction || t.kind),
           matchedHandoffs: res.matched_handoffs.map((h) => `${h.from_room}->${h.to_room}`),
         },
       ]);
@@ -334,6 +750,9 @@ export default function WorkflowsPage() {
       }
       const refreshed = await getWorkflow(active.id);
       setActive(refreshed);
+      if (web) {
+        web.chats.timelines.reload(WEB_SERVER_ID);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send sandbox event.");
     } finally {
@@ -351,10 +770,32 @@ export default function WorkflowsPage() {
       setActiveHandoffKey(null);
       const refreshed = await getWorkflow(active.id);
       setActive(refreshed);
+      if (web) {
+        web.chats.timelines.reload(WEB_SERVER_ID);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not sweep sandbox.");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleProvisionSandboxAgents = async () => {
+    if (!active || provisioningAgents) return;
+    setProvisioningAgents(true);
+    setError(null);
+    try {
+      const res = await provisionSandboxAgents(active.id);
+      setProvisionNotes(res.notes);
+      const refreshed = await getWorkflow(active.id);
+      setActive(refreshed);
+      if (web) {
+        web.chats.timelines.reload(WEB_SERVER_ID);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start sandbox agents.");
+    } finally {
+      setProvisioningAgents(false);
     }
   };
 
@@ -416,6 +857,24 @@ export default function WorkflowsPage() {
     }
   };
 
+  const startResizeBuddy = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setDraggingSplit(true);
+    const startX = e.clientX;
+    const startWidth = buddyWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(560, Math.max(260, startWidth - (ev.clientX - startX)));
+      setBuddyWidth(next);
+    };
+    const onUp = () => {
+      setDraggingSplit(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   const renderConnectorLogo = (slug: string, size: number) => (
     <BrandTile slug={slug} name={slug} size={size} />
   );
@@ -447,7 +906,7 @@ export default function WorkflowsPage() {
             alignItems: "center",
             gap: 10,
             maxWidth: 680,
-            margin: "0 auto 36px",
+            margin: "0 auto 14px",
             padding: "8px 10px 8px 18px",
             borderRadius: 999,
             border: "1px solid var(--sw-border)",
@@ -492,6 +951,44 @@ export default function WorkflowsPage() {
           </button>
         </form>
 
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+            flexWrap: "wrap",
+            marginBottom: 30,
+          }}
+        >
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setImportError(null);
+              setImportOpen(true);
+            }}
+            style={quietBtnStyle}
+          >
+            <Upload size={12} aria-hidden /> Import YAML
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopyAiSchema()}
+            style={quietBtnStyle}
+          >
+            {schemaCopied ? (
+              <>
+                <Check size={12} aria-hidden /> Copied schema
+              </>
+            ) : (
+              <>
+                <Copy size={12} aria-hidden /> Copy schema for AI
+              </>
+            )}
+          </button>
+        </div>
+
         {error && (
           <div
             role="alert"
@@ -509,15 +1006,14 @@ export default function WorkflowsPage() {
           </div>
         )}
 
-        {/* 3 Logo-Led Starter Cards */}
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
             gap: 16,
           }}
         >
-          {WORKFLOW_STARTERS.map((starter: WorkflowStarter) => {
+          {starters.map((starter: WorkflowStarter) => {
             const roomCount = starter.spec.rooms.length;
             const agentCount = starter.spec.rooms.reduce((sum, r) => sum + r.agents.length, 0);
             return (
@@ -576,7 +1072,6 @@ export default function WorkflowsPage() {
           })}
         </div>
 
-        {/* Saved Drafts & Live Workflows */}
         {!loading && workflows.length > 0 && (
           <div style={{ marginTop: 36 }}>
             <h2 style={{ fontSize: 14, fontWeight: 600, opacity: 0.68, marginBottom: 12 }}>
@@ -584,81 +1079,539 @@ export default function WorkflowsPage() {
             </h2>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {workflows.map((wf) => (
-                <button
+                <div
                   key={wf.id}
-                  type="button"
-                  onClick={() => navigate(`/workflows/${wf.id}`)}
                   style={{
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    padding: "12px 16px",
+                    gap: 10,
+                    padding: "4px 8px 4px 16px",
                     borderRadius: 12,
                     border: "1px solid var(--sw-border)",
                     background: "var(--sw-card)",
-                    cursor: "pointer",
-                    textAlign: "left",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <span
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: 999,
-                        background:
-                          wf.lifecycle === "live"
-                            ? "var(--sw-success)"
-                            : "var(--sw-warning)",
-                      }}
-                    />
-                    <span style={{ fontSize: 14, fontWeight: 600 }}>{wf.title}</span>
-                    <span
-                      style={{
-                        fontSize: 11.5,
-                        padding: "2px 8px",
-                        borderRadius: 999,
-                        background: "var(--sw-muted)",
-                        textTransform: "capitalize",
-                      }}
-                    >
-                      {wf.lifecycle.replace("_", " ")}
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/workflows/${wf.id}`)}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      padding: "8px 0",
+                      border: "none",
+                      background: "transparent",
+                      color: "var(--sw-foreground)",
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: 999,
+                          flexShrink: 0,
+                          background:
+                            wf.lifecycle === "live"
+                              ? "var(--sw-success)"
+                              : "var(--sw-warning)",
+                        }}
+                      />
+                      <span
+                        style={{
+                          fontSize: 14,
+                          fontWeight: 600,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {wf.title}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          padding: "2px 8px",
+                          borderRadius: 999,
+                          background: "var(--sw-muted)",
+                          textTransform: "capitalize",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {wf.lifecycle.replace("_", " ")}
+                      </span>
+                    </div>
+                    <span style={{ fontSize: 12, opacity: 0.68, whiteSpace: "nowrap" }}>
+                      {wf.counts.rooms} {wf.counts.rooms === 1 ? "room" : "rooms"} ·{" "}
+                      {wf.counts.agents} {wf.counts.agents === 1 ? "agent" : "agents"}
                     </span>
-                  </div>
-                  <span style={{ fontSize: 12, opacity: 0.68 }}>
-                    {wf.counts.rooms} {wf.counts.rooms === 1 ? "room" : "rooms"} ·{" "}
-                    {wf.counts.agents} {wf.counts.agents === 1 ? "agent" : "agents"}
-                  </span>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={
+                      wf.lifecycle === "live" ? `Archive ${wf.title}` : `Delete ${wf.title}`
+                    }
+                    title={wf.lifecycle === "live" ? "Archive workflow" : "Delete draft"}
+                    onClick={() => void handleDeleteWorkflow(wf, false)}
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 8,
+                      border: "none",
+                      background: "transparent",
+                      color: "var(--sw-foreground)",
+                      opacity: 0.45,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Trash2 size={14} aria-hidden />
+                  </button>
+                </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {importOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Import workflow YAML"
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 80,
+              background: "rgba(27, 24, 23, 0.42)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 20,
+            }}
+            onClick={() => setImportOpen(false)}
+          >
+            <form
+              onSubmit={handleImportYamlSubmit}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: "100%",
+                maxWidth: 560,
+                borderRadius: 18,
+                border: "1px solid var(--sw-border)",
+                background: "var(--sw-card)",
+                padding: 20,
+                boxShadow: "0 24px 60px rgba(27, 24, 23, 0.24)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 12,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <div>
+                  <div style={{ fontSize: 16, fontWeight: 600 }}>Import workflow YAML</div>
+                  <div style={{ fontSize: 12.5, opacity: 0.68, marginTop: 2 }}>
+                    Paste or upload a portable <code>switch.workflow/v1</code> bundle. Connectors stay optional.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close import dialog"
+                  onClick={() => setImportOpen(false)}
+                  style={{
+                    border: "none",
+                    background: "transparent",
+                    cursor: "pointer",
+                    opacity: 0.6,
+                    padding: 4,
+                  }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <label
+                  style={{
+                    ...quietBtnStyle,
+                    cursor: "pointer",
+                  }}
+                >
+                  <Upload size={12} aria-hidden /> Choose .yaml file
+                  <input
+                    type="file"
+                    accept=".yaml,.yml,text/yaml,text/plain"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      file.text().then((content) => setImportYamlText(content)).catch(() => {
+                        setImportError("Could not read selected file.");
+                      });
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAiSchema()}
+                  style={subtleInlineActionStyle}
+                >
+                  <Copy size={12} aria-hidden /> Copy schema for AI
+                </button>
+              </div>
+
+              <textarea
+                aria-label="Workflow YAML content"
+                rows={11}
+                value={importYamlText}
+                onChange={(e) => setImportYamlText(e.target.value)}
+                placeholder={"schema: switch.workflow/v1\ntitle: My Workflow\nrooms:\n  - key: main\n    name: \"#main\"\n    role: Describe what agents should handle."}
+                style={{
+                  width: "100%",
+                  borderRadius: 12,
+                  border: "1px solid var(--sw-border)",
+                  background: "var(--sw-muted)",
+                  color: "var(--sw-foreground)",
+                  padding: 12,
+                  fontSize: 12,
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  lineHeight: 1.5,
+                  resize: "vertical",
+                }}
+              />
+
+              {importError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: 10,
+                    background: "var(--sw-destructive-muted)",
+                    color: "var(--sw-destructive)",
+                    fontSize: 12,
+                  }}
+                >
+                  {importError}
+                </div>
+              )}
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(false)}
+                  style={quietBtnStyle}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!importYamlText.trim() || busy}
+                  style={{
+                    ...solidBtnStyle,
+                    opacity: importYamlText.trim() && !busy ? 1 : 0.45,
+                  }}
+                >
+                  <Upload size={12} aria-hidden /> Import workflow
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={toastContainerStyle}
+          >
+            <span>{toast.message}</span>
+            {toast.undoLabel && toast.onUndo && (
+              <button
+                type="button"
+                onClick={() => void toast.onUndo?.()}
+                style={toastUndoBtnStyle}
+              >
+                <Undo2 size={12} aria-hidden /> {toast.undoLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={() => setToast(null)}
+              style={{ border: "none", background: "transparent", color: "inherit", opacity: 0.65, cursor: "pointer", padding: 2 }}
+            >
+              <X size={12} />
+            </button>
           </div>
         )}
       </div>
     );
   }
 
-  // ── View 2: Split Spotlight Canvas (Board ⇄ Sandbox Room) ─────────────────
+  // ── View 2: Rehearsal Stage (Option 1A) ───────────────────────────────────
   const isSandbox = active.lifecycle !== "live";
-  const matchedStarter = WORKFLOW_STARTERS.find((s) => s.id === active.source_template_id);
+  const matchedStarter = starters.find((s) => s.id === active.source_template_id);
+  const allRooms = active.spec.rooms;
   const selectedSandboxRoom =
-    active.spec.rooms.find((r) => r.key === sandboxRoomKey) ?? active.spec.rooms[0];
+    allRooms.find((r) => r.key === sandboxRoomKey) ?? allRooms[0];
+  const selectedSandboxRoomView = active.rooms.find(
+    (r) => r.key === selectedSandboxRoom?.key,
+  );
+  const liveSandboxRoomId =
+    web && selectedSandboxRoomView?.room_id ? selectedSandboxRoomView.room_id : null;
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      {/* Top Canvas Bar */}
-      <header
+  const liveAgentsInRoom = selectedSandboxRoomView?.agent_names ?? [];
+  const liveGrantsInRoom = selectedSandboxRoomView?.granted_connectors ?? [];
+  const totalLiveAgents = active.rooms.reduce((sum, r) => sum + (r.agent_names?.length ?? 0), 0);
+  const visibleAgents = liveAgentsInRoom.slice(0, 3);
+  const extraAgentsCount = Math.max(0, liveAgentsInRoom.length - visibleAgents.length);
+  const roomEntries = sandboxEntries.filter((e) => e.roomKey === selectedSandboxRoom?.key);
+  const latestEntry = roomEntries[roomEntries.length - 1];
+  const roomReaction = primaryRoomReaction(selectedSandboxRoom, active.spec.handoffs);
+  const roomSampleEvent = selectedSandboxRoom
+    ? sampleEventForRoom(selectedSandboxRoom, matchedStarter)
+    : null;
+  const activeConnectorsOnBoard = active.spec.rooms.flatMap((r) =>
+    r.connectors.filter((c) => c.tier !== "off").map((c) => ({ roomKey: r.key, ...c })),
+  );
+
+  // Adaptive top room switcher (1A): 1 room = plain label; 2–3 = direct pills; 4+ = 2 pills + clean room-only overflow menu.
+  const renderCenterAnchor = () => {
+    if (paneMode === "board" || !selectedSandboxRoom) {
+      return (
+        <div style={{ textAlign: "center", minWidth: 0 }}>
+          <div
+            style={{
+              fontSize: 14,
+              fontWeight: 600,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {active.title}
+          </div>
+          <div style={{ fontSize: 11.5, opacity: 0.58 }}>
+            {active.counts.rooms} {active.counts.rooms === 1 ? "room" : "rooms"} ·{" "}
+            {active.counts.agents} {active.counts.agents === 1 ? "agent" : "agents"} ·{" "}
+            {active.lifecycle === "live"
+              ? "Live"
+              : active.lifecycle === "sandbox_fork"
+                ? "Sandbox Fork"
+                : "Sandbox Draft"}
+          </div>
+        </div>
+      );
+    }
+
+    if (allRooms.length === 1) {
+      return (
+        <span style={{ fontSize: 14, fontWeight: 600, letterSpacing: "-0.01em" }}>
+          {selectedSandboxRoom.name}
+        </span>
+      );
+    }
+
+    const isDirect = allRooms.length <= 3;
+    const primaryTwo = allRooms.slice(0, 2);
+    const visibleRooms = isDirect
+      ? allRooms
+      : primaryTwo.some((r) => r.key === selectedSandboxRoom.key)
+        ? primaryTwo
+        : [primaryTwo[0], selectedSandboxRoom];
+    const overflowCount = allRooms.length - visibleRooms.length;
+
+    return (
+      <div
         style={{
-          display: "flex",
+          display: "inline-flex",
           alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-          padding: "12px 20px",
-          borderBottom: "1px solid var(--sw-border)",
-          flexWrap: "wrap",
+          gap: 2,
+          padding: 3,
+          borderRadius: 10,
+          background: "var(--sw-muted)",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        {visibleRooms.map((room) => {
+          const isCurrent = room.key === selectedSandboxRoom.key;
+          const handoffHit =
+            activeHandoffKey !== null && activeHandoffKey.endsWith(`->${room.key}`);
+          return (
+            <button
+              key={room.key}
+              type="button"
+              onClick={() => setSandboxRoomKey(room.key)}
+              style={{
+                border: "none",
+                borderRadius: 7,
+                padding: "4px 10px",
+                fontSize: 12.5,
+                fontWeight: isCurrent ? 600 : 500,
+                background: isCurrent ? "var(--sw-card)" : "transparent",
+                color: "var(--sw-foreground)",
+                opacity: isCurrent ? 1 : 0.68,
+                boxShadow: isCurrent ? "0 1px 2px rgba(27, 24, 23, 0.08)" : "none",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                whiteSpace: "nowrap",
+              }}
+            >
+              {room.name}
+              {room.require_private && <Lock size={11} aria-hidden style={{ opacity: 0.6 }} />}
+              {handoffHit && (
+                <span
+                  aria-label="Escalation received"
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: 999,
+                    background: "var(--sw-success, #15803d)",
+                  }}
+                />
+              )}
+            </button>
+          );
+        })}
+
+        {overflowCount > 0 && (
+          <div ref={overflowRef} style={{ position: "relative" }}>
+            <button
+              type="button"
+              aria-expanded={overflowRoomsOpen}
+              onClick={() => setOverflowRoomsOpen((prev) => !prev)}
+              style={{
+                border: "none",
+                borderRadius: 7,
+                padding: "4px 9px",
+                fontSize: 12.5,
+                fontWeight: 500,
+                background: overflowRoomsOpen ? "var(--sw-card)" : "transparent",
+                color: "var(--sw-foreground)",
+                opacity: 0.78,
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 3,
+                whiteSpace: "nowrap",
+              }}
+            >
+              +{overflowCount} <ChevronDown size={12} aria-hidden />
+            </button>
+
+            {overflowRoomsOpen && (
+              <div
+                role="menu"
+                aria-label="All workflow rooms"
+                style={{
+                  position: "absolute",
+                  top: 34,
+                  right: 0,
+                  minWidth: 210,
+                  padding: 5,
+                  borderRadius: 12,
+                  border: "1px solid var(--sw-border)",
+                  background: "var(--sw-card)",
+                  boxShadow: "0 16px 40px rgba(27, 24, 23, 0.16)",
+                  zIndex: 60,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 2,
+                }}
+              >
+                {allRooms.map((room) => {
+                  const isCurrent = room.key === selectedSandboxRoom.key;
+                  const handoffHit =
+                    activeHandoffKey !== null && activeHandoffKey.endsWith(`->${room.key}`);
+                  return (
+                    <button
+                      key={room.key}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setSandboxRoomKey(room.key);
+                        setOverflowRoomsOpen(false);
+                      }}
+                      style={{
+                        border: "none",
+                        borderRadius: 8,
+                        padding: "7px 10px",
+                        fontSize: 12.5,
+                        fontWeight: isCurrent ? 600 : 500,
+                        background: isCurrent ? "var(--sw-muted)" : "transparent",
+                        color: "var(--sw-foreground)",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        textAlign: "left",
+                      }}
+                    >
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        {room.name}
+                        {room.require_private && <Lock size={11} aria-hidden style={{ opacity: 0.6 }} />}
+                      </span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, opacity: 0.6 }}>
+                        {handoffHit && (
+                          <span
+                            style={{
+                              width: 6,
+                              height: 6,
+                              borderRadius: 999,
+                              background: "var(--sw-success, #15803d)",
+                            }}
+                          />
+                        )}
+                        {room.agents.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        minHeight: 0,
+        overflow: "hidden",
+      }}
+    >
+      {/* Ultra-Clean 50px Apple-Minimal Toolbar (3 Quiet Anchors) */}
+      <header
+        style={{
+          height: 50,
+          flexShrink: 0,
+          padding: "0 16px",
+          borderBottom: "1px solid var(--sw-border)",
+          background: "var(--sw-card)",
+          display: "grid",
+          gridTemplateColumns: "1fr auto 1fr",
+          alignItems: "center",
+          gap: 12,
+        }}
+      >
+        {/* Left: Quiet Back Link + Hairline Text Tabs */}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
           <button
             type="button"
             aria-label="Back to Workflows"
@@ -666,68 +1619,155 @@ export default function WorkflowsPage() {
               setActive(null);
               navigate("/workflows");
             }}
-            style={quietBtnStyle}
+            style={backLinkStyle}
           >
-            <ArrowLeft size={14} /> Workflows
+            <ChevronLeft size={15} aria-hidden /> Workflows
           </button>
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 600 }}>{active.title}</div>
-            <div style={{ fontSize: 12, opacity: 0.65 }}>
-              {active.counts.rooms} {active.counts.rooms === 1 ? "room" : "rooms"} ·{" "}
-              {active.counts.agents} {active.counts.agents === 1 ? "agent" : "agents"} ·{" "}
-              {active.lifecycle === "live"
-                ? "Live"
-                : active.lifecycle === "sandbox_fork"
-                  ? "Sandbox Fork"
-                  : "Sandbox Draft"}
-            </div>
-          </div>
-        </div>
 
-        {/* Center Segmented Mode Toggle */}
-        <div
-          role="tablist"
-          aria-label="Workspace view"
-          style={{
-            display: "inline-flex",
-            padding: 3,
-            borderRadius: 999,
-            border: "1px solid var(--sw-border)",
-            background: "var(--sw-muted)",
-            gap: 2,
-          }}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={paneMode === "board"}
-            onClick={() => setPaneMode("board")}
-            style={segBtnStyle(paneMode === "board")}
+          <div
+            role="tablist"
+            aria-label="Workspace view"
+            style={{ display: "inline-flex", alignItems: "center", gap: 14, height: 50 }}
           >
-            Board
-          </button>
-          {isSandbox && (
             <button
               type="button"
               role="tab"
-              aria-selected={paneMode === "sandbox"}
-              onClick={() => setPaneMode("sandbox")}
-              style={segBtnStyle(paneMode === "sandbox")}
+              aria-selected={paneMode === "board"}
+              onClick={() => setPaneMode("board")}
+              style={textTabStyle(paneMode === "board")}
             >
-              <FlaskConical size={13} aria-hidden /> Sandbox Room
+              Board
             </button>
-          )}
+            {isSandbox && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={paneMode === "sandbox"}
+                onClick={() => setPaneMode("sandbox")}
+                style={textTabStyle(paneMode === "sandbox")}
+              >
+                Sandbox Room
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Right Primary Actions */}
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button
-            type="button"
-            onClick={() => setShowYaml((prev) => !prev)}
-            style={quietBtnStyle}
-          >
-            <Code size={13} aria-hidden /> {showYaml ? "Hide YAML" : "YAML"}
-          </button>
+        {/* Center: Adaptive Room Pills (in Sandbox) or Workflow Title (in Board) */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", minWidth: 0 }}>
+          {renderCenterAnchor()}
+        </div>
+
+        {/* Right: Quiet YAML (Board only) + Overflow Menu + Primary CTA + Icon-Only Switch Buddy Orb */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
+          {paneMode === "board" && undoStack.length > 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleUndoBoardEdit()}
+              title={`Undo: ${undoStack[undoStack.length - 1]?.label ?? "last edit"}`}
+              style={quietBtnStyle}
+            >
+              <Undo2 size={12} aria-hidden /> Undo
+            </button>
+          )}
+
+          {paneMode === "board" && (
+            <button
+              type="button"
+              onClick={() => setShowYaml((prev) => !prev)}
+              style={quietBtnStyle}
+            >
+              <Code size={13} aria-hidden /> {showYaml ? "Hide YAML" : "YAML"}
+            </button>
+          )}
+
+          <div ref={actionsMenuRef} style={{ position: "relative" }}>
+            <button
+              type="button"
+              aria-label="Workflow actions"
+              aria-expanded={actionsMenuOpen}
+              onClick={() => setActionsMenuOpen((prev) => !prev)}
+              style={{
+                ...quietBtnStyle,
+                padding: "0 8px",
+              }}
+            >
+              <MoreHorizontal size={14} aria-hidden />
+            </button>
+            {actionsMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Workflow actions"
+                style={{
+                  position: "absolute",
+                  top: 36,
+                  right: 0,
+                  minWidth: 210,
+                  padding: 5,
+                  borderRadius: 12,
+                  border: "1px solid var(--sw-border)",
+                  background: "var(--sw-popover, var(--sw-card))",
+                  boxShadow: "0 16px 40px rgba(27, 24, 23, 0.16)",
+                  zIndex: 70,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 2,
+                }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={undoStack.length === 0 || busy}
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    void handleUndoBoardEdit();
+                  }}
+                  style={{
+                    ...menuItemStyle,
+                    opacity: undoStack.length === 0 ? 0.45 : 1,
+                  }}
+                >
+                  <Undo2 size={13} aria-hidden /> Undo last edit
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleExportYaml()}
+                  style={menuItemStyle}
+                >
+                  <Download size={13} aria-hidden /> Export .workflow.yaml
+                </button>
+                {isSandbox && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy}
+                    onClick={() => {
+                      setActionsMenuOpen(false);
+                      void handleSweepSandbox();
+                    }}
+                    style={menuItemStyle}
+                  >
+                    <Eraser size={13} aria-hidden /> Sweep sandbox messages
+                  </button>
+                )}
+                <div style={{ borderTop: "1px solid var(--sw-border)", margin: "4px 0" }} />
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={busy}
+                  onClick={() => void handleDeleteWorkflow(active, true)}
+                  style={{
+                    ...menuItemStyle,
+                    color: "var(--sw-destructive, #dc2626)",
+                  }}
+                >
+                  <Trash2 size={13} aria-hidden />
+                  {active.lifecycle === "live" ? "Archive workflow" : "Delete draft"}
+                </button>
+              </div>
+            )}
+          </div>
 
           {active.lifecycle === "draft" && (
             <button
@@ -738,21 +1778,67 @@ export default function WorkflowsPage() {
               }}
               style={solidBtnStyle}
             >
-              <Sparkles size={14} aria-hidden /> Clean up &amp; Go Live
+              <Sparkles size={13} aria-hidden /> Clean up &amp; Go Live
             </button>
           )}
 
           {active.lifecycle === "live" && (
             <button type="button" disabled={busy} onClick={handleForkSandbox} style={solidBtnStyle}>
-              <FlaskConical size={14} aria-hidden /> Test change in Sandbox
+              Test change in Sandbox
             </button>
           )}
 
           {active.lifecycle === "sandbox_fork" && (
             <button type="button" disabled={busy} onClick={handleApplyToLive} style={solidBtnStyle}>
-              <RefreshCw size={14} aria-hidden /> Apply changes to Live
+              <RefreshCw size={13} aria-hidden /> Apply changes to Live
             </button>
           )}
+
+          <button
+            type="button"
+            aria-label="Toggle Switch Buddy"
+            aria-pressed={buddyOpen}
+            title={buddyOpen ? "Hide Switch Buddy" : "Open Switch Buddy"}
+            onClick={() => setBuddyOpen((prev) => !prev)}
+            style={{
+              position: "relative",
+              width: 32,
+              height: 32,
+              padding: 0,
+              borderRadius: 999,
+              border: buddyOpen
+                ? "1.5px solid var(--sw-primary)"
+                : "1.5px solid var(--sw-border)",
+              background: "var(--sw-card)",
+              boxShadow: buddyOpen ? "0 0 0 3px rgba(14, 144, 191, 0.16)" : "none",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+          >
+            <img
+              src="/switch-buddy.png"
+              alt="Switch Buddy"
+              style={{ width: 26, height: 26, borderRadius: 999, objectFit: "cover", display: "block" }}
+            />
+            {buddyOnline && (
+              <span
+                aria-hidden
+                style={{
+                  position: "absolute",
+                  right: -1,
+                  bottom: -1,
+                  width: 9,
+                  height: 9,
+                  borderRadius: 999,
+                  background: "var(--sw-success, #15803d)",
+                  border: "2px solid var(--sw-card)",
+                }}
+              />
+            )}
+          </button>
         </div>
       </header>
 
@@ -760,136 +1846,133 @@ export default function WorkflowsPage() {
         <div
           role="alert"
           style={{
-            margin: "12px 20px 0",
-            padding: "10px 14px",
+            margin: "10px 18px 0",
+            padding: "9px 14px",
             borderRadius: 10,
             background: "var(--sw-destructive-muted)",
             color: "var(--sw-destructive)",
             fontSize: 12.5,
+            flexShrink: 0,
           }}
         >
           {error}
         </div>
       )}
 
-      {/* Split Canvas Body */}
+      {/* Main Split: Center Stage (Board or Full-Height Rehearsal Sandbox) + Resizable Right Buddy Panel */}
       <div
         style={{
           flex: 1,
           minHeight: 0,
-          display: "grid",
-          gridTemplateColumns: "minmax(280px, 360px) minmax(0, 1fr)",
-          gap: 0,
+          display: "flex",
+          overflow: "hidden",
+          userSelect: draggingSplit ? "none" : "auto",
         }}
       >
-        {/* Left Pane: Calm Switch Buddy Co-Design Chat */}
-        <aside
-          aria-label="Switch Buddy"
+        <main
           style={{
-            borderRight: "1px solid var(--sw-border)",
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
             display: "flex",
             flexDirection: "column",
-            padding: 16,
-            gap: 12,
-            overflowY: "auto",
+            overflow: paneMode === "board" ? "auto" : "hidden",
           }}
         >
-          <div style={{ fontSize: 13, fontWeight: 600, opacity: 0.78 }}>Switch Buddy</div>
-
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
-            {buddyTurns.map((turn) => (
-              <div
-                key={turn.id}
-                style={{
-                  alignSelf: turn.role === "user" ? "flex-end" : "flex-start",
-                  maxWidth: "92%",
-                  padding: "10px 12px",
-                  borderRadius: 14,
-                  fontSize: 13,
-                  lineHeight: 1.45,
-                  background: turn.role === "user" ? "var(--sw-primary)" : "var(--sw-muted)",
-                  color:
-                    turn.role === "user"
-                      ? "var(--sw-primary-foreground)"
-                      : "var(--sw-foreground)",
-                }}
-              >
-                {turn.text}
-              </div>
-            ))}
-          </div>
-
-          {/* Clickable Quick Co-Design Chips */}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleBuddyChip("Add an escalation room", handleAddRoom)}
-              style={chipBtnStyle}
-            >
-              Add an escalation room
-            </button>
-            {active.spec.rooms[0] && !active.spec.rooms[0].require_private && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  handleBuddyChip("Require private channel", async () => {
-                    const first = active.spec.rooms[0];
-                    if (first) {
-                      await handleUpdateRoom(first.key, { ...first, require_private: true });
-                    }
-                  })
-                }
-                style={chipBtnStyle}
-              >
-                Require private channel
-              </button>
-            )}
-          </div>
-
-          <form onSubmit={handleBuddySubmit} style={{ display: "flex", gap: 6 }}>
-            <input
-              type="text"
-              aria-label="Ask Switch Buddy to adjust this workflow"
-              value={buddyInput}
-              onChange={(e) => setBuddyInput(e.target.value)}
-              placeholder="Ask Switch Buddy to adjust..."
-              style={{
-                flex: 1,
-                padding: "8px 12px",
-                borderRadius: 999,
-                border: "1px solid var(--sw-border)",
-                background: "var(--sw-card)",
-                fontSize: 13,
-              }}
-            />
-            <button
-              type="submit"
-              disabled={!buddyInput.trim() || busy}
-              aria-label="Send to Switch Buddy"
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 999,
-                border: "none",
-                background: "var(--sw-primary)",
-                color: "var(--sw-primary-foreground)",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer",
-              }}
-            >
-              <ArrowUp size={15} />
-            </button>
-          </form>
-        </aside>
-
-        {/* Right Pane: Board OR Sandbox Room Switcher */}
-        <main style={{ padding: 24, overflowY: "auto", minWidth: 0 }}>
           {paneMode === "board" ? (
-            <div style={{ maxWidth: 680, margin: "0 auto" }}>
+            <div style={{ maxWidth: 700, width: "100%", margin: "0 auto", padding: "20px 24px 220px" }}>
+              {/* Pattern I: Calm, Non-Blocking Inline Readiness Strip (connectors remain strictly optional) */}
+              {isSandbox && (
+                <div
+                  aria-label="Workflow readiness"
+                  style={{
+                    marginBottom: 14,
+                    padding: "9px 14px",
+                    borderRadius: 12,
+                    border: "1px solid var(--sw-border)",
+                    background: "var(--sw-card)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12 }}>
+                    {activeConnectorsOnBoard.length === 0 ? (
+                      <span style={{ opacity: 0.65 }}>No external connectors required</span>
+                    ) : (
+                      activeConnectorsOnBoard.slice(0, 4).map((c) => {
+                        const st = active.connectors.find((s) => s.service === c.service);
+                        const isConn = st?.connected === true;
+                        return (
+                          <span
+                            key={`${c.roomKey}-${c.service}`}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 5,
+                              padding: "2px 9px",
+                              borderRadius: 999,
+                              background: "var(--sw-muted)",
+                              fontSize: 11.5,
+                            }}
+                          >
+                            <span
+                              aria-hidden
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: 999,
+                                background: isConn
+                                  ? "var(--sw-success, #15803d)"
+                                  : "var(--sw-warning, #b45309)",
+                              }}
+                            />
+                            <strong>{c.service}</strong>
+                            <span style={{ opacity: 0.72 }}>
+                              {c.scope
+                                ? `${c.scope} (${c.tier})`
+                                : isConn
+                                  ? `${c.tier} · optional scope`
+                                  : "optional · sample data"}
+                            </span>
+                          </span>
+                        );
+                      })
+                    )}
+                    <span style={{ opacity: 0.55 }}>
+                      {totalLiveAgents > 0
+                        ? `${totalLiveAgents} sandbox ${totalLiveAgents === 1 ? "agent" : "agents"} live`
+                        : "Sandbox agents ready to start"}
+                    </span>
+                  </div>
+
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <button
+                      type="button"
+                      disabled={provisioningAgents || busy}
+                      onClick={handleProvisionSandboxAgents}
+                      style={quietBtnStyle}
+                    >
+                      <Bot size={12} aria-hidden />
+                      {provisioningAgents
+                        ? "Starting..."
+                        : totalLiveAgents > 0
+                          ? "Sync agents"
+                          : "Start agents"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaneMode("sandbox")}
+                      style={subtleInlineActionStyle}
+                    >
+                      Open Sandbox Room →
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <WorkflowBoard
                 spec={active.spec}
                 connectors={active.connectors}
@@ -897,8 +1980,12 @@ export default function WorkflowsPage() {
                 activeHandoffKey={activeHandoffKey}
                 renderConnectorLogo={renderConnectorLogo}
                 onSetConnectorTier={handleSetConnectorTier}
+                onRemoveConnector={handleRemoveConnector}
                 onConnectService={(slug) => navigate(`/connectors/${slug}`)}
+                loadConnectorResources={listConnectorResources}
                 onUpdateRoom={handleUpdateRoom}
+                onRemoveRoom={handleRemoveRoom}
+                onRemoveHandoff={handleRemoveHandoff}
                 onAddRoom={handleAddRoom}
               />
 
@@ -931,218 +2018,435 @@ export default function WorkflowsPage() {
               )}
             </div>
           ) : (
-            <div style={{ maxWidth: 720, margin: "0 auto", display: "flex", flexDirection: "column", gap: 14 }}>
-              {/* Sandbox Room Switcher + Sample Data Banner + Sweep Clean */}
+            /* Rehearsal Stage: Unmistakable Sandbox Drafting-Dot Mat + Full-Height Suspended Sheet */
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                padding: "10px 18px 14px",
+                gap: 8,
+                overflow: "hidden",
+                backgroundColor: "var(--sw-muted)",
+                backgroundImage:
+                  "radial-gradient(rgba(180, 120, 42, 0.22) 1px, transparent 1px)",
+                backgroundSize: "18px 18px",
+              }}
+            >
+              {/* Engraved Sandbox Mat Strip (Zero extra height inside the chat sheet) */}
               <div
                 style={{
+                  width: "100%",
+                  maxWidth: 920,
+                  flexShrink: 0,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  flexWrap: "wrap",
                   gap: 10,
+                  padding: "0 4px",
+                  flexWrap: "wrap",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  {active.spec.rooms.map((room) => {
-                    const selected = selectedSandboxRoom?.key === room.key;
-                    const handoffTarget =
-                      activeHandoffKey !== null && activeHandoffKey.endsWith(`->${room.key}`);
-                    return (
-                      <button
-                        key={room.key}
-                        type="button"
-                        onClick={() => setSandboxRoomKey(room.key)}
-                        style={{
-                          ...segBtnStyle(selected),
-                          border: "1px solid var(--sw-border)",
-                        }}
-                      >
-                        {handoffTarget && (
-                          <span
-                            aria-label="Escalation received"
-                            style={{
-                              width: 7,
-                              height: 7,
-                              borderRadius: 999,
-                              background: "var(--sw-success)",
-                            }}
-                          />
-                        )}
-                        {room.name}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span
-                    style={{
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      padding: "4px 10px",
-                      borderRadius: 999,
-                      background: "var(--sw-warning-muted)",
-                      color: "var(--sw-warning)",
-                    }}
-                  >
-                    Sample data · Dry-run
-                  </span>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleSweepSandbox}
-                    style={quietBtnStyle}
-                  >
-                    <Eraser size={13} aria-hidden /> Sweep clean
-                  </button>
-                </div>
-              </div>
-
-              {/* 1-Click Sample Event Bar */}
-              {selectedSandboxRoom && (
-                <div
+                <span
                   style={{
-                    display: "flex",
+                    display: "inline-flex",
                     alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    padding: "10px 14px",
-                    borderRadius: 12,
-                    border: "1px solid var(--sw-border)",
-                    background: "var(--sw-card)",
+                    gap: 6,
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    letterSpacing: "0.06em",
+                    textTransform: "uppercase",
+                    color: "var(--sw-warning, #b45309)",
                   }}
                 >
-                  <span style={{ fontSize: 12.5, opacity: 0.78 }}>
-                    Testing in isolated Sandbox Room <strong>{selectedSandboxRoom.name}</strong> (no external writes).
-                  </span>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      const ev = matchedStarter?.sampleEvent;
-                      const body =
-                        ev && ev.roomKey === selectedSandboxRoom.key
-                          ? ev.body
-                          : `Sample event in ${selectedSandboxRoom.name}`;
-                      const reaction =
-                        ev && ev.roomKey === selectedSandboxRoom.key ? ev.reaction : undefined;
-                      handleInjectSandbox(selectedSandboxRoom.key, body, reaction);
+                  <span
+                    aria-hidden
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 999,
+                      background: "var(--sw-warning, #b45309)",
                     }}
-                    style={quietBtnStyle}
-                  >
-                    <Play size={12} aria-hidden />
-                    {matchedStarter?.sampleEvent.roomKey === selectedSandboxRoom.key
-                      ? matchedStarter.sampleEvent.label
-                      : "Send sample event"}
-                  </button>
-                </div>
-              )}
+                  />
+                  Simulated Sandbox · Sample data · Dry-run
+                </span>
 
-              {/* Sandbox Message Feed */}
-              <div
-                style={{
-                  minHeight: 260,
-                  padding: 16,
-                  borderRadius: 16,
-                  border: "1px solid var(--sw-border)",
-                  background: "var(--sw-card)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                }}
-              >
-                {sandboxEntries.filter((e) => e.roomKey === selectedSandboxRoom?.key).length ===
-                0 ? (
-                  <div style={{ margin: "auto", textAlign: "center", opacity: 0.62, fontSize: 13 }}>
-                    No sandbox messages yet. Click Send sample event or type a message below to test triggers and handoffs.
+                {selectedSandboxRoom && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        if (!roomSampleEvent) return;
+                        void handleInjectSandbox(
+                          selectedSandboxRoom.key,
+                          roomSampleEvent.body,
+                          roomSampleEvent.reaction,
+                        );
+                      }}
+                      style={matActionBtnStyle}
+                    >
+                      <Play size={11} aria-hidden />
+                      {roomSampleEvent?.label ?? "Send sample event"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void handleInjectSandbox(
+                          selectedSandboxRoom.key,
+                          `Reaction trigger test in ${selectedSandboxRoom.name}`,
+                          roomReaction,
+                        )
+                      }
+                      style={matActionBtnStyle}
+                      title={`Simulate ${roomReaction} reaction trigger`}
+                    >
+                      {roomReaction} React
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleSweepSandbox}
+                      style={matActionBtnStyle}
+                    >
+                      <Eraser size={11} aria-hidden /> Sweep clean
+                    </button>
                   </div>
-                ) : (
-                  sandboxEntries
-                    .filter((e) => e.roomKey === selectedSandboxRoom?.key)
-                    .map((entry) => (
-                      <div
-                        key={entry.id}
-                        style={{
-                          padding: "10px 12px",
-                          borderRadius: 12,
-                          background: "var(--sw-muted)",
-                          fontSize: 13,
-                        }}
-                      >
-                        <div>{entry.body}</div>
-                        {(entry.matchedTriggers.length > 0 || entry.matchedHandoffs.length > 0) && (
-                          <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
-                            {entry.matchedTriggers.map((t) => (
-                              <span
-                                key={t}
-                                style={{
-                                  fontSize: 11,
-                                  padding: "2px 8px",
-                                  borderRadius: 999,
-                                  background: "var(--sw-card)",
-                                  border: "1px solid var(--sw-border)",
-                                }}
-                              >
-                                Matched trigger: {t}
-                              </span>
-                            ))}
-                            {entry.matchedHandoffs.map((h) => (
-                              <span
-                                key={h}
-                                style={{
-                                  fontSize: 11,
-                                  padding: "2px 8px",
-                                  borderRadius: 999,
-                                  background: "var(--sw-success-muted)",
-                                  color: "var(--sw-success)",
-                                  fontWeight: 600,
-                                }}
-                              >
-                                Handoff triggered: {h}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))
                 )}
               </div>
 
-              {/* Sandbox Message Composer */}
-              {selectedSandboxRoom && (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!sandboxInput.trim() || busy) return;
-                    const text = sandboxInput;
-                    setSandboxInput("");
-                    await handleInjectSandbox(selectedSandboxRoom.key, text);
-                  }}
-                  style={{ display: "flex", gap: 8 }}
-                >
-                  <input
-                    type="text"
-                    aria-label="Send test message to sandbox room"
-                    value={sandboxInput}
-                    onChange={(e) => setSandboxInput(e.target.value)}
-                    placeholder={`Message ${selectedSandboxRoom.name} (sandbox)...`}
+              {/* Suspended Full-Height Rehearsal Chat Sheet */}
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  width: "100%",
+                  maxWidth: 920,
+                  borderRadius: 16,
+                  border: "1px solid rgba(217, 119, 6, 0.30)",
+                  background: "var(--sw-card)",
+                  boxShadow: "0 8px 28px rgba(27, 24, 23, 0.06)",
+                  display: "flex",
+                  flexDirection: "column",
+                  overflow: "hidden",
+                }}
+              >
+                {/* Quiet 40px Sheet Agent Strip (Option 1A) */}
+                {selectedSandboxRoom && (
+                  <div
+                    style={{
+                      height: 40,
+                      flexShrink: 0,
+                      padding: "0 16px",
+                      borderBottom: "1px solid var(--sw-border)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 8,
+                        minWidth: 0,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <span style={{ fontSize: 11.5, opacity: 0.52, whiteSpace: "nowrap" }}>
+                        In room
+                      </span>
+                      {visibleAgents.length > 0 ? (
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                          {visibleAgents.map((name, idx) => {
+                            const pal = AGENT_AVATAR_PALETTE[idx % AGENT_AVATAR_PALETTE.length];
+                            return (
+                              <span
+                                key={name}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 5,
+                                  fontSize: 12,
+                                  fontWeight: 500,
+                                  padding: "2px 8px 2px 3px",
+                                  borderRadius: 999,
+                                  background: "var(--sw-muted)",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                <span
+                                  aria-hidden
+                                  style={{
+                                    width: 18,
+                                    height: 18,
+                                    borderRadius: 999,
+                                    background: pal.bg,
+                                    color: pal.fg,
+                                    fontSize: 9,
+                                    fontWeight: 700,
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                  }}
+                                >
+                                  {agentInitials(name)}
+                                </span>
+                                @{name}
+                              </span>
+                            );
+                          })}
+                          {extraAgentsCount > 0 && (
+                            <span style={{ fontSize: 11.5, opacity: 0.55 }}>
+                              +{extraAgentsCount}
+                            </span>
+                          )}
+                          {liveGrantsInRoom.map((grantLabel) => (
+                            <span
+                              key={grantLabel}
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 500,
+                                padding: "2px 7px",
+                                borderRadius: 999,
+                                background: "var(--sw-success-muted, rgba(21,128,61,0.12))",
+                                color: "var(--sw-success, #15803d)",
+                                whiteSpace: "nowrap",
+                              }}
+                              title="Active connector grant on room agents"
+                            >
+                              ✓ {grantLabel}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span
+                          style={{
+                            fontSize: 12,
+                            opacity: 0.65,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {selectedSandboxRoom.agents.map((a) => `@${a.name}`).join(" · ")} (not started)
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={provisioningAgents || busy}
+                      onClick={handleProvisionSandboxAgents}
+                      style={liveAgentsInRoom.length > 0 ? subtleInlineActionStyle : compactSolidBtnStyle}
+                    >
+                      <Bot size={12} aria-hidden />
+                      {provisioningAgents
+                        ? "Starting..."
+                        : liveAgentsInRoom.length > 0
+                          ? "Sync agents"
+                          : "Start Sandbox agents"}
+                    </button>
+                  </div>
+                )}
+
+                {/* Compact Trigger/Handoff Confirmation Whisper (shown only when matched) */}
+                {(provisionNotes.length > 0 ||
+                  (latestEntry &&
+                    (latestEntry.matchedTriggers.length > 0 ||
+                      latestEntry.matchedHandoffs.length > 0))) && (
+                  <div
+                    style={{
+                      padding: "6px 16px",
+                      borderBottom: "1px solid var(--sw-border)",
+                      background: "var(--sw-muted)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      {latestEntry?.matchedTriggers.map((t) => (
+                        <span
+                          key={t}
+                          style={{
+                            fontSize: 11,
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            background: "var(--sw-card)",
+                            border: "1px solid var(--sw-border)",
+                          }}
+                        >
+                          Matched trigger: {t}
+                        </span>
+                      ))}
+                      {latestEntry?.matchedHandoffs.map((h) => (
+                        <span
+                          key={h}
+                          style={{
+                            fontSize: 11,
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            background: "var(--sw-success-muted, rgba(21,128,61,0.12))",
+                            color: "var(--sw-success, #15803d)",
+                            fontWeight: 600,
+                          }}
+                        >
+                          Handoff triggered: {h}
+                        </span>
+                      ))}
+                      {provisionNotes.length > 0 && (
+                        <span style={{ fontSize: 11.5, opacity: 0.78 }}>
+                          {provisionNotes.join(" ")}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Dismiss status banner"
+                      onClick={() => {
+                        setProvisionNotes([]);
+                        setSandboxEntries([]);
+                      }}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        cursor: "pointer",
+                        opacity: 0.55,
+                        padding: 2,
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                )}
+
+                {/* Full-Height Live ChatPanel (stretches to 100% of remaining sheet height!) */}
+                {liveSandboxRoomId ? (
+                  <div className={`${SHARED_UI_CLASS} flex min-h-0 flex-1 flex-col overflow-hidden`}>
+                    <ChatPanel
+                      key={liveSandboxRoomId}
+                      serverId={WEB_SERVER_ID}
+                      roomId={liveSandboxRoomId}
+                    />
+                  </div>
+                ) : (
+                  /* Lightweight Test Feed when rendered outside WebChatHost (unit tests) */
+                  <div
                     style={{
                       flex: 1,
-                      padding: "9px 14px",
-                      borderRadius: 999,
-                      border: "1px solid var(--sw-border)",
-                      background: "var(--sw-card)",
-                      fontSize: 13,
+                      minHeight: 0,
+                      display: "flex",
+                      flexDirection: "column",
+                      padding: 16,
+                      gap: 10,
                     }}
-                  />
-                  <button type="submit" disabled={!sandboxInput.trim() || busy} style={solidBtnStyle}>
-                    Send
-                  </button>
-                </form>
-              )}
+                  >
+                    <div
+                      style={{
+                        flex: 1,
+                        overflowY: "auto",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 10,
+                      }}
+                    >
+                      {roomEntries.length === 0 ? (
+                        <div style={{ margin: "auto", textAlign: "center", opacity: 0.6, fontSize: 13 }}>
+                          No sandbox messages yet. Click Send sample event or type a message below to test triggers and handoffs.
+                        </div>
+                      ) : (
+                        roomEntries.map((entry) => (
+                          <div
+                            key={entry.id}
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: 12,
+                              background: "var(--sw-muted)",
+                              fontSize: 13,
+                            }}
+                          >
+                            {entry.body}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    {selectedSandboxRoom && (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!sandboxInput.trim() || busy) return;
+                          const text = sandboxInput;
+                          setSandboxInput("");
+                          await handleInjectSandbox(selectedSandboxRoom.key, text);
+                        }}
+                        style={{ display: "flex", gap: 8 }}
+                      >
+                        <input
+                          type="text"
+                          aria-label="Send test message to sandbox room"
+                          value={sandboxInput}
+                          onChange={(e) => setSandboxInput(e.target.value)}
+                          placeholder={`Message ${selectedSandboxRoom.name} (sandbox)...`}
+                          style={{
+                            flex: 1,
+                            padding: "9px 14px",
+                            borderRadius: 999,
+                            border: "1px solid var(--sw-border)",
+                            background: "var(--sw-card)",
+                            fontSize: 13,
+                          }}
+                        />
+                        <button type="submit" disabled={!sandboxInput.trim() || busy} style={solidBtnStyle}>
+                          Send
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </main>
+
+        {/* Draggable Vertical Splitter + Resizable Right-Hand Switch Buddy Panel */}
+        {buddyOpen && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Switch Buddy panel"
+              onMouseDown={startResizeBuddy}
+              style={{
+                width: 6,
+                flexShrink: 0,
+                cursor: "col-resize",
+                background: draggingSplit ? "rgba(14, 144, 191, 0.25)" : "transparent",
+                borderLeft: "1px solid var(--sw-border)",
+              }}
+            />
+            <WorkflowBuddyPane
+              workflow={active}
+              initialPrompt={pendingBuddyPrompt}
+              busy={busy}
+              width={buddyWidth}
+              onClose={() => setBuddyOpen(false)}
+              onSyncWorkflow={syncActiveWorkflow}
+              onLinkBuddyRoom={handleLinkBuddyRoom}
+              onQuickAddRoom={handleAddRoom}
+              onQuickRequirePrivate={handleRequirePrivateFirstRoom}
+              onConsumeInitialPrompt={() => setPendingBuddyPrompt(null)}
+              onBuddyStatusChange={handleBuddyStatusChange}
+            />
+          </>
+        )}
       </div>
 
       {goLiveOpen && (
@@ -1155,60 +2459,191 @@ export default function WorkflowsPage() {
           onPromote={handlePromote}
         />
       )}
+
+      {toast && (
+        <div role="status" aria-live="polite" style={toastContainerStyle}>
+          <span>{toast.message}</span>
+          {toast.undoLabel && toast.onUndo && (
+            <button
+              type="button"
+              onClick={() => void toast.onUndo?.()}
+              style={toastUndoBtnStyle}
+            >
+              <Undo2 size={12} aria-hidden /> {toast.undoLabel}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setToast(null)}
+            style={{
+              border: "none",
+              background: "transparent",
+              color: "inherit",
+              opacity: 0.65,
+              cursor: "pointer",
+              padding: 2,
+            }}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
+const backLinkStyle: React.CSSProperties = {
+  border: "none",
+  background: "transparent",
+  color: "var(--sw-foreground)",
+  opacity: 0.72,
+  fontSize: 13,
+  fontWeight: 500,
+  cursor: "pointer",
+  padding: "4px 6px",
+  borderRadius: 8,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 3,
+  whiteSpace: "nowrap",
+};
+
+function textTabStyle(active: boolean): React.CSSProperties {
+  return {
+    border: "none",
+    borderBottom: active ? "2px solid var(--sw-foreground)" : "2px solid transparent",
+    background: "transparent",
+    color: "var(--sw-foreground)",
+    opacity: active ? 1 : 0.5,
+    fontSize: 13,
+    fontWeight: active ? 600 : 500,
+    height: "100%",
+    padding: "0 2px",
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+  };
+}
+
 const quietBtnStyle: React.CSSProperties = {
-  height: 32,
-  padding: "0 12px",
+  height: 30,
+  padding: "0 11px",
   borderRadius: 999,
   border: "1px solid var(--sw-border)",
   background: "var(--sw-card)",
-  fontSize: 12.5,
+  fontSize: 12,
   fontWeight: 500,
   cursor: "pointer",
   display: "inline-flex",
   alignItems: "center",
   gap: 5,
+  whiteSpace: "nowrap",
 };
 
 const solidBtnStyle: React.CSSProperties = {
-  height: 34,
-  padding: "0 16px",
+  height: 30,
+  padding: "0 13px",
   borderRadius: 999,
   border: "none",
   background: "var(--sw-primary)",
   color: "var(--sw-primary-foreground)",
-  fontSize: 12.5,
+  fontSize: 12,
   fontWeight: 600,
   cursor: "pointer",
   display: "inline-flex",
   alignItems: "center",
-  gap: 6,
+  gap: 5,
+  whiteSpace: "nowrap",
 };
 
-const chipBtnStyle: React.CSSProperties = {
-  padding: "5px 10px",
+const compactSolidBtnStyle: React.CSSProperties = {
+  height: 26,
+  padding: "0 10px",
   borderRadius: 999,
-  border: "1px solid var(--sw-border)",
-  background: "var(--sw-card)",
-  fontSize: 12,
+  border: "none",
+  background: "var(--sw-primary)",
+  color: "var(--sw-primary-foreground)",
+  fontSize: 11.5,
+  fontWeight: 600,
   cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 5,
+  whiteSpace: "nowrap",
 };
 
-function segBtnStyle(active: boolean): React.CSSProperties {
-  return {
-    border: "none",
-    borderRadius: 999,
-    padding: "5px 13px",
-    fontSize: 12.5,
-    fontWeight: active ? 600 : 500,
-    background: active ? "var(--sw-card)" : "transparent",
-    color: "var(--sw-foreground)",
-    cursor: "pointer",
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 5,
-  };
-}
+const subtleInlineActionStyle: React.CSSProperties = {
+  border: "none",
+  background: "transparent",
+  color: "var(--sw-foreground)",
+  opacity: 0.68,
+  fontSize: 11.5,
+  fontWeight: 500,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+  whiteSpace: "nowrap",
+};
+
+const matActionBtnStyle: React.CSSProperties = {
+  border: "none",
+  background: "transparent",
+  color: "var(--sw-warning, #b45309)",
+  fontSize: 11.5,
+  fontWeight: 600,
+  cursor: "pointer",
+  padding: "2px 7px",
+  borderRadius: 6,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+  whiteSpace: "nowrap",
+};
+
+const menuItemStyle: React.CSSProperties = {
+  border: "none",
+  borderRadius: 8,
+  padding: "7px 10px",
+  background: "transparent",
+  color: "var(--sw-foreground)",
+  fontSize: 12.5,
+  fontWeight: 500,
+  cursor: "pointer",
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  textAlign: "left",
+};
+
+const toastContainerStyle: React.CSSProperties = {
+  position: "fixed",
+  left: "50%",
+  bottom: 22,
+  transform: "translateX(-50%)",
+  zIndex: 90,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 10,
+  padding: "9px 14px",
+  borderRadius: 999,
+  background: "var(--sw-primary, #1b1817)",
+  color: "var(--sw-primary-foreground, #fefdfc)",
+  fontSize: 12.5,
+  fontWeight: 500,
+  boxShadow: "0 14px 36px rgba(27, 24, 23, 0.28)",
+};
+
+const toastUndoBtnStyle: React.CSSProperties = {
+  border: "1px solid rgba(255, 255, 255, 0.25)",
+  background: "rgba(255, 255, 255, 0.12)",
+  color: "inherit",
+  borderRadius: 999,
+  padding: "3px 10px",
+  fontSize: 12,
+  fontWeight: 600,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+};

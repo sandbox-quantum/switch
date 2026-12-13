@@ -9,7 +9,11 @@ from pydantic import ValidationError
 from switch_core.agent_templates import template_counts, template_kind
 from switch_core.rooms_yaml import GroupTemplateDocument, RoomTemplateDocument
 from switch_core.template_v2 import compile_v2, is_v2_text
-from switch_core.workflows.compiler import compile_workflow_to_template_v2
+from switch_core.workflows.compiler import (
+    compile_workflow_to_template_v2,
+    export_workflow_yaml,
+    parse_imported_workflow_yaml,
+)
 from switch_core.workflows.models import (
     WorkflowAgentSpec,
     WorkflowConnectorSpec,
@@ -198,6 +202,46 @@ class TestWorkflowCompiler:
         assert group_doc.rooms[1].require_private is True
         assert len(group_doc.rooms[1].docs) == 1
         assert group_doc.rooms[1].roles[0].name == "incident-commander"
+
+    def test_compiled_template_v2_preserves_instructions_triggers_and_scope(
+        self,
+    ) -> None:
+        spec = _pr_review_spec()
+        yaml_text = compile_workflow_to_template_v2(spec)
+        parsed = yaml.safe_load(yaml_text)
+        room_res = parsed["resources"]["pr_review"]
+        agent_res = parsed["resources"]["pr_reviewer"]
+        assert "Reviews incoming GitHub PRs" in room_res["instructions"]
+        assert "github_pr" in room_res["instructions"]
+        assert "acme/api" in room_res["instructions"]
+        assert "pr-reviewer" in agent_res["instructions"]
+        assert "acme/api" in agent_res["instructions"]
+
+    def test_portable_workflow_yaml_round_trip_strips_runtime_ids(self) -> None:
+        spec = _incident_response_spec().model_copy(
+            update={
+                "buddy_room_id": "room-buddy-123",
+                "verification_scenarios": ["Drop a PagerDuty link and verify handoff."],
+                "rooms": [
+                    room.model_copy(update={"room_id": f"runtime-{room.key}"})
+                    for room in _incident_response_spec().rooms
+                ],
+            }
+        )
+        exported = export_workflow_yaml(spec)
+        assert "switch.workflow/v1" in exported
+        assert "room-buddy-123" not in exported
+        assert "runtime-triage" not in exported
+
+        reimported = parse_imported_workflow_yaml(exported)
+        assert reimported.title == spec.title
+        assert reimported.buddy_room_id is None
+        assert all(r.room_id is None for r in reimported.rooms)
+        assert len(reimported.rooms) == 2
+        assert len(reimported.handoffs) == 1
+        assert reimported.verification_scenarios == [
+            "Drop a PagerDuty link and verify handoff."
+        ]
 
 
 class TestWorkflowSpecValidation:

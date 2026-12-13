@@ -1,16 +1,17 @@
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, X } from "lucide-react";
 import type { WorkflowHandoffSpec } from "../model/workflow-types";
 
 export interface HandoffPillProps {
   handoff: WorkflowHandoffSpec;
   active?: boolean;
   onClick?: () => void;
+  onRemove?: () => void;
 }
 
 /**
  * Quiet vertical connector and pill between two rooms in a Spotlight Canvas stack.
  */
-export function HandoffPill({ handoff, active = false, onClick }: HandoffPillProps) {
+export function HandoffPill({ handoff, active = false, onClick, onRemove }: HandoffPillProps) {
   return (
     <div
       style={{
@@ -28,14 +29,12 @@ export function HandoffPill({ handoff, active = false, onClick }: HandoffPillPro
           background: "var(--sw-border, rgba(27,24,23,0.16))",
         }}
       />
-      <button
-        type="button"
-        onClick={onClick}
+      <div
         style={{
           display: "inline-flex",
           alignItems: "center",
-          gap: 6,
-          padding: "5px 12px",
+          gap: 4,
+          padding: onRemove ? "4px 6px 4px 12px" : "5px 12px",
           borderRadius: 999,
           border: active
             ? "1px solid var(--sw-primary, #0e90bf)"
@@ -43,24 +42,66 @@ export function HandoffPill({ handoff, active = false, onClick }: HandoffPillPro
           background: "var(--sw-card, #ffffff)",
           fontSize: 12,
           fontWeight: 500,
-          cursor: onClick ? "pointer" : "default",
           color: "var(--sw-foreground, #1b1817)",
         }}
       >
-        {active && (
-          <span
-            aria-label="Handoff active"
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: 999,
-              background: "var(--sw-success, #15803d)",
+        <button
+          type="button"
+          onClick={onClick}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            border: "none",
+            background: "transparent",
+            padding: 0,
+            font: "inherit",
+            color: "inherit",
+            cursor: onClick ? "pointer" : "default",
+          }}
+        >
+          {active && (
+            <span
+              aria-label="Handoff active"
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: 999,
+                background: "var(--sw-success, #15803d)",
+              }}
+            />
+          )}
+          <ArrowDown size={12} aria-hidden />
+          <span>{handoff.label}</span>
+        </button>
+        {onRemove && (
+          <button
+            type="button"
+            aria-label={`Remove handoff ${handoff.label}`}
+            title="Remove handoff"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemove();
             }}
-          />
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 18,
+              height: 18,
+              borderRadius: 999,
+              border: "none",
+              background: "transparent",
+              color: "inherit",
+              opacity: 0.52,
+              cursor: "pointer",
+              padding: 0,
+            }}
+          >
+            <X size={11} aria-hidden />
+          </button>
         )}
-        <ArrowDown size={12} aria-hidden />
-        <span>{handoff.label}</span>
-      </button>
+      </div>
       <div
         aria-hidden
         style={{

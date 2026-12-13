@@ -16,7 +16,7 @@ export default defineConfig({
     fs: { allow: [".", CHAT_UI_SRC, PROVIDER_ICONS_SRC] },
     proxy: {
       "/gateway": {
-        target: "http://127.0.0.1:8000",
+        target: process.env.SWITCH_CORE_URL || "http://127.0.0.1:8000",
         // Keep the browser's Host, as the gateway container's nginx does:
         // switch-core starts a sign-in on the callback's host when the request
         // names another, so a rewritten Host costs every sign-in a redirect.

@@ -1,6 +1,11 @@
-import { Lock, Plug } from "lucide-react";
+import { Lock, Plug, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { ConnectorStatusView, ConnectorTier } from "../model/workflow-types";
+import type {
+  ConnectorStatusView,
+  ConnectorTier,
+  WorkflowConnectorResourceItem,
+  WorkflowConnectorResourcesView,
+} from "../model/workflow-types";
 
 const TIERS: { id: ConnectorTier; label: string }[] = [
   { id: "off", label: "Off" },
@@ -20,7 +25,10 @@ export interface ConnectorLogoOrbProps {
   /** Optional renderer for the real vendor logo mark (e.g. Gateway's BrandTile). */
   renderLogo?: (service: string, size: number) => ReactNode;
   onChangeTier?: (tier: ConnectorTier) => void;
+  onChangeScope?: (scope: string) => void;
+  onRemoveConnector?: () => void;
   onConnectService?: (service: string) => void;
+  loadResources?: (service: string) => Promise<WorkflowConnectorResourcesView>;
 }
 
 function defaultMonogram(slug: string): string {
@@ -32,6 +40,15 @@ function defaultMonogram(slug: string): string {
 }
 
 function prettyName(slug: string): string {
+  const known: Record<string, string> = {
+    github: "GitHub",
+    pagerduty: "PagerDuty",
+    datadog: "Datadog",
+    notion: "Notion",
+    linear: "Linear",
+    sentry: "Sentry",
+  };
+  if (known[slug]) return known[slug];
   return slug
     .split("-")
     .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ""))
@@ -54,15 +71,48 @@ export function ConnectorLogoOrb({
   disabled = false,
   renderLogo,
   onChangeTier,
+  onChangeScope,
+  onRemoveConnector,
   onConnectService,
+  loadResources,
 }: ConnectorLogoOrbProps) {
   const [open, setOpen] = useState(false);
+  const [scopeDraft, setScopeDraft] = useState(scope ?? "");
+  const [resources, setResources] = useState<WorkflowConnectorResourceItem[]>([]);
+  const [resourcesLoading, setResourcesLoading] = useState(false);
+  const [resourcesLoaded, setResourcesLoaded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const displayName = label ?? prettyName(service);
   const connected = status?.connected === true;
   const ceiling = status?.ceiling ?? null;
   const readOnlyCeiling = connected && ceiling === "read";
   const dryRun = status?.dry_run ?? (isSandbox && (!connected || tier === "write" || tier === "destructive"));
+
+  useEffect(() => {
+    setScopeDraft(scope ?? "");
+  }, [scope]);
+
+  useEffect(() => {
+    if (!open || !connected || !loadResources || resourcesLoaded) return;
+    let cancelled = false;
+    setResourcesLoading(true);
+    loadResources(service)
+      .then((res) => {
+        if (!cancelled) {
+          setResources(res.items ?? []);
+          setResourcesLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setResourcesLoaded(true);
+      })
+      .finally(() => {
+        if (!cancelled) setResourcesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, connected, loadResources, service, resourcesLoaded]);
 
   useEffect(() => {
     if (!open) return;
@@ -150,7 +200,7 @@ export function ConnectorLogoOrb({
             top: 40,
             right: 0,
             zIndex: 50,
-            width: 288,
+            width: 304,
             padding: 14,
             borderRadius: 14,
             border: "1px solid var(--sw-border, rgba(27,24,23,0.14))",
@@ -178,6 +228,8 @@ export function ConnectorLogoOrb({
                   padding: "2px 8px",
                   borderRadius: 999,
                   background: "var(--sw-muted, #f6f4f0)",
+                  whiteSpace: "nowrap",
+                  flexShrink: 0,
                 }}
               >
                 {scope}
@@ -270,6 +322,124 @@ export function ConnectorLogoOrb({
             </div>
           )}
 
+          {onChangeScope && (
+            <div style={{ marginTop: 10 }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  fontSize: 11.5,
+                  fontWeight: 500,
+                  marginBottom: 4,
+                  opacity: 0.78,
+                }}
+              >
+                <span>
+                  {service === "github" ? "Repository scope (optional)" : "Target scope (optional)"}
+                </span>
+                {scope && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScopeDraft("");
+                      onChangeScope("");
+                    }}
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      fontSize: 11,
+                      opacity: 0.72,
+                      cursor: "pointer",
+                      padding: 0,
+                      textDecoration: "underline",
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {resources.length > 0 && (
+                <select
+                  aria-label={`Choose ${displayName} scope`}
+                  value={resources.some((r) => r.label === scopeDraft) ? scopeDraft : ""}
+                  onChange={(e) => {
+                    const picked = e.target.value;
+                    if (!picked) return;
+                    setScopeDraft(picked);
+                    onChangeScope(picked);
+                  }}
+                  style={{
+                    width: "100%",
+                    marginBottom: 6,
+                    padding: "6px 8px",
+                    borderRadius: 8,
+                    border: "1px solid var(--sw-border, rgba(27,24,23,0.16))",
+                    background: "var(--sw-card, #ffffff)",
+                    color: "var(--sw-foreground, #1b1817)",
+                    fontSize: 12,
+                  }}
+                >
+                  <option value="">
+                    {resourcesLoading
+                      ? "Loading..."
+                      : `Pick from your ${displayName} account...`}
+                  </option>
+                  {resources.map((item) => (
+                    <option key={item.id} value={item.label}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  type="text"
+                  aria-label={`${displayName} scope`}
+                  value={scopeDraft}
+                  onChange={(e) => setScopeDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      onChangeScope(scopeDraft.trim());
+                    }
+                  }}
+                  placeholder={service === "github" ? "owner/repo (optional)" : "Scope (optional)"}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    padding: "5px 8px",
+                    borderRadius: 8,
+                    border: "1px solid var(--sw-border, rgba(27,24,23,0.16))",
+                    background: "var(--sw-card, #ffffff)",
+                    color: "var(--sw-foreground, #1b1817)",
+                    fontSize: 12,
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={scopeDraft.trim() === (scope ?? "")}
+                  onClick={() => onChangeScope(scopeDraft.trim())}
+                  style={{
+                    padding: "0 10px",
+                    borderRadius: 8,
+                    border: "1px solid var(--sw-border, rgba(27,24,23,0.18))",
+                    background: "var(--sw-muted, #f6f4f0)",
+                    color: "var(--sw-foreground, #1b1817)",
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: scopeDraft.trim() === (scope ?? "") ? "default" : "pointer",
+                    opacity: scopeDraft.trim() === (scope ?? "") ? 0.45 : 1,
+                  }}
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          )}
+
           {!connected && onConnectService && (
             <button
               type="button"
@@ -297,6 +467,40 @@ export function ConnectorLogoOrb({
               <Plug size={13} aria-hidden />
               Connect {displayName}
             </button>
+          )}
+
+          {onRemoveConnector && (
+            <div
+              style={{
+                marginTop: 10,
+                paddingTop: 8,
+                borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
+                display: "flex",
+                justifyContent: "flex-end",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onRemoveConnector();
+                }}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  color: "var(--sw-destructive, #dc2626)",
+                  fontSize: 11.5,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  padding: "2px 4px",
+                }}
+              >
+                <Trash2 size={11} aria-hidden /> Remove from room
+              </button>
+            </div>
           )}
         </div>
       )}

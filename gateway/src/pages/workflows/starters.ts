@@ -1,4 +1,4 @@
-import type { WorkflowSpec } from "@switch-console/chat-ui/model/workflow-types";
+import type { WorkflowSpec, WorkflowStarterView } from "@switch-console/chat-ui/model/workflow-types";
 
 export interface WorkflowStarter {
   id: string;
@@ -14,9 +14,25 @@ export interface WorkflowStarter {
   spec: WorkflowSpec;
 }
 
+export function starterFromApi(view: WorkflowStarterView): WorkflowStarter {
+  return {
+    id: view.id,
+    title: view.title,
+    subtitle: view.subtitle,
+    logos: view.logos,
+    sampleEvent: {
+      roomKey: view.sample_event.room_key,
+      label: view.sample_event.label,
+      body: view.sample_event.body,
+      reaction: view.sample_event.reaction ?? undefined,
+    },
+    spec: view.spec,
+  };
+}
+
 export const WORKFLOW_STARTERS: readonly WorkflowStarter[] = [
   {
-    id: "incident-response",
+    id: "pagerduty-incident-response",
     title: "PagerDuty & Incident Response",
     subtitle: "Filter noisy alerts in triage and escalate SEV-1 incidents into a private war room.",
     logos: ["pagerduty", "datadog", "github", "notion"],
@@ -90,7 +106,7 @@ export const WORKFLOW_STARTERS: readonly WorkflowStarter[] = [
           ],
           roles: [{ name: "incident-commander", exclusive: true }],
           kickoff:
-            "Incident room active. @deploy-investigator tracks deploys; @postmortem-scribe maintains the Incident Timeline doc.",
+            "Incident room active for {incident}. @deploy-investigator tracks deploys; @postmortem-scribe maintains the Incident Timeline doc.",
           connectors: [
             { service: "datadog", tier: "read", scope: "checkout-api" },
             { service: "github", tier: "read", scope: "acme/api" },
@@ -117,7 +133,7 @@ export const WORKFLOW_STARTERS: readonly WorkflowStarter[] = [
     sampleEvent: {
       roomKey: "reviews",
       label: "Simulate PR link",
-      body: "Ready for review: https://github.com/acme/api/pull/412",
+      body: "Ready for review: https://github.com/org/repo/pull/1",
       reaction: "👀",
     },
     spec: {
@@ -145,7 +161,7 @@ export const WORKFLOW_STARTERS: readonly WorkflowStarter[] = [
           docs: [],
           roles: [],
           kickoff: "PR Review Express is live. Paste a GitHub PR URL or react 👀 to trigger a review.",
-          connectors: [{ service: "github", tier: "read", scope: "acme/api" }],
+          connectors: [{ service: "github", tier: "read", scope: null }],
         },
       ],
       handoffs: [],
@@ -190,6 +206,51 @@ export const WORKFLOW_STARTERS: readonly WorkflowStarter[] = [
     },
   },
 ];
+
+export const WORKFLOW_AI_SCHEMA_PROMPT = `Generate a portable Switch workflow bundle in YAML using schema \`switch.workflow/v1\`.
+Output ONLY valid YAML (no secrets or credentials). The user will import this file directly into Switch Workflows and bind their own connectors locally.
+
+\`\`\`yaml
+schema: switch.workflow/v1
+title: "<Concise workflow title>"
+description: "<One-sentence summary>"
+verification_scenarios:
+  - "<Concrete test scenario Switch Buddy should verify in Sandbox>"
+rooms:
+  - key: "primary"
+    name: "#room-name"
+    require_private: false
+    role: "<Clear room behavior instructions for the agents>"
+    agents:
+      - name: "agent-name"
+        provider: "claude"   # claude | codex | gemini
+        auto_approve: false
+        addressing: "room"   # room | owner | owner-agents | anyone
+        instructions: "<Optional agent-specific guidance>"
+    triggers:
+      - kind: "url_pattern"
+        pattern: "github_pr" # github_pr | pagerduty_incident | linear_issue | datadog_monitor
+      - kind: "reaction"
+        emojis: ["eyes"]
+    skills:
+      - id: "pr-reviewer"
+        overrides: {}
+    docs: []
+    roles: []
+    kickoff: "<First message posted when going live>"
+    connectors:
+      - service: "github"    # optional connector slug; omit scope if user will pick later
+        tier: "read"         # off | read | write | destructive
+        scope: null
+handoffs: []
+# For multi-room workflows, add handoffs:
+#   - from_room: "triage"
+#     to_room: "incident"
+#     label: "when 5xx > 2% or 🚨"
+#     deterministic_reactions: ["rotating_light"]
+#     agent_criteria: "Escalate when 5xx error rate exceeds 2%."
+\`\`\`
+`;
 
 export function buildSpecFromPrompt(prompt: string): WorkflowSpec {
   const clean = prompt.trim();

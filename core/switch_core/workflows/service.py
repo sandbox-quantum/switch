@@ -23,14 +23,18 @@ from switch_core.chats.views import MESSAGE_EVENT_TYPE
 from switch_core.connections.loader import CATALOG
 from switch_core.connections.loader import Connection as CatalogConnection
 from switch_core.db.models import (
+    Agent,
     Client,
     ClientRoom,
+    Message,
     Room,
     ServiceConnection,
+    ServiceGrant,
     Template,
     User,
     WorkflowDraft,
     require_tenant_id,
+    room_agents,
 )
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.retention_store import RetentionStore
@@ -53,20 +57,27 @@ from switch_core.messages.row import message_row, new_event_id
 from switch_core.room_service import RoleSpec, RoomCreateConfig, RoomService
 from switch_core.user_changes import ROOM as ROOM_CHANGE_KIND
 from switch_core.user_changes import UserChangePublisher
-from switch_core.workflows.compiler import compile_workflow_to_template_v2
+from switch_core.workflows.compiler import (
+    compile_workflow_to_template_v2,
+    export_workflow_yaml,
+)
 from switch_core.workflows.models import (
     ConnectorStatusView,
     ConnectorTier,
     HandoffTriggerMatchView,
     RoomChannelBinding,
+    SandboxAgentsProvisionResult,
     SandboxEventResult,
     SandboxSweepResult,
     TriggerMatchView,
+    WorkflowAgentSpec,
     WorkflowConnectorSpec,
     WorkflowCounts,
     WorkflowDetailView,
+    WorkflowExportView,
     WorkflowLifecycle,
     WorkflowPromoteResult,
+    WorkflowProvisionedAgentView,
     WorkflowRoomSpec,
     WorkflowRoomView,
     WorkflowSpec,
@@ -424,6 +435,7 @@ class WorkflowService:
         patch: WorkflowSpecPatch,
         is_admin: bool = False,
         is_operator: bool = False,
+        broker: Any = None,
     ) -> WorkflowDetailView:
         draft = await self._require_owned(session, workflow_id, user.id)
         if draft.lifecycle == "archived":
@@ -458,6 +470,16 @@ class WorkflowService:
             rooms=merged_rooms,
             handoffs=(
                 patch.handoffs if patch.handoffs is not None else current_spec.handoffs
+            ),
+            buddy_room_id=(
+                patch.buddy_room_id
+                if patch.buddy_room_id is not None
+                else current_spec.buddy_room_id
+            ),
+            verification_scenarios=(
+                patch.verification_scenarios
+                if patch.verification_scenarios is not None
+                else current_spec.verification_scenarios
             ),
         )
 
@@ -531,6 +553,13 @@ class WorkflowService:
         )
         await session.commit()
 
+        if broker is not None:
+            for rspec in final_spec.rooms:
+                await self._sync_room_agent_grants(
+                    session, room_spec=rspec, user=user, broker=broker
+                )
+            await session.commit()
+
         refreshed = await self._require_owned(session, draft.id, user.id)
         self._publish_change(require_tenant_id(), user.id)
         return await self._detail_view(session, refreshed, user.id)
@@ -548,6 +577,7 @@ class WorkflowService:
         tier: ConnectorTier,
         scope: str | None = None,
         expected_revision: int | None = None,
+        broker: Any = None,
     ) -> WorkflowDetailView:
         draft = await self._require_owned(session, workflow_id, user.id)
         if draft.lifecycle == "archived":
@@ -591,11 +621,16 @@ class WorkflowService:
             replaced = False
             for existing in room.connectors:
                 if existing.service == service:
+                    next_scope = (
+                        None
+                        if scope == ""
+                        else (scope if scope is not None else existing.scope)
+                    )
                     updated_connectors.append(
                         WorkflowConnectorSpec(
                             service=service,
                             tier=tier,
-                            scope=scope if scope is not None else existing.scope,
+                            scope=next_scope,
                         )
                     )
                     replaced = True
@@ -603,7 +638,11 @@ class WorkflowService:
                     updated_connectors.append(existing)
             if not replaced:
                 updated_connectors.append(
-                    WorkflowConnectorSpec(service=service, tier=tier, scope=scope)
+                    WorkflowConnectorSpec(
+                        service=service,
+                        tier=tier,
+                        scope=None if scope == "" else scope,
+                    )
                 )
             new_rooms.append(room.model_copy(update={"connectors": updated_connectors}))
 
@@ -628,6 +667,33 @@ class WorkflowService:
                 exc.workflow_id, exc.expected, exc.actual
             ) from exc
         await session.commit()
+
+        # Keep Room.instructions and any live provisioned agents' ServiceGrants synced.
+        room_ids_by_key = {
+            r.key: r.room_id for r in new_spec.rooms if r.room_id is not None
+        }
+        updated_room = next((r for r in new_spec.rooms if r.key == room_key), None)
+        if updated_room is not None and updated_room.room_id is not None:
+            await session.execute(
+                update(Room)
+                .where(
+                    Room.tenant_id == require_tenant_id(),
+                    Room.id == updated_room.room_id,
+                )
+                .values(
+                    instructions=_compile_room_instructions(
+                        updated_room,
+                        new_spec,
+                        is_sandbox=draft.lifecycle != "live",
+                        room_ids_by_key=room_ids_by_key,
+                    )
+                )
+            )
+            if broker is not None:
+                await self._sync_room_agent_grants(
+                    session, room_spec=updated_room, user=user, broker=broker
+                )
+            await session.commit()
 
         self._publish_change(require_tenant_id(), user.id)
         return await self._detail_view(session, draft, user.id)
@@ -861,14 +927,26 @@ class WorkflowService:
             session, [r for r in rooms if r.is_sandbox]
         )
 
-        # Step 2: Flip rooms in-place (`is_sandbox=False`) & enforce private visibility.
+        # Step 2: Flip rooms in-place (`is_sandbox=False`), enforce private visibility,
+        # and update room instructions to Live mode.
         require_private_room_ids = {
             r.room_id for r in spec.rooms if r.require_private and r.room_id is not None
         }
+        room_ids_by_key = {
+            r.key: r.room_id for r in spec.rooms if r.room_id is not None
+        }
+        spec_by_room_id = {r.room_id: r for r in spec.rooms if r.room_id is not None}
         for room in rooms:
             values: dict[str, Any] = {"is_sandbox": False}
             if room.id in require_private_room_ids:
                 values["read_visibility"] = "private"
+            if room.id in spec_by_room_id:
+                values["instructions"] = _compile_room_instructions(
+                    spec_by_room_id[room.id],
+                    spec,
+                    is_sandbox=False,
+                    room_ids_by_key=room_ids_by_key,
+                )
             await session.execute(
                 update(Room)
                 .where(
@@ -1243,6 +1321,83 @@ class WorkflowService:
         self._publish_change(require_tenant_id(), user.id)
         return self._summary_view(refreshed)
 
+    async def restore_workflow(
+        self,
+        session: AsyncSession,
+        *,
+        workflow_id: str,
+        user: User,
+    ) -> WorkflowDetailView:
+        """Restore an archived workflow and un-archive its rooms (supports Undo)."""
+        draft = await self._require_owned(session, workflow_id, user.id)
+        if draft.lifecycle != "archived":
+            return await self._detail_view(session, draft, user.id)
+
+        rooms = await self._workflows.list_workflow_rooms(session, draft.id)
+        if draft.parent_workflow_id is not None:
+            restored_lifecycle: WorkflowLifecycle = "sandbox_fork"
+        elif any(not room.is_sandbox for room in rooms):
+            restored_lifecycle = "live"
+        else:
+            restored_lifecycle = "draft"
+
+        if restored_lifecycle in ("draft", "sandbox_fork"):
+            active_count = await self._workflows.count_active_sandboxes(
+                session, user.id
+            )
+            if active_count >= self._max_active_sandboxes:
+                raise WorkflowQuotaExceededError(self._max_active_sandboxes)
+
+        spec = WorkflowSpec.model_validate(draft.spec_json)
+        spec_room_ids = {r.room_id for r in spec.rooms if r.room_id is not None}
+        for room in rooms:
+            if not spec_room_ids or room.id in spec_room_ids:
+                await session.execute(
+                    update(Room)
+                    .where(Room.tenant_id == require_tenant_id(), Room.id == room.id)
+                    .values(archived_at=None)
+                )
+        await session.execute(
+            update(WorkflowDraft)
+            .where(
+                WorkflowDraft.tenant_id == require_tenant_id(),
+                WorkflowDraft.id == draft.id,
+            )
+            .values(
+                lifecycle=restored_lifecycle,
+                revision=WorkflowDraft.revision + 1,
+                updated_at=func.now(),
+            )
+        )
+        await session.commit()
+
+        refreshed = await self._require_owned(session, draft.id, user.id)
+        self._publish_change(require_tenant_id(), user.id)
+        return await self._detail_view(session, refreshed, user.id)
+
+    async def export_workflow(
+        self,
+        session: AsyncSession,
+        *,
+        workflow_id: str,
+        user: User,
+    ) -> WorkflowExportView:
+        """Export a portable, secret-free `.workflow.yaml` document for this workflow."""
+        draft = await self._require_owned(session, workflow_id, user.id)
+        spec = WorkflowSpec.model_validate(draft.spec_json)
+        yaml_text = export_workflow_yaml(spec)
+        slug = (
+            "".join(ch if ch.isalnum() else "-" for ch in spec.title.lower()).strip("-")
+            or "workflow"
+        )
+        while "--" in slug:
+            slug = slug.replace("--", "-")
+        return WorkflowExportView(
+            workflow_id=draft.id,
+            filename=f"{slug}.workflow.yaml",
+            yaml_text=yaml_text,
+        )
+
     # ── Internal Helpers ─────────────────────────────────────────────────────
 
     async def _require_owned(
@@ -1531,6 +1686,28 @@ class WorkflowService:
                     .values(archived_at=now)
                 )
 
+        # Keep each room's compiled instructions synced with the full workflow graph
+        # (including target room IDs for `handoff_to_linked_room`).
+        reconciled_spec = spec.model_copy(update={"rooms": reconciled})
+        for room_spec in reconciled:
+            if room_spec.room_id is None:
+                continue
+            await session.execute(
+                update(Room)
+                .where(
+                    Room.tenant_id == require_tenant_id(),
+                    Room.id == room_spec.room_id,
+                )
+                .values(
+                    instructions=_compile_room_instructions(
+                        room_spec,
+                        reconciled_spec,
+                        is_sandbox=is_sandbox,
+                        room_ids_by_key=room_ids_by_key,
+                    )
+                )
+            )
+
         return reconciled, room_ids_by_key
 
     async def _reconcile_links(
@@ -1612,11 +1789,55 @@ class WorkflowService:
         counts_by_room = await self._workflows.room_message_counts(
             session, list(rooms_by_id)
         )
+        agents_by_room: dict[str, list[str]] = {}
+        agent_ids_by_room: dict[str, list[str]] = {}
+        grants_by_room: dict[str, list[str]] = {}
+        if rooms_by_id:
+            agent_rows = await session.execute(
+                select(
+                    room_agents.c.room_id,
+                    room_agents.c.agent_id,
+                    Agent.name,
+                    room_agents.c.alias,
+                )
+                .join(Agent, Agent.id == room_agents.c.agent_id)
+                .where(
+                    room_agents.c.tenant_id == require_tenant_id(),
+                    room_agents.c.room_id.in_(list(rooms_by_id)),
+                )
+                .order_by(Agent.name)
+            )
+            all_agent_ids: set[str] = set()
+            for r_id, a_id, a_name, a_alias in agent_rows.all():
+                agents_by_room.setdefault(r_id, []).append(a_alias or a_name)
+                agent_ids_by_room.setdefault(r_id, []).append(a_id)
+                all_agent_ids.add(a_id)
+
+            if all_agent_ids:
+                grant_rows = await session.execute(
+                    select(
+                        ServiceGrant.agent_id, ServiceGrant.service, ServiceGrant.access
+                    ).where(
+                        ServiceGrant.tenant_id == require_tenant_id(),
+                        ServiceGrant.agent_id.in_(list(all_agent_ids)),
+                    )
+                )
+                grants_by_agent: dict[str, list[str]] = {}
+                for a_id, svc, acc in grant_rows.all():
+                    grants_by_agent.setdefault(a_id, []).append(f"{svc}:{acc}")
+                for r_id, a_ids in agent_ids_by_room.items():
+                    seen_g: list[str] = []
+                    for a_id in a_ids:
+                        for label in grants_by_agent.get(a_id, []):
+                            if label not in seen_g:
+                                seen_g.append(label)
+                    grants_by_room[r_id] = seen_g
 
         room_views: list[WorkflowRoomView] = []
         for rspec in spec.rooms:
             if rspec.room_id and rspec.room_id in rooms_by_id:
                 row = rooms_by_id[rspec.room_id]
+                joined_names = agents_by_room.get(row.id, [])
                 room_views.append(
                     WorkflowRoomView(
                         key=rspec.key,
@@ -1628,6 +1849,9 @@ class WorkflowService:
                         external_channel_id=row.external_channel_id,
                         channel_type=row.channel_type,
                         message_count=counts_by_room.get(row.id, 0),
+                        agent_count=len(joined_names),
+                        agent_names=joined_names,
+                        granted_connectors=grants_by_room.get(row.id, []),
                     )
                 )
 
@@ -1683,6 +1907,495 @@ class WorkflowService:
             connectors=connector_views,
         )
 
+    async def provision_sandbox_agents(
+        self,
+        session: AsyncSession,
+        *,
+        workflow_id: str,
+        user: User,
+        management: Any,
+        protocol: Any,
+        controller_id: str | None = None,
+        broker: Any = None,
+    ) -> SandboxAgentsProvisionResult:
+        """Provision this workflow's dedicated agents on an online Switch device and join them to their rooms."""
+        from switch_core.management.errors import ManagementError
+        from switch_core.management.schemas import (
+            CreateManagedAgentRequest,
+            DefinitionV1,
+        )
+
+        draft = await self._require_owned(session, workflow_id, user.id)
+        if draft.lifecycle == "archived":
+            raise WorkflowStateError(
+                "Cannot provision agents for an archived workflow."
+            )
+
+        spec = WorkflowSpec.model_validate(draft.spec_json)
+        tenant_id = require_tenant_id()
+        is_sandbox = draft.lifecycle != "live"
+
+        controllers: list[dict[str, Any]] = await management.list_controllers(
+            session, tenant_id, user.id
+        )
+        online = [c for c in controllers if c.get("state") == "online"]
+        target: dict[str, Any] | None = None
+        if controller_id is not None:
+            target = next((c for c in online if c.get("id") == controller_id), None)
+            if target is None:
+                raise WorkflowError(
+                    "Selected Switch device is offline or not owned by you.",
+                    status_code=409,
+                    code="device_offline",
+                )
+        elif online:
+            target = online[0]
+
+        if target is None:
+            raise WorkflowError(
+                "No online Switch device found. Open Switch Console or connect a device first.",
+                status_code=409,
+                code="no_online_device",
+            )
+
+        target_id = str(target["id"])
+        target_name = str(target.get("name") or target_id)
+        ready_providers = _ready_providers_on_controller(target)
+        if not ready_providers:
+            raise WorkflowError(
+                f"Device {target_name!r} has no installed AI providers ready. Sign in to Claude, Codex, or Gemini in Switch Console first.",
+                status_code=409,
+                code="no_ready_provider",
+            )
+
+        room_ids_by_key = {
+            r.key: r.room_id for r in spec.rooms if r.room_id is not None
+        }
+        provisioned: list[WorkflowProvisionedAgentView] = []
+        notes: list[str] = []
+
+        for room_spec in spec.rooms:
+            if room_spec.room_id is None:
+                continue
+            existing_rows = (
+                await session.execute(
+                    select(room_agents.c.agent_id, Agent.name, room_agents.c.alias)
+                    .join(Agent, Agent.id == room_agents.c.agent_id)
+                    .where(
+                        room_agents.c.tenant_id == tenant_id,
+                        room_agents.c.room_id == room_spec.room_id,
+                    )
+                )
+            ).all()
+            existing_by_token: dict[str, tuple[str, str]] = {}
+            for a_id, a_name, a_alias in existing_rows:
+                existing_by_token[a_name.lower()] = (a_id, a_name)
+                if a_alias:
+                    existing_by_token[a_alias.lower()] = (a_id, a_name)
+
+            for agent_spec in room_spec.agents:
+                declared = agent_spec.name
+                agent_instructions = _compile_agent_instructions(
+                    agent_spec,
+                    room_spec,
+                    spec,
+                    is_sandbox=is_sandbox,
+                    room_ids_by_key=room_ids_by_key,
+                )
+                if declared.lower() in existing_by_token:
+                    a_id, a_name = existing_by_token[declared.lower()]
+                    # Best-effort refresh of managed agent instructions when re-syncing.
+                    try:
+                        existing_def, _ = await management._owned_definition(
+                            session, tenant_id, user.id, a_id
+                        )
+                        raw_def = dict(existing_def.definition or {})
+                        raw_def["instructions"] = agent_instructions
+                        await management.patch_managed_agent(
+                            session,
+                            tenant_id,
+                            user.id,
+                            a_id,
+                            definition=DefinitionV1.model_validate(raw_def),
+                            desired_state=None,
+                            controller_id=None,
+                            controller_id_given=False,
+                            protocol=protocol,
+                            expected_revision=None,
+                        )
+                    except Exception:
+                        pass
+                    provisioned.append(
+                        WorkflowProvisionedAgentView(
+                            room_key=room_spec.key,
+                            room_id=room_spec.room_id,
+                            declared_name=declared,
+                            agent_id=a_id,
+                            agent_name=a_name,
+                            provider=agent_spec.provider,
+                            controller_name=target_name,
+                            status="already_in_room",
+                        )
+                    )
+                    continue
+
+                chosen_provider = (
+                    agent_spec.provider
+                    if agent_spec.provider in ready_providers
+                    else ready_providers[0]
+                )
+                if chosen_provider != agent_spec.provider:
+                    notes.append(
+                        f"@{declared} requested {agent_spec.provider}; provisioned on {chosen_provider} (ready on {target_name})."
+                    )
+                short_wf = workflow_id[:6]
+                candidates = [
+                    declared,
+                    f"{declared}-{short_wf}",
+                    f"{declared}-{short_wf}-2",
+                    f"{declared}-{uuid.uuid4().hex[:6]}",
+                ]
+                created_view: dict[str, Any] | None = None
+                chosen_name = declared
+                last_err: Exception | None = None
+                for cand in candidates:
+                    try:
+                        created_view = await management.create_managed_agent(
+                            session,
+                            tenant_id,
+                            user.id,
+                            CreateManagedAgentRequest(
+                                name=cand,
+                                description=room_spec.role
+                                or f"Workflow agent for {room_spec.name}",
+                                display_name=declared,
+                                controller_id=target_id,
+                                desired_state="running",
+                                definition=DefinitionV1(
+                                    provider=cast(Any, chosen_provider),
+                                    instructions=agent_instructions,
+                                    auto_approve=agent_spec.auto_approve,
+                                ),
+                            ),
+                            protocol,
+                            from_template=True,
+                        )
+                        chosen_name = cand
+                        break
+                    except ManagementError as exc:
+                        last_err = exc
+                        if exc.status_code == 409:
+                            continue
+                        raise WorkflowError(
+                            exc.message,
+                            status_code=exc.status_code,
+                            code=exc.code,
+                        ) from exc
+
+                if created_view is None:
+                    raise WorkflowError(
+                        f"Could not provision agent @{declared}: {last_err}",
+                        status_code=409,
+                        code="agent_provision_failed",
+                    )
+
+                agent_id = str(created_view["agent_id"])
+                await self._room_service.add_agents_to_room(
+                    room_id=room_spec.room_id,
+                    agent_ids=[agent_id],
+                )
+                if chosen_name.lower() != declared.lower():
+                    await self._rooms.set_alias(
+                        session, room_spec.room_id, agent_id, declared
+                    )
+                    await session.commit()
+
+                provisioned.append(
+                    WorkflowProvisionedAgentView(
+                        room_key=room_spec.key,
+                        room_id=room_spec.room_id,
+                        declared_name=declared,
+                        agent_id=agent_id,
+                        agent_name=chosen_name,
+                        provider=chosen_provider,
+                        controller_name=target_name,
+                        status="created",
+                    )
+                )
+
+        if broker is not None:
+            for room_spec in spec.rooms:
+                grant_notes = await self._sync_room_agent_grants(
+                    session, room_spec=room_spec, user=user, broker=broker
+                )
+                notes.extend(grant_notes)
+            await session.commit()
+
+        self._publish_change(tenant_id, user.id)
+        return SandboxAgentsProvisionResult(
+            workflow_id=workflow_id,
+            controller_id=target_id,
+            controller_name=target_name,
+            agents=provisioned,
+            notes=notes,
+        )
+
+    async def get_sandbox_room_messages(
+        self,
+        session: AsyncSession,
+        *,
+        workflow_id: str,
+        user: User,
+        limit: int = 10,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Return recent messages per workflow room so Switch Buddy can inspect sandbox runs."""
+        draft = await self._require_owned(session, workflow_id, user.id)
+        spec = WorkflowSpec.model_validate(draft.spec_json)
+        tenant_id = require_tenant_id()
+        out: dict[str, list[dict[str, Any]]] = {}
+        for rspec in spec.rooms:
+            if not rspec.room_id:
+                continue
+            rows = (
+                (
+                    await session.execute(
+                        select(Message)
+                        .where(
+                            Message.tenant_id == tenant_id,
+                            Message.room_id == rspec.room_id,
+                        )
+                        .order_by(Message.seq.desc())
+                        .limit(limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            messages_list: list[dict[str, Any]] = []
+            for m in reversed(rows):
+                content = m.content if isinstance(m.content, dict) else {}
+                messages_list.append(
+                    {
+                        "id": m.id,
+                        "seq": m.seq,
+                        "sender": m.sender_name or m.sender_id,
+                        "body": str(content.get("body") or ""),
+                        "thread_root_id": content.get("thread_root_id"),
+                        "sent_at": m.sent_at,
+                    }
+                )
+            out[rspec.key] = messages_list
+        return out
+
+    async def _sync_room_agent_grants(
+        self,
+        session: AsyncSession,
+        *,
+        room_spec: WorkflowRoomSpec,
+        user: User,
+        broker: Any,
+    ) -> list[str]:
+        """Sync room connector tiers & scopes to real `ServiceGrant`s on the user's agents in the room."""
+        from switch_core.connections.broker import ServiceError
+
+        if not room_spec.room_id:
+            return []
+        tenant_id = require_tenant_id()
+        agents_in_room = (
+            (
+                await session.execute(
+                    select(Agent)
+                    .join(room_agents, room_agents.c.agent_id == Agent.id)
+                    .where(
+                        room_agents.c.tenant_id == tenant_id,
+                        room_agents.c.room_id == room_spec.room_id,
+                        Agent.owner_id == user.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not agents_in_room:
+            return []
+
+        notes: list[str] = []
+        for conn_spec in room_spec.connectors:
+            if conn_spec.tier == "off":
+                for agent in agents_in_room:
+                    existing = await self._connections.get_grant(
+                        session, agent.id, conn_spec.service
+                    )
+                    if existing is not None:
+                        await self._connections.delete_grant(session, existing.id)
+                continue
+
+            user_conn = await self._connections.get_connection(
+                session, user.id, conn_spec.service
+            )
+            if user_conn is None or user_conn.status != "active":
+                continue
+
+            access = "write" if conn_spec.tier in ("write", "destructive") else "read"
+            destructive_mode = "allow" if conn_spec.tier == "destructive" else "off"
+            resources: dict[str, Any] = {}
+            scope_clean = (conn_spec.scope or "").strip()
+            if (
+                conn_spec.service == "github"
+                and "/" in scope_clean
+                and not scope_clean.startswith("<")
+            ):
+                resources = {"repositories": [scope_clean]}
+
+            for agent in agents_in_room:
+                try:
+                    await broker.set_grant(
+                        session,
+                        agent=agent,
+                        actor_id=user.id,
+                        service=conn_spec.service,
+                        access=access,
+                        tool_mode=None,
+                        tools=None,
+                        resources=resources,
+                        destructive_mode=destructive_mode,
+                    )
+                except ServiceError as exc:
+                    notes.append(
+                        f"Could not grant {conn_spec.service} to @{agent.name}: {exc.message}"
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed syncing %s grant to agent %s: %s",
+                        conn_spec.service,
+                        agent.id,
+                        exc,
+                    )
+        return notes
+
     def _publish_change(self, tenant_id: str, user_id: str) -> None:
         if self._user_changes is not None:
             self._user_changes.publish(tenant_id, user_id, ROOM_CHANGE_KIND, None)
+
+
+def _ready_providers_on_controller(controller: Mapping[str, Any]) -> list[str]:
+    """Return provider IDs installed and authenticated (or usable) on `controller`."""
+    status = controller.get("status")
+    if not isinstance(status, Mapping):
+        return []
+    raw_providers = status.get("providers")
+    if not isinstance(raw_providers, list):
+        return []
+    authenticated: list[str] = []
+    installed_only: list[str] = []
+    for entry in raw_providers:
+        if not isinstance(entry, Mapping):
+            continue
+        pid = entry.get("provider")
+        if not isinstance(pid, str) or not pid:
+            continue
+        if not entry.get("installed"):
+            continue
+        auth = entry.get("auth")
+        if auth in ("ok", "authenticated", "ready"):
+            authenticated.append(pid)
+        elif auth not in ("missing", "error", "failed", "unauthenticated"):
+            installed_only.append(pid)
+    return authenticated or installed_only
+
+
+def _compile_room_instructions(
+    room_spec: WorkflowRoomSpec,
+    spec: WorkflowSpec,
+    *,
+    is_sandbox: bool,
+    room_ids_by_key: Mapping[str, str],
+) -> str:
+    """Build live `Room.instructions` injected into every agent that joins this room."""
+    lines: list[str] = [
+        f"Workflow: {spec.title}",
+        f"Room: {room_spec.name}",
+    ]
+    if room_spec.role:
+        lines.extend(["", "### Room Behavior", room_spec.role])
+
+    if room_spec.triggers:
+        lines.extend(["", "### Triggers"])
+        for t in room_spec.triggers:
+            if t.kind == "url_pattern" and t.pattern:
+                lines.append(f"- Watch for `{t.pattern}` URLs.")
+            elif t.kind == "reaction" and t.emojis:
+                lines.append(f"- Act when reactions {', '.join(t.emojis)} are added.")
+            elif t.kind == "schedule" and t.cron:
+                lines.append(f"- Scheduled run: `{t.cron}` ({t.timezone}).")
+
+    if room_spec.skills:
+        lines.extend(["", "### Skills & Rules"])
+        for skill in room_spec.skills:
+            if skill.overrides:
+                overrides = ", ".join(
+                    f"{k}={v}" for k, v in sorted(skill.overrides.items())
+                )
+                lines.append(f"- `{skill.id}` ({overrides})")
+            else:
+                lines.append(f"- `{skill.id}`")
+
+    outbound = [h for h in spec.handoffs if h.from_room == room_spec.key]
+    if outbound:
+        lines.extend(["", "### Cross-Room Escalations / Handoffs"])
+        for h in outbound:
+            target_room = next((r for r in spec.rooms if r.key == h.to_room), None)
+            target_id = room_ids_by_key.get(h.to_room, "")
+            target_label = target_room.name if target_room else h.to_room
+            criteria = h.agent_criteria or h.label
+            lines.append(
+                f"- Escalate to **{target_label}** (`target_room_id`: `{target_id}`) when: {criteria}. "
+                "Use the `handoff_to_linked_room` MCP tool with a concise summary and correlation_id."
+            )
+
+    if room_spec.connectors:
+        active_conns = [c for c in room_spec.connectors if c.tier != "off"]
+        if active_conns:
+            lines.extend(["", "### Connector Access"])
+            for c in active_conns:
+                scope_part = f" (scope: {c.scope})" if c.scope else ""
+                lines.append(f"- `{c.service}`: {c.tier}{scope_part}")
+
+    if is_sandbox:
+        lines.extend(
+            [
+                "",
+                "### Sandbox Safety Mode",
+                "This room is an isolated **Sandbox Room**. Unconnected or write-tier connector tools run in "
+                "Sample Data / Dry-Run mode and make zero external writes. Respond concisely and follow the "
+                "room behavior and handoff rules as you would in production.",
+            ]
+        )
+
+    return "\n".join(lines).strip()
+
+
+def _compile_agent_instructions(
+    agent_spec: WorkflowAgentSpec,
+    room_spec: WorkflowRoomSpec,
+    spec: WorkflowSpec,
+    *,
+    is_sandbox: bool,
+    room_ids_by_key: Mapping[str, str],
+) -> str:
+    """Build dedicated `AGENT.md` instructions for a provisioned workflow agent."""
+    header = [
+        f"# @{agent_spec.name}",
+        "",
+        f"You are **@{agent_spec.name}**, a dedicated workflow agent for **{spec.title}** assigned to **{room_spec.name}**.",
+        "Always reply concisely in the room using `post_message` (or `send_targeted_message` when addressing a teammate).",
+    ]
+    if agent_spec.instructions:
+        header.extend(["", agent_spec.instructions.strip()])
+    body = _compile_room_instructions(
+        room_spec,
+        spec,
+        is_sandbox=is_sandbox,
+        room_ids_by_key=room_ids_by_key,
+    )
+    return "\n".join(header) + "\n\n" + body

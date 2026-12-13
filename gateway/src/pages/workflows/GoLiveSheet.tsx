@@ -19,6 +19,22 @@ export interface GoLiveSheetProps {
   }) => void;
 }
 
+function serviceDisplayName(slug: string): string {
+  const known: Record<string, string> = {
+    github: "GitHub",
+    pagerduty: "PagerDuty",
+    datadog: "Datadog",
+    notion: "Notion",
+    linear: "Linear",
+    sentry: "Sentry",
+  };
+  if (known[slug]) return known[slug];
+  return slug
+    .split("-")
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ""))
+    .join(" ");
+}
+
 export function GoLiveSheet({
   workflow,
   busy,
@@ -118,8 +134,8 @@ export function GoLiveSheet({
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     <BrandTile slug={conn.service} name={conn.service} size={30} />
                     <div>
-                      <div style={{ fontSize: 13, fontWeight: 600, textTransform: "capitalize" }}>
-                        {conn.service}
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>
+                        {serviceDisplayName(conn.service)}
                       </div>
                       <div style={{ fontSize: 11.5, opacity: 0.7 }}>
                         {conn.connected
@@ -185,8 +201,10 @@ export function GoLiveSheet({
                   gap: 10,
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>{room.name}</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                  <span style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}>
+                    {room.name}
+                  </span>
                   {room.require_private && (
                     <span
                       style={{
@@ -197,13 +215,15 @@ export function GoLiveSheet({
                         padding: "2px 7px",
                         borderRadius: 999,
                         background: "var(--sw-muted)",
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
                       }}
                     >
                       <Lock size={10} aria-hidden /> Private only
                     </span>
                   )}
                 </div>
-                <span style={{ fontSize: 12, opacity: 0.72 }}>
+                <span style={{ fontSize: 12, opacity: 0.72, whiteSpace: "nowrap" }}>
                   Switch Room (attach Slack / Discord anytime)
                 </span>
               </div>
