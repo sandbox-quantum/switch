@@ -101,6 +101,67 @@ function Separator({ children, className }: { children: ReactNode; className?: s
   );
 }
 
+const LONG_HUMAN_LINE_LIMIT = 5;
+const LONG_HUMAN_CHAR_LIMIT = 420;
+const SANDBOX_SAMPLE_PREFIX_RE =
+  /^\[SANDBOX SAMPLE EVENT\]\s*(?:SANDBOX SAMPLE EVENT\s*[—:-]?\s*)?/i;
+
+function isSandboxSampleBody(body: string): boolean {
+  return SANDBOX_SAMPLE_PREFIX_RE.test(body);
+}
+
+function CollapsibleHumanBubble({
+  message,
+  agents,
+  people,
+  serverId,
+}: {
+  message: ChatMessage;
+  agents: ChatAgent[];
+  people: MentionPerson[];
+  serverId: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const stripPrefix =
+    isSandboxSampleBody(message.body) && (message.mentions?.length ?? 0) === 0;
+  const displayMessage = stripPrefix
+    ? { ...message, body: message.body.replace(SANDBOX_SAMPLE_PREFIX_RE, '').trimStart() }
+    : message;
+  const lineCount = displayMessage.body.split('\n').length;
+  const isLong =
+    lineCount > LONG_HUMAN_LINE_LIMIT || displayMessage.body.length > LONG_HUMAN_CHAR_LIMIT;
+  const clamped = isLong && !expanded;
+
+  return (
+    <div className="min-w-0 rounded-2xl bg-background-1 px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">
+      <div
+        className={
+          clamped
+            ? 'max-h-[96px] overflow-hidden [mask-image:linear-gradient(to_bottom,#000_60%,transparent_100%)]'
+            : undefined
+        }
+      >
+        <MentionText
+          message={displayMessage}
+          agents={agents}
+          people={people}
+          serverId={serverId}
+        />
+      </div>
+      {isLong && (
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          data-testid="toggle-long-message"
+          className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-foreground-muted transition-colors hover:text-foreground"
+        >
+          {expanded ? 'Show less' : `Show more${lineCount > 1 ? ` (${lineCount} lines)` : ''}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function isBridged(message: ChatMessage): boolean {
   return message.source !== 'console' && message.source !== 'switch';
 }
@@ -1046,6 +1107,11 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                       <span className="font-medium text-foreground-muted">
                         {message.sender.name}
                       </span>
+                      {isSandboxSampleBody(message.body) && (
+                        <span className="rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          Simulated
+                        </span>
+                      )}
                       {isBridged(message) && (
                         <span className="rounded bg-background-1 px-1.5 py-px text-[10px] text-foreground-passive">
                           <BridgePlatformLabel bridgeType={message.source} />
@@ -1053,14 +1119,12 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                       )}
                     </span>
                     {chip && <ThreadChipButton chip={chip} />}
-                    <div className="min-w-0 rounded-2xl bg-background-1 px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">
-                      <MentionText
-                        message={message}
-                        agents={agents}
-                        people={people}
-                        serverId={serverId}
-                      />
-                    </div>
+                    <CollapsibleHumanBubble
+                      message={message}
+                      agents={agents}
+                      people={people}
+                      serverId={serverId}
+                    />
                     <ChatAttachments
                       serverId={serverId}
                       roomId={timeline.roomId}

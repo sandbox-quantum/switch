@@ -494,14 +494,15 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
 
     renderWorkflows("/workflows/wf-1");
 
-    const buddyBtn = await screen.findByRole("button", { name: /Toggle Switch Buddy/i });
-    expect(screen.queryByRole("separator", { name: /Resize Switch Buddy panel/i })).toBeNull();
-
-    fireEvent.click(buddyBtn);
+    // Opens directly with Switch Buddy open so the user can chat & continue right away.
     expect(await screen.findByRole("separator", { name: /Resize Switch Buddy panel/i })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Close Switch Buddy panel/i }));
     expect(screen.queryByRole("separator", { name: /Resize Switch Buddy panel/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Chat with Switch/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Chat with Switch/i }));
+    expect(await screen.findByRole("separator", { name: /Resize Switch Buddy panel/i })).toBeTruthy();
   });
 
   it("deletes a workflow draft from the entry list and restores it via Undo", async () => {

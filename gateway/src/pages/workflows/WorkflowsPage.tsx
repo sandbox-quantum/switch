@@ -23,6 +23,8 @@ import {
   Eraser,
   GitBranch,
   Lock,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
   RefreshCw,
   Sparkles,
@@ -32,9 +34,11 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
 import BrandTile from "../../components/connectors/BrandTile";
 import { loadAgents } from "../../data/api";
+import { useTopBarSlot } from "../../layout/topBarSlot";
 import {
   WorkflowApiError,
   applyWorkflowForkToLive,
@@ -105,6 +109,7 @@ export default function WorkflowsPage() {
   const { workflowId } = useParams<{ workflowId?: string }>();
   const navigate = useNavigate();
   const web = useWebChats();
+  const topBarSlot = useTopBarSlot();
 
   const [workflows, setWorkflows] = useState<WorkflowSummaryView[]>([]);
   const [starters, setStarters] = useState<readonly WorkflowStarter[]>(WORKFLOW_STARTERS);
@@ -120,11 +125,12 @@ export default function WorkflowsPage() {
   const [goLiveOpen, setGoLiveOpen] = useState(false);
   const [goLiveError, setGoLiveError] = useState<string | null>(null);
 
-  // Right-hand resizable Switch Buddy drawer state
-  const [buddyOpen, setBuddyOpen] = useState(false);
-  const [buddyWidth, setBuddyWidth] = useState(350);
+  // Right-hand resizable Switch Buddy drawer state (open by default when entering a workflow)
+  const [buddyOpen, setBuddyOpen] = useState(true);
+  const [buddyWidth, setBuddyWidth] = useState(370);
   const [buddyOnline, setBuddyOnline] = useState(false);
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [expandedPane, setExpandedPane] = useState<"main" | "buddy" | null>(null);
 
   // Sandbox room switcher & actions
   const [sandboxRoomKey, setSandboxRoomKey] = useState<string>("");
@@ -147,6 +153,7 @@ export default function WorkflowsPage() {
   const overflowRef = useRef<HTMLDivElement>(null);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const lastLoadedWorkflowIdRef = useRef<string | null>(null);
 
   const showToast = useCallback((next: ToastState) => {
     setToast(next);
@@ -214,6 +221,15 @@ export default function WorkflowsPage() {
     ]);
   }, []);
 
+  useEffect(() => {
+    if (!expandedPane) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExpandedPane(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [expandedPane]);
+
   const loadWorkflow = useCallback(async (id: string) => {
     setLoading(true);
     setError(null);
@@ -221,6 +237,22 @@ export default function WorkflowsPage() {
       const detail = await getWorkflow(id);
       setActive(detail);
       setSandboxRoomKey(detail.spec.rooms[0]?.key ?? "");
+      if (lastLoadedWorkflowIdRef.current !== detail.id) {
+        lastLoadedWorkflowIdRef.current = detail.id;
+        setExpandedPane(null);
+        setBuddyOpen(true);
+        const hasStartedSandboxAgents = detail.rooms.some(
+          (r) => (r.agent_names?.length ?? 0) > 0,
+        );
+        if (
+          detail.lifecycle === "sandbox_fork" ||
+          (detail.lifecycle === "draft" && hasStartedSandboxAgents)
+        ) {
+          setPaneMode("sandbox");
+        } else {
+          setPaneMode("board");
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load workflow.");
     } finally {
@@ -263,6 +295,7 @@ export default function WorkflowsPage() {
         if (workflowId && !cancelled) {
           await loadWorkflow(workflowId);
         } else if (!cancelled) {
+          lastLoadedWorkflowIdRef.current = null;
           setActive(null);
         }
       } catch (err) {
@@ -287,15 +320,15 @@ export default function WorkflowsPage() {
     setError(null);
     try {
       const created = await createWorkflow(spec, sourceId ?? null);
+      lastLoadedWorkflowIdRef.current = created.id;
       setActive(created);
       setPaneMode("board");
       setSandboxRoomKey(created.spec.rooms[0]?.key ?? "");
       setSandboxEntries([]);
       setActiveHandoffKey(null);
+      setExpandedPane(null);
       setPendingBuddyPrompt(userPromptForBuddy ?? null);
-      if (userPromptForBuddy) {
-        setBuddyOpen(true);
-      }
+      setBuddyOpen(true);
       await refreshList();
       navigate(`/workflows/${created.id}`);
     } catch (err) {
@@ -539,6 +572,7 @@ export default function WorkflowsPage() {
     setImportError(null);
     try {
       const created = await importWorkflowYaml(text);
+      lastLoadedWorkflowIdRef.current = created.id;
       setImportOpen(false);
       setImportYamlText("");
       setActive(created);
@@ -820,6 +854,7 @@ export default function WorkflowsPage() {
   // ── View 1: Spotlight Entry View ──────────────────────────────────────────
   if (!active) {
     return (
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", width: "100%" }}>
       <div
         style={{
           minHeight: "100%",
@@ -1292,6 +1327,7 @@ export default function WorkflowsPage() {
           </div>
         )}
       </div>
+      </div>
     );
   }
 
@@ -1321,10 +1357,17 @@ export default function WorkflowsPage() {
   const renderCenterAnchor = () => {
     if (paneMode === "board" || !selectedSandboxRoom) {
       return (
-        <div style={{ textAlign: "center", minWidth: 0 }}>
-          <div
+        <div
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            minWidth: 0,
+          }}
+        >
+          <span
             style={{
-              fontSize: 14,
+              fontSize: 13.5,
               fontWeight: 600,
               whiteSpace: "nowrap",
               overflow: "hidden",
@@ -1332,16 +1375,14 @@ export default function WorkflowsPage() {
             }}
           >
             {active.title}
-          </div>
-          <div style={{ fontSize: 11.5, opacity: 0.58 }}>
-            {active.counts.rooms} {active.counts.rooms === 1 ? "room" : "rooms"} ·{" "}
-            {active.counts.agents} {active.counts.agents === 1 ? "agent" : "agents"} ·{" "}
+          </span>
+          <span style={{ fontSize: 11.5, opacity: 0.55, whiteSpace: "nowrap" }}>
             {active.lifecycle === "live"
               ? "Live"
               : active.lifecycle === "sandbox_fork"
                 ? "Sandbox Fork"
-                : "Sandbox Draft"}
-          </div>
+                : "Draft"}
+          </span>
         </div>
       );
     }
@@ -1519,6 +1560,281 @@ export default function WorkflowsPage() {
     );
   };
 
+  const studioToolbarContent = (
+    <div
+      style={{
+        display: "grid",
+        gridTemplateColumns: "auto 1fr auto",
+        alignItems: "center",
+        gap: 12,
+        width: "100%",
+        minWidth: 0,
+      }}
+    >
+      {/* Left: Quiet Back Link + Segmented Mode Pill */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <button
+          type="button"
+          aria-label="Back to Workflows"
+          onClick={() => {
+            setActive(null);
+            navigate("/workflows");
+          }}
+          style={backLinkStyle}
+        >
+          <ChevronLeft size={15} aria-hidden /> Workflows
+        </button>
+
+        <div
+          role="tablist"
+          aria-label="Workspace view"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 2,
+            padding: 2,
+            borderRadius: 999,
+            border: "1px solid var(--sw-border)",
+            background: topBarSlot ? "rgba(255, 255, 255, 0.55)" : "var(--sw-muted)",
+          }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={paneMode === "board"}
+            onClick={() => {
+              setPaneMode("board");
+              setExpandedPane(null);
+            }}
+            style={segmentedTabStyle(paneMode === "board")}
+          >
+            Board
+          </button>
+          {isSandbox && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={paneMode === "sandbox"}
+              onClick={() => {
+                setPaneMode("sandbox");
+                setExpandedPane(null);
+              }}
+              style={segmentedTabStyle(paneMode === "sandbox")}
+            >
+              Sandbox Room
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Center: Adaptive Room Pills (in Sandbox) or Workflow Title (in Board) */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", minWidth: 0 }}>
+        {renderCenterAnchor()}
+      </div>
+
+      {/* Right: Quiet YAML (Board only) + Overflow Menu + Primary CTA + Switch Buddy Toggle */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 7 }}>
+        {paneMode === "board" && undoStack.length > 0 && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleUndoBoardEdit()}
+            title={`Undo: ${undoStack[undoStack.length - 1]?.label ?? "last edit"}`}
+            style={quietBtnStyle}
+          >
+            <Undo2 size={12} aria-hidden /> Undo
+          </button>
+        )}
+
+        {paneMode === "board" && (
+          <button
+            type="button"
+            onClick={() => setShowYaml((prev) => !prev)}
+            style={quietBtnStyle}
+          >
+            <Code size={13} aria-hidden /> {showYaml ? "Hide YAML" : "YAML"}
+          </button>
+        )}
+
+        <div ref={actionsMenuRef} style={{ position: "relative" }}>
+          <button
+            type="button"
+            aria-label="Workflow actions"
+            aria-expanded={actionsMenuOpen}
+            onClick={() => setActionsMenuOpen((prev) => !prev)}
+            style={{
+              ...quietBtnStyle,
+              padding: "0 8px",
+            }}
+          >
+            <MoreHorizontal size={14} aria-hidden />
+          </button>
+          {actionsMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Workflow actions"
+              style={{
+                position: "absolute",
+                top: 34,
+                right: 0,
+                minWidth: 210,
+                padding: 5,
+                borderRadius: 12,
+                border: "1px solid var(--sw-border)",
+                background: "var(--sw-popover, var(--sw-card))",
+                boxShadow: "0 16px 40px rgba(27, 24, 23, 0.16)",
+                zIndex: 70,
+                display: "flex",
+                flexDirection: "column",
+                gap: 2,
+              }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                disabled={undoStack.length === 0 || busy}
+                onClick={() => {
+                  setActionsMenuOpen(false);
+                  void handleUndoBoardEdit();
+                }}
+                style={{
+                  ...menuItemStyle,
+                  opacity: undoStack.length === 0 ? 0.45 : 1,
+                }}
+              >
+                <Undo2 size={13} aria-hidden /> Undo last edit
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleExportYaml()}
+                style={menuItemStyle}
+              >
+                <Download size={13} aria-hidden /> Export .workflow.yaml
+              </button>
+              {isSandbox && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={busy}
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    void handleSweepSandbox();
+                  }}
+                  style={menuItemStyle}
+                >
+                  <Eraser size={13} aria-hidden /> Sweep sandbox messages
+                </button>
+              )}
+              <div style={{ borderTop: "1px solid var(--sw-border)", margin: "4px 0" }} />
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy}
+                onClick={() => void handleDeleteWorkflow(active, true)}
+                style={{
+                  ...menuItemStyle,
+                  color: "var(--sw-destructive, #dc2626)",
+                }}
+              >
+                <Trash2 size={13} aria-hidden />
+                {active.lifecycle === "live" ? "Archive workflow" : "Delete draft"}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {active.lifecycle === "draft" && (
+          <button
+            type="button"
+            onClick={() => {
+              setGoLiveError(null);
+              setGoLiveOpen(true);
+            }}
+            style={solidBtnStyle}
+          >
+            <Sparkles size={13} aria-hidden /> Clean up &amp; Go Live
+          </button>
+        )}
+
+        {active.lifecycle === "live" && (
+          <>
+            {active.rooms[0]?.room_id && (
+              <button
+                type="button"
+                onClick={() => navigate(`/chats/${active.rooms[0].room_id}`)}
+                style={quietBtnStyle}
+              >
+                Open Live Room →
+              </button>
+            )}
+            <button type="button" disabled={busy} onClick={handleForkSandbox} style={solidBtnStyle}>
+              Test change in Sandbox
+            </button>
+          </>
+        )}
+
+        {active.lifecycle === "sandbox_fork" && (
+          <button type="button" disabled={busy} onClick={handleApplyToLive} style={solidBtnStyle}>
+            <RefreshCw size={13} aria-hidden /> Apply changes to Live
+          </button>
+        )}
+
+        <button
+          type="button"
+          aria-label="Toggle Switch Buddy"
+          aria-pressed={buddyOpen}
+          title={buddyOpen ? "Hide Switch Buddy" : "Open Switch Buddy"}
+          onClick={() => {
+            setBuddyOpen((prev) => {
+              const next = !prev;
+              if (!next && expandedPane === "buddy") setExpandedPane(null);
+              return next;
+            });
+          }}
+          style={{
+            position: "relative",
+            width: 30,
+            height: 30,
+            padding: 0,
+            borderRadius: 999,
+            border: buddyOpen
+              ? "1.5px solid var(--sw-primary)"
+              : "1.5px solid var(--sw-border)",
+            background: "var(--sw-card)",
+            boxShadow: buddyOpen ? "0 0 0 3px rgba(14, 144, 191, 0.16)" : "none",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          <img
+            src="/switch-buddy.png"
+            alt="Switch Buddy"
+            style={{ width: 24, height: 24, borderRadius: 999, objectFit: "cover", display: "block" }}
+          />
+          {buddyOnline && (
+            <span
+              aria-hidden
+              style={{
+                position: "absolute",
+                right: -1,
+                bottom: -1,
+                width: 8,
+                height: 8,
+                borderRadius: 999,
+                background: "var(--sw-success, #15803d)",
+                border: "2px solid var(--sw-card)",
+              }}
+            />
+          )}
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <div
       style={{
@@ -1527,264 +1843,28 @@ export default function WorkflowsPage() {
         height: "100%",
         minHeight: 0,
         overflow: "hidden",
+        position: "relative",
       }}
     >
-      {/* Ultra-Clean 50px Apple-Minimal Toolbar (3 Quiet Anchors) */}
-      <header
-        style={{
-          height: 50,
-          flexShrink: 0,
-          padding: "0 16px",
-          borderBottom: "1px solid var(--sw-border)",
-          background: "var(--sw-card)",
-          display: "grid",
-          gridTemplateColumns: "1fr auto 1fr",
-          alignItems: "center",
-          gap: 12,
-        }}
-      >
-        {/* Left: Quiet Back Link + Hairline Text Tabs */}
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-          <button
-            type="button"
-            aria-label="Back to Workflows"
-            onClick={() => {
-              setActive(null);
-              navigate("/workflows");
-            }}
-            style={backLinkStyle}
-          >
-            <ChevronLeft size={15} aria-hidden /> Workflows
-          </button>
-
-          <div
-            role="tablist"
-            aria-label="Workspace view"
-            style={{ display: "inline-flex", alignItems: "center", gap: 14, height: 50 }}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={paneMode === "board"}
-              onClick={() => setPaneMode("board")}
-              style={textTabStyle(paneMode === "board")}
-            >
-              Board
-            </button>
-            {isSandbox && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={paneMode === "sandbox"}
-                onClick={() => setPaneMode("sandbox")}
-                style={textTabStyle(paneMode === "sandbox")}
-              >
-                Sandbox Room
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Center: Adaptive Room Pills (in Sandbox) or Workflow Title (in Board) */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", minWidth: 0 }}>
-          {renderCenterAnchor()}
-        </div>
-
-        {/* Right: Quiet YAML (Board only) + Overflow Menu + Primary CTA + Icon-Only Switch Buddy Orb */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
-          {paneMode === "board" && undoStack.length > 0 && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleUndoBoardEdit()}
-              title={`Undo: ${undoStack[undoStack.length - 1]?.label ?? "last edit"}`}
-              style={quietBtnStyle}
-            >
-              <Undo2 size={12} aria-hidden /> Undo
-            </button>
-          )}
-
-          {paneMode === "board" && (
-            <button
-              type="button"
-              onClick={() => setShowYaml((prev) => !prev)}
-              style={quietBtnStyle}
-            >
-              <Code size={13} aria-hidden /> {showYaml ? "Hide YAML" : "YAML"}
-            </button>
-          )}
-
-          <div ref={actionsMenuRef} style={{ position: "relative" }}>
-            <button
-              type="button"
-              aria-label="Workflow actions"
-              aria-expanded={actionsMenuOpen}
-              onClick={() => setActionsMenuOpen((prev) => !prev)}
-              style={{
-                ...quietBtnStyle,
-                padding: "0 8px",
-              }}
-            >
-              <MoreHorizontal size={14} aria-hidden />
-            </button>
-            {actionsMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Workflow actions"
-                style={{
-                  position: "absolute",
-                  top: 36,
-                  right: 0,
-                  minWidth: 210,
-                  padding: 5,
-                  borderRadius: 12,
-                  border: "1px solid var(--sw-border)",
-                  background: "var(--sw-popover, var(--sw-card))",
-                  boxShadow: "0 16px 40px rgba(27, 24, 23, 0.16)",
-                  zIndex: 70,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 2,
-                }}
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={undoStack.length === 0 || busy}
-                  onClick={() => {
-                    setActionsMenuOpen(false);
-                    void handleUndoBoardEdit();
-                  }}
-                  style={{
-                    ...menuItemStyle,
-                    opacity: undoStack.length === 0 ? 0.45 : 1,
-                  }}
-                >
-                  <Undo2 size={13} aria-hidden /> Undo last edit
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => void handleExportYaml()}
-                  style={menuItemStyle}
-                >
-                  <Download size={13} aria-hidden /> Export .workflow.yaml
-                </button>
-                {isSandbox && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={busy}
-                    onClick={() => {
-                      setActionsMenuOpen(false);
-                      void handleSweepSandbox();
-                    }}
-                    style={menuItemStyle}
-                  >
-                    <Eraser size={13} aria-hidden /> Sweep sandbox messages
-                  </button>
-                )}
-                <div style={{ borderTop: "1px solid var(--sw-border)", margin: "4px 0" }} />
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={busy}
-                  onClick={() => void handleDeleteWorkflow(active, true)}
-                  style={{
-                    ...menuItemStyle,
-                    color: "var(--sw-destructive, #dc2626)",
-                  }}
-                >
-                  <Trash2 size={13} aria-hidden />
-                  {active.lifecycle === "live" ? "Archive workflow" : "Delete draft"}
-                </button>
-              </div>
-            )}
-          </div>
-
-          {active.lifecycle === "draft" && (
-            <button
-              type="button"
-              onClick={() => {
-                setGoLiveError(null);
-                setGoLiveOpen(true);
-              }}
-              style={solidBtnStyle}
-            >
-              <Sparkles size={13} aria-hidden /> Clean up &amp; Go Live
-            </button>
-          )}
-
-          {active.lifecycle === "live" && (
-            <>
-              {active.rooms[0]?.room_id && (
-                <button
-                  type="button"
-                  onClick={() => navigate(`/chats/${active.rooms[0].room_id}`)}
-                  style={quietBtnStyle}
-                >
-                  Open Live Room →
-                </button>
-              )}
-              <button type="button" disabled={busy} onClick={handleForkSandbox} style={solidBtnStyle}>
-                Test change in Sandbox
-              </button>
-            </>
-          )}
-
-          {active.lifecycle === "sandbox_fork" && (
-            <button type="button" disabled={busy} onClick={handleApplyToLive} style={solidBtnStyle}>
-              <RefreshCw size={13} aria-hidden /> Apply changes to Live
-            </button>
-          )}
-
-          <button
-            type="button"
-            aria-label="Toggle Switch Buddy"
-            aria-pressed={buddyOpen}
-            title={buddyOpen ? "Hide Switch Buddy" : "Open Switch Buddy"}
-            onClick={() => setBuddyOpen((prev) => !prev)}
-            style={{
-              position: "relative",
-              width: 32,
-              height: 32,
-              padding: 0,
-              borderRadius: 999,
-              border: buddyOpen
-                ? "1.5px solid var(--sw-primary)"
-                : "1.5px solid var(--sw-border)",
-              background: "var(--sw-card)",
-              boxShadow: buddyOpen ? "0 0 0 3px rgba(14, 144, 191, 0.16)" : "none",
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
-          >
-            <img
-              src="/switch-buddy.png"
-              alt="Switch Buddy"
-              style={{ width: 26, height: 26, borderRadius: 999, objectFit: "cover", display: "block" }}
-            />
-            {buddyOnline && (
-              <span
-                aria-hidden
-                style={{
-                  position: "absolute",
-                  right: -1,
-                  bottom: -1,
-                  width: 9,
-                  height: 9,
-                  borderRadius: 999,
-                  background: "var(--sw-success, #15803d)",
-                  border: "2px solid var(--sw-card)",
-                }}
-              />
-            )}
-          </button>
-        </div>
-      </header>
+      {/* Portal studio navigation into the blue TopBar when mounted inside PageShell;
+          fall back to a slim 44px inline header in standalone unit tests. */}
+      {topBarSlot ? (
+        createPortal(studioToolbarContent, topBarSlot)
+      ) : (
+        <header
+          style={{
+            height: 44,
+            flexShrink: 0,
+            padding: "0 14px",
+            borderBottom: "1px solid var(--sw-border)",
+            background: "var(--sw-card)",
+            display: "flex",
+            alignItems: "center",
+          }}
+        >
+          {studioToolbarContent}
+        </header>
+      )}
 
       {error && (
         <div
@@ -1813,6 +1893,7 @@ export default function WorkflowsPage() {
           userSelect: draggingSplit ? "none" : "auto",
         }}
       >
+        {expandedPane !== "buddy" && (
         <main
           style={{
             flex: 1,
@@ -1966,196 +2047,150 @@ export default function WorkflowsPage() {
               )}
             </div>
           ) : (
-            /* Rehearsal Stage: Unmistakable Sandbox Drafting-Dot Mat + Full-Height Suspended Sheet */
+            /* Edge-to-Edge Full-Height Sandbox Stage (single unified 38px amber-tinted strip) */
             <div
               style={{
                 flex: 1,
                 minHeight: 0,
+                width: "100%",
                 display: "flex",
                 flexDirection: "column",
-                alignItems: "center",
-                padding: "10px 18px 14px",
-                gap: 8,
                 overflow: "hidden",
-                backgroundColor: "var(--sw-muted)",
-                backgroundImage:
-                  "radial-gradient(rgba(180, 120, 42, 0.22) 1px, transparent 1px)",
-                backgroundSize: "18px 18px",
+                background: "var(--sw-card)",
               }}
             >
-              {/* Engraved Sandbox Mat Strip (Zero extra height inside the chat sheet) */}
-              <div
-                style={{
-                  width: "100%",
-                  maxWidth: 920,
-                  flexShrink: 0,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  padding: "0 4px",
-                  flexWrap: "wrap",
-                }}
-              >
-                <span
+              {/* Single Unified 38px Sandbox + Agent Strip */}
+              {selectedSandboxRoom && (
+                <div
                   style={{
-                    display: "inline-flex",
+                    height: 38,
+                    flexShrink: 0,
+                    padding: "0 14px",
+                    backgroundColor: "rgba(245, 158, 11, 0.06)",
+                    backgroundImage:
+                      "radial-gradient(rgba(180, 120, 42, 0.16) 1px, transparent 1px)",
+                    backgroundSize: "14px 14px",
+                    borderBottom: "1px solid rgba(217, 119, 6, 0.22)",
+                    display: "flex",
                     alignItems: "center",
-                    gap: 6,
-                    fontSize: 10.5,
-                    fontWeight: 600,
-                    letterSpacing: "0.06em",
-                    textTransform: "uppercase",
-                    color: "var(--sw-warning, #b45309)",
+                    justifyContent: "space-between",
+                    gap: 10,
                   }}
                 >
-                  <span
-                    aria-hidden
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: 999,
-                      background: "var(--sw-warning, #b45309)",
-                    }}
-                  />
-                  Sandbox · Dry-run
-                </span>
-
-                {selectedSandboxRoom && (
-                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleSweepSandbox}
-                      style={matActionBtnStyle}
-                      title="Clear simulated messages from this sandbox"
-                    >
-                      <Eraser size={11} aria-hidden /> Reset
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Suspended Full-Height Rehearsal Chat Sheet */}
-              <div
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  width: "100%",
-                  maxWidth: 920,
-                  borderRadius: 16,
-                  border: "1px solid rgba(217, 119, 6, 0.30)",
-                  background: "var(--sw-card)",
-                  boxShadow: "0 8px 28px rgba(27, 24, 23, 0.06)",
-                  display: "flex",
-                  flexDirection: "column",
-                  overflow: "hidden",
-                }}
-              >
-                {/* Quiet 40px Sheet Agent Strip (Option 1A) */}
-                {selectedSandboxRoom && (
                   <div
                     style={{
-                      height: 40,
-                      flexShrink: 0,
-                      padding: "0 16px",
-                      borderBottom: "1px solid var(--sw-border)",
-                      display: "flex",
+                      display: "inline-flex",
                       alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 12,
+                      gap: 8,
+                      minWidth: 0,
+                      overflow: "hidden",
                     }}
                   >
-                    <div
+                    <span
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: 8,
-                        minWidth: 0,
-                        overflow: "hidden",
+                        gap: 5,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        letterSpacing: "0.05em",
+                        textTransform: "uppercase",
+                        color: "var(--sw-warning, #b45309)",
+                        whiteSpace: "nowrap",
                       }}
                     >
-                      <span style={{ fontSize: 11.5, opacity: 0.52, whiteSpace: "nowrap" }}>
-                        In room
-                      </span>
-                      {visibleAgents.length > 0 ? (
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                          {visibleAgents.map((name, idx) => {
-                            const pal = AGENT_AVATAR_PALETTE[idx % AGENT_AVATAR_PALETTE.length];
-                            return (
-                              <span
-                                key={name}
-                                style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: 5,
-                                  fontSize: 12,
-                                  fontWeight: 500,
-                                  padding: "2px 8px 2px 3px",
-                                  borderRadius: 999,
-                                  background: "var(--sw-muted)",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                <span
-                                  aria-hidden
-                                  style={{
-                                    width: 18,
-                                    height: 18,
-                                    borderRadius: 999,
-                                    background: pal.bg,
-                                    color: pal.fg,
-                                    fontSize: 9,
-                                    fontWeight: 700,
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                  }}
-                                >
-                                  {agentInitials(name)}
-                                </span>
-                                @{name}
-                              </span>
-                            );
-                          })}
-                          {extraAgentsCount > 0 && (
-                            <span style={{ fontSize: 11.5, opacity: 0.55 }}>
-                              +{extraAgentsCount}
-                            </span>
-                          )}
-                          {liveGrantsInRoom.map((grantLabel) => (
+                      <span
+                        aria-hidden
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: 999,
+                          background: "var(--sw-warning, #b45309)",
+                        }}
+                      />
+                      Sandbox · Dry-run
+                    </span>
+                    <span aria-hidden style={{ opacity: 0.28 }}>|</span>
+                    {visibleAgents.length > 0 ? (
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                        {visibleAgents.map((name, idx) => {
+                          const pal = AGENT_AVATAR_PALETTE[idx % AGENT_AVATAR_PALETTE.length];
+                          return (
                             <span
-                              key={grantLabel}
+                              key={name}
                               style={{
-                                fontSize: 11,
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 5,
+                                fontSize: 12,
                                 fontWeight: 500,
-                                padding: "2px 7px",
+                                padding: "2px 8px 2px 3px",
                                 borderRadius: 999,
-                                background: "var(--sw-success-muted, rgba(21,128,61,0.12))",
-                                color: "var(--sw-success, #15803d)",
+                                background: "var(--sw-card)",
+                                border: "1px solid var(--sw-border)",
                                 whiteSpace: "nowrap",
                               }}
-                              title="Active connector grant on room agents"
                             >
-                              ✓ {grantLabel}
+                              <span
+                                aria-hidden
+                                style={{
+                                  width: 17,
+                                  height: 17,
+                                  borderRadius: 999,
+                                  background: pal.bg,
+                                  color: pal.fg,
+                                  fontSize: 8.5,
+                                  fontWeight: 700,
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                }}
+                              >
+                                {agentInitials(name)}
+                              </span>
+                              @{name}
                             </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span
-                          style={{
-                            fontSize: 12,
-                            opacity: 0.65,
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                          }}
-                        >
-                          {selectedSandboxRoom.agents.map((a) => `@${a.name}`).join(" · ")} (not started)
-                        </span>
-                      )}
-                    </div>
+                          );
+                        })}
+                        {extraAgentsCount > 0 && (
+                          <span style={{ fontSize: 11.5, opacity: 0.55 }}>
+                            +{extraAgentsCount}
+                          </span>
+                        )}
+                        {liveGrantsInRoom.map((grantLabel) => (
+                          <span
+                            key={grantLabel}
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 500,
+                              padding: "2px 7px",
+                              borderRadius: 999,
+                              background: "var(--sw-success-muted, rgba(21,128,61,0.12))",
+                              color: "var(--sw-success, #15803d)",
+                              whiteSpace: "nowrap",
+                            }}
+                            title="Active connector grant on room agents"
+                          >
+                            ✓ {grantLabel}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span
+                        style={{
+                          fontSize: 12,
+                          opacity: 0.65,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {selectedSandboxRoom.agents.map((a) => `@${a.name}`).join(" · ")} (not started)
+                      </span>
+                    )}
+                  </div>
 
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                     <button
                       type="button"
                       disabled={provisioningAgents || busy}
@@ -2169,8 +2204,45 @@ export default function WorkflowsPage() {
                           ? "Sync agents"
                           : "Start Sandbox agents"}
                     </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleSweepSandbox}
+                      style={matActionBtnStyle}
+                      title="Clear simulated messages from this sandbox"
+                    >
+                      <Eraser size={11} aria-hidden /> Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedPane((prev) => (prev === "main" ? null : "main"))
+                      }
+                      style={subtleInlineActionStyle}
+                      aria-label={expandedPane === "main" ? "Exit full screen sandbox" : "Expand sandbox full screen"}
+                      title={expandedPane === "main" ? "Return to split view (Esc)" : "Expand Sandbox full screen"}
+                    >
+                      {expandedPane === "main" ? (
+                        <Minimize2 size={12} aria-hidden />
+                      ) : (
+                        <Maximize2 size={12} aria-hidden />
+                      )}
+                    </button>
                   </div>
-                )}
+                </div>
+              )}
+
+              {/* Full-Height Rehearsal Content */}
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  width: "100%",
+                  display: "flex",
+                  flexDirection: "column",
+                  overflow: "hidden",
+                }}
+              >
 
                 {/* Compact Trigger/Handoff Confirmation Whisper (shown only when matched) */}
                 {(provisionNotes.length > 0 ||
@@ -2355,29 +2427,39 @@ export default function WorkflowsPage() {
             </div>
           )}
         </main>
+        )}
 
         {/* Draggable Vertical Splitter + Resizable Right-Hand Switch Buddy Panel */}
-        {buddyOpen && (
+        {buddyOpen && expandedPane !== "main" && (
           <>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize Switch Buddy panel"
-              onMouseDown={startResizeBuddy}
-              style={{
-                width: 6,
-                flexShrink: 0,
-                cursor: "col-resize",
-                background: draggingSplit ? "rgba(14, 144, 191, 0.25)" : "transparent",
-                borderLeft: "1px solid var(--sw-border)",
-              }}
-            />
+            {expandedPane !== "buddy" && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize Switch Buddy panel"
+                onMouseDown={startResizeBuddy}
+                style={{
+                  width: 6,
+                  flexShrink: 0,
+                  cursor: "col-resize",
+                  background: draggingSplit ? "rgba(14, 144, 191, 0.25)" : "transparent",
+                  borderLeft: "1px solid var(--sw-border)",
+                }}
+              />
+            )}
             <WorkflowBuddyPane
               workflow={active}
               initialPrompt={pendingBuddyPrompt}
               busy={busy}
               width={buddyWidth}
-              onClose={() => setBuddyOpen(false)}
+              expanded={expandedPane === "buddy"}
+              onToggleExpand={() =>
+                setExpandedPane((prev) => (prev === "buddy" ? null : "buddy"))
+              }
+              onClose={() => {
+                setBuddyOpen(false);
+                setExpandedPane(null);
+              }}
               onSyncWorkflow={syncActiveWorkflow}
               onLinkBuddyRoom={handleLinkBuddyRoom}
               onQuickAddRoom={handleAddRoom}
@@ -2386,6 +2468,47 @@ export default function WorkflowsPage() {
               onBuddyStatusChange={handleBuddyStatusChange}
             />
           </>
+        )}
+
+        {/* Subtle Floating Pill when Switch Buddy is Collapsed so Users Always Know They Can Chat */}
+        {!buddyOpen && (
+          <button
+            type="button"
+            onClick={() => {
+              setBuddyOpen(true);
+              setExpandedPane(null);
+            }}
+            style={{
+              position: "absolute",
+              right: 16,
+              bottom: 66,
+              zIndex: 25,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              height: 34,
+              padding: "0 13px",
+              borderRadius: 999,
+              border: "1px solid var(--sw-border)",
+              background: "var(--sw-card)",
+              color: "var(--sw-foreground)",
+              boxShadow: "0 8px 24px rgba(27, 24, 23, 0.12)",
+              fontSize: 12.5,
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            <span
+              aria-hidden
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: 999,
+                background: buddyOnline ? "var(--sw-success, #15803d)" : "var(--sw-primary)",
+              }}
+            />
+            Chat with Switch
+          </button>
         )}
       </div>
 
@@ -2449,18 +2572,18 @@ const backLinkStyle: React.CSSProperties = {
   whiteSpace: "nowrap",
 };
 
-function textTabStyle(active: boolean): React.CSSProperties {
+function segmentedTabStyle(active: boolean): React.CSSProperties {
   return {
     border: "none",
-    borderBottom: active ? "2px solid var(--sw-foreground)" : "2px solid transparent",
-    background: "transparent",
+    background: active ? "var(--sw-card)" : "transparent",
     color: "var(--sw-foreground)",
-    opacity: active ? 1 : 0.5,
-    fontSize: 13,
+    opacity: active ? 1 : 0.65,
+    fontSize: 12,
     fontWeight: active ? 600 : 500,
-    height: "100%",
-    padding: "0 2px",
+    padding: "4px 11px",
+    borderRadius: 999,
     cursor: "pointer",
+    boxShadow: active ? "0 1px 2px rgba(27, 24, 23, 0.08)" : "none",
     whiteSpace: "nowrap",
   };
 }

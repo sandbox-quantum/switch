@@ -2,7 +2,18 @@ import { ChatPanel } from "@switch-console/chat-ui/components/chat-panel";
 import { findBuddy } from "@switch-console/chat-ui/model/buddy";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { WorkflowDetailView } from "@switch-console/chat-ui/model/workflow-types";
-import { ArrowUp, Check, ChevronDown, FlaskConical, MessageSquarePlus, RefreshCw, Sparkles, X } from "lucide-react";
+import {
+  ArrowUp,
+  Check,
+  ChevronDown,
+  FlaskConical,
+  Maximize2,
+  MessageSquarePlus,
+  Minimize2,
+  RefreshCw,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type AgentListEntry, loadAgents } from "../../data/api";
 import { askBuddy } from "../chats/askBuddy";
@@ -14,6 +25,8 @@ export interface WorkflowBuddyPaneProps {
   initialPrompt: string | null;
   busy: boolean;
   width: number;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   onClose: () => void;
   onSyncWorkflow: () => Promise<void>;
   onLinkBuddyRoom?: (roomId: string | null) => Promise<void>;
@@ -87,6 +100,8 @@ export function WorkflowBuddyPane({
   initialPrompt,
   busy,
   width,
+  expanded = false,
+  onToggleExpand,
   onClose,
   onSyncWorkflow,
   onLinkBuddyRoom,
@@ -104,6 +119,7 @@ export function WorkflowBuddyPane({
     () => workflow.spec.buddy_room_id ?? readStoredBuddyRoomId(workflow.id),
   );
   const [threadMenuOpen, setThreadMenuOpen] = useState(false);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [startingChat, setStartingChat] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [draftInput, setDraftInput] = useState("");
@@ -117,6 +133,7 @@ export function WorkflowBuddyPane({
 
   const autoStartedForRef = useRef<string | null>(null);
   const threadMenuRef = useRef<HTMLDivElement>(null);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!web) return;
@@ -238,28 +255,39 @@ export function WorkflowBuddyPane({
   const buddyThreads =
     web && buddyAgent ? web.chats.chatsOfAgent(buddyAgent.id).slice(0, 12) : [];
 
+  useEffect(() => {
+    if (!actionsMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setActionsMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [actionsMenuOpen]);
+
   const header = (
     <div
       style={{
-        height: 44,
+        height: 38,
         flexShrink: 0,
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
-        padding: "0 14px",
+        padding: "0 12px",
         borderBottom: "1px solid var(--sw-border)",
         gap: 8,
       }}
     >
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 }}>
         <img
           src="/switch-buddy.png"
           alt=""
-          style={{ width: 22, height: 22, borderRadius: 999, objectFit: "cover", flexShrink: 0 }}
+          style={{ width: 20, height: 20, borderRadius: 999, objectFit: "cover", flexShrink: 0 }}
         />
         <span
           style={{
-            fontSize: 13,
+            fontSize: 12.5,
             fontWeight: 600,
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -280,8 +308,123 @@ export function WorkflowBuddyPane({
             title="Live Switch Buddy ready"
           />
         )}
+        {liveMode && buddyRoomId && (
+          <span
+            style={{
+              fontSize: 11,
+              opacity: 0.55,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            · Linked
+          </span>
+        )}
       </div>
       <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+        {liveMode && buddyRoomId && (
+          <div ref={actionsMenuRef} style={{ position: "relative" }}>
+            <button
+              type="button"
+              disabled={startingChat}
+              aria-label="Quick Switch Buddy actions"
+              aria-expanded={actionsMenuOpen}
+              onClick={() => setActionsMenuOpen((prev) => !prev)}
+              title="Run Self-Check or clarify requirements"
+              style={{
+                height: 25,
+                padding: "0 8px",
+                borderRadius: 999,
+                border: "1px solid var(--sw-border)",
+                background: actionsMenuOpen ? "var(--sw-muted)" : "var(--sw-card)",
+                color: "var(--sw-foreground)",
+                fontSize: 11,
+                fontWeight: 500,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                cursor: "pointer",
+              }}
+            >
+              <Sparkles size={11} aria-hidden /> Actions
+            </button>
+            {actionsMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Switch Buddy quick actions"
+                style={{
+                  position: "absolute",
+                  top: 30,
+                  right: 0,
+                  width: 245,
+                  padding: 5,
+                  borderRadius: 12,
+                  border: "1px solid var(--sw-border)",
+                  background: "var(--sw-popover, var(--sw-card))",
+                  boxShadow: "0 16px 36px rgba(27, 24, 23, 0.16)",
+                  zIndex: 70,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 2,
+                }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={startingChat}
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    void sendToRealBuddy(buildSelfCheckPrompt(workflow));
+                  }}
+                  style={{
+                    border: "none",
+                    borderRadius: 8,
+                    padding: "7px 9px",
+                    background: "transparent",
+                    color: "var(--sw-foreground)",
+                    fontSize: 12,
+                    fontWeight: 500,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 7,
+                    textAlign: "left",
+                  }}
+                >
+                  <FlaskConical size={12} aria-hidden /> Run Self-Check &amp; Auto-Refine
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={startingChat}
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    void sendToRealBuddy(
+                      "Inspect this workflow with workflow_get and grill me with concise questions until my rules, triggers, and guardrails are completely clear.",
+                    );
+                  }}
+                  style={{
+                    border: "none",
+                    borderRadius: 8,
+                    padding: "7px 9px",
+                    background: "transparent",
+                    color: "var(--sw-foreground)",
+                    fontSize: 12,
+                    fontWeight: 500,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 7,
+                    textAlign: "left",
+                  }}
+                >
+                  <Sparkles size={12} aria-hidden /> Clarify requirements
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         {liveMode && (
           <div ref={threadMenuRef} style={{ position: "relative" }}>
             <button
@@ -430,6 +573,17 @@ export function WorkflowBuddyPane({
             <RefreshCw size={13} aria-hidden />
           </button>
         )}
+        {onToggleExpand && (
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            title={expanded ? "Return to split view" : "Expand Switch Buddy full screen"}
+            aria-label={expanded ? "Exit full screen Switch Buddy" : "Expand Switch Buddy full screen"}
+            style={iconBtnStyle}
+          >
+            {expanded ? <Minimize2 size={13} aria-hidden /> : <Maximize2 size={13} aria-hidden />}
+          </button>
+        )}
         <button
           type="button"
           onClick={onClose}
@@ -448,11 +602,11 @@ export function WorkflowBuddyPane({
       <aside
         aria-label="Switch Buddy"
         style={{
-          width,
-          flexShrink: 0,
+          ...(expanded ? { flex: 1, width: "100%" } : { width, flexShrink: 0 }),
           display: "flex",
           flexDirection: "column",
           minHeight: 0,
+          minWidth: 0,
           overflow: "hidden",
           background: "var(--sw-card)",
         }}
@@ -476,41 +630,9 @@ export function WorkflowBuddyPane({
         )}
 
         {buddyRoomId ? (
-          <>
-            <div className={`${SHARED_UI_CLASS} flex min-h-0 flex-1 flex-col overflow-hidden`}>
-              <ChatPanel key={buddyRoomId} serverId={WEB_SERVER_ID} roomId={buddyRoomId} />
-            </div>
-            <div
-              style={{
-                padding: "8px 12px",
-                borderTop: "1px solid var(--sw-border)",
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 6,
-              }}
-            >
-              <button
-                type="button"
-                disabled={startingChat}
-                onClick={() => void sendToRealBuddy(buildSelfCheckPrompt(workflow))}
-                style={chipBtnStyle}
-              >
-                <FlaskConical size={11} aria-hidden /> Run Self-Check &amp; Auto-Refine
-              </button>
-              <button
-                type="button"
-                disabled={startingChat}
-                onClick={() =>
-                  void sendToRealBuddy(
-                    "Inspect this workflow with workflow_get and grill me with concise questions until my rules, triggers, and guardrails are completely clear.",
-                  )
-                }
-                style={chipBtnStyle}
-              >
-                Clarify requirements
-              </button>
-            </div>
-          </>
+          <div className={`${SHARED_UI_CLASS} flex min-h-0 flex-1 flex-col overflow-hidden`}>
+            <ChatPanel key={buddyRoomId} serverId={WEB_SERVER_ID} roomId={buddyRoomId} />
+          </div>
         ) : (
           <div
             style={{

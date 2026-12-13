@@ -814,4 +814,37 @@ describe('ChatTimelineView clickable Slack-style threads', () => {
     expect(html).toContain('Hydrated thread reply');
     expect(html).not.toContain('reply to');
   });
+
+  it('collapses long human messages with Show more and badges sandbox sample events', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply({
+      ...message(1, 'me', 'Admin'),
+      body: [
+        '[SANDBOX SAMPLE EVENT] SANDBOX SAMPLE EVENT — Scenario 6',
+        'https://github.com/org/repo/pull/302',
+        '- Title: Add collapsible reaction bar',
+        '- State: open',
+        '- Author: ui-maya',
+        '- Reviews: bob-reviewer (APPROVED)',
+        '- Changed files: 190 LOC',
+      ].join('\n'),
+    });
+    const html = renderToStaticMarkup(
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [],
+          people: [],
+          activities: [],
+          onReply: () => {},
+          entrance: NO_ENTRANCE,
+          direct: false,
+        })
+      )
+    );
+    expect(html).toContain('Simulated');
+    expect(html).toContain('Show more (7 lines)');
+    expect(html).not.toContain('[SANDBOX SAMPLE EVENT]');
+  });
 });
