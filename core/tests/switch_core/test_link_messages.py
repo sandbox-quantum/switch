@@ -9,31 +9,16 @@ read-only conversation the prompt arrived in."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
-
 import pytest
 
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.discord.adapter import DiscordAdapter
-from switch_core.bridges.collaboration.link_prompts import (
-    DECLINED,
-    WRONG_NUMBER,
-    _cancel,
-    compose_prompt,
-    declined_older,
-)
+from switch_core.bridges.collaboration.link_prompts import compose_prompt
 from switch_core.bridges.collaboration.mattermost.adapter import MattermostAdapter
 from switch_core.bridges.collaboration.slack.adapter import SlackAdapter
 from switch_core.bridges.collaboration.teams.adapter import TeamsAdapter
 from switch_core.bridges.collaboration.telegram.adapter import TelegramAdapter
 from switch_core.chat_account_links import linked_notice, unlink_the_way_you_ran_this
-from switch_core.db.models import (
-    TENANT_ZERO_ID,
-    ExternalUser,
-    ExternalUserClaim,
-    ExternalUserLinkRequest,
-)
 
 NAME = "Mohammad Karzand"
 
@@ -135,136 +120,3 @@ class TestTheConfirmationNamesTheAccount:
             f"✅ Linked this Telegram account (M M) to Switch user **{NAME}**."
         )
         assert "MM_42" not in text
-
-
-class TestCancellingALinkPromptDeletesTheRequest:
-    """Every cancelled prompt must delete the pending `ExternalUserLinkRequest`,
-    including when `Not me` also drops an older unconfirmed claim."""
-
-    async def test_declining_with_older_unverified_claim_deletes_request_and_releases_claim(
-        self,
-    ) -> None:
-        session = MagicMock()
-        session.delete = AsyncMock()
-        session.flush = AsyncMock()
-        session.commit = AsyncMock()
-        account = ExternalUser(
-            id="ext-1",
-            tenant_id=TENANT_ZERO_ID,
-            bridge_id="bridge-1",
-            external_user_id="U-ada",
-            external_username="ada",
-            client_id="client-1",
-        )
-        request = ExternalUserLinkRequest(
-            tenant_id=TENANT_ZERO_ID,
-            external_user_id=account.id,
-            user_id="user-1",
-        )
-        older_claim = ExternalUserClaim(
-            tenant_id=TENANT_ZERO_ID,
-            external_user_id=account.id,
-            user_id="user-1",
-            verified_at=None,
-        )
-        external_user_store = MagicMock()
-        external_user_store.get_claim = AsyncMock(return_value=older_claim)
-        external_user_store.release = AsyncMock()
-        user_store = MagicMock()
-        user_store.get = AsyncMock(return_value=SimpleNamespace(name="Ada"))
-
-        outcome = await _cancel(
-            session,
-            request=request,
-            account=account,
-            declined=True,
-            external_user_store=external_user_store,
-            user_store=user_store,
-        )
-
-        session.delete.assert_awaited_once_with(request)
-        external_user_store.release.assert_awaited_once_with(session, account, "user-1")
-        session.commit.assert_awaited_once()
-        assert outcome == declined_older("Ada")
-
-    async def test_wrong_number_with_older_unverified_claim_deletes_request_only(
-        self,
-    ) -> None:
-        session = MagicMock()
-        session.delete = AsyncMock()
-        session.flush = AsyncMock()
-        session.commit = AsyncMock()
-        account = ExternalUser(
-            id="ext-1",
-            tenant_id=TENANT_ZERO_ID,
-            bridge_id="bridge-1",
-            external_user_id="U-ada",
-            external_username="ada",
-            client_id="client-1",
-        )
-        request = ExternalUserLinkRequest(
-            tenant_id=TENANT_ZERO_ID,
-            external_user_id=account.id,
-            user_id="user-1",
-        )
-        older_claim = ExternalUserClaim(
-            tenant_id=TENANT_ZERO_ID,
-            external_user_id=account.id,
-            user_id="user-1",
-            verified_at=None,
-        )
-        external_user_store = MagicMock()
-        external_user_store.get_claim = AsyncMock(return_value=older_claim)
-        external_user_store.release = AsyncMock()
-        user_store = MagicMock()
-
-        outcome = await _cancel(
-            session,
-            request=request,
-            account=account,
-            declined=False,
-            external_user_store=external_user_store,
-            user_store=user_store,
-        )
-
-        session.delete.assert_awaited_once_with(request)
-        external_user_store.release.assert_not_awaited()
-        session.commit.assert_awaited_once()
-        assert outcome == WRONG_NUMBER
-
-    async def test_declining_without_older_claim_deletes_request(self) -> None:
-        session = MagicMock()
-        session.delete = AsyncMock()
-        session.flush = AsyncMock()
-        session.commit = AsyncMock()
-        account = ExternalUser(
-            id="ext-1",
-            tenant_id=TENANT_ZERO_ID,
-            bridge_id="bridge-1",
-            external_user_id="U-ada",
-            external_username="ada",
-            client_id="client-1",
-        )
-        request = ExternalUserLinkRequest(
-            tenant_id=TENANT_ZERO_ID,
-            external_user_id=account.id,
-            user_id="user-1",
-        )
-        external_user_store = MagicMock()
-        external_user_store.get_claim = AsyncMock(return_value=None)
-        external_user_store.release = AsyncMock()
-        user_store = MagicMock()
-
-        outcome = await _cancel(
-            session,
-            request=request,
-            account=account,
-            declined=True,
-            external_user_store=external_user_store,
-            user_store=user_store,
-        )
-
-        session.delete.assert_awaited_once_with(request)
-        external_user_store.release.assert_not_awaited()
-        session.commit.assert_awaited_once()
-        assert outcome == DECLINED

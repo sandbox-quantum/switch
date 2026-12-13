@@ -98,20 +98,18 @@ class AgentAdmission:
             if not await line.take(WAIT_S):
                 await self._turn_away(scope, receive, send, caller, "caller")
                 return
-        finally:
-            if line.idle and self._callers.get(caller) is line:
-                del self._callers[caller]
-        try:
-            left = WAIT_S - (time.monotonic() - started)
-            if not await self._process.take(left):
-                await self._turn_away(scope, receive, send, caller, "process")
-                return
             try:
-                await self.app(scope, receive, send)
+                left = WAIT_S - (time.monotonic() - started)
+                if not await self._process.take(left):
+                    await self._turn_away(scope, receive, send, caller, "process")
+                    return
+                try:
+                    await self.app(scope, receive, send)
+                finally:
+                    self._process.give_back()
             finally:
-                self._process.give_back()
+                line.give_back()
         finally:
-            line.give_back()
             if line.idle and self._callers.get(caller) is line:
                 del self._callers[caller]
 

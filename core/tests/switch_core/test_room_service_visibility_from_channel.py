@@ -150,12 +150,10 @@ async def test_an_existing_channel_is_believed_over_the_caller(
 async def test_a_channel_the_platform_delivered_follows_it(world: Any) -> None:
     make, bridge = world
     room = await make(
-        existing_type="direct",
         bridge_id=bridge,
         external_channel_id="dm-1",
         channel_type="direct",
         created_by_kind="system",
-        acting_is_operator=True,
     )
     assert room.read_visibility == "private"
 

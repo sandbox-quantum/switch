@@ -245,7 +245,9 @@ class RoomCreateConfig(BaseModel):
     acting_is_admin: bool = False
     acting_is_operator: bool = False
     # Not derivable from `created_by`, which holds the *agent's owner* on the
-    # agent path. Stamped into the room's metadata so it survives.
+    # agent path. Stamped into the room's metadata so it survives. `system` is
+    # a channel the platform delivered to the bridge, so it is the one kind
+    # whose `external_channel_id` the bridge is not asked to vouch for.
     created_by_kind: Literal["user", "agent", "system"] = "user"
     # Provisioned from a room template rather than created directly.
     from_template: bool = False
@@ -1468,12 +1470,17 @@ class RoomService:
             if collaboration_core is None:
                 raise ValueError(f"Bridge not running: {bridge_id}")
 
-        # An existing channel named by the caller has to be shown to be this
-        # bridge's, and to be free and usable — asked even when the caller also
-        # gave its type. What it is comes from the platform too, not from the
-        # caller: a private channel bound as public would show its messages to
-        # the whole workspace.
-        bound_by_id = collaboration_core is not None and external_channel_id is not None
+        # A channel the platform delivered to this bridge is its own by
+        # construction; one named by the caller has to be shown to be, and to
+        # be free and usable — asked even when the caller also gave its type.
+        # What it is comes from the platform too, not from the caller: a
+        # private channel bound as public would show its messages to the
+        # whole workspace.
+        bound_by_id = (
+            collaboration_core is not None
+            and external_channel_id is not None
+            and config.created_by_kind != "system"
+        )
         if bound_by_id:
             assert collaboration_core is not None and external_channel_id is not None
             await self._check_existing_channel(
@@ -1483,6 +1490,14 @@ class RoomService:
                 acting_user_id=config.acting_user_id,
                 acting_is_operator=config.acting_is_operator,
             )
+            channel_type = await collaboration_core.adapter.get_channel_type(
+                external_channel_id
+            )
+        elif (
+            collaboration_core
+            and external_channel_id is not None
+            and channel_type is None
+        ):
             channel_type = await collaboration_core.adapter.get_channel_type(
                 external_channel_id
             )
