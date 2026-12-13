@@ -122,7 +122,7 @@ function ExpiryBadge({ expiresAt }: { expiresAt: string | null }) {
  * secrets given to it, a dialog to give one, and when its sessions were
  * delivered them. The app reads and changes them; a change resolves once
  * what is shown is read again. Sealing is the app's: `sealing.ready` says it
- * has a key it may seal to, and `sealing.note` shows which.
+ * has a key it may seal to, and `sealing.note` says why not when it has none.
  */
 export function AgentSecretsTab({
   agentId,
@@ -469,7 +469,6 @@ export function AgentSecretsTab({
         agentName={agentName}
         canAdd={canAdd}
         owned={owned}
-        sealingNote={sealing.note}
         checkName={checkName}
         give={async (input) => answered(await give(input))}
         onGiven={(said) => {
@@ -547,7 +546,6 @@ function GiveSecretDialog({
   agentName,
   canAdd,
   owned,
-  sealingNote,
   checkName,
   give,
   onGiven,
@@ -559,7 +557,6 @@ function GiveSecretDialog({
   /** Whether there is a machine key to seal to. */
   canAdd: boolean;
   owned: AgentSecret[];
-  sealingNote: ReactNode;
   checkName: (name: string) => Promise<string | null>;
   give: (input: GiveAgentSecretInput) => Promise<void>;
   /** Says what was given, once the dialog closed. */
@@ -708,7 +705,6 @@ function GiveSecretDialog({
                 )}
               </div>
             )}
-            {sealingNote}
           </DialogContentArea>
           {error && (
             <p role="alert" className="px-6 pb-2 text-xs text-destructive">

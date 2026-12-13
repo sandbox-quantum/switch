@@ -67,7 +67,7 @@ function renderTab(
         secrets={read(extra.secrets ?? [])}
         deliveries={read(extra.deliveries ?? [])}
         requests={read(extra.requests ?? [])}
-        sealing={{ ready: extra.ready ?? true, note: <p>Sealed to build-box’s key.</p> }}
+        sealing={{ ready: extra.ready ?? true, note: <p>build-box keeps no key yet.</p> }}
         checkName={async (name) =>
           name.toUpperCase().startsWith('SWITCH_') ? 'is reserved for Switch' : null
         }
@@ -261,7 +261,7 @@ describe("an agent's Secrets section", () => {
 
   it('cannot add without a key to seal to, or a machine, and says why', () => {
     renderTab({ ready: false });
-    expect(screen.getByText('Sealed to build-box’s key.')).toBeInTheDocument();
+    expect(screen.getByText('build-box keeps no key yet.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add secret' })).toBeDisabled();
     cleanup();
     renderTab({ machineName: null });
@@ -344,6 +344,7 @@ describe("an agent's Secrets section", () => {
     expect(screen.getByText(/does not revoke the key at its vendor/)).toBeInTheDocument();
     expect(screen.getByText('The agent gets it as the variable NAME.')).toBeInTheDocument();
     expect(within(screen.getByRole('dialog')).queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('build-box keeps no key yet.')).toBeNull();
   });
 });
 

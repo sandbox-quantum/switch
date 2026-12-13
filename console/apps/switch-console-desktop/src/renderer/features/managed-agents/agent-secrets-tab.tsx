@@ -24,7 +24,7 @@ export function useAgentSecrets(serverId: string) {
 /**
  * A managed agent's Secrets section: its owner's secrets given to it, sealed
  * in the main process to its machine's key as a provider login is
- * (`giveAgentSecret`), with the key's fingerprint shown and checked first.
+ * (`giveAgentSecret`), with the key checked first.
  */
 export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
   const { serverId, agentId } = agent;
