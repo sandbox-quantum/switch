@@ -43,7 +43,9 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
     target_path = (
         SKILL_MAIN_PATH
         if path is None or not path.strip()
-        else normalize_skill_file_path(path.strip(), allow_main=True)
+        else normalize_skill_file_path(
+            path.strip(), allow_main=True, enforce_allowlist=False
+        )
     )
     agent_id = get_agent_id()
     protocol = get_protocol()

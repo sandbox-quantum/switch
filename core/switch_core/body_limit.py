@@ -34,6 +34,12 @@ _UPLOAD_ROUTES = (
     re.compile(r"^/agents/[^/]+/rooms/[^/]+/media$"),
     re.compile(r"^/gateway/chats/[^/]+/attachments$"),
 )
+# Skill import / re-import accept up to a 25 MB zip archive (plus multipart framing).
+_SKILL_IMPORT_ROUTES = (
+    re.compile(r"^/gateway/skills/import$"),
+    re.compile(r"^/gateway/skills/[^/]+/reimport$"),
+)
+SKILL_IMPORT_BODY_MAX_BYTES = 26 * 1024 * 1024
 # Controllers read refusals from the management error envelope; everything
 # else on this app reads FastAPI's `detail`.
 _MANAGEMENT_PREFIX = "/v1/management/"
@@ -77,6 +83,10 @@ def is_upload_route(method: str, path: str) -> bool:
     return method == "POST" and any(route.match(path) for route in _UPLOAD_ROUTES)
 
 
+def is_skill_import_route(method: str, path: str) -> bool:
+    return method == "POST" and any(route.match(path) for route in _SKILL_IMPORT_ROUTES)
+
+
 class BodyLimit:
     def __init__(
         self, app: ASGIApp, *, request_max_bytes: int, upload_max_bytes: int
@@ -91,11 +101,12 @@ class BodyLimit:
             return
         method = scope.get("method", "GET")
         path = scope.get("path", "")
-        limit = (
-            self._upload_max_bytes
-            if is_upload_route(method, path)
-            else self._request_max_bytes
-        )
+        if is_upload_route(method, path):
+            limit = self._upload_max_bytes
+        elif is_skill_import_route(method, path):
+            limit = max(self._request_max_bytes, SKILL_IMPORT_BODY_MAX_BYTES)
+        else:
+            limit = self._request_max_bytes
         declared = _content_length(scope)
         if declared is not None and (not declared.isdigit() or int(declared) > limit):
             _log_refusal(method, limit)

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.observability.catalogue import TRUST_CHECK_FAILURES
+from switch_core.observability.metrics import metrics
 from switch_core.trust.client import (
     TRUST_MESSAGE_TEXT_LIMIT,
     GuardrailsCheckError,
@@ -22,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 SKILLS_TRUST_CHUNK_SIZE = TRUST_MESSAGE_TEXT_LIMIT
 SKILLS_TRUST_CHUNK_OVERLAP = 500
+SKILLS_TRUST_TOTAL_TIMEOUT_SECONDS = 30.0
 
 _skills_trust_client: TrustClient = NullTrustClient()
 
@@ -101,31 +106,37 @@ def _describe_findings(result: TrustCheckResult) -> str:
 
 async def check_skill_bundle_trust(
     *,
-    sessions: async_sessionmaker[AsyncSession] | None,
+    sessions: async_sessionmaker[AsyncSession],
     tenant_id: str,
     slug: str,
     title: str,
     description: str,
     content: str,
     files: dict[str, str] | None,
+    skill_id: str | None = None,
     client: TrustClient | None = None,
     room_id: str | None = None,
     role: Role = "user",
+    deadline_seconds: float = SKILLS_TRUST_TOTAL_TIMEOUT_SECONDS,
 ) -> SkillTrustOutcome:
     """Run Switch Trust over skill metadata, SKILL.md, and all companion files.
 
     - Any ``blocked`` or ``redacted`` chunk raises ``SkillTrustBlockedError``
       so nothing is written to the database.
-    - Any ``errored`` or failed chunk returns ``status="errored"`` (never
-      ``"clean"``).
+    - Any ``errored``, timed-out, or failed chunk returns ``status="errored"``
+      (never ``"clean"``) and increments ``TRUST_CHECK_FAILURES``.
     - Any ``alerted`` chunk (with no errors) returns ``status="alerted"``.
     - When Trust is inactive for the tenant, returns ``status=None``.
     """
+    if sessions is None:
+        raise RuntimeError("session_factory is required for Switch Trust skill checks")
+
     active_client = client if client is not None else _skills_trust_client
     if not await trust_is_active(active_client, tenant_id):
         return SkillTrustOutcome(status=None, note=None)
 
     session_id = room_id or skills_trust_session_id(tenant_id)
+    audit_target_id = skill_id or slug
     sorted_files = sorted((files or {}).items())
     metadata_lines = [
         f"slug: {slug}",
@@ -143,42 +154,52 @@ async def check_skill_bundle_trust(
 
     had_errored = False
     alert_notes: list[str] = []
+    deadline = time.monotonic() + deadline_seconds
 
     for file_path, text in segments:
         for chunk in iter_overlapping_chunks(text):
-            try:
-                result = await active_client.check(
-                    tenant_id=tenant_id,
-                    role=role,
-                    room_id=session_id,
-                    content=chunk,
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning(
+                    "Switch Trust skill check deadline exceeded for %s (%s)",
+                    slug,
+                    file_path or "metadata",
                 )
-            except GuardrailsCheckError as exc:
+                metrics().increment(TRUST_CHECK_FAILURES, {"reason": "timeout"})
+                had_errored = True
+                break
+            try:
+                result = await asyncio.wait_for(
+                    active_client.check(
+                        tenant_id=tenant_id,
+                        role=role,
+                        room_id=session_id,
+                        content=chunk,
+                    ),
+                    timeout=remaining,
+                )
+            except (TimeoutError, GuardrailsCheckError) as exc:
                 logger.warning(
                     "Switch Trust skill check errored for %s (%s): %s",
                     slug,
                     file_path or "metadata",
                     exc,
                 )
+                reason = "timeout" if isinstance(exc, TimeoutError) else "error"
+                metrics().increment(TRUST_CHECK_FAILURES, {"reason": reason})
                 had_errored = True
                 continue
 
-            if result.outcome != "ok" and sessions is not None:
-                try:
-                    await record_verdict(
-                        sessions,
-                        result,
-                        tenant_id=tenant_id,
-                        role=role,
-                        room_id=session_id,
-                        target_type="skill",
-                    )
-                except Exception:
-                    logger.warning(
-                        "Failed to record Switch Trust verdict for skill %s",
-                        slug,
-                        exc_info=True,
-                    )
+            if result.outcome != "ok":
+                await record_verdict(
+                    sessions,
+                    result,
+                    tenant_id=tenant_id,
+                    role=role,
+                    room_id=session_id,
+                    target_type="skill",
+                    target_id=audit_target_id,
+                )
 
             if result.outcome in {"blocked", "redacted"}:
                 reason = _describe_findings(result)
@@ -190,11 +211,14 @@ async def check_skill_bundle_trust(
                     reason=reason,
                 )
             if result.outcome == "errored":
+                metrics().increment(TRUST_CHECK_FAILURES, {"reason": "error"})
                 had_errored = True
             elif result.outcome == "alerted":
                 note = _describe_findings(result)
                 if note not in alert_notes:
                     alert_notes.append(note)
+        if deadline - time.monotonic() <= 0:
+            break
 
     if had_errored:
         return SkillTrustOutcome(

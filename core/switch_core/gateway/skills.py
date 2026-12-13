@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from typing import Annotated, Any, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -135,6 +137,7 @@ class SkillSummary(BaseModel):
     file_count: int = 1
     source_url: str | None = None
     source_kind: str | None = None
+    imported_at: str | None = None
     trust_status: str | None = None
     trust_note: str | None = None
     created_at: str
@@ -212,6 +215,7 @@ class SkillReimportConfirmationResponse(BaseModel):
     skipped_files: list[SkillImportSkippedFile] = Field(default_factory=list)
     renamed_from: str | None = None
     edited_since_import: bool = False
+    description_preserved: bool = False
     attached_agents: list[SkillAttachedAgent] = Field(default_factory=list)
 
 
@@ -296,7 +300,9 @@ class SkillUpdateRequest(BaseModel):
     @field_validator("files")
     @classmethod
     def _files_ok(cls, v: dict[str, str] | None) -> dict[str, str] | None:
-        return validate_skill_files(v)
+        # Allowlist is checked in update_skill against already-stored paths so
+        # legacy files (e.g. scripts/run.py) can still be saved unchanged.
+        return validate_skill_files(v, enforce_allowlist=False)
 
 
 def _to_summary(
@@ -317,6 +323,7 @@ def _to_summary(
         file_count=file_count,
         source_url=skill.source_url,
         source_kind=skill.source_kind,
+        imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
         trust_status=skill.trust_status,
         trust_note=skill.trust_note,
         created_at=str(skill.created_at),
@@ -378,6 +385,7 @@ def _to_detail(
         file_count=bundle.file_count,
         source_url=skill.source_url,
         source_kind=skill.source_kind,
+        imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
         trust_status=skill.trust_status,
         trust_note=skill.trust_note,
         created_at=str(skill.created_at),
@@ -583,6 +591,8 @@ async def _parse_import_request(
         if not raw_url:
             raise HTTPException(status_code=400, detail="GitHub URL is required")
         await _require_github_import_allowed(session, config)
+        # Release any open read transaction before making an outbound GitHub fetch.
+        await session.commit()
         policy = OutboundPolicy.parse(config.outbound_allowed_private_hosts)
         try:
             bundle = await import_from_github(raw_url, outbound_policy=policy)
@@ -592,12 +602,33 @@ async def _parse_import_request(
 
     if content_type.startswith("multipart/form-data"):
         form = await request.form()
+        raw_locally_skipped = form.get("locally_skipped")
+        locally_skipped: list[SkillImportSkippedFile] = []
+        if isinstance(raw_locally_skipped, str) and raw_locally_skipped.strip():
+            try:
+                parsed_skipped = json.loads(raw_locally_skipped)
+                if isinstance(parsed_skipped, list):
+                    for item in parsed_skipped[:200]:
+                        if (
+                            isinstance(item, dict)
+                            and isinstance(item.get("path"), str)
+                            and isinstance(item.get("reason"), str)
+                        ):
+                            locally_skipped.append(
+                                SkillImportSkippedFile(
+                                    path=item["path"][:300],
+                                    reason=item["reason"][:200],
+                                )
+                            )
+            except (ValueError, TypeError):
+                pass
         opts: dict[str, Any] = {
             "confirm_skipped": _parse_bool_flag(form.get("confirm_skipped")),
             "confirm": _parse_bool_flag(form.get("confirm")),
             "preview": _parse_bool_flag(form.get("preview")),
             "title": str(form.get("title") or "").strip() or None,
             "slug": str(form.get("slug") or "").strip() or None,
+            "locally_skipped": locally_skipped,
         }
         zip_item = form.get("file")
         if isinstance(zip_item, UploadFile):
@@ -617,7 +648,7 @@ async def _parse_import_request(
             item for item in form.getlist("files") if isinstance(item, UploadFile)
         ]
         raw_paths = [str(p) for p in form.getlist("paths")]
-        if upload_files:
+        if upload_files or locally_skipped:
             entries: list[tuple[str, bytes]] = []
             total_bytes = 0
             try:
@@ -835,33 +866,8 @@ async def import_skill(
     preview_only = _parse_bool_flag(opts.get("preview"))
     confirm_skipped = _parse_bool_flag(opts.get("confirm_skipped"))
 
-    if preview_only or (bundle.skipped_files and not confirm_skipped):
-        preview_list, total_bytes = _preview_files(bundle.content, bundle.files)
-        resp = SkillImportConfirmationResponse(
-            requires_confirmation=True,
-            slug=base_slug,
-            suggested_slug=suggested_slug,
-            existing_skill_id=existing_skill_id,
-            title=final_title,
-            description=bundle.description,
-            source_url=bundle.source_url,
-            source_kind=bundle.source_kind,
-            files=preview_list,
-            total_size_bytes=total_bytes,
-            skipped_files=[
-                SkillImportSkippedFile(path=s.path, reason=s.reason)
-                for s in bundle.skipped_files
-            ],
-        )
-        return JSONResponse(status_code=200, content=resp.model_dump())
-
     final_slug = base_slug if explicit_slug else suggested_slug
-    if explicit_slug and existing_skill_id is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"You already have a skill named '{final_slug}'",
-        )
-
+    # Run full validation BEFORE returning preview so preview never passes what save refuses.
     try:
         canonical_content = render_skill_markdown(
             final_slug,
@@ -875,7 +881,44 @@ async def import_skill(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    all_skipped: list[SkillImportSkippedFile] = [
+        SkillImportSkippedFile(path=s.path, reason=s.reason)
+        for s in bundle.skipped_files
+    ]
+    seen_skipped = {s.path for s in all_skipped}
+    for local_s in opts.get("locally_skipped") or []:
+        if local_s.path not in seen_skipped:
+            seen_skipped.add(local_s.path)
+            all_skipped.append(local_s)
+
+    if preview_only or (all_skipped and not confirm_skipped):
+        preview_list, total_bytes = _preview_files(canonical_content, bundle.files)
+        resp = SkillImportConfirmationResponse(
+            requires_confirmation=True,
+            slug=base_slug,
+            suggested_slug=suggested_slug,
+            existing_skill_id=existing_skill_id,
+            title=final_title,
+            description=bundle.description,
+            source_url=bundle.source_url,
+            source_kind=bundle.source_kind,
+            files=preview_list,
+            total_size_bytes=total_bytes,
+            skipped_files=all_skipped,
+        )
+        return JSONResponse(status_code=200, content=resp.model_dump())
+
+    if explicit_slug and existing_skill_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"You already have a skill named '{final_slug}'",
+        )
+
     tenant_id = require_tenant_id()
+    owner_id = user.id
+    owner_name = user.name
+    # Close read transaction before calling Switch Trust.
+    await session.commit()
     try:
         trust = await check_skill_bundle_trust(
             sessions=session_factory,
@@ -895,10 +938,11 @@ async def import_skill(
         slug=final_slug,
         title=final_title,
         description=bundle.description,
-        owner_id=user.id,
+        owner_id=owner_id,
         source_url=bundle.source_url,
         source_kind=bundle.source_kind,
         imported_content_sha256=imported_sha,
+        imported_at=datetime.now(UTC),
         trust_status=trust.status,
         trust_note=trust.note,
     )
@@ -916,7 +960,7 @@ async def import_skill(
                 detail=f"You already have a skill named '{final_slug}'",
             ) from exc
         raise
-    detail = _to_detail(created, owner_name=user.name, attached_agents=[])
+    detail = _to_detail(created, owner_name=owner_name, attached_agents=[])
     return JSONResponse(status_code=201, content=detail.model_dump())
 
 
@@ -946,12 +990,20 @@ async def reimport_skill(
         else None
     )
 
+    # Never silently blank a written description when the new SKILL.md has none.
+    description_preserved = bool(
+        not imported.description and existing_skill.description
+    )
+    effective_description = (
+        imported.description if imported.description else existing_skill.description
+    )
+
     try:
         canonical_content = render_skill_markdown(
             existing_skill.slug,
-            imported.description,
+            effective_description,
             imported.content,
-            fallback_to_frontmatter=not bool(imported.description),
+            fallback_to_frontmatter=not bool(effective_description),
         )
         validate_skill_content(canonical_content)
         validate_skill_files(imported.files)
@@ -972,6 +1024,11 @@ async def reimport_skill(
         SkillImportSkippedFile(path=s.path, reason=s.reason)
         for s in imported.skipped_files
     ]
+    seen_skipped = {s.path for s in skipped_payload}
+    for local_s in opts.get("locally_skipped") or []:
+        if local_s.path not in seen_skipped:
+            seen_skipped.add(local_s.path)
+            skipped_payload.append(local_s)
 
     if not confirm:
         preview_list, total_bytes = _preview_files(canonical_content, imported.files)
@@ -989,6 +1046,7 @@ async def reimport_skill(
             skipped_files=skipped_payload,
             renamed_from=renamed_from,
             edited_since_import=edited,
+            description_preserved=description_preserved,
             attached_agents=[
                 SkillAttachedAgent(
                     id=a.id,
@@ -1002,16 +1060,22 @@ async def reimport_skill(
         return JSONResponse(status_code=200, content=resp.model_dump())
 
     tenant_id = require_tenant_id()
-    next_title = imported.title or existing_skill.title
+    # Keep the person's title on re-import; close read transaction before Trust call.
+    existing_id = existing_skill.id
+    existing_slug = existing_skill.slug
+    kept_title = existing_skill.title
+    owner_name = user.name
+    await session.commit()
     try:
         trust = await check_skill_bundle_trust(
             sessions=session_factory,
             tenant_id=tenant_id,
-            slug=existing_skill.slug,
-            title=next_title,
-            description=imported.description,
+            slug=existing_slug,
+            title=kept_title,
+            description=effective_description,
             content=canonical_content,
             files=imported.files,
+            skill_id=existing_id,
         )
     except SkillTrustBlockedError as exc:
         _raise_trust_blocked(exc)
@@ -1019,25 +1083,28 @@ async def reimport_skill(
     imported_sha = compute_skill_bundle_sha256(canonical_content, imported.files)
     updated = await store.update_fields(
         session,
-        existing_skill.id,
-        title=next_title,
-        description=imported.description,
+        existing_id,
+        title=kept_title,
+        description=effective_description,
         content=canonical_content,
         files=imported.files,
         source_url=imported.source_url,
         source_kind=imported.source_kind,
         imported_content_sha256=imported_sha,
+        imported_at=datetime.now(UTC),
         trust_status=trust.status,
         trust_note=trust.note,
         update_source=True,
         update_trust=True,
     )
+    agents = await store.list_skill_agents(session, updated.skill.id)
+    support = await _controller_skill_support(session, [a.id for a in agents])
     revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
     await session.commit()
     _nudge_after_commit(revisions)
 
     detail = _to_detail(
-        updated, owner_name=user.name, attached_agents=agents, skill_support=support
+        updated, owner_name=owner_name, attached_agents=agents, skill_support=support
     )
     result = SkillReimportResultResponse(
         **detail.model_dump(),
@@ -1087,8 +1154,8 @@ async def create_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillDetail:
     assert body.slug is not None
     existing = await store.get_by_owner_slug(session, user.id, body.slug)
@@ -1111,6 +1178,9 @@ async def create_skill(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     tenant_id = require_tenant_id()
     title = (body.title or "").strip() or body.slug
+    owner_id = user.id
+    owner_name = user.name
+    await session.commit()
     try:
         trust = await check_skill_bundle_trust(
             sessions=session_factory,
@@ -1128,7 +1198,7 @@ async def create_skill(
         slug=body.slug,
         title=title,
         description=description,
-        owner_id=user.id,
+        owner_id=owner_id,
         source_kind="manual",
         trust_status=trust.status,
         trust_note=trust.note,
@@ -1147,7 +1217,7 @@ async def create_skill(
                 detail=f"You already have a skill named '{body.slug}'",
             ) from exc
         raise
-    return _to_detail(created, owner_name=user.name, attached_agents=[])
+    return _to_detail(created, owner_name=owner_name, attached_agents=[])
 
 
 @router.get("/skills/{skill_id}", response_model=SkillDetail)
@@ -1178,8 +1248,8 @@ async def update_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     session_factory: Annotated[
-        async_sessionmaker[AsyncSession] | None, Depends(get_session_factory)
-    ] = None,
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
 ) -> SkillDetail:
     bundle = await _require_owned_bundle(session, store, skill_id, user)
     skill = bundle.skill
@@ -1222,6 +1292,12 @@ async def update_skill(
             else bundle.content
         )
         next_files = dict(body.files) if body.files is not None else dict(bundle.files)
+        if body.files is not None:
+            validate_skill_files(
+                next_files,
+                enforce_allowlist=True,
+                allowed_existing_paths=set(bundle.files.keys()),
+            )
         validate_skill_content(next_content)
         validate_skill_total_bytes(next_content, next_files)
     except ValueError as exc:
@@ -1252,6 +1328,11 @@ async def update_skill(
                 )
     next_title = (body.title.strip() or next_slug) if body.title is not None else None
     effective_title = next_title if next_title is not None else skill.title
+    target_skill_id = skill.id
+    prev_slug = skill.slug
+    prev_desc = skill.description
+    owner_name = user.name
+    await session.commit()
     try:
         trust = await check_skill_bundle_trust(
             sessions=session_factory,
@@ -1261,16 +1342,17 @@ async def update_skill(
             description=next_desc,
             content=next_content,
             files=next_files,
+            skill_id=target_skill_id,
         )
     except SkillTrustBlockedError as exc:
         _raise_trust_blocked(exc)
     try:
         updated = await store.update_fields(
             session,
-            skill.id,
-            slug=next_slug if next_slug != skill.slug else None,
+            target_skill_id,
+            slug=next_slug if next_slug != prev_slug else None,
             title=next_title,
-            description=next_desc if next_desc != skill.description else None,
+            description=next_desc if next_desc != prev_desc else None,
             content=next_content if content_changed else None,
             files=body.files,
             trust_status=trust.status,
@@ -1291,7 +1373,7 @@ async def update_skill(
     _nudge_after_commit(revisions)
     support = await _controller_skill_support(session, [a.id for a in agents])
     return _to_detail(
-        updated, owner_name=user.name, attached_agents=agents, skill_support=support
+        updated, owner_name=owner_name, attached_agents=agents, skill_support=support
     )
 
 

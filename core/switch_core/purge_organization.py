@@ -351,7 +351,7 @@ def _print_trust(plan: PurgePlan, trust: TrustErasure) -> None:
             "An earlier run deleted the organization with its Switch Trust "
             "settings, so there is nothing left to send a deletion with. If it "
             "connected a policy, ask Switch Trust to delete these "
-            f"{len(trust.left_by_hand)} room session(s):"
+            f"{len(trust.left_by_hand)} session(s):"
         )
         for session_id in trust.left_by_hand:
             print(f"    - {session_id}")
@@ -368,7 +368,7 @@ def _print_trust(plan: PurgePlan, trust: TrustErasure) -> None:
         )
         print(
             f"  Switch Trust: {trust.deleted + trust.deleted_earlier} of "
-            f"{len(plan.trust_sessions)} room session(s) deleted{earlier}."
+            f"{len(plan.trust_sessions)} session(s) deleted{earlier}."
         )
         for session_id, error in trust.failed:
             print(f"  ERROR: Switch Trust session {session_id}: {error}")
@@ -406,7 +406,7 @@ async def _print_dry_run_elsewhere(
     if trust_configured:
         print(
             "\nSwitch Trust: before anything in Switch is deleted, delete what it "
-            f"holds for {len(plan.trust_sessions)} room session(s), with the "
+            f"holds for {len(plan.trust_sessions)} session(s), with the "
             "organization's own policy settings. If any deletion fails, nothing "
             "in Switch is deleted and the purge exits 1."
         )
@@ -414,7 +414,7 @@ async def _print_dry_run_elsewhere(
         print(
             "\nSwitch Trust: the organization's settings went with it in an "
             "earlier run, so this tool can no longer delete anything there. Of "
-            f"its {len(plan.trust_sessions)} room session(s), any an earlier "
+            f"its {len(plan.trust_sessions)} session(s), any an earlier "
             "run did not delete there will be listed for a person to have "
             "deleted, and the purge exits 4."
         )

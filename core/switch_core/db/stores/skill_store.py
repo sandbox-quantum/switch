@@ -200,6 +200,7 @@ class SkillStore:
         source_url: str | None = None,
         source_kind: str | None = None,
         imported_content_sha256: str | None = None,
+        imported_at: datetime | None = None,
         trust_status: str | None = None,
         trust_note: str | None = None,
         update_trust: bool = False,
@@ -220,6 +221,7 @@ class SkillStore:
             skill.source_url = source_url
             skill.source_kind = source_kind
             skill.imported_content_sha256 = imported_content_sha256
+            skill.imported_at = imported_at
         if update_trust:
             skill.trust_status = trust_status
             skill.trust_note = trust_note

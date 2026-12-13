@@ -150,7 +150,9 @@ def classify_skill_file_path_issue(
     return None
 
 
-def normalize_skill_file_path(rel_path: str, *, allow_main: bool = False) -> str:
+def normalize_skill_file_path(
+    rel_path: str, *, allow_main: bool = False, enforce_allowlist: bool = True
+) -> str:
     """Validate and normalize a relative path inside a skill bundle."""
     if (
         not rel_path
@@ -173,9 +175,10 @@ def normalize_skill_file_path(rel_path: str, *, allow_main: bool = False) -> str
         if allow_main:
             return "SKILL.md"
         raise ValueError("SKILL.md is the main file. Choose another name.")
-    issue = classify_skill_file_path_issue(normalized, allow_main=allow_main)
-    if issue is not None:
-        raise ValueError(issue[1])
+    if enforce_allowlist:
+        issue = classify_skill_file_path_issue(normalized, allow_main=allow_main)
+        if issue is not None:
+            raise ValueError(issue[1])
     return normalized
 
 
@@ -205,19 +208,33 @@ def check_skill_file_collisions(paths: list[str]) -> None:
             )
 
 
-def validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
+def validate_skill_files(
+    value: dict[str, str] | None,
+    *,
+    enforce_allowlist: bool = True,
+    allowed_existing_paths: set[str] | None = None,
+) -> dict[str, str] | None:
     if value is None:
         return None
     if len(value) > MAX_SKILL_EXTRA_FILES:
         raise ValueError(
             f"skill files must contain at most {MAX_SKILL_EXTRA_FILES} extra files"
         )
+    existing = allowed_existing_paths or set()
     normalized_files: dict[str, str] = {}
     seen_lower: dict[str, str] = {}
     for rel_path, file_content in value.items():
         if "\x00" in file_content:
             raise ValueError(f"binary skill file {rel_path!r} is not supported yet")
-        normalized = normalize_skill_file_path(rel_path, allow_main=False)
+        safe_path = normalize_skill_file_path(
+            rel_path, allow_main=False, enforce_allowlist=False
+        )
+        if enforce_allowlist and safe_path not in existing:
+            normalized = normalize_skill_file_path(
+                rel_path, allow_main=False, enforce_allowlist=True
+            )
+        else:
+            normalized = safe_path
         lower = normalized.lower()
         if lower in seen_lower:
             raise ValueError(
@@ -252,6 +269,7 @@ def validate_skill_total_bytes(content: str, files: dict[str, str] | None) -> No
 
 
 def _parse_frontmatter_dict(content: str) -> dict[str, object]:
+    content = content.removeprefix("\ufeff")
     match = _FRONTMATTER_RE.match(content)
     if not match:
         return {}
@@ -421,6 +439,7 @@ def render_skill_markdown(
     """Ensure SKILL.md starts with valid YAML frontmatter whose `name` matches
     `slug` and whose `description` is populated, preserving any other keys,
     key order, and YAML comments in-place."""
+    content = content.removeprefix("\ufeff")
     if fallback_to_frontmatter:
         effective_desc = description.strip() or (
             extract_frontmatter_description(content) or slug

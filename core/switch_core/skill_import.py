@@ -9,6 +9,7 @@ import re
 import stat
 import tarfile
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -47,6 +48,7 @@ _IMPORT_SEMAPHORE = asyncio.Semaphore(4)
 _SKIP_REASON_LABELS: dict[str, str] = {
     "disallowed_type": "not a text file type skills allow",
     "hidden_folder": "hidden folder",
+    "hidden_file": "hidden file",
     "os_invalid_name": "name not allowed on every computer",
     "not_plain_text": "not plain text",
     "too_big": "too big for a skill",
@@ -133,27 +135,37 @@ def _normalize_archive_entry_path(raw_name: str) -> str:
     return "/".join(p for p in parts if p != ".")
 
 
+def _is_macos_metadata(path: str) -> bool:
+    parts = path.split("/")
+    return parts[0] == "__MACOSX" or parts[-1].startswith("._")
+
+
 def _strip_single_wrapper_dir(
     entries: list[tuple[str, bytes]],
     *,
     always_strip_root: bool = False,
 ) -> list[tuple[str, bytes]]:
-    """Strip a single common top-level directory when present."""
+    """Drop macOS archive metadata and strip a single common top-level directory."""
     if not entries:
         return entries
+    cleaned = [(p, d) for p, d in entries if not _is_macos_metadata(p)]
+    if not cleaned:
+        return []
     if not always_strip_root:
-        if any(path.lower() == "skill.md" for path, _ in entries):
-            return entries
-    first_segments = {path.split("/", 1)[0] for path, _ in entries if "/" in path}
-    has_root_file = any("/" not in path for path, _ in entries)
+        if any(path.lower() == "skill.md" for path, _ in cleaned):
+            return cleaned
+    # Ignore hidden top-level entries (e.g. .DS_Store) when checking for a single wrapper dir.
+    non_hidden = [(p, d) for p, d in cleaned if not p.split("/", 1)[0].startswith(".")]
+    first_segments = {path.split("/", 1)[0] for path, _ in non_hidden if "/" in path}
+    has_root_file = any("/" not in path for path, _ in non_hidden)
     if not has_root_file and len(first_segments) == 1:
         prefix = next(iter(first_segments)) + "/"
         return [
             (path[len(prefix) :], data)
-            for path, data in entries
+            for path, data in non_hidden
             if path.startswith(prefix) and len(path) > len(prefix)
         ]
-    return entries
+    return cleaned
 
 
 def _find_candidate_skill_paths(entries: list[tuple[str, bytes]]) -> list[str]:
@@ -185,7 +197,7 @@ def _assemble_skill_bundle(
             )
         _, raw_main = entries[0]
         try:
-            main_text = raw_main.decode("utf-8")
+            main_text = raw_main.decode("utf-8").removeprefix("\ufeff")
         except UnicodeDecodeError as exc:
             raise SkillImportError("SKILL.md is not valid UTF-8 text.") from exc
         if "\x00" in main_text:
@@ -197,7 +209,12 @@ def _assemble_skill_bundle(
         fm_name = extract_frontmatter_name(main_text)
         slug = _derive_slug(fm_name or fallback_name)
         fm_desc = extract_frontmatter_description(main_text)
-        description = validate_skill_description(fm_desc) if fm_desc else ""
+        try:
+            description = validate_skill_description(fm_desc) if fm_desc else ""
+        except ValueError as exc:
+            raise SkillImportError(
+                str(exc), status_code=400, error_code="invalid_skill_md"
+            ) from exc
         title = _extract_title(main_text, slug)
         return ImportedSkillBundle(
             slug=slug,
@@ -220,6 +237,19 @@ def _assemble_skill_bundle(
 
     if not main_candidates:
         candidates = _find_candidate_skill_paths(entries)
+        if len(candidates) == 1 and source_kind == "zip":
+            lone_prefix = candidates[0] + "/"
+            scoped = [
+                (p[len(lone_prefix) :], d)
+                for p, d in entries
+                if p.startswith(lone_prefix) and len(p) > len(lone_prefix)
+            ]
+            return _assemble_skill_bundle(
+                scoped,
+                source_kind=source_kind,
+                source_url=source_url,
+                fallback_name=posixpath.basename(candidates[0]) or fallback_name,
+            )
         if candidates:
             raise SkillImportError(
                 "No SKILL.md at the root, but skills were found in subfolders.",
@@ -241,7 +271,7 @@ def _assemble_skill_bundle(
 
     _, raw_main = main_candidates[0]
     try:
-        main_text = raw_main.decode("utf-8")
+        main_text = raw_main.decode("utf-8").removeprefix("\ufeff")
     except UnicodeDecodeError as exc:
         raise SkillImportError("SKILL.md is not valid UTF-8 text.") from exc
     if "\x00" in main_text:
@@ -280,7 +310,7 @@ def _assemble_skill_bundle(
                 skipped.append(
                     SkippedFile(
                         path=path,
-                        reason=_SKIP_REASON_LABELS["hidden_folder"],
+                        reason=_SKIP_REASON_LABELS["hidden_file"],
                     )
                 )
             continue
@@ -334,7 +364,12 @@ def _assemble_skill_bundle(
     fm_name = extract_frontmatter_name(main_text)
     slug = _derive_slug(fm_name or fallback_name)
     fm_desc = extract_frontmatter_description(main_text)
-    description = validate_skill_description(fm_desc) if fm_desc else ""
+    try:
+        description = validate_skill_description(fm_desc) if fm_desc else ""
+    except ValueError as exc:
+        raise SkillImportError(
+            str(exc), status_code=400, error_code="invalid_skill_md"
+        ) from exc
     title = _extract_title(main_text, slug)
 
     return ImportedSkillBundle(
@@ -405,8 +440,34 @@ def _unpack_zip_sync(
             if not norm:
                 continue
             remaining = MAX_IMPORT_DECOMPRESSED_BYTES - total_decompressed
-            with zf.open(info, "r") as stream:
-                data, exceeded = _read_bounded(stream, remaining)
+            try:
+                with zf.open(info, "r") as stream:
+                    data, exceeded = _read_bounded(stream, remaining)
+            except RuntimeError as exc:
+                msg = str(exc).lower()
+                if "encrypted" in msg or "password" in msg:
+                    raise SkillImportError(
+                        "Password-protected .zip archives can't be imported.",
+                        status_code=400,
+                        error_code="encrypted_archive",
+                    ) from exc
+                raise SkillImportError(
+                    "That .zip archive couldn't be read.",
+                    status_code=400,
+                    error_code="invalid_archive",
+                ) from exc
+            except NotImplementedError as exc:
+                raise SkillImportError(
+                    "That .zip uses an unsupported compression method.",
+                    status_code=400,
+                    error_code="unsupported_compression",
+                ) from exc
+            except (zipfile.BadZipFile, zlib.error, EOFError, OSError) as exc:
+                raise SkillImportError(
+                    "That .zip archive is corrupted or unreadable.",
+                    status_code=400,
+                    error_code="invalid_archive",
+                ) from exc
             if exceeded:
                 raise SkillImportError(
                     "That zip is too big to upload (more than 25 MB, or more than 5,000 files).",
@@ -448,6 +509,8 @@ def _unpack_tar_gz_sync(
     entries: list[tuple[str, bytes]] = []
     member_count = 0
     total_decompressed = 0
+    clean_subpath = subpath.strip("/")
+    subpath_prefix = f"{clean_subpath}/" if clean_subpath else ""
     with tf:
         for member in tf:
             member_count += 1
@@ -463,14 +526,39 @@ def _unpack_tar_gz_sync(
             if not member.isreg():
                 continue
             norm = _normalize_archive_entry_path(member.name)
-            if not norm:
+            if not norm or "/" not in norm:
                 continue
+            # GitHub codeload tarballs always wrap everything in `<repo>-<ref>/`.
+            rel = norm.split("/", 1)[1]
+            if not rel:
+                continue
+            # Only count and extract files inside the target folder/file toward the 50 MB cap.
+            if single_file:
+                if rel != clean_subpath:
+                    continue
+                target_rel = rel
+            elif clean_subpath:
+                if not rel.startswith(subpath_prefix) or len(rel) <= len(
+                    subpath_prefix
+                ):
+                    continue
+                target_rel = rel[len(subpath_prefix) :]
+            else:
+                target_rel = rel
+
             remaining = MAX_IMPORT_DECOMPRESSED_BYTES - total_decompressed
             extracted = tf.extractfile(member)
             if extracted is None:
                 continue
-            with extracted:
-                data, exceeded = _read_bounded(extracted, remaining)
+            try:
+                with extracted:
+                    data, exceeded = _read_bounded(extracted, remaining)
+            except (tarfile.TarError, zlib.error, EOFError, OSError) as exc:
+                raise SkillImportError(
+                    "Couldn't read the archive from GitHub.",
+                    status_code=400,
+                    error_code="invalid_archive",
+                ) from exc
             if exceeded:
                 raise SkillImportError(
                     "That repository is too big to import (more than 25 MB, or more than 5,000 files).",
@@ -478,46 +566,32 @@ def _unpack_tar_gz_sync(
                     error_code="archive_too_large",
                 )
             total_decompressed += len(data)
-            entries.append((norm, data))
+            entries.append((target_rel, data))
 
-    # GitHub codeload tarballs always wrap everything in `<repo>-<ref>/`.
-    stripped = _strip_single_wrapper_dir(entries, always_strip_root=True)
-
-    clean_subpath = subpath.strip("/")
     if single_file:
-        matched = [(p, d) for p, d in stripped if p == clean_subpath]
-        if not matched:
+        if not entries:
             raise SkillImportError(
                 "We couldn't find that on GitHub. Check the link, and that the repo is public.",
                 status_code=404,
                 error_code="github_not_found",
             )
         return _assemble_skill_bundle(
-            matched,
+            entries,
             source_kind="github",
             source_url=source_url,
             fallback_name=fallback_name,
             single_blob_mode=True,
         )
 
-    if clean_subpath:
-        prefix = clean_subpath + "/"
-        scoped = [
-            (p[len(prefix) :], d)
-            for p, d in stripped
-            if p.startswith(prefix) and len(p) > len(prefix)
-        ]
-        if not scoped:
-            raise SkillImportError(
-                "We couldn't find that on GitHub. Check the link, and that the repo is public.",
-                status_code=404,
-                error_code="github_not_found",
-            )
-    else:
-        scoped = stripped
+    if clean_subpath and not entries:
+        raise SkillImportError(
+            "We couldn't find that on GitHub. Check the link, and that the repo is public.",
+            status_code=404,
+            error_code="github_not_found",
+        )
 
     return _assemble_skill_bundle(
-        scoped,
+        entries,
         source_kind="github",
         source_url=source_url,
         fallback_name=fallback_name,
@@ -548,18 +622,23 @@ def extract_folder_upload(
 
 
 def parse_github_url(raw_url: str) -> ParsedGitHubUrl:
-    """Validate and parse a public GitHub URL (root, tree/, or blob/)."""
+    """Validate and parse a public GitHub URL (root, tree/, or blob/).
+
+    Accepts links copied from the browser address bar (`www.github.com`,
+    `?tab=…`, `#readme`) by normalizing host and stripping query/fragment.
+    """
     url = raw_url.strip()
-    if "?" in url or "#" in url or "%2f" in url.lower():
+    parts = urlsplit(url)
+    if "%2f" in parts.path.lower():
         raise SkillImportError(
             "That isn't a GitHub link. Paste a link that starts with https://github.com/.",
             status_code=400,
             error_code="invalid_github_url",
         )
-    parts = urlsplit(url)
+    netloc = parts.netloc.lower()
     if (
         parts.scheme.lower() != "https"
-        or parts.netloc.lower() != "github.com"
+        or netloc not in {"github.com", "www.github.com"}
         or parts.username is not None
         or parts.password is not None
         or parts.port is not None
@@ -670,6 +749,12 @@ async def _resolve_ref_and_subpath(
                 "This server can't reach GitHub. Upload a zip or folder instead.",
                 status_code=502,
                 error_code="github_unreachable",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise SkillImportError(
+                "We couldn't fetch that from GitHub. Try again, or upload a zip or folder instead.",
+                status_code=502,
+                error_code="github_fetch_failed",
             ) from exc
         if resp.status_code == 200:
             ref = "/".join(ref_segments)
@@ -807,5 +892,11 @@ async def _fetch_github_tarball(
             "This server can't reach GitHub. Upload a zip or folder instead.",
             status_code=502,
             error_code="github_unreachable",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise SkillImportError(
+            "We couldn't fetch that from GitHub. Try again, or upload a zip or folder instead.",
+            status_code=502,
+            error_code="github_fetch_failed",
         ) from exc
     return bytes(buf), ref, subpath

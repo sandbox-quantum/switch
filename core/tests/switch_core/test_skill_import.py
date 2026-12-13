@@ -161,12 +161,20 @@ async def test_zip_import_aborts_on_decompressed_bomb() -> None:
 def test_parse_github_url_validation() -> None:
     assert parse_github_url("https://github.com/acme/playbooks").kind == "root"
     assert (
-        parse_github_url("https://github.com/acme/playbooks/tree/main/skills/a").kind
+        parse_github_url(
+            "https://www.github.com/acme/playbooks?tab=readme-ov-file#readme"
+        ).kind
+        == "root"
+    )
+    assert (
+        parse_github_url(
+            "https://github.com/acme/playbooks/tree/main/skills/a#top"
+        ).kind
         == "tree"
     )
     assert (
         parse_github_url(
-            "https://github.com/acme/playbooks/blob/main/skills/a/SKILL.md"
+            "https://github.com/acme/playbooks/blob/main/skills/a/SKILL.md?plain=1"
         ).kind
         == "blob"
     )
@@ -178,8 +186,6 @@ def test_parse_github_url_validation() -> None:
         "https://gitlab.com/acme/repo",
         "https://github.com/acme/repo/tree/main/../etc",
         "https://github.com/acme/repo/tree/main%2Ffoo",
-        "https://github.com/acme/repo?foo=bar",
-        "https://github.com/acme/repo#readme",
         "https://github.com/acme/repo/blob/main/README.md",
     ]:
         with pytest.raises(SkillImportError):
@@ -271,3 +277,72 @@ def test_folder_upload_and_bundle_hash() -> None:
     h1 = compute_skill_bundle_sha256(bundle.content, bundle.files)
     h2 = compute_skill_bundle_sha256(bundle.content, {"refs/a.md": "# A\n"})
     assert h1 != h2
+
+
+@pytest.mark.asyncio
+async def test_macos_finder_zip_bom_and_bad_input_errors() -> None:
+    # Mac Finder zip with __MACOSX/, top-level .DS_Store, inner .DS_Store, and UTF-8 BOM.
+    bom_skill = "\ufeff" + SKILL_MD
+    mac_zip = _make_zip(
+        [
+            ("__MACOSX/my-skill/._SKILL.md", b"\x00\x05\x16"),
+            (".DS_Store", b"bud1"),
+            ("my-skill/SKILL.md", bom_skill),
+            ("my-skill/.DS_Store", b"bud1"),
+            ("my-skill/notes.md", "# Notes"),
+        ]
+    )
+    bundle = await import_from_zip(mac_zip, fallback_name="mac")
+    assert bundle.slug == "release-checklist"
+    assert list(bundle.files.keys()) == ["notes.md"]
+    assert not bundle.content.startswith("\ufeff")
+    assert {s.path: s.reason for s in bundle.skipped_files} == {
+        ".DS_Store": "hidden file"
+    }
+
+    # Lone candidate inside nested wrapper folder is picked automatically for zips.
+    nested_zip = _make_zip(
+        [
+            ("outer/README.md", "# Repo"),
+            ("outer/skills/only-one/SKILL.md", SKILL_MD),
+            ("outer/skills/only-one/ref.md", "# Ref"),
+        ]
+    )
+    nested_bundle = await import_from_zip(nested_zip)
+    assert nested_bundle.slug == "release-checklist"
+    assert list(nested_bundle.files.keys()) == ["ref.md"]
+
+    # Over-1024-char description becomes SkillImportError, never 500.
+    long_desc = f"---\nname: ok-slug\ndescription: {'x' * 1100}\n---\n# Hi\n"
+    with pytest.raises(SkillImportError) as exc_desc:
+        await import_from_zip(_make_zip([("SKILL.md", long_desc)]))
+    assert exc_desc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_github_subpath_ignores_large_sibling_files() -> None:
+    # Sibling folder has >50 MB uncompressed, but target subpath is tiny -> succeeds!
+    huge_sibling = b"Z" * (MAX_IMPORT_DECOMPRESSED_BYTES + 4096)
+    tar_bytes = _make_tar_gz(
+        [
+            ("repo-sha/other-huge/data.txt", huge_sibling),
+            ("repo-sha/skills/tiny/SKILL.md", SKILL_MD),
+            ("repo-sha/skills/tiny/ref.md", "# Tiny"),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "HEAD" and request.url.path.endswith("/tar.gz/main"):
+            return httpx.Response(200)
+        if request.method == "GET" and request.url.path.endswith("/tar.gz/main"):
+            return httpx.Response(200, content=tar_bytes)
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        bundle = await import_from_github(
+            "https://www.github.com/acme/repo/tree/main/skills/tiny?tab=readme#top",
+            client_override=client,
+        )
+    assert bundle.slug == "release-checklist"
+    assert list(bundle.files.keys()) == ["ref.md"]
+    assert bundle.source_url == "https://github.com/acme/repo/tree/main/skills/tiny"

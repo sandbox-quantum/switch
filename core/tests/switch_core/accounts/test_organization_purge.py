@@ -903,6 +903,7 @@ async def test_switch_trust_and_workos_are_cleaned_around_the_purge_and_recorded
     rooms = sorted(
         await _room_ids(session_factory, first)
         + await _room_ids(session_factory, second)
+        + [f"skills:{first}", f"skills:{second}"]
     )
     workos_org = f"org_{organization_id}"
     workos = FakeWorkOS()
@@ -981,7 +982,7 @@ async def test_a_switch_trust_failure_stops_the_purge_before_anything_is_deleted
     )
 
     assert code == 0
-    assert trust.deleted == rooms
+    assert sorted(trust.deleted) == sorted(rooms + [f"skills:{workspace}"])
     assert (
         await _count(session_factory, Organization, Organization.id == organization_id)
         == 0
@@ -1001,7 +1002,10 @@ async def test_a_resumed_purge_erases_at_trust_what_deleted_workspaces_left(
     first, second = sorted(workspaces)
     carol = await _person(session_factory, "carol", [first], None)
     await _fill(session_factory, first, carol)
-    rooms = await _room_ids(session_factory, first)
+    rooms = sorted(
+        await _room_ids(session_factory, first)
+        + [f"skills:{first}", f"skills:{second}"]
+    )
     workos = FakeWorkOS()
     workos.users.add("user_carol")
     trust = _Trust()
@@ -1025,7 +1029,7 @@ async def test_a_resumed_purge_erases_at_trust_what_deleted_workspaces_left(
     assert plan.workos_users == {"user_carol": carol}
 
     assert await execute(purge, elsewhere, plan, "TICKET-9") == 0
-    assert trust.deleted == rooms
+    assert sorted(trust.deleted) == rooms
     assert "user_carol" not in workos.users
 
 
@@ -1039,7 +1043,9 @@ async def test_a_run_resumed_after_the_organization_went_lists_trust_sessions_by
     organization_id, (workspace,) = await _organization(session_factory, 1)
     erin = await _person(session_factory, "erin", [workspace], organization_id)
     await _fill(session_factory, workspace, erin)
-    rooms = await _room_ids(session_factory, workspace)
+    rooms = sorted(
+        await _room_ids(session_factory, workspace) + [f"skills:{workspace}"]
+    )
     purge, _, _ = _purge(session_factory)
     assert (await purge.run(await purge.plan(organization_id), "TICKET-11")).finished
 
@@ -1074,7 +1080,9 @@ async def test_a_run_resumed_after_trust_was_erased_and_the_organization_went_is
     organization_id, (workspace,) = await _organization(session_factory, 1)
     gina = await _person(session_factory, "gina", [workspace], organization_id)
     await _fill(session_factory, workspace, gina)
-    rooms = await _room_ids(session_factory, workspace)
+    rooms = sorted(
+        await _room_ids(session_factory, workspace) + [f"skills:{workspace}"]
+    )
     trust = _Trust()
     purge, _, _ = _purge(session_factory)
     first = _elsewhere(session_factory, FakeWorkOS(), trust)
@@ -1091,7 +1099,7 @@ async def test_a_run_resumed_after_trust_was_erased_and_the_organization_went_is
     out = capsys.readouterr().out
     assert "NOT CLEANED" not in out
     assert (
-        f"Switch Trust: {len(rooms)} of {len(rooms)} room session(s) deleted "
+        f"Switch Trust: {len(rooms)} of {len(rooms)} session(s) deleted "
         f"({len(rooms)} by an earlier run)."
     ) in out
 

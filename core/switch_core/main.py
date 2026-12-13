@@ -301,6 +301,7 @@ from switch_core.transport.room_cache import RoomCacheLimits, RoomDeliveryCache
 from switch_core.trust.connection_check import TrustConnectionCheck
 from switch_core.trust.setup import build_trust_client
 from switch_core.trust.signals import TrustSettingsSignals
+from switch_core.trust.skills import set_skills_trust_client
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from switch_core.version import switch_core_version
 from switch_core.visibility.box_update_notice import notify_box_update
@@ -1026,8 +1027,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     # ── Switch Trust guardrails ──────────────────────────────────────────────
     trust_client, trust_http = build_trust_client(session_factory, config)
-    from switch_core.trust.skills import set_skills_trust_client
-
     set_skills_trust_client(trust_client)
     trust_signals = TrustSettingsSignals(client=trust_client, bus=signal_bus)
 

@@ -709,6 +709,7 @@ async def record_verdict(
     role: Role,
     room_id: str,
     target_type: str = "room",
+    target_id: str | None = None,
 ) -> None:
     """A verdict other than `ok` as a security event: the policy, the room,
     the outcome, the sender's role and what each finding was, never the text
@@ -734,6 +735,7 @@ async def record_verdict(
             for finding in result.findings
         ],
     }
+    effective_target_id = target_id or room_id
     action = _AUDITED_VERDICTS.get(result.outcome)
     if action is None:
         log_security_event(
@@ -741,7 +743,7 @@ async def record_verdict(
             tenant_id=tenant_id,
             actor_user_id=context.user_id,
             target_type=target_type,
-            target_id=room_id,
+            target_id=effective_target_id,
             agent_id=context.agent_id,
             room_id=room_id if target_type == "room" else None,
             details=details,
@@ -754,7 +756,7 @@ async def record_verdict(
             actor_user_id=context.user_id,
             action=action,
             target_type=target_type,
-            target_id=room_id,
+            target_id=effective_target_id,
             details={**details, "agent_id": context.agent_id},
         )
         await session.commit()

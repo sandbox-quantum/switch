@@ -177,7 +177,7 @@ class SkillV1(_GatewayBody):
     @field_validator("files")
     @classmethod
     def _files_are_safe(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        return validate_skill_files(value)
+        return validate_skill_files(value, enforce_allowlist=False)
 
     @model_validator(mode="after")
     def _total_size_fits(self) -> SkillV1:
