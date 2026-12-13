@@ -49,6 +49,7 @@ from switch_core.chats.views import (
     ChatMember,
     ChatMention,
     ChatMessage,
+    ChatReaction,
     ChatSummary,
     chat_messages,
     chat_summaries,
@@ -692,6 +693,44 @@ async def press_card(
         return SentMessages(messages=await chat_messages(session, room, posted))
 
 
+class ToggleReactionRequest(CamelModel):
+    emoji: str
+
+
+class ToggleReactionResponse(CamelModel):
+    message_id: str
+    emoji: str
+    added: bool
+    reactions: list[ChatReaction]
+
+
+@router.post(
+    "/{room_id}/messages/{message_id}/reactions",
+    response_model=ToggleReactionResponse,
+)
+async def toggle_message_reaction(
+    room_id: str,
+    message_id: str,
+    req: ToggleReactionRequest,
+    user: CurrentUser,
+    service: Service,
+) -> ToggleReactionResponse:
+    """Toggle an emoji reaction on a message for the signed-in member."""
+    target_event_id, emoji, added, reactions = await service.toggle_reaction(
+        require_tenant_id(),
+        user,
+        room_id,
+        message_id,
+        emoji=req.emoji,
+    )
+    return ToggleReactionResponse(
+        message_id=target_event_id,
+        emoji=emoji,
+        added=added,
+        reactions=reactions,
+    )
+
+
 @router.post("/{room_id}/controls", response_model=ControlAccepted, status_code=202)
 async def send_control(
     room_id: str, req: ControlRequest, user: CurrentUser, service: Service
@@ -1156,10 +1195,32 @@ async def _page(
     if room is None:
         # Deleted since its rows were read: the next pass untracks it.
         return Page(frames=(), last_seq=None, full=False)
+    # If any newly written rows are reactions (`m.reaction`), also re-emit their
+    # target message(s) so connected chat timelines refresh reaction pills live.
+    reaction_targets: list[str] = []
+    seen_event_ids = {r.transport_event_id for r in rows}
+    for row in rows:
+        if row.event_type != "m.reaction" or not isinstance(row.content, dict):
+            continue
+        rel = row.content.get("m.relates_to")
+        if (
+            isinstance(rel, dict)
+            and rel.get("rel_type") == "m.annotation"
+            and isinstance(rel.get("event_id"), str)
+            and rel["event_id"] not in seen_event_ids
+        ):
+            seen_event_ids.add(rel["event_id"])
+            reaction_targets.append(rel["event_id"])
+    emit_rows = list(rows)
+    if reaction_targets:
+        target_rows = await service._message_store.list_by_transport_event_ids(
+            session, room.id, reaction_targets
+        )
+        emit_rows.extend(target_rows)
     return Page(
         frames=tuple(
             _frame("message", message.model_dump(by_alias=True))
-            for message in await chat_messages(session, room, rows)
+            for message in await chat_messages(session, room, emit_rows)
         ),
         last_seq=rows[-1].seq,
         full=len(rows) >= _CATCH_UP_PAGE,

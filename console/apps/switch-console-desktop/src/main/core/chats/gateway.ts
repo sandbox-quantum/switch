@@ -119,6 +119,13 @@ export const pressChatCard = (
   input: Parameters<ChatsClient['pressChatCard']>[1]
 ) => client(server).pressChatCard(roomId, input);
 
+export const toggleMessageReaction = (
+  server: SwitchServer,
+  roomId: string,
+  messageId: string,
+  emoji: string
+) => client(server).toggleMessageReaction(roomId, messageId, emoji);
+
 export const fetchThreadMessages = (
   server: SwitchServer,
   roomId: string,

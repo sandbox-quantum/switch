@@ -1,9 +1,9 @@
 import { format, isToday, isYesterday } from 'date-fns';
-import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
+import { CornerUpLeft, Loader2, Plus, RotateCw, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { Fragment, type ReactNode, useEffect, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ChatApproval } from '../contracts/activity';
-import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
+import type { ChatAgent, ChatKickoff, ChatMessage, ChatReaction } from '../contracts/chats';
 import {
   awaitingAgentStart,
   chatAgentNaming,
@@ -181,17 +181,281 @@ function ThreadChipButton({ chip }: { chip: NonNullable<ReturnType<typeof thread
   );
 }
 
-function ReplyButton({ onReply }: { onReply: () => void }) {
+const INLINE_QUICK_REACTIONS = ['👍', '✅', '👀'] as const;
+const POPOVER_REACTIONS = [
+  '👍',
+  '✅',
+  '👀',
+  '🔵',
+  '🟡',
+  '🔴',
+  '🚨',
+  '❤️',
+  '🎉',
+  '🔥',
+  '🚀',
+  '🙏',
+  '⚡',
+  '🤔',
+] as const;
+
+function ReactionPickerPopover({
+  reactions,
+  myUserId,
+  onSelect,
+  onClose,
+}: {
+  reactions: ChatReaction[];
+  myUserId: string | null;
+  onSelect: (emoji: string) => void;
+  onClose: () => void;
+}) {
+  const [customEmoji, setCustomEmoji] = useState('');
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const mineSet = new Set(
+    reactions
+      .filter((rx) => Boolean(myUserId && rx.senderUserIds?.includes(myUserId)))
+      .map((rx) => rx.emoji)
+  );
+
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+        onClose();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+
   return (
-    <button
-      type="button"
-      onClick={onReply}
-      aria-label="Reply"
-      title="Reply in thread"
-      className="invisible flex size-6 shrink-0 items-center justify-center rounded-md text-foreground-muted group-hover/row:visible hover:bg-background-1 hover:text-foreground"
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-label="Add reaction"
+      className="absolute top-full right-0 z-30 mt-1.5 w-[272px] rounded-xl border border-border bg-background p-2.5 shadow-lg"
     >
-      <CornerUpLeft className="size-3.5" />
-    </button>
+      <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-foreground-passive uppercase">
+        Quick reactions
+      </div>
+      <div className="grid grid-cols-7 gap-0.5">
+        {POPOVER_REACTIONS.map((emoji) => {
+          const selected = mineSet.has(emoji);
+          return (
+            <button
+              key={emoji}
+              type="button"
+              onClick={() => {
+                onSelect(emoji);
+                onClose();
+              }}
+              aria-label={`React with ${emoji}`}
+              aria-pressed={selected}
+              className={cn(
+                'flex h-8 w-8 items-center justify-center rounded-lg text-base transition-transform hover:scale-110 hover:bg-background-1',
+                selected && 'bg-background-1 ring-1 ring-foreground/25'
+              )}
+            >
+              {emoji}
+            </button>
+          );
+        })}
+      </div>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const trimmed = customEmoji.trim();
+          if (!trimmed) return;
+          onSelect(trimmed);
+          setCustomEmoji('');
+          onClose();
+        }}
+        className="mt-2 flex items-center gap-1.5 border-t border-border pt-2"
+      >
+        <input
+          type="text"
+          value={customEmoji}
+          onChange={(event) => setCustomEmoji(event.target.value)}
+          placeholder="Emoji or :shortcode:…"
+          maxLength={32}
+          aria-label="Custom reaction emoji"
+          className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background-1 px-2 text-xs text-foreground outline-none focus:border-foreground/40"
+        />
+        <button
+          type="submit"
+          className="h-7 shrink-0 rounded-md bg-foreground px-2.5 text-[11px] font-medium text-background transition-opacity hover:opacity-90"
+        >
+          React
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function MessageActionBar({
+  message,
+  canReact,
+  pickerOpen,
+  myUserId,
+  onTogglePicker,
+  onClosePicker,
+  onReact,
+  onReply,
+}: {
+  message: ChatMessage;
+  canReact: boolean;
+  pickerOpen: boolean;
+  myUserId: string | null;
+  onTogglePicker: () => void;
+  onClosePicker: () => void;
+  onReact: (emoji: string) => void;
+  onReply: () => void;
+}) {
+  if (!canReact) {
+    return (
+      <button
+        type="button"
+        onClick={onReply}
+        aria-label="Reply"
+        title="Reply in thread"
+        className="invisible flex size-6 shrink-0 items-center justify-center rounded-md text-foreground-muted group-hover/row:visible hover:bg-background-1 hover:text-foreground"
+      >
+        <CornerUpLeft className="size-3.5" />
+      </button>
+    );
+  }
+  return (
+    <div
+      className={cn(
+        'relative flex shrink-0 items-center gap-0.5 self-start rounded-full border border-border bg-background/95 p-0.5 shadow-sm backdrop-blur-sm transition-opacity',
+        pickerOpen
+          ? 'visible opacity-100'
+          : 'invisible opacity-0 group-hover/row:visible group-hover/row:opacity-100 focus-within:visible focus-within:opacity-100'
+      )}
+    >
+      {INLINE_QUICK_REACTIONS.map((emoji) => (
+        <button
+          key={emoji}
+          type="button"
+          onClick={() => onReact(emoji)}
+          aria-label={`React with ${emoji}`}
+          title={`React ${emoji}`}
+          className="flex size-6 items-center justify-center rounded-full text-sm transition-transform hover:scale-110 hover:bg-background-1 active:scale-95"
+        >
+          {emoji}
+        </button>
+      ))}
+      <button
+        type="button"
+        onClick={onTogglePicker}
+        aria-label="More reactions"
+        aria-expanded={pickerOpen}
+        title="More reactions"
+        className="flex size-6 items-center justify-center rounded-full text-foreground-muted hover:bg-background-1 hover:text-foreground"
+      >
+        <Plus className="size-3.5" />
+      </button>
+      <span aria-hidden className="mx-0.5 h-3.5 w-px bg-border" />
+      <button
+        type="button"
+        onClick={onReply}
+        aria-label="Reply"
+        title="Reply in thread"
+        className="flex size-6 items-center justify-center rounded-full text-foreground-muted hover:bg-background-1 hover:text-foreground"
+      >
+        <CornerUpLeft className="size-3.5" />
+      </button>
+      {pickerOpen && (
+        <ReactionPickerPopover
+          reactions={message.reactions ?? []}
+          myUserId={myUserId}
+          onSelect={onReact}
+          onClose={onClosePicker}
+        />
+      )}
+    </div>
+  );
+}
+
+function ReactionPillsRow({
+  reactions,
+  myUserId,
+  canReact,
+  onToggle,
+  onOpenPicker,
+}: {
+  reactions: ChatReaction[];
+  myUserId: string | null;
+  canReact: boolean;
+  onToggle: (emoji: string) => void;
+  onOpenPicker: () => void;
+}) {
+  if (!reactions || reactions.length === 0) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+      {reactions.map((rx) => {
+        const mine = Boolean(myUserId && rx.senderUserIds?.includes(myUserId));
+        const tooltip = rx.senders.length > 0 ? rx.senders.join(', ') : rx.emoji;
+        if (!canReact) {
+          return (
+            <span
+              key={rx.emoji}
+              title={tooltip}
+              className="inline-flex h-6 items-center gap-1 rounded-full border border-border bg-background-1 px-2 text-xs leading-none text-foreground"
+            >
+              <span>{rx.emoji}</span>
+              <span className="text-[11px] font-medium tabular-nums text-foreground-muted">
+                {rx.count}
+              </span>
+            </span>
+          );
+        }
+        return (
+          <button
+            key={rx.emoji}
+            type="button"
+            onClick={() => onToggle(rx.emoji)}
+            title={tooltip}
+            aria-label={`${mine ? 'Remove' : 'Add'} ${rx.emoji} reaction (${rx.count})`}
+            aria-pressed={mine}
+            className={cn(
+              'inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs leading-none transition-all active:scale-95',
+              mine
+                ? 'border-foreground/35 bg-foreground/[0.08] text-foreground shadow-xs'
+                : 'border-border bg-background-1 text-foreground hover:border-foreground/25'
+            )}
+          >
+            <span>{rx.emoji}</span>
+            <span
+              className={cn(
+                'text-[11px] font-medium tabular-nums',
+                mine ? 'text-foreground' : 'text-foreground-muted'
+              )}
+            >
+              {rx.count}
+            </span>
+          </button>
+        );
+      })}
+      {canReact && (
+        <button
+          type="button"
+          onClick={onOpenPicker}
+          aria-label="Add reaction"
+          title="Add reaction"
+          className="invisible flex size-6 items-center justify-center rounded-full border border-dashed border-border text-foreground-muted transition-colors group-hover/row:visible hover:border-foreground/30 hover:text-foreground"
+        >
+          <Plus className="size-3" />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -230,6 +494,10 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   const { chats, isOwnBuddy, sent } = useChatHost();
   const held = useEntranceHeld();
   const chat = chats.chat?.(timeline.roomId);
+  const myUserId = chats.userId ?? null;
+  const myName = people.find((person) => person.userId === myUserId)?.name ?? null;
+  const canReact = timeline.canReact && !disabled;
+  const [openReactionPickerFor, setOpenReactionPickerFor] = useState<string | null>(null);
   // Preset cards always render the current app's wording so existing users get
   // updated UI automatically, while the stored server message keeps the wording
   // from when the chat was created.
@@ -558,27 +826,39 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                       roomId={timeline.roomId}
                       attachments={message.attachments}
                     />
-                    {message.reactions && message.reactions.length > 0 && (
-                      <div className="mt-1 flex flex-wrap items-center gap-1">
-                        {message.reactions.map((rx) => (
-                          <span
-                            key={rx.emoji}
-                            title={rx.senders.length > 0 ? rx.senders.join(', ') : rx.emoji}
-                            className="inline-flex items-center gap-1 rounded-full border border-border-default bg-background-1 px-2 py-0.5 text-xs leading-none text-foreground-default"
-                          >
-                            <span>{rx.emoji}</span>
-                            <span className="text-[11px] font-medium text-foreground-muted">
-                              {rx.count}
-                            </span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <ReactionPillsRow
+                      reactions={message.reactions ?? []}
+                      myUserId={myUserId}
+                      canReact={canReact}
+                      onToggle={(emoji) =>
+                        void timeline.toggleReaction(message.messageId, emoji, myUserId, myName)
+                      }
+                      onOpenPicker={() =>
+                        setOpenReactionPickerFor((prev) =>
+                          prev === message.messageId ? null : message.messageId
+                        )
+                      }
+                    />
                     {turns.some(({ turn }) => turn.status === 'queued') && (
                       <span className="text-xs text-foreground-passive">queued</span>
                     )}
                   </div>
-                  <ReplyButton onReply={() => onReply(message)} />
+                  <MessageActionBar
+                    message={message}
+                    canReact={canReact}
+                    pickerOpen={openReactionPickerFor === message.messageId}
+                    myUserId={myUserId}
+                    onTogglePicker={() =>
+                      setOpenReactionPickerFor((prev) =>
+                        prev === message.messageId ? null : message.messageId
+                      )
+                    }
+                    onClosePicker={() => setOpenReactionPickerFor(null)}
+                    onReact={(emoji) =>
+                      void timeline.toggleReaction(message.messageId, emoji, myUserId, myName)
+                    }
+                    onReply={() => onReply(message)}
+                  />
                 </div>
               </Entrance>
             ) : kickoff ? (
@@ -598,7 +878,24 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   agent={agentLabel}
                   serverId={serverId}
                   head={head}
-                  trailing={<ReplyButton onReply={() => onReply(message)} />}
+                  trailing={
+                    <MessageActionBar
+                      message={message}
+                      canReact={canReact}
+                      pickerOpen={openReactionPickerFor === message.messageId}
+                      myUserId={myUserId}
+                      onTogglePicker={() =>
+                        setOpenReactionPickerFor((prev) =>
+                          prev === message.messageId ? null : message.messageId
+                        )
+                      }
+                      onClosePicker={() => setOpenReactionPickerFor(null)}
+                      onReact={(emoji) =>
+                        void timeline.toggleReaction(message.messageId, emoji, myUserId, myName)
+                      }
+                      onReply={() => onReply(message)}
+                    />
+                  }
                 >
                   <div className="flex flex-col gap-1">
                     {chip && <ThreadChipButton chip={chip} />}
@@ -638,22 +935,19 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                       roomId={timeline.roomId}
                       attachments={message.attachments}
                     />
-                    {message.reactions && message.reactions.length > 0 && (
-                      <div className="mt-1 flex flex-wrap items-center gap-1">
-                        {message.reactions.map((rx) => (
-                          <span
-                            key={rx.emoji}
-                            title={rx.senders.length > 0 ? rx.senders.join(', ') : rx.emoji}
-                            className="inline-flex items-center gap-1 rounded-full border border-border-default bg-background-1 px-2 py-0.5 text-xs leading-none text-foreground-default"
-                          >
-                            <span>{rx.emoji}</span>
-                            <span className="text-[11px] font-medium text-foreground-muted">
-                              {rx.count}
-                            </span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <ReactionPillsRow
+                      reactions={message.reactions ?? []}
+                      myUserId={myUserId}
+                      canReact={canReact}
+                      onToggle={(emoji) =>
+                        void timeline.toggleReaction(message.messageId, emoji, myUserId, myName)
+                      }
+                      onOpenPicker={() =>
+                        setOpenReactionPickerFor((prev) =>
+                          prev === message.messageId ? null : message.messageId
+                        )
+                      }
+                    />
                   </div>
                 </AgentRow>
               </Entrance>

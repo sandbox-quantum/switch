@@ -209,6 +209,58 @@ class ChatReaction(CamelModel):
     emoji: str
     count: int
     senders: list[str] = Field(default_factory=list)
+    sender_user_ids: list[str] = Field(default_factory=list)
+
+
+async def reactions_for_events(
+    session: AsyncSession,
+    room_id: str,
+    event_ids: set[str],
+) -> dict[str, list[ChatReaction]]:
+    """Aggregate ``m.reaction`` rows in ``room_id`` for each target ``event_id``."""
+    if not event_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(Message, Client.user_id)
+            .outerjoin(Client, Client.id == Message.sender_client_id)
+            .where(
+                Message.room_id == room_id,
+                Message.event_type == "m.reaction",
+            )
+            .order_by(Message.seq.asc())
+        )
+    ).all()
+    grouped: dict[str, dict[str, tuple[list[str], list[str]]]] = {}
+    for rx, user_id in rows:
+        rel = rx.content.get("m.relates_to") if isinstance(rx.content, dict) else None
+        if (
+            isinstance(rel, dict)
+            and rel.get("rel_type") == "m.annotation"
+            and isinstance(rel.get("event_id"), str)
+            and rel["event_id"] in event_ids
+            and isinstance(rel.get("key"), str)
+        ):
+            sender_label = rx.sender_name or rx.sender_id
+            senders, user_ids = grouped.setdefault(rel["event_id"], {}).setdefault(
+                rel["key"], ([], [])
+            )
+            if sender_label not in senders:
+                senders.append(sender_label)
+            if isinstance(user_id, str) and user_id and user_id not in user_ids:
+                user_ids.append(user_id)
+    return {
+        ev_id: [
+            ChatReaction(
+                emoji=emoji_key,
+                count=len(senders),
+                senders=senders,
+                sender_user_ids=user_ids,
+            )
+            for emoji_key, (senders, user_ids) in per_emoji.items()
+        ]
+        for ev_id, per_emoji in grouped.items()
+    }
 
 
 class ChatMessage(CamelModel):
@@ -529,33 +581,7 @@ async def chat_messages(
     }
     answers = await card_answers(session, [m for m in shown if m.id in cards])
     shown_event_ids = {m.transport_event_id for m in shown}
-    reactions_by_event: dict[str, dict[str, list[str]]] = {}
-    if shown_event_ids:
-        rx_rows = (
-            await session.execute(
-                select(Message).where(
-                    Message.room_id == room.id,
-                    Message.event_type == "m.reaction",
-                )
-            )
-        ).scalars()
-        for rx in rx_rows:
-            rel = (
-                rx.content.get("m.relates_to") if isinstance(rx.content, dict) else None
-            )
-            if (
-                isinstance(rel, dict)
-                and rel.get("rel_type") == "m.annotation"
-                and isinstance(rel.get("event_id"), str)
-                and rel["event_id"] in shown_event_ids
-                and isinstance(rel.get("key"), str)
-            ):
-                sender_label = rx.sender_name or rx.sender_id
-                bucket = reactions_by_event.setdefault(rel["event_id"], {}).setdefault(
-                    rel["key"], []
-                )
-                if sender_label not in bucket:
-                    bucket.append(sender_label)
+    reactions_by_event = await reactions_for_events(session, room.id, shown_event_ids)
     out: list[ChatMessage] = []
     for message in shown:
         client = clients.get(message.sender_client_id or "")
@@ -629,12 +655,7 @@ async def chat_messages(
                 ui=cards.get(message.id) if kind == "agent" else None,
                 ui_answer=answers.get(message.id) if kind == "agent" else None,
                 ui_press=_card_press(message) if kind == "human" else None,
-                reactions=[
-                    ChatReaction(emoji=emoji_key, count=len(senders), senders=senders)
-                    for emoji_key, senders in reactions_by_event.get(
-                        message.transport_event_id, {}
-                    ).items()
-                ],
+                reactions=reactions_by_event.get(message.transport_event_id, []),
             )
         )
     return out

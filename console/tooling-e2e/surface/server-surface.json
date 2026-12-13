@@ -1494,6 +1494,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/chats/{room_id}/messages/{message_id}/reactions",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/chats/{room_id}/unarchive",
       "auth": "session",
       "flags": []

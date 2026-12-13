@@ -3,6 +3,7 @@ import {
   type ChatMentionSpan,
   type ChatMessage,
   type ChatMessagesPage,
+  type ChatReaction,
   type ChatUpload,
   requestIdOfClientTxn,
 } from '../contracts/chats';
@@ -97,6 +98,8 @@ export type TimelineApi = {
     roomId: string,
     input: { requestId: string; cardId: string; buttonId: string }
   ) => Promise<ChatMessage[]>;
+  /** Toggle an emoji reaction on a message; returns the updated reactions list. */
+  toggleReaction?: (roomId: string, messageId: string, emoji: string) => Promise<ChatReaction[]>;
   newId: () => string;
 };
 
@@ -185,7 +188,15 @@ export class ChatTimeline {
     if (message.roomId !== this.roomId) return;
     const requestId = requestIdOfClientTxn(message.clientTxn);
     if (requestId) this.pending = this.pending.filter((send) => send.requestId !== requestId);
-    if (this.messages.some((each) => each.seq === message.seq)) return;
+    const existingIndex = this.messages.findIndex((each) => each.seq === message.seq);
+    if (existingIndex !== -1) {
+      this.messages[existingIndex] = {
+        ...this.messages[existingIndex],
+        reactions: message.reactions,
+        uiAnswer: message.uiAnswer ?? this.messages[existingIndex].uiAnswer,
+      };
+      return;
+    }
     const at = this.messages.findIndex((each) => each.seq > message.seq);
     if (at === -1) this.messages.push(message);
     else this.messages.splice(at, 0, message);
@@ -452,6 +463,89 @@ export class ChatTimeline {
         send.error = failure.message;
         send.uncertain = failure.uncertain;
       });
+    }
+  }
+
+  get canReact(): boolean {
+    return typeof this.api.toggleReaction === 'function';
+  }
+
+  /** Toggle an emoji reaction on a message with instant optimistic update. */
+  async toggleReaction(
+    messageId: string,
+    emoji: string,
+    myUserId?: string | null,
+    myName?: string | null
+  ): Promise<void> {
+    const toggle = this.api.toggleReaction;
+    const clean = emoji.trim();
+    if (!toggle || !clean) return;
+    const idx = this.messages.findIndex((m) => m.messageId === messageId);
+    const previous = idx !== -1 ? (this.messages[idx].reactions ?? []) : null;
+
+    if (idx !== -1 && previous !== null) {
+      const next = previous.map((rx) => ({
+        ...rx,
+        senders: [...rx.senders],
+        senderUserIds: [...(rx.senderUserIds ?? [])],
+      }));
+      const existing = next.find((rx) => rx.emoji === clean);
+      const label = myName?.trim() || 'You';
+      if (existing) {
+        const hadMine = Boolean(myUserId && existing.senderUserIds.includes(myUserId));
+        if (hadMine && myUserId) {
+          existing.senderUserIds = existing.senderUserIds.filter((id) => id !== myUserId);
+          existing.senders = existing.senders.filter((name) => name !== label);
+          existing.count = Math.max(0, existing.count - 1);
+          if (existing.count === 0) {
+            const rmIdx = next.indexOf(existing);
+            if (rmIdx !== -1) next.splice(rmIdx, 1);
+          }
+        } else {
+          if (myUserId && !existing.senderUserIds.includes(myUserId)) {
+            existing.senderUserIds.push(myUserId);
+          }
+          if (!existing.senders.includes(label)) {
+            existing.senders.push(label);
+          }
+          existing.count += 1;
+        }
+      } else {
+        next.push({
+          emoji: clean,
+          count: 1,
+          senders: [label],
+          senderUserIds: myUserId ? [myUserId] : [],
+        });
+      }
+      runInAction(() => {
+        this.messages[idx] = { ...this.messages[idx], reactions: next };
+      });
+    }
+
+    try {
+      const serverReactions = await toggle(this.roomId, messageId, clean);
+      runInAction(() => {
+        const currentIdx = this.messages.findIndex((m) => m.messageId === messageId);
+        if (currentIdx !== -1) {
+          this.messages[currentIdx] = {
+            ...this.messages[currentIdx],
+            reactions: serverReactions,
+          };
+        }
+      });
+    } catch {
+      if (previous !== null) {
+        runInAction(() => {
+          const currentIdx = this.messages.findIndex((m) => m.messageId === messageId);
+          if (currentIdx !== -1) {
+            this.messages[currentIdx] = {
+              ...this.messages[currentIdx],
+              reactions: previous,
+            };
+          }
+        });
+      }
     }
   }
 }

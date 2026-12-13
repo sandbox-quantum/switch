@@ -1647,6 +1647,12 @@ ROUTES.update(
             json={"requestId": "{tag}-card-press", "buttonId": "ok"},
             why="The people in it; there is no such card.",
         ),
+        "POST /gateway/chats/{room_id}/messages/{message_id}/reactions": post(
+            f"{CHAT}/messages/no-such-message/reactions",
+            hidden(owner(ok=404, refused=403)),
+            json={"emoji": "👍"},
+            why="The people in it; there is no such message.",
+        ),
         "POST /gateway/chats/{room_id}/controls": post(
             f"{CHAT}/controls",
             hidden(owner(ok=409, refused=403)),

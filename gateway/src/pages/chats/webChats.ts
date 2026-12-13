@@ -150,6 +150,8 @@ export function createWebChats(identity: { userId: string; tenantId: string }): 
           }),
         send: (roomId, input) => webChatsClient.sendChatMessage(roomId, input),
         press: (roomId, input) => webChatsClient.pressChatCard(roomId, input),
+        toggleReaction: async (roomId, messageId, emoji) =>
+          (await webChatsClient.toggleMessageReaction(roomId, messageId, emoji)).reactions,
         newId: () => crypto.randomUUID(),
       }),
       rename: (_server, roomId, name) => webChatsClient.renameChat(roomId, name),
