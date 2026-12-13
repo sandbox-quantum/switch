@@ -140,6 +140,10 @@ class SkillSummary(BaseModel):
     imported_at: str | None = None
     trust_status: str | None = None
     trust_note: str | None = None
+    saved_by_agent_id: str | None = None
+    saved_by_agent_name: str | None = None
+    template_id: str | None = None
+    template_update_available: bool = False
     created_at: str
     updated_at: str
 
@@ -305,12 +309,32 @@ class SkillUpdateRequest(BaseModel):
         return validate_skill_files(v, enforce_allowlist=False)
 
 
+async def _saved_by_agent_names(
+    session: AsyncSession, skills: list[Skill]
+) -> dict[str, str]:
+    """Batch-resolve display names for `saved_by_agent_id` values."""
+    agent_ids = sorted({s.saved_by_agent_id for s in skills if s.saved_by_agent_id})
+    if not agent_ids:
+        return {}
+    tenant_id = require_tenant_id()
+    rows = (
+        await session.execute(
+            select(Agent.id, Agent.display_name, Agent.name).where(
+                Agent.tenant_id == tenant_id,
+                Agent.id.in_(agent_ids),
+            )
+        )
+    ).all()
+    return {aid: (display or name) for aid, display, name in rows}
+
+
 def _to_summary(
     skill: Skill,
     *,
     owner_name: str | None,
     attached_agents_count: int,
     file_count: int,
+    saved_by_agent_name: str | None = None,
 ) -> SkillSummary:
     return SkillSummary(
         id=skill.id,
@@ -326,6 +350,10 @@ def _to_summary(
         imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
         trust_status=skill.trust_status,
         trust_note=skill.trust_note,
+        saved_by_agent_id=skill.saved_by_agent_id,
+        saved_by_agent_name=saved_by_agent_name,
+        template_id=skill.template_id,
+        template_update_available=bool(skill.template_update_available),
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
     )
@@ -371,6 +399,7 @@ def _to_detail(
     owner_name: str | None,
     attached_agents: list[Agent],
     skill_support: dict[str, bool] | None = None,
+    saved_by_agent_name: str | None = None,
 ) -> SkillDetail:
     skill = bundle.skill
     support = skill_support or {}
@@ -388,6 +417,10 @@ def _to_detail(
         imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
         trust_status=skill.trust_status,
         trust_note=skill.trust_note,
+        saved_by_agent_id=skill.saved_by_agent_id,
+        saved_by_agent_name=saved_by_agent_name,
+        template_id=skill.template_id,
+        template_update_available=bool(skill.template_update_available),
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
         content=bundle.content,
@@ -1097,8 +1130,10 @@ async def reimport_skill(
             imported_at=datetime.now(UTC),
             trust_status=trust.status,
             trust_note=trust.note,
+            saved_by_agent_id=None,
             update_source=True,
             update_trust=True,
+            update_saved_by_agent=True,
         )
     except ValueError as exc:
         if "Skill not found" in str(exc):
@@ -1132,12 +1167,16 @@ async def list_skills(
     ids = [s.id for s in skills]
     counts = await store.attached_agent_counts(session, ids)
     file_counts = await store.file_counts(session, ids)
+    agent_names = await _saved_by_agent_names(session, skills)
     return [
         _to_summary(
             s,
             owner_name=user.name,
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
+            saved_by_agent_name=agent_names.get(s.saved_by_agent_id)
+            if s.saved_by_agent_id
+            else None,
         )
         for s in skills
     ]
@@ -1239,11 +1278,15 @@ async def get_skill(
     owner = await user_store.get(session, bundle.skill.owner_id)
     agents = await store.list_skill_agents(session, bundle.skill.id)
     support = await _controller_skill_support(session, [a.id for a in agents])
+    agent_names = await _saved_by_agent_names(session, [bundle.skill])
     return _to_detail(
         bundle,
         owner_name=owner.name if owner else None,
         attached_agents=agents,
         skill_support=support,
+        saved_by_agent_name=agent_names.get(bundle.skill.saved_by_agent_id)
+        if bundle.skill.saved_by_agent_id
+        else None,
     )
 
 
@@ -1364,7 +1407,9 @@ async def update_skill(
             files=body.files,
             trust_status=trust.status,
             trust_note=trust.note,
+            saved_by_agent_id=None,
             update_trust=True,
+            update_saved_by_agent=True,
         )
         agents = await store.list_skill_agents(session, updated.skill.id)
         revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])

@@ -177,6 +177,39 @@ class SkillStore:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_template_key(
+        self,
+        session: AsyncSession,
+        owner_id: str,
+        template_id: str,
+        template_skill_key: str,
+    ) -> Skill | None:
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(Skill).where(
+                Skill.tenant_id == tenant_id,
+                Skill.owner_id == owner_id,
+                Skill.template_id == template_id,
+                Skill.template_skill_key == template_skill_key,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def list_for_template(
+        self, session: AsyncSession, template_id: str
+    ) -> list[Skill]:
+        """List all skills in the current tenant imported from ``template_id``."""
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(Skill)
+            .where(
+                Skill.tenant_id == tenant_id,
+                Skill.template_id == template_id,
+            )
+            .order_by(Skill.slug.asc())
+        )
+        return list(result.scalars().all())
+
     async def list_for_user(self, session: AsyncSession, user_id: str) -> list[Skill]:
         """List a user's private skills, ordered by slug."""
         tenant_id = require_tenant_id()
@@ -203,8 +236,12 @@ class SkillStore:
         imported_at: datetime | None = None,
         trust_status: str | None = None,
         trust_note: str | None = None,
+        saved_by_agent_id: str | None = None,
+        template_content_sha256: str | None = None,
+        template_update_available: bool | None = None,
         update_trust: bool = False,
         update_source: bool = False,
+        update_saved_by_agent: bool = False,
     ) -> SkillBundle:
         tenant_id = require_tenant_id()
         bundle = await self.get_bundle(session, skill_id)
@@ -225,6 +262,12 @@ class SkillStore:
         if update_trust:
             skill.trust_status = trust_status
             skill.trust_note = trust_note
+        if update_saved_by_agent:
+            skill.saved_by_agent_id = saved_by_agent_id
+        if template_content_sha256 is not None:
+            skill.template_content_sha256 = template_content_sha256
+        if template_update_available is not None:
+            skill.template_update_available = template_update_available
 
         next_content = content if content is not None else bundle.content
         next_files = dict(files) if files is not None else dict(bundle.files)
