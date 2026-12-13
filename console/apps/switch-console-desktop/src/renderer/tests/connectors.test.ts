@@ -712,7 +712,12 @@ describe('the profile', () => {
     );
     expect(
       connectedAsLine(
-        entry({ auth_type: 'none', status: 'connected', external_identity: 'Deepwiki', consent: 'write' })
+        entry({
+          auth_type: 'none',
+          status: 'connected',
+          external_identity: 'Deepwiki',
+          consent: 'write',
+        })
       )
     ).toBe('Connected · Read and write');
     expect(

@@ -2047,7 +2047,7 @@ describe("a custom connector's page", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove Acme CRM?" });
-    expect(within(dialog).getByText(/Everyone's connection to Acme CRM and every agent's access to it are removed/)).toBeTruthy();
+    expect(within(dialog).getByText(/Everyone connected to Acme CRM is disconnected, and every agent loses access to it/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connectors"));
     expect(calls).toContainEqual({ method: "DELETE", path: "/custom-connectors/custom-0a1b2c3d", body: undefined });

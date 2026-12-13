@@ -1032,7 +1032,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
       <ConfirmDialog
         open={removing}
         title={`Remove ${connection.name}?`}
-        description={`Everyone's connection to ${connection.name} and every agent's access to it are removed. Switch forgets its address and credentials. You can add it again later.`}
+        description={`Everyone connected to ${connection.name} is disconnected, and every agent loses access to it. Switch forgets its address and credentials. You can add it again later.`}
         confirmLabel="Remove"
         tone="destructive"
         onConfirm={async () => {

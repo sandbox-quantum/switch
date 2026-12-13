@@ -402,7 +402,7 @@ export default function ConnectorsPage() {
             setAddingCustom(false);
             void load();
             // A key or no credentials connected it as it was added; a sign-in is next.
-            if (added.auth_type === "oauth" && added.status === "not_connected") connect(added, false);
+            if (added.auth_type === "oauth" && added.status === "not_connected") connect(added);
             else setToast(`Added ${added.name}.`);
           }}
         />
