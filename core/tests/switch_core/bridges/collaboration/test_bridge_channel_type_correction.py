@@ -192,6 +192,9 @@ class _StartableAdapter:
     def set_interaction_handler(self, handler: Any) -> None:
         return None
 
+    def set_secret_answer_handler(self, handler: Any) -> None:
+        return None
+
     def set_takeback_handlers(self, **handlers: Any) -> None:
         return None
 

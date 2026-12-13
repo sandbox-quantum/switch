@@ -41,9 +41,10 @@ from switch_core.db.models import (
 from switch_core.db.models import AgentDefinition as AgentDefinitionRow
 from switch_core.management.advanced_config import validate_advanced_config
 from switch_core.management.device_identity import DEVICE_ID_PATTERN
-from switch_core.management.sealed_logins import PublicKey, key_id
+from switch_core.management.sealed_logins import PublicKey
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
+from switch_core.sealed_envelope import key_id
 from switch_core.skill_validation import (
     MAX_SKILL_BYTES as MAX_SKILL_BYTES,
 )

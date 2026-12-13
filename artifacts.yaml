@@ -301,12 +301,18 @@ contracts:
     # `StartWebFlow`). A client sends it only for an entry whose
     # `connect_levels` the server listed, which a server without it never does.
     #
+    # Revision 16 adds a person's own secrets and their grants to that
+    # person's agents (`CreateSecretRequest`, `PutSecretGrantRequest`,
+    # `SecretExpiryRequest`, `SecretNoteRequest`, with the `SealedSecret` and
+    # `SecretScope` they carry), and records `SealedLogin` where it now lives,
+    # unchanged.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 15, accepts: 2 }
-      switch-console: { speaks: 15, accepts: 1 }
+      switch-core: { speaks: 16, accepts: 2 }
+      switch-console: { speaks: 16, accepts: 1 }
 
   stack-compose:
     description: >-

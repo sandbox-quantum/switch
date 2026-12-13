@@ -139,6 +139,8 @@ _AFTER_SEVENTEENTH = (
     "9d4e7f12b801",  # skills MVP tables
     "bd4f29bd588b",  # Google products take Google Workspace's settings
     "a9c4e1f7b2d3",  # room_agents.settings
+    "d4a7c2e9b815",  # agent_secrets, their grants and deliveries
+    "f1c8a3d6b402",  # one pending secret request per agent and name
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, SecretStr
 
 from switch_core.sessions.attachments import normalise_mime_type
 
@@ -351,6 +351,38 @@ class InboundInteraction(BaseModel):
     # the press again and different for the next press (Slack's trigger_id,
     # Discord's interaction id). None where the platform gives none.
     interaction_id: str | None = None
+
+
+class SecretForm(BaseModel):
+    """The form an agent's owner answers its secret request in, on a platform
+    that opens one (`PlatformAdapter.opens_secret_forms`). Everything shown
+    is for the owner's eyes: they asked to see it by pressing Answer."""
+
+    request_id: str
+    agent_name: str
+    name: str
+    purpose: str
+    # Why Console is the safer place to type it, naming the platform.
+    warning: str
+    # What giving it as an environment variable or file lets happen
+    # (`consent_warnings`), shown before it is submitted.
+    consent: list[str]
+    # The agent's page in Switch Console, where a link to it can be made.
+    console_url: str | None
+
+
+class InboundSecretAnswer(BaseModel):
+    """A submitted `SecretForm`. The value is a `SecretStr`, so neither a
+    repr nor a validation error ever shows it."""
+
+    channel_id: str
+    sender_id: str
+    sender_name: str
+    # Where a reply goes beside the press, as `InboundInteraction.thread_ref`.
+    thread_ref: str | None
+    request_id: str
+    delivery: str
+    value: SecretStr
 
 
 class InboundAgentJoin(BaseModel):

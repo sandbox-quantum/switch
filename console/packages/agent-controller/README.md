@@ -417,8 +417,8 @@ so a key OpenAI turns down never replaces one that works.
   each `provider.login` and `provider.recheck`. When Switch cannot be reached,
   the login already held is kept.
 - A controller whose credential is handed over (`--credential-stdin`) keeps no
-  key across starts, so it registers none and uses only the machine's own
-  logins.
+  key across starts unless its parent hands one over with it (`--sealing-key-stdin`), so without one
+  it registers none and uses only the machine's own logins.
 
 #### Signing a provider in through a browser
 
@@ -648,7 +648,10 @@ switch-agent-controller run \
   `--server`. Only the server moves this way; a different controller id is
   still refused.
 - `--credential-stdin` reads the controller credential from stdin, to the end of
-  the pipe, and keeps it in memory only (the memory secret store). The parent
+  the pipe, and keeps it in memory only (the memory secret store). With
+  `--sealing-key-stdin` it is JSON `{"credential", "sealingKey": {"publicKey",
+  "privateKey"}}` from a parent that keeps the machine's sealing keypair
+  (Console does), which the controller then uses and registers as its own. The parent
   writes it and closes the pipe; the controller gives up after 10 s, and refuses a
   terminal. Nothing is written to `secrets/`, and nothing goes into the
   environment, so the agent hosts and sessions the controller starts never inherit

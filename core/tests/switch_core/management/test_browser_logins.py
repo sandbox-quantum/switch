@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import TENANT_ZERO_ID, AgentController
 from switch_core.db.session_scope import tenant_session
-from switch_core.management.sealed_logins import key_id
+from switch_core.sealed_envelope import key_id
 from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,

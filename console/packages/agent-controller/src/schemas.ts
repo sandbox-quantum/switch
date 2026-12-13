@@ -27,6 +27,12 @@ export const PROTOCOL_VERSION = 2;
  * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
  */
 export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated'] as const;
+/**
+ * Listed beside those only by a controller that delivers agent secrets: it
+ * keeps a sealing key and runs agents' sessions in its own process, as its
+ * own OS user, where the secrets it opens reach them.
+ */
+export const AGENT_SECRETS_FEATURE = 'agent.secrets';
 /** How Switch bounds the list: at most 32 names, each of this form. */
 export const MAX_CONTROLLER_FEATURES = 32;
 export const CONTROLLER_FEATURE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;

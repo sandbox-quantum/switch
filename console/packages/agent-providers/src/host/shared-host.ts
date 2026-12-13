@@ -7,6 +7,7 @@ import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/
 import { z } from 'zod';
 import type { ProviderAdapter, ProviderSessionStartInput } from '../adapter';
 import { ActivityReporter, type Report } from './activity-reporter';
+import { readSecretGrants, receiveSessionSecrets } from './agent-secrets';
 import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
@@ -49,10 +50,12 @@ import {
 } from './session-channel';
 import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
+import { removeSessionSecretsAt } from './session-secret-files';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
 import {
   needsGitHubHelpers,
   prepareSharedConfig,
+  readSharedCredentials,
   type SessionServices,
   type SharedHostConfig,
 } from './shared-config';
@@ -263,6 +266,7 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
   'list_linked_rooms',
   'list_machines',
   'list_managed_agents',
+  'list_my_secrets',
   'list_participants',
   'list_reference_types',
   'list_references',
@@ -1167,6 +1171,7 @@ export async function runSharedHost(
         return { accepted: true };
       },
       snapshot: async () => host!.snapshot(),
+      notice: async ({ message }) => host!.serviceFallback(message),
       reasoning: async ({ turnIds }) => host!.reasoning(turnIds),
       ...(options.box
         ? {
@@ -1397,7 +1402,33 @@ export async function hostSessionProcess(input: {
   let endpoint: ServiceEndpointServer | null = null;
   let vendors: VendorServers | null = null;
   let clis: VendorServers | null = null;
+  let secretsDir: string | null = null;
+  let failed: { error: unknown } | null = null;
   try {
+    // The parent answers only a host that has said which session it runs.
+    parent.identify({
+      agentId: config.session.agentId,
+      sessionId: config.session.sessionId,
+      hostId: config.session.hostId,
+      epoch: config.session.epoch,
+    });
+    const secrets = await receiveSessionSecrets({
+      root: input.root,
+      sessionId: config.session.sessionId,
+      ask: parent.ask,
+      readGrants: async () => {
+        const credentials = await readSharedCredentials(config);
+        return readSecretGrants({
+          endpoint: credentials.SWITCH_API_ENDPOINT,
+          token: credentials.SWITCH_API_TOKEN,
+          agentId: credentials.SWITCH_AGENT_ID,
+        });
+      },
+      redactions,
+      notices: serviceNotices,
+      now: new Date(),
+    });
+    secretsDir = secrets.filesDir;
     const { grants, unavailable } = input.services;
     vendors = await startVendorServers({
       grants,
@@ -1456,9 +1487,14 @@ export async function hostSessionProcess(input: {
       endpoint && { endpoint, execPath: process.execPath, entrypoint: input.entrypoint },
       { ...vendors.specs, ...clis.specs },
       (secret) => redactions.add(secret),
+      secrets.env,
       box?.sharedConfigBox
     );
     for (const notice of prepared.notices) serviceNotices.raise(notice);
+    if (secrets.filesDir !== null) prepared.input.env.SWITCH_SECRETS_DIR = secrets.filesDir;
+    prepared.input.systemContext = [prepared.input.systemContext, ...secrets.context]
+      .filter(Boolean)
+      .join('\n\n');
     // The people watching see it as a notice; the agent reads it with the
     // context it resumes under, so it does not go looking for tools it no
     // longer has.
@@ -1491,13 +1527,33 @@ export async function hostSessionProcess(input: {
       input.adapter,
       input.signal
     );
-  } finally {
-    await removeClaudeSkillsPlugin(input.root, config.session.sessionId).catch(() => undefined);
-    await clis?.close();
-    await vendors?.close();
-    await endpoint?.close();
-    await mcp.close();
+  } catch (error) {
+    failed = { error };
   }
+  const failures: unknown[] = [];
+  for (const cleanup of [
+    () => removeClaudeSkillsPlugin(input.root, config.session.sessionId).catch(() => undefined),
+    () => (secretsDir === null ? undefined : removeSessionSecretsAt(secretsDir)),
+    () => clis?.close(),
+    () => vendors?.close(),
+    () => endpoint?.close(),
+    () => mcp.close(),
+  ])
+    await Promise.resolve()
+      .then(cleanup)
+      .catch((error: unknown) => failures.push(error));
+  for (const failure of failures)
+    console.error(
+      `Session ${config.session.sessionId} did not clean up after itself: ${failure instanceof Error ? failure.message : String(failure)}`
+    );
+  // The session's own failure is the one thrown; one in cleaning up after it is logged above.
+  if (failed) throw failed.error;
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(
+      failures,
+      `Session ${config.session.sessionId} did not clean up after itself.`
+    );
 }
 
 /** Whether the parent found a `once` room reply already in the room and did not post it. */

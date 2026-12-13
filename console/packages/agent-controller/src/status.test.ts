@@ -1815,6 +1815,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        features: ['provider.login.browser'],
         now: () => NOW,
         meminfo: async () => null,
       });
@@ -1872,6 +1873,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        features: ['provider.login.browser'],
         now: () => NOW,
         meminfo,
       });
@@ -1921,6 +1923,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        features: ['provider.login.browser'],
         now: () => NOW,
         cpuPercent,
       });
@@ -1967,6 +1970,7 @@ describe('StatusCollector', () => {
       deviceId: 'd'.repeat(64),
       version: '0.1.0',
       updatedBy: 'self',
+      features: ['provider.login.browser'],
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -1981,7 +1985,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser', 'skills.isolated'],
+      features: ['provider.login.browser'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -2081,6 +2085,7 @@ describe('StatusCollector', () => {
       deviceId: 'd'.repeat(64),
       version: '0.1.0',
       updatedBy: 'self',
+      features: ['provider.login.browser'],
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2095,7 +2100,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser', 'skills.isolated'],
+      features: ['provider.login.browser'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -2260,6 +2265,7 @@ describe('StatusCollector', () => {
       deviceId: null,
       version: '0.1.0',
       updatedBy: 'self',
+      features: ['provider.login.browser'],
       now: () => NOW,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2576,6 +2582,7 @@ describe('a resting agent', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        features: ['provider.login.browser'],
         now: () => NOW,
       });
       store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');

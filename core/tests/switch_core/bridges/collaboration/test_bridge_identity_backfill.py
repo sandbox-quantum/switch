@@ -41,6 +41,9 @@ class _FakeAdapter:
     def set_interaction_handler(self, handler: Any) -> None:
         pass
 
+    def set_secret_answer_handler(self, handler: Any) -> None:
+        pass
+
     def set_activity_resolver(self, resolver: Any) -> None:
         pass
 
