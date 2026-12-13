@@ -1,5 +1,4 @@
 import { AgentSecretsTab as AgentSecretsPage } from '@switch-console/chat-ui/components/agent-secrets-tab';
-import { addressingModeOf } from '@switch-console/chat-ui/model/owner-policy';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { SealingKeyNote } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { rpc } from '@renderer/lib/ipc';
@@ -28,7 +27,7 @@ export function useAgentSecrets(serverId: string) {
  * (`giveAgentSecret`), with the key's fingerprint shown and checked first.
  */
 export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
-  const { serverId, workspaceId, agentId } = agent;
+  const { serverId, agentId } = agent;
   const machine = agent.machine;
   const queryClient = useQueryClient();
   const secrets = useAgentSecrets(serverId);
@@ -45,10 +44,6 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
     retry: false,
     staleTime: WATCHED_MS,
     refetchInterval: WATCHED_MS,
-  });
-  const addressing = useQuery({
-    queryKey: ['agent-addressing-policy', workspaceId, agentId],
-    queryFn: () => rpc.workspaces.getAddressingPolicy({ workspaceId, agentId }),
   });
   // Its own key: refused also where the machine cannot deliver secrets, which a login does not mind.
   const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'secret-sealing-key', machine?.id];
@@ -74,9 +69,6 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
       agentId={agentId}
       agentName={name}
       machineName={machine?.name ?? null}
-      cloud={machine !== null && isCloudMachine(machine)}
-      // Unknown until read, and warned of until then: a warning too many beats one missed.
-      addressingOpen={addressingModeOf(addressing.data?.policy ?? null) !== 'owner'}
       secrets={secrets}
       deliveries={deliveries}
       requests={requests}

@@ -10,7 +10,7 @@ import type {
   SecretAnswerResult,
   SecretExpiryChange,
 } from '../contracts/agent-secrets';
-import { AgentSecretsTab, inferDelivery, secretWarnings, UNTOLD } from './agent-secrets-tab';
+import { AgentSecretsTab, inferDelivery, UNTOLD } from './agent-secrets-tab';
 
 afterEach(cleanup);
 
@@ -48,8 +48,6 @@ function renderTab(
     setExpiry?: (secretId: string, expiresAt: string | null) => Promise<SecretExpiryChange>;
     ready?: boolean;
     machineName?: string | null;
-    addressingOpen?: boolean;
-    cloud?: boolean;
     secrets?: AgentSecret[];
     requests?: AgentSecretRequest[];
     deliveries?: AgentSecretDelivery[];
@@ -66,8 +64,6 @@ function renderTab(
         agentId="agent-1"
         agentName="Helper"
         machineName={extra.machineName === undefined ? 'build-box' : extra.machineName}
-        cloud={extra.cloud ?? false}
-        addressingOpen={extra.addressingOpen ?? false}
         secrets={read(extra.secrets ?? [])}
         deliveries={read(extra.deliveries ?? [])}
         requests={read(extra.requests ?? [])}
@@ -346,24 +342,8 @@ describe("an agent's Secrets section", () => {
     await userEvent.click(more);
     expect(screen.getByLabelText('Expires (optional)')).toBeInTheDocument();
     expect(screen.getByText(/does not revoke the key at its vendor/)).toBeInTheDocument();
-  });
-
-  it('shows one callout with the warnings that apply', async () => {
-    renderTab({ addressingOpen: true, cloud: true });
-    await openAdd();
-    const alert = screen.getByText(/can leak it/).closest('[role="alert"]') as HTMLElement;
-    expect(within(alert).getByText(/Other people who can address Helper/)).toBeInTheDocument();
-    expect(within(alert).getByText(/cloud machine can read its secrets/)).toBeInTheDocument();
-    expect(within(alert).getByText(/Use short-lived keys/)).toBeInTheDocument();
     expect(screen.getByText('The agent gets it as the variable NAME.')).toBeInTheDocument();
-  });
-});
-
-describe('secret warnings', () => {
-  it('says only that the model can read it, for an expiring secret on an owner-only agent on the owner’s machine', () => {
-    expect(
-      secretWarnings({ agentName: 'Helper', addressingOpen: false, cloud: false, expires: true })
-    ).toEqual(["Helper's model can read this value and can leak it."]);
+    expect(within(screen.getByRole('dialog')).queryByRole('alert')).toBeNull();
   });
 });
 

@@ -22,14 +22,11 @@ from pydantic import SecretStr
 from sqlalchemy import func, select, update
 
 from switch_core.accounts.suspension import ACCOUNT_SUSPENDED_MESSAGE
-from switch_core.addressing import owner_only_policy
 from switch_core.agent_secrets import forms as agent_secret_forms
 from switch_core.agent_secrets.forms import (
     ANSWER_ACTION,
     CANNOT_DELIVER_SECRETS,
-    EXPIRY_NOTE,
     GONE,
-    NEVER_EXPIRES,
 )
 from switch_core.bridges.agent.commands import LINK_YOUR_ACCOUNT
 from switch_core.bridges.collaboration import collaboration_core
@@ -42,7 +39,6 @@ from switch_core.bridges.collaboration.models import (
 from switch_core.clients.admin_messages import SECRET_REQUEST_KEY, notice_addressed_to
 from switch_core.db.models import (
     TENANT_ZERO_ID,
-    Agent,
     AgentController,
     AgentSecret,
     AgentSecretGrant,
@@ -172,16 +168,6 @@ async def _submit(
     )
 
 
-async def _addressing(at: World, policy: dict[str, Any] | None) -> None:
-    async with at.harness.session_factory() as session:
-        await session.execute(
-            update(Agent)
-            .where(Agent.id == at.agent_id)
-            .values(addressing_policy=policy)
-        )
-        await session.commit()
-
-
 async def _suspend(at: World) -> None:
     async with at.harness.session_factory() as session:
         await session.execute(
@@ -235,7 +221,6 @@ class TestPress:
         world: World,  # noqa: F811
         asked: str,
     ) -> None:
-        await _addressing(world, None)
         bridge = _bridge(world)
 
         await _press(bridge, asked)
@@ -247,25 +232,6 @@ class TestPress:
         assert "through Slack and Switch's server" in form.warning
         assert "Switch Console is the safer way" in form.warning
         assert form.console_url == f"{GATEWAY}/deeplink/open/agent/{world.agent_id}"
-        assert form.consent == [
-            "builder's model can read this value and could leak it.",
-            "Others who can address builder can ask it to use the secret.",
-            NEVER_EXPIRES,
-        ]
-
-    async def test_an_owner_only_agent_with_an_expiring_secret_is_warned_so(
-        self,
-        world: World,  # noqa: F811
-        asked: str,
-    ) -> None:
-        await world.secret()
-        await _addressing(world, owner_only_policy([]).model_dump(mode="json"))
-        bridge = _bridge(world)
-
-        await _press(bridge, asked)
-
-        [form] = bridge._adapter.forms
-        assert form.consent[1:] == [EXPIRY_NOTE]
 
     async def test_a_suspended_owner_gets_no_form(
         self,

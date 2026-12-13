@@ -69,28 +69,6 @@ function deliveryNote(delivery: SecretDelivery, name: string): string {
   return `The agent gets it as a file named ${name} in its secrets folder.`;
 }
 
-/**
- * The warnings the owner reads before giving a secret: who else could reach
- * it through the agent, the machine or the model, and how long it lasts.
- */
-export function secretWarnings(input: {
-  agentName: string;
-  addressingOpen: boolean;
-  cloud: boolean;
-  expires: boolean;
-}): string[] {
-  return [
-    `${input.agentName}'s model can read this value and can leak it.`,
-    input.addressingOpen
-      ? `Other people who can address ${input.agentName} can ask it to use this secret.`
-      : null,
-    input.cloud ? 'The operator of this cloud machine can read its secrets.' : null,
-    input.expires
-      ? null
-      : 'It never expires. Only rotation at its vendor stops it. Use short-lived keys.',
-  ].filter((warning) => warning !== null);
-}
-
 const EXPIRY_NOTE = 'Expiry stops delivery. It does not revoke the key at its vendor.';
 
 /** An ISO time as a `datetime-local` input shows it, in this computer's zone; empty for none. */
@@ -150,8 +128,6 @@ export function AgentSecretsTab({
   agentId,
   agentName,
   machineName,
-  cloud,
-  addressingOpen,
   secrets,
   deliveries,
   requests,
@@ -168,9 +144,6 @@ export function AgentSecretsTab({
   agentName: string;
   /** Null when the agent runs on no machine, so there is no key to seal to. */
   machineName: string | null;
-  cloud: boolean;
-  /** Whether anyone besides its owner may address the agent. */
-  addressingOpen: boolean;
   /** Null when the server keeps no agent secrets. */
   secrets: AgentConnectionsRead<AgentSecret[] | null>;
   deliveries: AgentConnectionsRead<AgentSecretDelivery[]>;
@@ -495,8 +468,6 @@ export function AgentSecretsTab({
         prefill={adding.prefill}
         agentName={agentName}
         canAdd={canAdd}
-        cloud={cloud}
-        addressingOpen={addressingOpen}
         owned={owned}
         sealingNote={sealing.note}
         checkName={checkName}
@@ -575,8 +546,6 @@ function GiveSecretDialog({
   prefill,
   agentName,
   canAdd,
-  cloud,
-  addressingOpen,
   owned,
   sealingNote,
   checkName,
@@ -589,8 +558,6 @@ function GiveSecretDialog({
   agentName: string;
   /** Whether there is a machine key to seal to. */
   canAdd: boolean;
-  cloud: boolean;
-  addressingOpen: boolean;
   owned: AgentSecret[];
   sealingNote: ReactNode;
   checkName: (name: string) => Promise<string | null>;
@@ -616,8 +583,6 @@ function GiveSecretDialog({
   const nameProblem = nameCheck.data ? `${trimmed} ${nameCheck.data}.` : null;
   const existing = owned.find((secret) => secret.name === trimmed) ?? null;
   const delivery = inferDelivery(value);
-  const expires = existing ? existing.expires_at !== null : expiry !== '';
-  const warnings = secretWarnings({ agentName, addressingOpen, cloud, expires });
   const complete = trimmed !== '' && nameCheck.data === null && value !== '';
   const canGive = canAdd && complete && !busy;
   const summary = [note.trim() || null, expiry ? 'expires' : 'never expires']
@@ -708,14 +673,6 @@ function GiveSecretDialog({
                 {deliveryNote(delivery, trimmed || 'NAME')}
               </FieldDescription>
             </Field>
-            <Alert variant="warning">
-              <TriangleAlert />
-              <AlertDescription className="[&_p:not(:last-child)]:mb-1">
-                {warnings.map((warning) => (
-                  <p key={warning}>{warning}</p>
-                ))}
-              </AlertDescription>
-            </Alert>
             {!existing && (
               <div>
                 <DisclosureRow

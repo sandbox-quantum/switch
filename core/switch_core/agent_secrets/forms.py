@@ -16,7 +16,6 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.agent_exposure import others_can_address
 from switch_core.agent_secrets.requests import (
     KIND,
     SecretRequest,
@@ -50,15 +49,6 @@ CANNOT_DELIVER_SECRETS = (
     "say it can either; update it."
 )
 GONE = "This request was already answered, or it lapsed."
-# Console's words for an expiry (`EXPIRY_NOTE` and `secretWarnings` in its agent-secrets-tab.tsx).
-EXPIRY_NOTE = (
-    "An expiry only stops Switch delivering it. It does not revoke the key at "
-    "its vendor: rotate it there."
-)
-NEVER_EXPIRES = (
-    "This key never expires, and only rotating it at its vendor ends it: prefer "
-    "short-lived, narrowly scoped keys."
-)
 DELIVERIES = {"env": "an environment variable", "file": "a file"}
 
 _STORE = AgentSecretStore()
@@ -115,24 +105,6 @@ async def waiting_request(
         ),
         None,
     )
-
-
-async def consent_warnings(
-    session: AsyncSession, agent: Agent, owner: User, name: str
-) -> list[str]:
-    """What the owner should know before giving `agent` the secret `name`
-    as an environment variable or file, as Console warns."""
-    label = agent.display_name or agent.name
-    secret = await _STORE.get_secret_by_name(session, owner.id, name)
-    return [
-        f"{label}'s model can read this value and could leak it.",
-        *(
-            [f"Others who can address {label} can ask it to use the secret."]
-            if await others_can_address(session, agent)
-            else []
-        ),
-        EXPIRY_NOTE if secret is not None and secret.expires_at else NEVER_EXPIRES,
-    ]
 
 
 async def deliverable_machine(

@@ -41,7 +41,6 @@ from switch_core.agent_secrets.forms import (
     GONE,
     answer_card,
     answer_from_value,
-    consent_warnings,
     deliverable_machine,
     waiting_request,
     warning,
@@ -5345,7 +5344,6 @@ class CollaborationCore:
             except HTTPException as error:
                 await tell(f"You can't give it here: {error.detail}")
                 return
-            consent = await consent_warnings(session, agent, owner, request.name)
         gateway_url = self._adapter.gateway_public_url
         await self._adapter.open_secret_form(
             interaction,
@@ -5355,7 +5353,6 @@ class CollaborationCore:
                 name=request.name,
                 purpose=request.purpose,
                 warning=warning(self._adapter.platform_name),
-                consent=consent,
                 console_url=None
                 if not gateway_url
                 else ConsoleLink("agent", agent.id, None, "").gateway_url(gateway_url),
