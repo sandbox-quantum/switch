@@ -319,14 +319,16 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     const sandboxTab = await screen.findByRole("tab", { name: /Sandbox Room/i });
     fireEvent.click(sandboxTab);
 
-    expect(await screen.findByText(/Sample data · Dry-run/i)).toBeTruthy();
+    expect(await screen.findByText(/Sandbox · Dry-run/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Simulate SEV-1 alert/i }));
+    const input = screen.getByLabelText("Send test message to sandbox room");
+    fireEvent.change(input, { target: { value: "SEV-1 checkout 5xx spike" } });
+    fireEvent.submit(input.closest("form")!);
 
     expect(await screen.findByText(/Matched trigger: pagerduty_incident/i)).toBeTruthy();
     expect(screen.getByText(/Handoff triggered: triage->incident/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Sweep clean/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Reset$/i }));
     await waitFor(() => {
       expect(sweepCalls).toBe(1);
     });
@@ -603,9 +605,11 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     });
     expect(await screen.findByText("#pr-reviews")).toBeTruthy();
 
-    // Switch to Sandbox Room and confirm room-aware 👀 React button for PR Review Express.
+    // Switch to Sandbox Room and confirm Pure Stage top bar (Reset only; no synthetic React/Sample buttons).
     fireEvent.click(screen.getByRole("tab", { name: /Sandbox Room/i }));
-    expect(await screen.findByRole("button", { name: /👀 React/i })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^Reset$/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /React/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Send sample event/i })).toBeNull();
   });
 
   it("removes a handoff on the Board and restores it via Undo", async () => {

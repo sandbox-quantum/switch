@@ -24,7 +24,6 @@ import {
   GitBranch,
   Lock,
   MoreHorizontal,
-  Play,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -85,67 +84,6 @@ interface ToastState {
   message: string;
   undoLabel?: string;
   onUndo?: () => Promise<void>;
-}
-
-const REACTION_GLYPHS: Record<string, string> = {
-  eyes: "👀",
-  rotating_light: "🚨",
-  fire: "🔥",
-  rocket: "🚀",
-  white_check_mark: "✅",
-  thumbsup: "👍",
-  "+1": "👍",
-  warning: "⚠️",
-};
-
-function reactionGlyph(token: string): string {
-  const clean = token.trim().replace(/^:|:$/g, "");
-  return REACTION_GLYPHS[clean] ?? clean;
-}
-
-function primaryRoomReaction(
-  room: WorkflowRoomSpec | undefined,
-  handoffs: WorkflowSpec["handoffs"],
-): string {
-  if (!room) return "🚨";
-  for (const t of room.triggers) {
-    if (t.kind === "reaction" && t.emojis?.length) {
-      return reactionGlyph(t.emojis[0]);
-    }
-  }
-  const outbound = handoffs.find((h) => h.from_room === room.key);
-  if (outbound?.deterministic_reactions?.length) {
-    return reactionGlyph(outbound.deterministic_reactions[0]);
-  }
-  return room.connectors.some((c) => c.service === "github" && c.tier !== "off") ? "👀" : "🚨";
-}
-
-function sampleEventForRoom(
-  room: WorkflowRoomSpec,
-  starter?: WorkflowStarter,
-): { label: string; body: string; reaction?: string } {
-  const gh = room.connectors.find((c) => c.service === "github" && c.tier !== "off");
-  const hasPrTrigger = room.triggers.some(
-    (t) => t.kind === "url_pattern" && t.pattern === "github_pr",
-  );
-  if (gh?.scope && gh.scope.includes("/") && hasPrTrigger) {
-    return {
-      label: `Simulate PR (${gh.scope})`,
-      body: `Ready for review: https://github.com/${gh.scope}/pull/1`,
-      reaction: "👀",
-    };
-  }
-  if (starter?.sampleEvent && starter.sampleEvent.roomKey === room.key) {
-    return {
-      label: starter.sampleEvent.label,
-      body: starter.sampleEvent.body,
-      reaction: starter.sampleEvent.reaction,
-    };
-  }
-  return {
-    label: "Send sample event",
-    body: `Sample event in ${room.name}`,
-  };
 }
 
 const AGENT_AVATAR_PALETTE: { bg: string; fg: string }[] = [
@@ -1359,7 +1297,6 @@ export default function WorkflowsPage() {
 
   // ── View 2: Rehearsal Stage (Option 1A) ───────────────────────────────────
   const isSandbox = active.lifecycle !== "live";
-  const matchedStarter = starters.find((s) => s.id === active.source_template_id);
   const allRooms = active.spec.rooms;
   const selectedSandboxRoom =
     allRooms.find((r) => r.key === sandboxRoomKey) ?? allRooms[0];
@@ -1376,10 +1313,6 @@ export default function WorkflowsPage() {
   const extraAgentsCount = Math.max(0, liveAgentsInRoom.length - visibleAgents.length);
   const roomEntries = sandboxEntries.filter((e) => e.roomKey === selectedSandboxRoom?.key);
   const latestEntry = roomEntries[roomEntries.length - 1];
-  const roomReaction = primaryRoomReaction(selectedSandboxRoom, active.spec.handoffs);
-  const roomSampleEvent = selectedSandboxRoom
-    ? sampleEventForRoom(selectedSandboxRoom, matchedStarter)
-    : null;
   const activeConnectorsOnBoard = active.spec.rooms.flatMap((r) =>
     r.connectors.filter((c) => c.tier !== "off").map((c) => ({ roomKey: r.key, ...c })),
   );
@@ -2085,7 +2018,7 @@ export default function WorkflowsPage() {
                       background: "var(--sw-warning, #b45309)",
                     }}
                   />
-                  Simulated Sandbox · Sample data · Dry-run
+                  Sandbox · Dry-run
                 </span>
 
                 {selectedSandboxRoom && (
@@ -2093,41 +2026,11 @@ export default function WorkflowsPage() {
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => {
-                        if (!roomSampleEvent) return;
-                        void handleInjectSandbox(
-                          selectedSandboxRoom.key,
-                          roomSampleEvent.body,
-                          roomSampleEvent.reaction,
-                        );
-                      }}
-                      style={matActionBtnStyle}
-                    >
-                      <Play size={11} aria-hidden />
-                      {roomSampleEvent?.label ?? "Send sample event"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void handleInjectSandbox(
-                          selectedSandboxRoom.key,
-                          `Reaction trigger test in ${selectedSandboxRoom.name}`,
-                          roomReaction,
-                        )
-                      }
-                      style={matActionBtnStyle}
-                      title={`Simulate ${roomReaction} reaction trigger`}
-                    >
-                      {roomReaction} React
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
                       onClick={handleSweepSandbox}
                       style={matActionBtnStyle}
+                      title="Clear simulated messages from this sandbox"
                     >
-                      <Eraser size={11} aria-hidden /> Sweep clean
+                      <Eraser size={11} aria-hidden /> Reset
                     </button>
                   </div>
                 )}
@@ -2318,9 +2221,31 @@ export default function WorkflowsPage() {
                         </span>
                       ))}
                       {provisionNotes.length > 0 && (
-                        <span style={{ fontSize: 11.5, opacity: 0.78 }}>
-                          {provisionNotes.join(" ")}
-                        </span>
+                        <>
+                          <span style={{ fontSize: 11.5, opacity: 0.78 }}>
+                            {provisionNotes.join(" ")}
+                          </span>
+                          {provisionNotes.some((n) =>
+                            /Could not grant|Choose one|repositories|scope/i.test(n),
+                          ) && (
+                            <button
+                              type="button"
+                              onClick={() => setPaneMode("board")}
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 500,
+                                padding: "2px 9px",
+                                borderRadius: 999,
+                                border: "1px solid var(--sw-border)",
+                                background: "var(--sw-card)",
+                                color: "var(--sw-text)",
+                                cursor: "pointer",
+                              }}
+                            >
+                              Configure on Board →
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                     <button
@@ -2375,7 +2300,7 @@ export default function WorkflowsPage() {
                     >
                       {roomEntries.length === 0 ? (
                         <div style={{ margin: "auto", textAlign: "center", opacity: 0.6, fontSize: 13 }}>
-                          No sandbox messages yet. Click Send sample event or type a message below to test triggers and handoffs.
+                          No sandbox messages yet. Type a message below, hover to react, or ask Switch Buddy to run a rehearsal.
                         </div>
                       ) : (
                         roomEntries.map((entry) => (
