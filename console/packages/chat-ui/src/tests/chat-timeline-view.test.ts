@@ -739,3 +739,79 @@ describe('ChatTimelineView while the agent of a direct chat starts', () => {
     shown.unmount();
   });
 });
+
+describe('ChatTimelineView clickable Slack-style threads', () => {
+  it('collapses replies under a clickable replies bar while keeping orphaned replies visible', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply({ ...message(1, 'me', 'Alice'), body: 'PR #412 root' });
+    timeline.apply({
+      ...message(2, 'agent-user', 'pr-reviewer'),
+      sender: { clientId: 'a1', name: 'pr-reviewer', kind: 'agent', agentId: 'a1', userId: null },
+      threadRootId: 'm1',
+      body: 'Fast-track review looks clean.',
+    });
+    timeline.apply({
+      ...message(3, 'me', 'Alice'),
+      threadRootId: 'm1',
+      body: 'Thanks!',
+    });
+    // Orphaned reply whose root is not loaded in this page stays visible inline.
+    timeline.apply({
+      ...message(4, 'other', 'Bob'),
+      threadRootId: 'm-older-unloaded',
+      body: 'Orphaned reply stays visible',
+    });
+
+    const onOpenThread = vi.fn();
+    const html = renderToStaticMarkup(
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [],
+          people: [],
+          activities: [],
+          onReply: () => {},
+          onOpenThread,
+          entrance: NO_ENTRANCE,
+          direct: false,
+        })
+      )
+    );
+    expect(html).toContain('PR #412 root');
+    expect(html).toContain('2 replies');
+    expect(html).not.toContain('Fast-track review looks clean.');
+    expect(html).toContain('Orphaned reply stays visible');
+  });
+
+  it('renders the root message, replies divider, and replies inside Thread Drawer mode without reply-to chips', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply({ ...message(1, 'me', 'Alice'), body: 'PR #412 root' });
+    const olderReply = {
+      ...message(2, 'agent-user', 'pr-reviewer'),
+      sender: { clientId: 'a1', name: 'pr-reviewer', kind: 'agent' as const, agentId: 'a1', userId: null },
+      threadRootId: 'm1',
+      body: 'Hydrated thread reply',
+    };
+    const html = renderToStaticMarkup(
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [],
+          people: [],
+          activities: [],
+          onReply: () => {},
+          threadRootId: 'm1',
+          extraMessages: [olderReply],
+          entrance: NO_ENTRANCE,
+          direct: false,
+        })
+      )
+    );
+    expect(html).toContain('PR #412 root');
+    expect(html).toContain('1 reply');
+    expect(html).toContain('Hydrated thread reply');
+    expect(html).not.toContain('reply to');
+  });
+});

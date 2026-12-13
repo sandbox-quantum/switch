@@ -233,6 +233,7 @@ export const ChatComposer = observer(function ChatComposer({
   activities,
   replyTo,
   onClearReply,
+  threadRootId = null,
   disabled,
 }: {
   serverId: string;
@@ -246,14 +247,17 @@ export const ChatComposer = observer(function ChatComposer({
   activities: AgentActivity[];
   replyTo: ChatMessage | null;
   onClearReply: () => void;
+  /** When set, locks all sends from this composer into the specified thread (used inside Thread Drawer). */
+  threadRootId?: string | null;
   disabled: string | null;
 }) {
   const host = useChatHost();
-  // Kept across reloads and restarts, per account, workspace and room.
+  const draftRoomKey = threadRootId ? `${timeline.roomId}:thread:${threadRootId}` : timeline.roomId;
+  // Kept across reloads and restarts, per account, workspace and room (or thread).
   const draftKey = chatDraftKey({
     serverId,
     ...host.draftOwner(serverId),
-    roomId: timeline.roomId,
+    roomId: draftRoomKey,
   });
   // A draft whose send is still in flight here (the chat was reopened, or its room
   // just made) is that send, not text to offer again.
@@ -283,7 +287,7 @@ export const ChatComposer = observer(function ChatComposer({
   if (readFrom !== draftKey) {
     const startup =
       readFrom ===
-      chatDraftKey({ serverId, userId: null, workspaceId: null, roomId: timeline.roomId });
+      chatDraftKey({ serverId, userId: null, workspaceId: null, roomId: draftRoomKey });
     const kept = readChatDraft(draftKey);
     setReadFrom(draftKey);
     if (kept || !startup) {
@@ -388,8 +392,12 @@ export const ChatComposer = observer(function ChatComposer({
       : [];
   const suggesting = query !== null && query.start !== dismissedAt && suggestions.length > 0;
   const activeIndex = Math.min(mentionIndex, suggestions.length - 1);
-  const listId = `mentions-${timeline.roomId}`;
+  const listId = threadRootId ? `mentions-${timeline.roomId}-${threadRootId}` : `mentions-${timeline.roomId}`;
   useEffect(() => {
+    if (threadRootId) {
+      requestAnimationFrame(() => input.current?.focus());
+      return;
+    }
     const roomId = timeline.roomId;
     const focus = () => requestAnimationFrame(() => input.current?.focus());
     if (focusOnOpen.delete(roomId)) focus();
@@ -397,9 +405,10 @@ export const ChatComposer = observer(function ChatComposer({
     return () => {
       if (mountedFocus.get(roomId) === focus) mountedFocus.delete(roomId);
     };
-  }, [timeline.roomId]);
+  }, [timeline.roomId, threadRootId]);
   // Typing anywhere else in the chat goes to the composer, as in Slack.
   useEffect(() => {
+    if (threadRootId) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const textarea = input.current;
       const target = event.target;
@@ -407,6 +416,7 @@ export const ChatComposer = observer(function ChatComposer({
       if (event.key.length !== 1 || event.key === ' ') return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (host.isModalOpen() || isEditableTarget(target) || !textarea.checkVisibility()) return;
+      if (target instanceof HTMLElement && target.closest('[data-thread-drawer]')) return;
       const panel = textarea.closest('[data-chat-panel]');
       if (target !== document.body && !(target instanceof Node && panel?.contains(target))) return;
       if (panel?.closest('[aria-hidden="true"]')) return;
@@ -416,7 +426,7 @@ export const ChatComposer = observer(function ChatComposer({
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [host]);
+  }, [host, threadRootId]);
   const agent = agents[0] ?? null;
   const nameOf = (each: ChatAgent) => chatAgentNameText(each, host.isOwnBuddy(serverId, each.id));
   const recipient = groupName ?? (agent ? nameOf(agent) : 'the agent');
@@ -517,10 +527,10 @@ export const ChatComposer = observer(function ChatComposer({
     if (disabled || (!body && !files.length)) return;
     if (waitingOn) setSentWhileWaiting(true);
     const sent = allowed(composeMentions(body, shiftMentions(draft, body, picked), targets));
-    const threadRootId = replyTo?.messageId ?? null;
+    const resolvedThreadRootId = threadRootId ?? replyTo?.messageId ?? null;
     const requestId = timeline.send({
       body,
-      threadRootId,
+      threadRootId: resolvedThreadRootId,
       ...mentionPayload(sent, groupChats),
       files: files.map(({ file }) => chatFile(file)),
       // The restored draft of a send made before a reload, sent again exactly as it
@@ -528,7 +538,7 @@ export const ChatComposer = observer(function ChatComposer({
       requestId:
         unchangedSince(resend, draft, picked) &&
         files.length === 0 &&
-        resend.threadRootId === threadRootId
+        resend.threadRootId === resolvedThreadRootId
           ? resend.requestId
           : null,
     });
@@ -538,7 +548,7 @@ export const ChatComposer = observer(function ChatComposer({
       text: draft,
       mentions: picked,
       pendingRequestId: requestId,
-      pendingThreadRootId: threadRootId,
+      pendingThreadRootId: resolvedThreadRootId,
     });
     setResend(null);
     setSending(requestId);
@@ -546,7 +556,7 @@ export const ChatComposer = observer(function ChatComposer({
     setDraft('');
     setPicked([]);
     setFiles([]);
-    onClearReply();
+    if (!threadRootId) onClearReply();
   };
 
   const hasRunningAgent = stopActivities.length > 0;
@@ -625,7 +635,7 @@ export const ChatComposer = observer(function ChatComposer({
           </Button>
         </div>
       )}
-      {replyTo && (
+      {!threadRootId && replyTo && (
         <div className="mb-2 flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-xs text-foreground-muted">
           <span className="min-w-0 flex-1 truncate">
             Replying to {replyTo.sender.name}: {snippetOf(replyTo)}
@@ -782,8 +792,10 @@ export const ChatComposer = observer(function ChatComposer({
               <PromptInputTextarea
                 ref={input}
                 className="relative block min-h-0 px-1 py-1.5"
-                aria-label={`Message ${recipient}`}
-                placeholder={disabled ?? `Message ${recipient}...`}
+                aria-label={threadRootId ? 'Reply in thread' : `Message ${recipient}`}
+                placeholder={
+                  disabled ?? (threadRootId ? 'Reply in thread…' : `Message ${recipient}...`)
+                }
                 value={draft}
                 disabled={disabled !== null}
                 role="combobox"
@@ -842,8 +854,9 @@ export const ChatComposer = observer(function ChatComposer({
             />
           </div>
         </PromptInput>
-        <div className="mt-1.5 flex min-h-7 items-center justify-end gap-1 px-2">
-          {activities.length > 0 && (
+        {!threadRootId && (
+          <div className="mt-1.5 flex min-h-7 items-center justify-end gap-1 px-2">
+            {activities.length > 0 && (
             <Popover
               open={contextOpen}
               onOpenChange={(open) => {
@@ -972,6 +985,7 @@ export const ChatComposer = observer(function ChatComposer({
             </Popover>
           )}
         </div>
+        )}
       </div>
     </div>
   );

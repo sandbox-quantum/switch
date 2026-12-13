@@ -1,4 +1,4 @@
-import { Lock, SearchX, UserPlus } from 'lucide-react';
+import { ArrowLeft, Lock, SearchX, UserPlus, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { SERVER_TOO_OLD_FOR_ACTIVITY } from '../contracts/activity';
@@ -96,11 +96,52 @@ export const ChatPanel = observer(function ChatPanel({
   const activities = useAgentActivities(serverId, chat);
   const people = host.useChatPeople(serverId, chat);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [openThreadRootId, setOpenThreadRootId] = useState<string | null>(null);
+  const [threadMessages, setThreadMessages] = useState<ChatMessage[]>([]);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const [panelWidth, setPanelWidth] = useState<number>(960);
   const lost = timeline.accessLost || chatsStore.removed.has(roomId);
   const entrance = useChatEntrance(roomId);
   const held = useEntranceHeld();
   const [typedSaid, setTypedSaid] = useState(false);
   const onTypedSaid = useCallback(() => setTypedSaid(true), []);
+
+  // Reset open thread state whenever switching rooms so threads never bleed across rooms.
+  useEffect(() => {
+    setOpenThreadRootId(null);
+    setThreadMessages([]);
+    setReplyTo(null);
+  }, [roomId]);
+
+  // Hydrate full thread history whenever a thread is opened.
+  useEffect(() => {
+    if (!openThreadRootId) {
+      setThreadMessages([]);
+      setThreadLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setThreadLoading(true);
+    void timeline
+      .loadThread(openThreadRootId)
+      .then((loaded) => {
+        if (!cancelled) setThreadMessages(loaded);
+      })
+      .catch(() => {
+        // Live timeline replies still render even if historical thread fetch fails.
+      })
+      .finally(() => {
+        if (!cancelled) setThreadLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [timeline, openThreadRootId]);
+
+  const handleOpenThread = useCallback((rootMessage: ChatMessage) => {
+    setReplyTo(null);
+    setOpenThreadRootId(rootMessage.messageId);
+  }, []);
   // What is under a typed first message waits for it to be said; with no
   // first agent message loaded to type, it comes as usual.
   const typing =
@@ -115,6 +156,33 @@ export const ChatPanel = observer(function ChatPanel({
   }, [timeline, lost, timeline.notMember, timeline.notFound]);
   const panel = useRef<HTMLDivElement>(null);
   const shown = useShown(panel, lost || timeline.notMember || timeline.notFound);
+
+  // Measure the chat panel width to adapt the Thread Drawer:
+  // >= 860px -> side-by-side split pane (Switch Rooms); < 860px -> clean slide-over (Sandbox beside Buddy).
+  useEffect(() => {
+    const el = panel.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setPanelWidth(w);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Escape closes the open thread drawer cleanly.
+  useEffect(() => {
+    if (!openThreadRootId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !host.isModalOpen()) {
+        setOpenThreadRootId(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [openThreadRootId, host]);
 
   // Reasoning lives only on a local or SSH host and is read while a turn runs,
   // and whenever the joined turns change.
@@ -177,77 +245,165 @@ export const ChatPanel = observer(function ChatPanel({
       />
     );
 
+  const isSlideOverThread = panelWidth < 860;
+  const openThreadRoot = openThreadRootId ? (timeline.byId(openThreadRootId) ?? null) : null;
+  const mentionablePeople = people.members.filter((person) => person.userId !== chatsStore.userId);
+  const roomDisplayName = chat?.name ?? 'room';
+
   return (
     <div
       ref={panel}
       data-chat-panel
-      className="flex h-full min-h-0 flex-col bg-background text-foreground"
+      className="relative flex h-full min-h-0 flex-row bg-background text-foreground"
     >
-      {timeline.loadError && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 bg-background-1 px-5 py-2 text-sm"
-        >
-          <span>{timeline.loadError}</span>
-          <Button size="sm" variant="outline" onClick={() => timeline.retryLoad()}>
-            Try again
-          </Button>
-        </div>
-      )}
-      <MessageScroller className="min-h-0 flex-1">
-        <MessageScrollerViewport>
-          <MessageScrollerContent className="mx-auto w-full max-w-[860px] gap-0 px-5 py-6">
-            {!timeline.loaded && timeline.loading ? (
-              <p className="text-sm text-foreground-muted">Loading the conversation…</p>
-            ) : (
-              <TypedEntranceSaid.Provider value={onTypedSaid}>
-                <ChatTimelineView
-                  serverId={serverId}
-                  timeline={timeline}
-                  agents={agents}
-                  people={people.known}
-                  activities={activities}
-                  onReply={setReplyTo}
-                  entrance={entrance}
-                  disabled={composerDisabled !== null}
-                  direct={chat ? chat.channelType === 'direct' : unsaved !== undefined}
-                />
-              </TypedEntranceSaid.Provider>
-            )}
-            {/* Under the first message, it comes in just after it. */}
-            {timeline.loaded && !typing && !(held && entrance.firstAgent) && (
-              <Entrance play={entrance.firstAgent} order={entrance.typed ? 0 : 1}>
-                {afterMessages}
-              </Entrance>
-            )}
-            {timeline.loaded && timeline.messages.length === 0 && timeline.pending.length === 0 && (
-              <p className="mt-10 text-center text-sm text-foreground-muted">
-                No messages yet. Say what you need below.
-              </p>
-            )}
-          </MessageScrollerContent>
-        </MessageScrollerViewport>
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-linear-to-t from-background to-transparent"
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {timeline.loadError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 bg-background-1 px-5 py-2 text-sm"
+          >
+            <span>{timeline.loadError}</span>
+            <Button size="sm" variant="outline" onClick={() => timeline.retryLoad()}>
+              Try again
+            </Button>
+          </div>
+        )}
+        <MessageScroller className="min-h-0 flex-1">
+          <MessageScrollerViewport>
+            <MessageScrollerContent className="mx-auto w-full max-w-[860px] gap-0 px-5 py-6">
+              {!timeline.loaded && timeline.loading ? (
+                <p className="text-sm text-foreground-muted">Loading the conversation…</p>
+              ) : (
+                <TypedEntranceSaid.Provider value={onTypedSaid}>
+                  <ChatTimelineView
+                    serverId={serverId}
+                    timeline={timeline}
+                    agents={agents}
+                    people={people.known}
+                    activities={activities}
+                    onReply={setReplyTo}
+                    onOpenThread={handleOpenThread}
+                    activeThreadRootId={openThreadRootId}
+                    entrance={entrance}
+                    disabled={composerDisabled !== null}
+                    direct={chat ? chat.channelType === 'direct' : unsaved !== undefined}
+                  />
+                </TypedEntranceSaid.Provider>
+              )}
+              {/* Under the first message, it comes in just after it. */}
+              {timeline.loaded && !typing && !(held && entrance.firstAgent) && (
+                <Entrance play={entrance.firstAgent} order={entrance.typed ? 0 : 1}>
+                  {afterMessages}
+                </Entrance>
+              )}
+              {timeline.loaded && timeline.messages.length === 0 && timeline.pending.length === 0 && (
+                <p className="mt-10 text-center text-sm text-foreground-muted">
+                  No messages yet. Say what you need below.
+                </p>
+              )}
+            </MessageScrollerContent>
+          </MessageScrollerViewport>
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-linear-to-t from-background to-transparent"
+          />
+          <MessageScrollerButton className="absolute bottom-3 left-1/2 -translate-x-1/2" />
+          <FollowOwnSends timeline={timeline} />
+          <ReadWhileFollowing roomId={roomId} timeline={timeline} shown={shown} />
+        </MessageScroller>
+        <ActivityUnavailable serverId={serverId} activities={activities} />
+        <ChatComposer
+          serverId={serverId}
+          timeline={timeline}
+          agents={agents}
+          // Everyone but the viewer can be mentioned from here.
+          people={mentionablePeople}
+          groupName={chat && chat.channelType !== 'direct' ? chat.name : null}
+          activities={activities}
+          replyTo={replyTo}
+          onClearReply={() => setReplyTo(null)}
+          disabled={composerDisabled}
         />
-        <MessageScrollerButton className="absolute bottom-3 left-1/2 -translate-x-1/2" />
-        <FollowOwnSends timeline={timeline} />
-        <ReadWhileFollowing roomId={roomId} timeline={timeline} shown={shown} />
-      </MessageScroller>
-      <ActivityUnavailable serverId={serverId} activities={activities} />
-      <ChatComposer
-        serverId={serverId}
-        timeline={timeline}
-        agents={agents}
-        // Everyone but the viewer can be mentioned from here.
-        people={people.members.filter((person) => person.userId !== chatsStore.userId)}
-        groupName={chat && chat.channelType !== 'direct' ? chat.name : null}
-        activities={activities}
-        replyTo={replyTo}
-        onClearReply={() => setReplyTo(null)}
-        disabled={composerDisabled}
-      />
+      </div>
+
+      {openThreadRootId && (
+        <aside
+          data-thread-drawer
+          aria-label="Thread"
+          className={
+            isSlideOverThread
+              ? 'absolute inset-0 z-20 flex min-h-0 flex-col bg-background'
+              : 'flex min-h-0 w-[380px] shrink-0 flex-col border-l border-border bg-background'
+          }
+        >
+          <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+            {isSlideOverThread ? (
+              <button
+                type="button"
+                onClick={() => setOpenThreadRootId(null)}
+                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-foreground hover:bg-background-1"
+              >
+                <ArrowLeft className="size-3.5" />
+                <span className="truncate">{roomDisplayName}</span>
+              </button>
+            ) : (
+              <div className="flex min-w-0 items-baseline gap-2">
+                <span className="text-sm font-semibold text-foreground">Thread</span>
+                <span className="truncate text-xs text-foreground-muted">{roomDisplayName}</span>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setOpenThreadRootId(null)}
+              aria-label="Close thread"
+              title="Close thread (Esc)"
+              className="flex size-7 items-center justify-center rounded-md text-foreground-muted hover:bg-background-1 hover:text-foreground"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+
+          <MessageScroller className="min-h-0 flex-1">
+            <MessageScrollerViewport>
+              <MessageScrollerContent className="w-full gap-0 px-4 py-4">
+                {threadLoading && !openThreadRoot && threadMessages.length === 0 ? (
+                  <p className="text-xs text-foreground-muted">Loading thread…</p>
+                ) : (
+                  <ChatTimelineView
+                    serverId={serverId}
+                    timeline={timeline}
+                    agents={agents}
+                    people={people.known}
+                    activities={activities}
+                    onReply={() => {}}
+                    threadRootId={openThreadRootId}
+                    extraMessages={threadMessages}
+                    entrance={{ firstOwn: false, firstAgent: false, typed: false }}
+                    disabled={composerDisabled !== null}
+                    direct={chat ? chat.channelType === 'direct' : unsaved !== undefined}
+                  />
+                )}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <FollowOwnSends timeline={timeline} />
+          </MessageScroller>
+
+          <div className="border-t border-border pt-2">
+            <ChatComposer
+              serverId={serverId}
+              timeline={timeline}
+              agents={agents}
+              people={mentionablePeople}
+              groupName={chat && chat.channelType !== 'direct' ? chat.name : null}
+              activities={activities}
+              replyTo={null}
+              onClearReply={() => {}}
+              threadRootId={openThreadRootId}
+              disabled={composerDisabled}
+            />
+          </div>
+        </aside>
+      )}
     </div>
   );
 });
