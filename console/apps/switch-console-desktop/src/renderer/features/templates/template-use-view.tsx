@@ -42,6 +42,7 @@ import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree
 import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -65,6 +66,7 @@ import {
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
 import { describeRemoteDirRefusal } from '@shared/core/remote-hosts/remote-dir';
+import { serverSupportsTemplateSkills } from '@shared/core/switch-servers/gateway-compatibility';
 import { CONSOLE_ROOM, NEW } from '@shared/core/switch-servers/room-template-params';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 import { consoleRunPermissions, permissionsOnCreate } from './use/agent-permissions';
@@ -94,6 +96,7 @@ import { ParamField } from './use/param-field';
 import { createRisks, useRiskyCreateConfirm } from './use/risky-create-confirm';
 import { RoomChoiceField } from './use/room-pick-field';
 import { LOCAL_RUN_LOCATION, runLocationLabel, useAllowedHosts } from './use/run-location-select';
+import { TemplateSkillsPanels } from './use/template-skills-panel';
 import {
   agentCreateSteps,
   bridgeCandidates,
@@ -362,6 +365,8 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   const params = useViewParams();
   const { serverId, intoRoomId = null } = params;
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
+  const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
+  const templateSkillsSupported = serverSupportsTemplateSkills(serverDeclaration);
   const serverFlags = useFeatureFlags(serverId || null);
   // Without the server's group_chats flag there are no Switch Console rooms.
   const consoleOffered = serverFlags.group_chats;
@@ -385,6 +390,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   > | null>(null);
   const [roomStatus, setRoomStatus] = useState<SlotStatus>('idle');
   const [createError, setCreateError] = useState<string | null>(null);
+  const [skillResolutions, setSkillResolutions] = useState<Record<string, string>>({});
   // Advanced inputs the deployer opened, by param name or row key.
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   // For a template whose agent joins a `room` param: whether the deployer
@@ -981,6 +987,44 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         slotProblems.push(`There is no room called ${room} on this server.`);
     }
   });
+  const templateSkillsPreview = useQuery({
+    queryKey: ['template-skills-preview', workspaceId, params.templateId, loaded?.yamlText ?? null],
+    queryFn: async () => {
+      if (!workspaceId || !params.templateId) return { skillPlan: [] };
+      try {
+        return await rpc.workspaces.previewTemplateSkills(workspaceId, {
+          templateId: params.templateId,
+          template: loaded?.yamlText,
+        });
+      } catch {
+        return { skillPlan: [] };
+      }
+    },
+    enabled: Boolean(templateSkillsSupported && workspaceId && params.templateId && loaded),
+  });
+  const skillPlan = useMemo(
+    () => templateSkillsPreview.data?.skillPlan ?? [],
+    [templateSkillsPreview.data]
+  );
+  for (const group of skillPlan) {
+    for (const row of group.skills) {
+      if (row.status === 'not_found') {
+        slotProblems.push(`${row.slug} isn't in your Library.`);
+      }
+    }
+  }
+  const effectiveSkillResolutions = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const group of skillPlan) {
+      for (const row of group.skills) {
+        if (row.status === 'clash') {
+          out[row.slug] = skillResolutions[row.slug] ?? 'suffix';
+        }
+      }
+    }
+    return out;
+  }, [skillPlan, skillResolutions]);
+
   if (joinParam && roomOn && joinValue === '')
     slotProblems.push('Pick the room, or switch it off.');
   const newSlots = slots.filter((_, i) => setups[i]?.existing === null && setups[i]?.on);
@@ -1319,6 +1363,9 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         filled,
         templateName: loaded.name,
         templateId: templateId ?? null,
+        ...(templateSkillsSupported && Object.keys(effectiveSkillResolutions).length > 0
+          ? { skillResolutions: effectiveSkillResolutions }
+          : {}),
         entryPoint: 'template',
       });
     } catch (e) {
@@ -2252,6 +2299,16 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                       />
                     ))}
                 </div>
+                {templateSkillsSupported && skillPlan.length > 0 && (
+                  <TemplateSkillsPanels
+                    skillPlan={skillPlan}
+                    resolutions={effectiveSkillResolutions}
+                    onResolutionChange={(slug, choice) =>
+                      setSkillResolutions((prev) => ({ ...prev, [slug]: choice }))
+                    }
+                    disabled={busy}
+                  />
+                )}
                 <ResolvedDocument
                   yamlText={loaded.yamlText}
                   values={railValues}

@@ -1,3 +1,22 @@
+export type TemplateSkillPlanStatus = 'new' | 'clash' | 'reused' | 'built_in' | 'not_found';
+
+export type TemplateSkillPlanRow = {
+  slug: string;
+  status: TemplateSkillPlanStatus;
+  suggestedSlug: string | null;
+  existingSkillId: string | null;
+};
+
+export type TemplateAgentSkillPlan = {
+  agentSlot: string;
+  agentName: string;
+  skills: TemplateSkillPlanRow[];
+};
+
+export type TemplatePreviewResult = {
+  skillPlan: TemplateAgentSkillPlan[];
+};
+
 export type TemplateRunProblem = {
   slot: string;
   code: string;
@@ -85,12 +104,50 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
       });
     },
 
+    async previewTemplate(
+      templateId: string,
+      body?: { template?: string }
+    ): Promise<TemplatePreviewResult> {
+      const res = await deps.call(`/templates/${encodeURIComponent(templateId)}/preview`, {
+        method: 'POST',
+        body: body ?? {},
+      });
+      if (!res.ok) {
+        throw new Error(`Template preview failed: ${res.status} ${res.statusText}`);
+      }
+      const json = (await res.json()) as {
+        skill_plan?: {
+          agent_slot: string;
+          agent_name: string;
+          skills: {
+            slug: string;
+            status: TemplateSkillPlanStatus;
+            suggested_slug?: string | null;
+            existing_skill_id?: string | null;
+          }[];
+        }[];
+      };
+      return {
+        skillPlan: (json.skill_plan ?? []).map((group) => ({
+          agentSlot: group.agent_slot,
+          agentName: group.agent_name,
+          skills: (group.skills ?? []).map((row) => ({
+            slug: row.slug,
+            status: row.status,
+            suggestedSlug: row.suggested_slug ?? null,
+            existingSkillId: row.existing_skill_id ?? null,
+          })),
+        })),
+      };
+    },
+
     async runTemplateDocument(body: {
       template: string;
       inputs: Record<string, string | number | boolean>;
       filled: Record<string, string>;
       templateName: string;
       templateId: string | null;
+      skillResolutions?: Record<string, string>;
     }): Promise<TemplateRunResult> {
       return postTemplateRun(deps, '/rooms/from-template-document', {
         template: body.template,
@@ -98,6 +155,9 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
         filled: body.filled,
         template_name: body.templateName,
         ...(body.templateId !== null ? { template_id: body.templateId } : {}),
+        ...(body.skillResolutions && Object.keys(body.skillResolutions).length > 0
+          ? { skill_resolutions: body.skillResolutions }
+          : {}),
       });
     },
   };
@@ -110,14 +170,23 @@ async function postTemplateRun(
 ): Promise<TemplateRunResult> {
   const res = await deps.call(path, { method: 'POST', body });
   if (!res.ok) {
-    if (res.status === 409 || res.status === 400) {
+    if (res.status === 409 || res.status === 400 || res.status === 422) {
       const json = (await res.json().catch(() => ({}))) as {
         code?: string;
-        detail?: string;
+        detail?: string | { error_code?: string; message?: string; slug?: string };
         problems?: TemplateRunProblem[];
         left_behind?: string[];
       };
-      if (json.code && json.detail) {
+      if (json.detail && typeof json.detail === 'object' && json.detail.message) {
+        return {
+          kind: 'refused',
+          code: json.detail.error_code ?? 'invalid_skills',
+          message: json.detail.message,
+          problems: [],
+          leftBehind: [],
+        };
+      }
+      if (json.code && typeof json.detail === 'string') {
         return {
           kind: 'refused',
           code: json.code,
@@ -126,7 +195,16 @@ async function postTemplateRun(
           leftBehind: json.left_behind ?? [],
         };
       }
-      if (json.detail) {
+      if (typeof json.detail === 'string') {
+        if (res.status === 422) {
+          return {
+            kind: 'refused',
+            code: 'invalid_skills',
+            message: json.detail,
+            problems: [],
+            leftBehind: [],
+          };
+        }
         throw new Error(json.detail);
       }
     }

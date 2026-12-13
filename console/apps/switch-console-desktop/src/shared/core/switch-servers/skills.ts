@@ -23,6 +23,10 @@ export type LibrarySkillSummary = {
   importedAt: string | null;
   trustStatus: 'clean' | 'alerted' | 'errored' | null;
   trustNote: string | null;
+  savedByAgentId: string | null;
+  savedByAgentName: string | null;
+  templateId: string | null;
+  templateUpdateAvailable: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -118,3 +122,22 @@ export type SkillImportOutcome =
 export type SkillReimportOutcome =
   | { kind: 'confirmation'; confirmation: SkillReimportConfirmation }
   | { kind: 'updated'; result: SkillReimportResult };
+
+export type TemplateSkillPlanStatus = 'new' | 'clash' | 'reused' | 'built_in' | 'not_found';
+
+export type TemplateSkillPlanRow = {
+  slug: string;
+  status: TemplateSkillPlanStatus;
+  suggestedSlug: string | null;
+  existingSkillId: string | null;
+};
+
+export type TemplateAgentSkillPlan = {
+  agentSlot: string;
+  agentName: string;
+  skills: TemplateSkillPlanRow[];
+};
+
+export type TemplateSkillPreview = {
+  skillPlan: TemplateAgentSkillPlan[];
+};

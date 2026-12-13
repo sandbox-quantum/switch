@@ -282,7 +282,11 @@ export function SkillsPanel({
                   <span>Private</span>
                 </p>
                 <div className="mt-auto flex flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
-                  <span className="truncate">Owned by you</span>
+                  <span className="truncate">
+                    {skill.savedByAgentName
+                      ? `Owned by you · saved by ${skill.savedByAgentName}`
+                      : 'Owned by you'}
+                  </span>
                   <span className="flex items-center gap-1">
                     <Bot className="size-3.5" />
                     {skill.attachedAgentsCount === 0
@@ -401,6 +405,8 @@ function SkillDetailView({
         supportsFiles={supportsImport}
         sourceUrl={skill.sourceUrl}
         sourceDate={skill.importedAt}
+        savedByAgentName={skill.savedByAgentName}
+        templateUpdateAvailable={skill.templateUpdateAvailable}
         trustStatus={skill.trustStatus}
         trustNote={skill.trustNote}
         headerRight={
@@ -518,6 +524,8 @@ function SkillEditor({
   supportsFiles = true,
   sourceUrl,
   sourceDate,
+  savedByAgentName,
+  templateUpdateAvailable,
   trustStatus,
   trustNote,
   headerRight,
@@ -531,6 +539,8 @@ function SkillEditor({
   supportsFiles?: boolean;
   sourceUrl?: string | null;
   sourceDate?: string | null;
+  savedByAgentName?: string | null;
+  templateUpdateAvailable?: boolean;
   trustStatus?: 'clean' | 'alerted' | 'errored' | null;
   trustNote?: string | null;
   headerRight?: React.ReactNode;
@@ -711,7 +721,11 @@ function SkillEditor({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-foreground">{heading}</h2>
-            {sourceUrl && (
+            {savedByAgentName ? (
+              <p className="text-muted-foreground mt-0.5 truncate text-xs">
+                Saved by <span className="font-medium text-foreground">{savedByAgentName}</span>
+              </p>
+            ) : sourceUrl ? (
               <p className="text-muted-foreground mt-0.5 truncate text-xs">
                 Imported from{' '}
                 <a
@@ -724,11 +738,18 @@ function SkillEditor({
                 </a>
                 {sourceDate ? ` on ${new Date(sourceDate).toLocaleDateString()}` : ''}
               </p>
-            )}
+            ) : null}
           </div>
           {headerRight}
         </div>
       </div>
+
+      {templateUpdateAvailable && (
+        <div className="flex items-start gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-xs text-blue-950 dark:text-blue-100">
+          <Info className="mt-0.5 size-3.5 shrink-0" />
+          <span>This skill&apos;s template has a newer version available.</span>
+        </div>
+      )}
 
       {trustStatus === 'alerted' && (
         <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">

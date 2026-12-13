@@ -3838,6 +3838,53 @@ export async function runTemplateWithAgents(
  * document's conditions and references are the server's to resolve), checks
  * everything, and keeps nothing when the run fails.
  */
+export async function previewTemplateSkills(
+  server: SwitchServer,
+  templateId: string,
+  template?: string
+): Promise<{
+  skillPlan: {
+    agentSlot: string;
+    agentName: string;
+    skills: {
+      slug: string;
+      status: 'new' | 'clash' | 'reused' | 'built_in' | 'not_found';
+      suggestedSlug: string | null;
+      existingSkillId: string | null;
+    }[];
+  }[];
+}> {
+  const res = await gatewayFetch(server, `/templates/${encodeURIComponent(templateId)}/preview`, {
+    authenticated: true,
+    method: 'POST',
+    body: template !== undefined ? { template } : {},
+  });
+  const json = (await res.json()) as {
+    skill_plan?: {
+      agent_slot: string;
+      agent_name: string;
+      skills: {
+        slug: string;
+        status: 'new' | 'clash' | 'reused' | 'built_in' | 'not_found';
+        suggested_slug?: string | null;
+        existing_skill_id?: string | null;
+      }[];
+    }[];
+  };
+  return {
+    skillPlan: (json.skill_plan ?? []).map((group) => ({
+      agentSlot: group.agent_slot,
+      agentName: group.agent_name,
+      skills: (group.skills ?? []).map((row) => ({
+        slug: row.slug,
+        status: row.status,
+        suggestedSlug: row.suggested_slug ?? null,
+        existingSkillId: row.existing_skill_id ?? null,
+      })),
+    })),
+  };
+}
+
 export async function runTemplateDocument(
   server: SwitchServer,
   body: {
@@ -3852,6 +3899,8 @@ export async function runTemplateDocument(
      * exactly the template's.
      */
     templateId: string | null;
+    /** Per-slug clash resolution (`suffix` or `use_existing`). */
+    skillResolutions?: Record<string, string>;
   }
 ): Promise<TemplateRunResult> {
   return postTemplateRun(server, '/rooms/from-template-document', {
@@ -3860,6 +3909,9 @@ export async function runTemplateDocument(
     filled: body.filled,
     template_name: body.templateName,
     ...(body.templateId !== null ? { template_id: body.templateId } : {}),
+    ...(body.skillResolutions && Object.keys(body.skillResolutions).length > 0
+      ? { skill_resolutions: body.skillResolutions }
+      : {}),
   });
 }
 
@@ -3882,6 +3934,33 @@ async function postTemplateRun(
           problems: parsed.data.problems ?? [],
           leftBehind: parsed.data.left_behind ?? [],
         };
+      }
+    }
+    if (error instanceof GatewayError && error.status === 422 && error.body) {
+      try {
+        const raw = JSON.parse(error.body) as {
+          detail?: string | { error_code?: string; message?: string; slug?: string };
+        };
+        if (raw.detail && typeof raw.detail === 'object' && raw.detail.message) {
+          return {
+            kind: 'refused',
+            code: raw.detail.error_code ?? 'invalid_skills',
+            message: raw.detail.message,
+            problems: [],
+            leftBehind: [],
+          };
+        }
+        if (typeof raw.detail === 'string') {
+          return {
+            kind: 'refused',
+            code: 'invalid_skills',
+            message: raw.detail,
+            problems: [],
+            leftBehind: [],
+          };
+        }
+      } catch {
+        // Fall through to throwing the original GatewayError.
       }
     }
     throw error;

@@ -1,9 +1,14 @@
 import {
+  Box,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
+  Radio,
+  RadioGroup,
   TextField,
   CircularProgress,
   Alert,
@@ -12,10 +17,14 @@ import {
   Stack,
   ToggleButton,
   ToggleButtonGroup,
+  Typography,
 } from "@mui/material";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router";
-import { createTemplatesClient } from "@switch-console/chat-ui/client/templates-client";
+import {
+  createTemplatesClient,
+  type TemplateAgentSkillPlan,
+} from "@switch-console/chat-ui/client/templates-client";
 import { gatewayFetch } from "../../data/gatewayFetch";
 import { fetchTemplateContent } from "../../data/api";
 import { useBridges } from "../../data/hooks";
@@ -102,22 +111,49 @@ export default function TemplateRunDialog({
   const [templateContent, setTemplateContent] = useState("");
   const [params, setParams] = useState<ParamDef[]>([]);
   const [inputs, setInputs] = useState<Record<string, string | boolean>>({});
+  const [skillPlan, setSkillPlan] = useState<TemplateAgentSkillPlan[]>([]);
+  const [skillResolutions, setSkillResolutions] = useState<Record<string, string>>({});
   const bridges = useBridges();
   const messagingApps = (bridges.data ?? []).filter((b) => b.status === "active");
 
   useEffect(() => {
-    fetchTemplateContent(templateId)
-      .then((content) => {
+    let cancelled = false;
+    Promise.all([
+      fetchTemplateContent(templateId),
+      templatesClient.previewTemplate(templateId).catch(() => ({ skillPlan: [] })),
+    ])
+      .then(([content, preview]) => {
+        if (cancelled) return;
         setTemplateContent(content);
         const parsedParams = parseTemplateParams(content);
         setParams(parsedParams);
+        setSkillPlan(preview.skillPlan);
+        const defaults: Record<string, string> = {};
+        for (const group of preview.skillPlan) {
+          for (const row of group.skills) {
+            if (row.status === "clash") {
+              defaults[row.slug] = "suffix";
+            }
+          }
+        }
+        setSkillResolutions(defaults);
         setLoading(false);
       })
       .catch((err) => {
+        if (cancelled) return;
         setError(err instanceof Error ? err.message : "Failed to load template");
         setLoading(false);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [templateId]);
+
+  const missingSkillSlugs = skillPlan.flatMap((group) =>
+    group.skills.filter((row) => row.status === "not_found").map((row) => row.slug),
+  );
+  const missingSkillReason =
+    missingSkillSlugs.length > 0 ? `${missingSkillSlugs[0]} isn't in your Library.` : null;
 
   const booleanValue = (param: ParamDef): boolean =>
     typeof inputs[param.name] === "boolean" ? (inputs[param.name] as boolean) : param.default === "true";
@@ -148,6 +184,7 @@ export default function TemplateRunDialog({
         filled: {},
         templateName,
         templateId,
+        skillResolutions,
       });
 
       if (result.kind === "refused") {
@@ -243,15 +280,122 @@ export default function TemplateRunDialog({
                   />
                 ),
               )}
+
+              {skillPlan
+                .filter((group) => group.skills.length > 0)
+                .map((group) => (
+                  <Box
+                    key={group.agentSlot}
+                    sx={{
+                      border: 1,
+                      borderColor: "divider",
+                      borderRadius: 1,
+                      p: 1.5,
+                    }}
+                  >
+                    <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                      Skills · attached to {group.agentName}
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      sx={{ color: "text.secondary", display: "block", mb: 1 }}
+                    >
+                      Skills the template carries are copied into your Library.
+                    </Typography>
+                    <Stack spacing={1.25}>
+                      {group.skills.map((row) => {
+                        const badgeProps =
+                          row.status === "new"
+                            ? { label: "New", color: "success" as const }
+                            : row.status === "clash"
+                              ? { label: "Name in use", color: "warning" as const }
+                              : row.status === "reused"
+                                ? { label: "Reused", color: "info" as const }
+                                : row.status === "built_in"
+                                  ? { label: "Built in", color: "default" as const }
+                                  : { label: "Not found", color: "error" as const };
+                        const line =
+                          row.status === "new"
+                            ? "Added to your Library from this template."
+                            : row.status === "clash"
+                              ? "You already have a different skill with this name."
+                              : row.status === "reused"
+                                ? "Your copy from the last time you used this template."
+                                : row.status === "built_in"
+                                  ? "Switch's own skill."
+                                  : `This template needs a skill called ${row.slug} that you don't have.`;
+                        return (
+                          <Box key={`${group.agentSlot}:${row.slug}`}>
+                            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                              <Chip size="small" label={badgeProps.label} color={badgeProps.color} />
+                              <Typography
+                                variant="body2"
+                                sx={{ fontFamily: "monospace", fontWeight: 600 }}
+                              >
+                                {row.slug}
+                              </Typography>
+                            </Stack>
+                            <Typography
+                              variant="caption"
+                              sx={{ color: "text.secondary", display: "block", mt: 0.25 }}
+                            >
+                              {line}
+                            </Typography>
+                            {row.status === "clash" && (
+                              <RadioGroup
+                                value={skillResolutions[row.slug] ?? "suffix"}
+                                onChange={(e) =>
+                                  setSkillResolutions((prev) => ({
+                                    ...prev,
+                                    [row.slug]: e.target.value,
+                                  }))
+                                }
+                                sx={{ pl: 1, mt: 0.25 }}
+                              >
+                                <FormControlLabel
+                                  value="suffix"
+                                  control={<Radio size="small" disabled={running} />}
+                                  label={
+                                    <Typography variant="caption">
+                                      Add the template&apos;s as {row.suggestedSlug ?? row.slug}
+                                    </Typography>
+                                  }
+                                />
+                                <FormControlLabel
+                                  value="use_existing"
+                                  control={<Radio size="small" disabled={running} />}
+                                  label={
+                                    <Typography variant="caption">
+                                      Use my existing {row.slug} instead
+                                    </Typography>
+                                  }
+                                />
+                              </RadioGroup>
+                            )}
+                          </Box>
+                        );
+                      })}
+                    </Stack>
+                  </Box>
+                ))}
             </Stack>
           </>
         )}
       </DialogContent>
       <DialogActions>
+        {missingSkillReason && (
+          <Typography variant="caption" color="error" sx={{ mr: "auto", pl: 1 }}>
+            {missingSkillReason}
+          </Typography>
+        )}
         <Button onClick={onClose} disabled={running || loading}>
           Cancel
         </Button>
-        <Button onClick={handleRun} variant="contained" disabled={running || loading}>
+        <Button
+          onClick={handleRun}
+          variant="contained"
+          disabled={running || loading || missingSkillReason !== null}
+        >
           {running ? <CircularProgress size={20} /> : "Run template"}
         </Button>
       </DialogActions>

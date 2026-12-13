@@ -258,7 +258,9 @@ export default function SkillDetailPage() {
         />
         <Typography variant="caption" sx={{ color: "text.secondary" }}>
           Private skill · Updated {formatDateTime(skill.updated_at)}
-          {skill.source_url && (
+          {skill.saved_by_agent_name ? (
+            <> · Saved by {skill.saved_by_agent_name}</>
+          ) : skill.source_url ? (
             <>
               {" "}
               · Imported from{" "}
@@ -267,9 +269,15 @@ export default function SkillDetailPage() {
               </Link>
               {skill.imported_at ? ` on ${new Date(skill.imported_at).toLocaleDateString()}` : ""}
             </>
-          )}
+          ) : null}
         </Typography>
       </Box>
+
+      {skill.template_update_available && (
+        <Alert severity="info">
+          This skill&apos;s template has a newer version available.
+        </Alert>
+      )}
 
       {skill.trust_status === "alerted" && (
         <Alert severity="warning">
