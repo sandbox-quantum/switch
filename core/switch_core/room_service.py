@@ -113,13 +113,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _in_bound_tenant(room: Room | None) -> Room | None:
-    if room is None:
+def _in_bound_tenant[T](row: T | None) -> T | None:
+    if row is None:
         return None
     bound = current_tenant_id()
-    if bound is not None and getattr(room, "tenant_id", bound) != bound:
+    if bound is not None and getattr(row, "tenant_id", bound) != bound:
         return None
-    return room
+    return row
 
 
 async def _announce_connection(
@@ -865,8 +865,16 @@ class RoomService:
         if config.internal_only:
             return None
 
-        async with self._session_factory() as session:
-            default = await self._collab_bridge_store.get_default(session)
+        tenant_id = current_tenant_id()
+        session_cm = (
+            tenant_session(self._session_factory, tenant_id)
+            if tenant_id is not None
+            else self._session_factory()
+        )
+        async with session_cm as session:
+            default = _in_bound_tenant(
+                await self._collab_bridge_store.get_default(session)
+            )
         if default is None:
             return None
 
@@ -888,10 +896,27 @@ class RoomService:
         under the tenant's row-level security, does. Checked before anything
         is provisioned on the platform behind it.
         """
-        async with self._session_factory() as session:
-            bridge = await self._collab_bridge_store.get(session, bridge_id)
+        tenant_id = current_tenant_id()
+        session_cm = (
+            tenant_session(self._session_factory, tenant_id)
+            if tenant_id is not None
+            else self._session_factory()
+        )
+        async with session_cm as session:
+            bridge = _in_bound_tenant(
+                await self._collab_bridge_store.get(session, bridge_id)
+            )
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
+        if tenant_id is None and getattr(bridge, "tenant_id", None) is not None:
+            require_tenant_id()
+        if self._collab_lifecycle is not None and tenant_id is not None:
+            running = self._collab_lifecycle.get(bridge_id)
+            if (
+                running is not None
+                and getattr(running, "tenant_id", tenant_id) != tenant_id
+            ):
+                raise ValueError(f"Bridge not found: {bridge_id}")
 
     async def _require_channel_creation(self, bridge_id: str) -> None:
         """Refuse to make a channel on a connection an operator has withheld it
@@ -903,8 +928,16 @@ class RoomService:
         the link, the step to take — and that is a better error than anything
         this layer could compose.
         """
-        async with self._session_factory() as session:
-            bridge = await self._collab_bridge_store.get(session, bridge_id)
+        tenant_id = current_tenant_id()
+        session_cm = (
+            tenant_session(self._session_factory, tenant_id)
+            if tenant_id is not None
+            else self._session_factory()
+        )
+        async with session_cm as session:
+            bridge = _in_bound_tenant(
+                await self._collab_bridge_store.get(session, bridge_id)
+            )
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         if bridge.channel_creation_enabled:
@@ -2604,7 +2637,9 @@ class RoomService:
             return "none"
         try:
             async with self._session_factory() as session:
-                bridge = await self._collab_bridge_store.get(session, bridge_id)
+                bridge = _in_bound_tenant(
+                    await self._collab_bridge_store.get(session, bridge_id)
+                )
         except Exception:
             logger.warning(
                 "Could not resolve the platform of bridge %s for telemetry; "
@@ -2911,82 +2946,85 @@ class RoomService:
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
-        await self._require_tenant_bridge(bridge_id)
-        collaboration_core = self._collab_lifecycle.get(bridge_id)
-        if collaboration_core is None:
-            raise ValueError(f"Bridge not running: {bridge_id}")
+        with tenant_scope(room.tenant_id):
+            await self._require_tenant_bridge(bridge_id)
+            collaboration_core = self._collab_lifecycle.get(bridge_id)
+            if collaboration_core is None:
+                raise ValueError(f"Bridge not running: {bridge_id}")
 
-        created_channel_name: str | None = None
-        channel_setup_note: str | None = None
-        creator: ExternalUser | None = None
-        if external_channel_id is None:
-            await self._require_channel_creation(bridge_id)
-            created, creator = await self._create_channel(
-                collaboration_core,
-                bridge_id,
-                room.name,
-                room.description,
-                channel_type,
-                owner_user_id=room.owner_id,
-            )
-            external_channel_id = created.id
-            created_channel_name = created.name
-            channel_setup_note = created.setup_note
-        else:
-            await self._check_existing_channel(
-                collaboration_core,
-                bridge_id,
-                external_channel_id,
-                acting_user_id=acting_user_id,
-                acting_is_operator=acting_is_operator,
-                except_room_id=room_id,
-            )
-            channel_type = await collaboration_core.adapter.get_channel_type(
-                external_channel_id
-            )
-
-        async with tenant_session(self._session_factory, room.tenant_id) as session:
-            try:
-                await self._room_store.update_bridge(
-                    session,
-                    room_id,
-                    bridge_id=bridge_id,
-                    channel_type=channel_type,
-                    external_channel_id=external_channel_id,
+            created_channel_name: str | None = None
+            channel_setup_note: str | None = None
+            creator: ExternalUser | None = None
+            if external_channel_id is None:
+                await self._require_channel_creation(bridge_id)
+                created, creator = await self._create_channel(
+                    collaboration_core,
+                    bridge_id,
+                    room.name,
+                    room.description,
+                    channel_type,
+                    owner_user_id=room.owner_id,
                 )
-                await self._keep_private_channel_private(session, room, channel_type)
-                if created_channel_name is not None:
-                    await self._room_store.set_created_channel_name(
-                        session, room_id, created_channel_name
-                    )
-                await session.commit()
-            except IntegrityError as error:
-                raise self._channel_in_use(error, external_channel_id) from error
+                external_channel_id = created.id
+                created_channel_name = created.name
+                channel_setup_note = created.setup_note
+            else:
+                await self._check_existing_channel(
+                    collaboration_core,
+                    bridge_id,
+                    external_channel_id,
+                    acting_user_id=acting_user_id,
+                    acting_is_operator=acting_is_operator,
+                    except_room_id=room_id,
+                )
+                channel_type = await collaboration_core.adapter.get_channel_type(
+                    external_channel_id
+                )
 
-        collaboration_core.add_room_mapping(
-            room.id, room.transport_room_id, external_channel_id, room.tenant_id
-        )
-        self._collab_lifecycle.rooms_changed(bridge_id)
-        await _announce_connection(collaboration_core, external_channel_id, room.id)
-        await self._ensure_channel_capture(
-            collaboration_core, external_channel_id, channel_type
-        )
-        # Only a private channel the owner cannot get into is an error:
-        # a public one they can still join themselves.
-        if (
-            await self._add_creator_to_channel(
-                collaboration_core,
-                room.id,
-                room.transport_room_id,
-                external_channel_id,
-                creator,
-                channel_type,
+            async with tenant_session(self._session_factory, room.tenant_id) as session:
+                try:
+                    await self._room_store.update_bridge(
+                        session,
+                        room_id,
+                        bridge_id=bridge_id,
+                        channel_type=channel_type,
+                        external_channel_id=external_channel_id,
+                    )
+                    await self._keep_private_channel_private(
+                        session, room, channel_type
+                    )
+                    if created_channel_name is not None:
+                        await self._room_store.set_created_channel_name(
+                            session, room_id, created_channel_name
+                        )
+                    await session.commit()
+                except IntegrityError as error:
+                    raise self._channel_in_use(error, external_channel_id) from error
+
+            collaboration_core.add_room_mapping(
+                room.id, room.transport_room_id, external_channel_id, room.tenant_id
             )
-            and channel_type == "channel_private"
-        ):
-            raise self._creator_left_out(collaboration_core)
-        if channel_setup_note is not None:
-            await self._tell_channel_setup(room, channel_setup_note)
+            self._collab_lifecycle.rooms_changed(bridge_id)
+            await _announce_connection(collaboration_core, external_channel_id, room.id)
+            await self._ensure_channel_capture(
+                collaboration_core, external_channel_id, channel_type
+            )
+            # Only a private channel the owner cannot get into is an error:
+            # a public one they can still join themselves.
+            if (
+                await self._add_creator_to_channel(
+                    collaboration_core,
+                    room.id,
+                    room.transport_room_id,
+                    external_channel_id,
+                    creator,
+                    channel_type,
+                )
+                and channel_type == "channel_private"
+            ):
+                raise self._creator_left_out(collaboration_core)
+            if channel_setup_note is not None:
+                await self._tell_channel_setup(room, channel_setup_note)
 
         logger.info("Linked bridge %s to room %s", bridge_id, room_id)
 
@@ -3002,7 +3040,9 @@ class RoomService:
 
         The rooms and their transport ids, for `buddy_chats_unbridged` once
         `session` has committed."""
-        bridge = await self._collab_bridge_store.get(session, account.bridge_id)
+        bridge = _in_bound_tenant(
+            await self._collab_bridge_store.get(session, account.bridge_id)
+        )
         if bridge is None:
             raise ValueError(f"Bridge not found: {account.bridge_id}")
         # A platform switched off here carries none of its chats; once it is
@@ -3224,8 +3264,10 @@ class RoomService:
         service's unscoped sessions.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get_by_external_channel(
-                session, bridge_id, external_channel_id
+            room = _in_bound_tenant(
+                await self._room_store.get_by_external_channel(
+                    session, bridge_id, external_channel_id
+                )
             )
         if room is None:
             logger.info(
@@ -3298,57 +3340,57 @@ class RoomService:
         if old_bridge_id == bridge_id:
             raise ValueError(f"Room {room_id} is already bound to bridge {bridge_id}")
 
-        await self._require_tenant_bridge(bridge_id)
-        new_bridge = self._collab_lifecycle.get(bridge_id)
-        if new_bridge is None:
-            raise ValueError(f"Bridge not running: {bridge_id}")
-
-        # Keep the room's existing privacy when not told otherwise. A room that
-        # never had a channel type gets a channel as visible as the room.
-        resolved_channel_type: ChannelType = (
-            channel_type  # type: ignore[assignment]
-            or room.channel_type
-            or (
-                "channel_public"
-                if room.read_visibility == "public"
-                else "channel_private"
-            )
-        )
-
-        created_channel_name: str | None = None
-        channel_setup_note: str | None = None
-        creator: ExternalUser | None = None
-        creator_left_out = False
-        if external_channel_id is None:
-            await self._require_channel_creation(bridge_id)
-            created, creator = await self._create_channel(
-                new_bridge,
-                bridge_id,
-                room.name,
-                room.description,
-                resolved_channel_type,
-                owner_user_id=room.owner_id,
-            )
-            external_channel_id = created.id
-            created_channel_name = created.name
-            channel_setup_note = created.setup_note
-        else:
-            await self._check_existing_channel(
-                new_bridge,
-                bridge_id,
-                external_channel_id,
-                acting_user_id=acting_user_id,
-                acting_is_operator=acting_is_operator,
-                except_room_id=room_id,
-            )
-            resolved_channel_type = await new_bridge.adapter.get_channel_type(
-                external_channel_id
-            )
-
-        # One binding for everything from here on: the bridge-column update,
-        # and the invite/kick below, both write rows scoped to this room's
-        # tenant.
+        # One binding for everything from here on: the bridge check, the
+        # channel provisioning/checks, the bridge-column update, and the
+        # invite/kick below all act on this room's tenant.
         with tenant_scope(room.tenant_id):
+            await self._require_tenant_bridge(bridge_id)
+            new_bridge = self._collab_lifecycle.get(bridge_id)
+            if new_bridge is None:
+                raise ValueError(f"Bridge not running: {bridge_id}")
+
+            # Keep the room's existing privacy when not told otherwise. A room that
+            # never had a channel type gets a channel as visible as the room.
+            resolved_channel_type: ChannelType = (
+                channel_type  # type: ignore[assignment]
+                or room.channel_type
+                or (
+                    "channel_public"
+                    if room.read_visibility == "public"
+                    else "channel_private"
+                )
+            )
+
+            created_channel_name: str | None = None
+            channel_setup_note: str | None = None
+            creator: ExternalUser | None = None
+            creator_left_out = False
+            if external_channel_id is None:
+                await self._require_channel_creation(bridge_id)
+                created, creator = await self._create_channel(
+                    new_bridge,
+                    bridge_id,
+                    room.name,
+                    room.description,
+                    resolved_channel_type,
+                    owner_user_id=room.owner_id,
+                )
+                external_channel_id = created.id
+                created_channel_name = created.name
+                channel_setup_note = created.setup_note
+            else:
+                await self._check_existing_channel(
+                    new_bridge,
+                    bridge_id,
+                    external_channel_id,
+                    acting_user_id=acting_user_id,
+                    acting_is_operator=acting_is_operator,
+                    except_room_id=room_id,
+                )
+                resolved_channel_type = await new_bridge.adapter.get_channel_type(
+                    external_channel_id
+                )
+
             # Guard the new channel until its mapping is registered, so the
             # bot's auto-join does not spawn a duplicate room (CHOO-1660).
             new_bridge.begin_provisioning(external_channel_id)
