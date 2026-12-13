@@ -1469,13 +1469,19 @@ class TestSkillsPhase2RealApp:
             uninstall()
 
     async def test_trust_deadline_between_files_and_outage_fail_fast(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         tenant_id = require_tenant_id()
 
-        # Item 1: if deadline expires BETWEEN files after file 1 returns ok/alerted,
-        # remaining unchecked files must make the result "errored", never "clean"/"alerted".
-        class _SlowFirstFileClient:
+        # Item 1: file 1 answers ok within the deadline, then the deadline expires
+        # BEFORE file 2 starts. Remaining unchecked files must make the result
+        # "errored", never "clean" or "alerted".
+        now = [0.0]
+        monkeypatch.setattr("switch_core.trust.skills.time.monotonic", lambda: now[0])
+
+        class _BetweenFilesDeadlineClient:
             def __init__(self) -> None:
                 self.calls = 0
 
@@ -1484,13 +1490,13 @@ class TestSkillsPhase2RealApp:
 
             async def check(self, **_kwargs: Any) -> TrustCheckResult:
                 self.calls += 1
-                if self.calls == 1:
-                    await asyncio.sleep(0.08)
+                # Return ok, but advance the clock past the 10s deadline before the next segment.
+                now[0] = 11.0
                 return TrustCheckResult(
                     outcome="ok", policy_id="p1", policy_name="Default"
                 )
 
-        between_client = _SlowFirstFileClient()
+        between_client = _BetweenFilesDeadlineClient()
         outcome_between = await check_skill_bundle_trust(
             sessions=session_factory,
             tenant_id=tenant_id,
@@ -1500,10 +1506,11 @@ class TestSkillsPhase2RealApp:
             content="# Main",
             files={"a.md": "1", "b.md": "2"},
             client=between_client,  # type: ignore[arg-type]
-            deadline_seconds=0.05,
+            deadline_seconds=10.0,
         )
         assert outcome_between.status == "errored"
         assert between_client.calls == 1
+        monkeypatch.undo()
 
         # Item 4: on the first unavailable/errored file, stop checking immediately
         # and return "errored" without calling check() on the remaining files.

@@ -33,7 +33,9 @@ ingress:
   mode: existing
   className: ""
   host: ""
-  # Extra annotations, merged over the streaming defaults below (yours win).
+  # Extra annotations, merged over the managed defaults below (yours win).
+  # Managed mode always sets `nginx.ingress.kubernetes.io/proxy-body-size: "26m"`
+  # so 25 MB skill zip uploads aren't rejected by ingress-nginx's 1 MB default.
   # For cert-manager TLS, add e.g.:
   #   cert-manager.io/cluster-issuer: letsencrypt-prod
   annotations: {}
