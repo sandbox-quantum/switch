@@ -87,7 +87,9 @@ def _secret_view(secret: AgentSecret, grants: list[AgentSecretGrant]) -> dict[st
     }
 
 
-def _delivery_view(delivery: AgentSecretDelivery) -> dict[str, Any]:
+def _delivery_view(
+    delivery: AgentSecretDelivery, room_id: str | None
+) -> dict[str, Any]:
     return {
         "id": delivery.id,
         "agent_id": delivery.agent_id,
@@ -96,6 +98,7 @@ def _delivery_view(delivery: AgentSecretDelivery) -> dict[str, Any]:
         "secret_name": delivery.secret_name,
         "grant_revision": delivery.grant_revision,
         "session_id": delivery.session_id,
+        "room_id": room_id,
         "delivered_at": delivery.delivered_at.isoformat(),
     }
 
@@ -209,7 +212,11 @@ async def list_deliveries(
     deliveries = await STORE.list_deliveries(
         session, user.id, limit=limit, offset=offset
     )
-    return {"deliveries": [_delivery_view(delivery) for delivery in deliveries]}
+    return {
+        "deliveries": [
+            _delivery_view(delivery, room_id) for delivery, room_id in deliveries
+        ]
+    }
 
 
 @router.post("/agent-secrets", status_code=201)

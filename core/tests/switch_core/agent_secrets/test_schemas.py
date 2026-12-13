@@ -25,12 +25,14 @@ from switch_core.agent_secrets.schemas import MAX_SECRET_CIPHERTEXT_BYTES
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     Agent,
     AgentController,
     AgentDefinition,
     AgentSecret,
     AgentSecretDelivery,
     AgentSecretGrant,
+    AgentSessionActivityItem,
     AuditEvent,
     Tool,
     User,
@@ -49,6 +51,7 @@ from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,
     add_member,
+    add_room,
     bearer,
     cookies_for,
     enroll_console,
@@ -646,7 +649,35 @@ class TestHost:
         )
         [entry] = log.json()["deliveries"]
         assert (entry["secret_name"], entry["session_id"]) == (NAME, "session-1")
+        assert entry["room_id"] is None
         assert "ciphertext" not in log.text
+
+        room_id = await add_room(harness.session_factory, setup.agent_id)
+        async with harness.session_factory() as session:
+            at = datetime.now(UTC)
+            session.add(
+                AgentSessionActivityItem(
+                    tenant_id=TENANT_ZERO_ID,
+                    agent_id=setup.agent_id,
+                    session_id="session-1",
+                    turn_id="turn-1",
+                    item_id="turn",
+                    kind="turn",
+                    revision=1,
+                    status="completed",
+                    title="",
+                    text="",
+                    room_id=room_id,
+                    occurred_at=at,
+                    updated_at=at,
+                )
+            )
+            await session.commit()
+        log = await client.get(
+            "/gateway/agent-secrets/deliveries", cookies=setup.cookies
+        )
+        [entry] = log.json()["deliveries"]
+        assert entry["room_id"] == room_id
 
     async def test_a_grant_replaced_since_it_was_read_is_not_recorded(
         self, harness: Harness, client: httpx.AsyncClient

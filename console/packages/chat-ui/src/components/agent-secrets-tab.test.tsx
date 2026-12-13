@@ -51,6 +51,7 @@ function renderTab(
     secrets?: AgentSecret[];
     requests?: AgentSecretRequest[];
     deliveries?: AgentSecretDelivery[];
+    chatOf?: (roomId: string) => { title: string; open: () => void } | null;
   } = {}
 ) {
   const give = vi.fn(extra.give ?? (async () => ({ agentTold: null })));
@@ -68,6 +69,7 @@ function renderTab(
         deliveries={read(extra.deliveries ?? [])}
         requests={read(extra.requests ?? [])}
         sealing={{ ready: extra.ready ?? true, note: <p>build-box keeps no key yet.</p> }}
+        chatOf={extra.chatOf ?? (() => null)}
         checkName={async (name) =>
           name.toUpperCase().startsWith('SWITCH_') ? 'is reserved for Switch' : null
         }
@@ -269,24 +271,33 @@ describe("an agent's Secrets section", () => {
     expect(screen.getByRole('button', { name: 'Add secret' })).toBeDisabled();
   });
 
-  it('keeps recent use folded until asked for', async () => {
+  it('keeps recent use folded until asked for, and links each use to its chat', async () => {
+    const delivery: AgentSecretDelivery = {
+      id: 'delivery-1',
+      agent_id: 'agent-1',
+      controller_id: 'controller-1',
+      secret_id: 'secret-1',
+      secret_name: 'EXAMPLE_API_KEY',
+      grant_revision: 1,
+      session_id: 'session-1',
+      room_id: 'room-1',
+      delivered_at: '2026-12-01T00:00:00+00:00',
+    };
+    const open = vi.fn();
     renderTab({
       deliveries: [
-        {
-          id: 'delivery-1',
-          agent_id: 'agent-1',
-          controller_id: 'controller-1',
-          secret_id: 'secret-1',
-          secret_name: 'EXAMPLE_API_KEY',
-          grant_revision: 1,
-          session_id: 'session-1',
-          delivered_at: '2026-12-01T00:00:00+00:00',
-        },
+        delivery,
+        { ...delivery, id: 'delivery-2', session_id: 'session-2', room_id: 'room-gone' },
+        { ...delivery, id: 'delivery-3', session_id: 'session-3', room_id: null },
       ],
+      chatOf: (roomId) => (roomId === 'room-1' ? { title: 'Welcome!', open } : null),
     });
-    expect(screen.queryByText('session-1')).toBeNull();
+    expect(screen.queryByText('Welcome!')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: /Recent use/ }));
-    expect(screen.getByText('session-1')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Welcome!' }));
+    expect(open).toHaveBeenCalledOnce();
+    expect(screen.getAllByText('a chat that is no longer here')).toHaveLength(2);
+    expect(document.body.textContent).not.toMatch(/session-\d/);
   });
 
   it('shows an empty state with the add button when nothing is given', () => {

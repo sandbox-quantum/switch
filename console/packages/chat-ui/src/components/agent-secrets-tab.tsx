@@ -132,6 +132,7 @@ export function AgentSecretsTab({
   deliveries,
   requests,
   sealing,
+  chatOf,
   checkName,
   give,
   revoke,
@@ -150,6 +151,8 @@ export function AgentSecretsTab({
   /** The secrets the owner's agents asked for; null when the server takes no requests. */
   requests: AgentConnectionsRead<AgentSecretRequest[] | null>;
   sealing: { ready: boolean; note: ReactNode };
+  /** The chat in room `roomId` as this app has it, to name and open; null when it has none. */
+  chatOf: (roomId: string) => { title: string; open: () => void } | null;
   /** Why a name cannot carry a secret, or null. */
   checkName: (name: string) => Promise<string | null>;
   give: (input: GiveAgentSecretInput) => Promise<SecretAnswerResult>;
@@ -446,15 +449,29 @@ export function AgentSecretsTab({
               <ServerTableEmpty>No session of {agentName} got a secret yet.</ServerTableEmpty>
             ) : (
               <ul className="divide-y divide-border rounded-lg border border-border">
-                {delivered.map((delivery) => (
-                  <li key={delivery.id} className="flex items-center gap-3 px-3 py-1.5 text-sm">
-                    <code className="font-mono">{delivery.secret_name}</code>
-                    <span className="min-w-0 flex-1 truncate text-xs text-foreground-muted">
-                      session <code className="font-mono">{delivery.session_id}</code>
-                    </span>
-                    <RelativeTime value={delivery.delivered_at} className="text-xs" />
-                  </li>
-                ))}
+                {delivered.map((delivery) => {
+                  const chat = delivery.room_id === null ? null : chatOf(delivery.room_id);
+                  return (
+                    <li key={delivery.id} className="flex items-center gap-3 px-3 py-1.5 text-sm">
+                      <code className="font-mono">{delivery.secret_name}</code>
+                      <span className="min-w-0 flex-1 truncate text-xs text-foreground-muted">
+                        {chat ? (
+                          <Button
+                            size="xs"
+                            variant="link"
+                            className="h-auto max-w-full p-0 text-xs text-foreground underline underline-offset-2"
+                            onClick={chat.open}
+                          >
+                            <span className="truncate">{chat.title}</span>
+                          </Button>
+                        ) : (
+                          'a chat that is no longer here'
+                        )}
+                      </span>
+                      <RelativeTime value={delivery.delivered_at} className="text-xs" />
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

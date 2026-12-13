@@ -39,6 +39,8 @@ export type AgentSecretDelivery = {
   secret_name: string;
   grant_revision: number;
   session_id: string;
+  /** The room the session is placed in, else the last it acted in; null when Switch knows neither. */
+  room_id: string | null;
   delivered_at: string;
 };
 

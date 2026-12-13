@@ -19,6 +19,8 @@ from switch_core.db.models import (
     AgentSecret,
     AgentSecretDelivery,
     AgentSecretGrant,
+    AgentSessionActivityItem,
+    AgentSessionPlacement,
     agent_secret_grant_revision_sequence,
     require_tenant_id,
 )
@@ -266,22 +268,44 @@ class AgentSecretStore:
 
     async def list_deliveries(
         self, session: AsyncSession, owner_user_id: str, *, limit: int, offset: int
-    ) -> list[AgentSecretDelivery]:
-        """The owner's delivery records, newest first."""
-        return list(
-            await session.scalars(
-                select(AgentSecretDelivery)
-                .where(
-                    AgentSecretDelivery.tenant_id == require_tenant_id(),
-                    AgentSecretDelivery.owner_user_id == owner_user_id,
-                )
-                .order_by(
-                    AgentSecretDelivery.delivered_at.desc(), AgentSecretDelivery.id
-                )
-                .limit(limit)
-                .offset(offset)
+    ) -> list[tuple[AgentSecretDelivery, str | None]]:
+        """The owner's delivery records, newest first, each with the room
+        its session is placed in now, else the last one it acted in; None
+        when neither is known."""
+        tenant_id = require_tenant_id()
+        placed = (
+            select(AgentSessionPlacement.room_id)
+            .where(
+                AgentSessionPlacement.tenant_id == tenant_id,
+                AgentSessionPlacement.agent_id == AgentSecretDelivery.agent_id,
+                AgentSessionPlacement.session_id == AgentSecretDelivery.session_id,
             )
+            .limit(1)
+            .scalar_subquery()
         )
+        acted = (
+            select(AgentSessionActivityItem.room_id)
+            .where(
+                AgentSessionActivityItem.tenant_id == tenant_id,
+                AgentSessionActivityItem.agent_id == AgentSecretDelivery.agent_id,
+                AgentSessionActivityItem.session_id == AgentSecretDelivery.session_id,
+                AgentSessionActivityItem.room_id.is_not(None),
+            )
+            .order_by(AgentSessionActivityItem.occurred_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        rows = await session.execute(
+            select(AgentSecretDelivery, func.coalesce(placed, acted))
+            .where(
+                AgentSecretDelivery.tenant_id == require_tenant_id(),
+                AgentSecretDelivery.owner_user_id == owner_user_id,
+            )
+            .order_by(AgentSecretDelivery.delivered_at.desc(), AgentSecretDelivery.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [(delivery, room_id) for delivery, room_id in rows.tuples()]
 
     async def prune_deliveries(self, session: AsyncSession, cutoff: datetime) -> int:
         """Delete the bound tenant's delivery records made before `cutoff`."""

@@ -1,7 +1,10 @@
 import { AgentSecretsTab as AgentSecretsPage } from '@switch-console/chat-ui/components/agent-secrets-tab';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { observer } from 'mobx-react-lite';
+import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { SealingKeyNote } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { rpc } from '@renderer/lib/ipc';
+import { useParams } from '@renderer/lib/layout/navigation-provider';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { managedAgentLabel } from './managed-agent-state';
 import { agentSecretsKey, MANAGED_AGENTS_KEY } from './use-managed-agents-key';
@@ -26,10 +29,15 @@ export function useAgentSecrets(serverId: string) {
  * in the main process to its machine's key as a provider login is
  * (`giveAgentSecret`), with the key checked first.
  */
-export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
+export const AgentSecretsTab = observer(function AgentSecretsTab({
+  agent,
+}: {
+  agent: ManagedAgentView;
+}) {
   const { serverId, agentId } = agent;
   const machine = agent.machine;
   const queryClient = useQueryClient();
+  const { setParams } = useParams('managedAgent');
   const secrets = useAgentSecrets(serverId);
   const deliveries = useQuery({
     queryKey: [...agentSecretsKey(serverId), 'deliveries'],
@@ -63,6 +71,13 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
     key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
   const reread = () => queryClient.invalidateQueries({ queryKey: agentSecretsKey(serverId) });
   const name = managedAgentLabel(agent);
+  // Read here so this observer redraws as chats load; the store holds only the window's server's.
+  const chatTitles = new Map<string, string>();
+  if (chatsStore.serverId === serverId)
+    for (const { room_id } of deliveries.data ?? []) {
+      const chat = room_id === null ? undefined : chatsStore.chat(room_id);
+      if (chat) chatTitles.set(chat.roomId, chat.name);
+    }
 
   return (
     <AgentSecretsPage
@@ -72,6 +87,12 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
       secrets={secrets}
       deliveries={deliveries}
       requests={requests}
+      chatOf={(roomId) => {
+        const title = chatTitles.get(roomId);
+        return title === undefined
+          ? null
+          : { title, open: () => setParams({ roomId, section: undefined, room: undefined }) };
+      }}
       sealing={{
         ready: sealTo !== null,
         note: machine && (
@@ -143,4 +164,4 @@ export function AgentSecretsTab({ agent }: { agent: ManagedAgentView }) {
       }}
     />
   );
-}
+});
