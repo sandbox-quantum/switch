@@ -97,6 +97,22 @@ const AGENT_AVATAR_PALETTE: { bg: string; fg: string }[] = [
   { bg: "#fef3c7", fg: "#92400e" },
 ];
 
+const BUDDY_WIDTH_KEY = "switch:workflow-buddy-width";
+const DEFAULT_BUDDY_WIDTH = 480;
+
+function readStoredBuddyWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(BUDDY_WIDTH_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 340 && parsed <= 760) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  return DEFAULT_BUDDY_WIDTH;
+}
+
 function agentInitials(name: string): string {
   const parts = name.split(/[-_\s]+/).filter(Boolean);
   if (parts.length >= 2) {
@@ -127,9 +143,10 @@ export default function WorkflowsPage() {
 
   // Right-hand resizable Switch Buddy drawer state (open by default when entering a workflow)
   const [buddyOpen, setBuddyOpen] = useState(true);
-  const [buddyWidth, setBuddyWidth] = useState(370);
+  const [buddyWidth, setBuddyWidth] = useState<number>(() => readStoredBuddyWidth());
   const [buddyOnline, setBuddyOnline] = useState(false);
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [hoveringSplit, setHoveringSplit] = useState(false);
   const [expandedPane, setExpandedPane] = useState<"main" | "buddy" | null>(null);
 
   // Sandbox room switcher & actions
@@ -834,12 +851,19 @@ export default function WorkflowsPage() {
     setDraggingSplit(true);
     const startX = e.clientX;
     const startWidth = buddyWidth;
+    let latestWidth = startWidth;
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(560, Math.max(260, startWidth - (ev.clientX - startX)));
+      const next = Math.min(760, Math.max(340, startWidth - (ev.clientX - startX)));
+      latestWidth = next;
       setBuddyWidth(next);
     };
     const onUp = () => {
       setDraggingSplit(false);
+      try {
+        window.localStorage.setItem(BUDDY_WIDTH_KEY, String(Math.round(latestWidth)));
+      } catch {
+        // Ignore storage errors.
+      }
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -2438,12 +2462,19 @@ export default function WorkflowsPage() {
                 aria-orientation="vertical"
                 aria-label="Resize Switch Buddy panel"
                 onMouseDown={startResizeBuddy}
+                onMouseEnter={() => setHoveringSplit(true)}
+                onMouseLeave={() => setHoveringSplit(false)}
                 style={{
                   width: 6,
                   flexShrink: 0,
                   cursor: "col-resize",
-                  background: draggingSplit ? "rgba(14, 144, 191, 0.25)" : "transparent",
+                  background: draggingSplit
+                    ? "rgba(14, 144, 191, 0.28)"
+                    : hoveringSplit
+                      ? "rgba(14, 144, 191, 0.12)"
+                      : "transparent",
                   borderLeft: "1px solid var(--sw-border)",
+                  transition: "background 0.15s ease",
                 }}
               />
             )}

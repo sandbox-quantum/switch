@@ -133,7 +133,7 @@ function CollapsibleHumanBubble({
   const clamped = isLong && !expanded;
 
   return (
-    <div className="min-w-0 rounded-2xl bg-background-1 px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">
+    <div className="max-w-full min-w-0 rounded-2xl bg-background-1 px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">
       <div
         className={
           clamped
@@ -386,7 +386,7 @@ function MessageActionBar({
         onClick={onReply}
         aria-label="Reply"
         title="Reply in thread"
-        className="invisible flex size-6 shrink-0 items-center justify-center rounded-md text-foreground-muted group-hover/row:visible hover:bg-background-1 hover:text-foreground"
+        className="invisible absolute -top-2 right-1 z-10 flex size-6 items-center justify-center rounded-md border border-border bg-background/95 text-foreground-muted shadow-xs group-hover/row:visible hover:bg-background-1 hover:text-foreground"
       >
         <CornerUpLeft className="size-3.5" />
       </button>
@@ -395,7 +395,7 @@ function MessageActionBar({
   return (
     <div
       className={cn(
-        'relative flex shrink-0 items-center gap-0.5 self-start rounded-full border border-border bg-background/95 p-0.5 shadow-sm backdrop-blur-sm transition-opacity',
+        'absolute -top-2.5 right-1 z-10 flex items-center gap-0.5 rounded-full border border-border bg-background/95 p-0.5 shadow-sm backdrop-blur-sm transition-opacity',
         pickerOpen
           ? 'visible opacity-100'
           : 'invisible opacity-0 group-hover/row:visible group-hover/row:opacity-100 focus-within:visible focus-within:opacity-100'
@@ -1102,12 +1102,12 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 <div
                   id={threadRootId ? undefined : messageAnchorId(message.messageId)}
                   className={cn(
-                    'group/row flex gap-3 rounded-xl px-2 py-1 -mx-2 transition-colors',
+                    'group/row relative flex gap-3 rounded-xl px-2 py-1 -mx-2 transition-colors',
                     spacing()
                   )}
                 >
                   <PersonAvatar name={message.sender.name} userId={message.sender.userId} />
-                  <div className="flex max-w-[85%] min-w-0 flex-col items-start gap-1">
+                  <div className="flex max-w-[680px] min-w-0 flex-1 flex-col items-start gap-1">
                     <span className="flex items-center gap-1.5 text-xs">
                       <span className="font-medium text-foreground-muted">
                         {message.sender.name}
