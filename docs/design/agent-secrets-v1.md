@@ -89,8 +89,8 @@ logs the plaintext. The owner's fingerprint check does not apply on this
 path. The modal says so and offers Console as the stronger choice.
 
 The AAD binds the grant's scope to the ciphertext: a new label, then the
-controller id, agent id, secret id, variable name, delivery mode, the
-stored secret's expiry and the session limit. So a sealed secret cannot open
+controller id, agent id, secret id, variable name, delivery mode and the
+stored secret's expiry. So a sealed secret cannot open
 as a provider login, as another secret, or for another agent or delivery.
 
 ```mermaid
@@ -121,16 +121,15 @@ it, but the chat platform has stored it. Console should say: rotate the key.
   `list_my_secrets`), with each one's delivery. It never sees values.
 - **Addressing matters.** An agent that others can address can be asked to
   use a secret for them, as with a service grant (`addressing_open` in
-  [Grants](service-connections-v2.md#grants)). Console should warn when a
-  secret is granted to such an agent.
+  [Grants](service-connections-v2.md#grants)). Console does not warn of it
+  (see decisions).
 
 ## Delivery: an environment variable or a file
 
 The machine sets the secret as an environment variable for that agent's
 sessions, or writes it to a 0600 file. Scripts and commands can then use it.
 
-- **The model can read it and leak it.** Console says so when the owner
-  gives one.
+- **The model can read it and leak it.**
 - **An environment variable applies to new sessions.** A process's
   environment cannot change after launch, so a secret granted mid-session
   reaches a running session only as a file.
@@ -256,19 +255,19 @@ Sources: [user guide](https://github.com/pingdotgg/t3code/blob/c3c0c17bf48d49037
 From the first review. Still open for discussion.
 
 - **A secret is delivered as an environment variable or a file.** Console
-  picks which from the value (a file for one of several lines, PEM or JSON),
-  and says the model can read it.
+  picks which from the value (a file for one of several lines, PEM or JSON).
 - **Removed: hidden MCP delivery.** v1 no longer sends a secret to a custom
   MCP server on the agent's behalf: no MCP server, URL or header is taken.
   The agent uses the value in its own code.
-- **Lifetime.** A delivered secret lasts for the session, at most 24 hours
-  unless the owner sets another limit. A stored secret lasts until the owner
-  deletes it, or until an expiry the owner sets. Phase 2 handles follow the
-  same rule.
+- **Lifetime.** A delivered secret lasts for the session. The machine ends a
+  session holding it when the grant is revoked or changed, when the stored
+  secret expires, or after an hour without Core. A stored secret lasts until
+  the owner deletes it, or until an expiry the owner sets. Phase 2 handles
+  follow the same rule.
 - **Workspace-shared secrets are wanted.** They stay in phase 2.
 - **Cloud machines are accepted.** Whoever runs a cloud machine can read its
-  secrets. Console says so when the owner grants a secret to an agent there.
-- **Keys that never expire get a warning, not a refusal.**
+  secrets.
+- **Keys that never expire are accepted.**
 
 From the implementation review:
 
@@ -278,9 +277,17 @@ From the implementation review:
   the agent asked; the name and purpose are in Console or a modal.
 - **The modal can take the value.** A tradeoff of security for ease of use:
   the chat platform and Core see the value before Core seals it.
-- **The variable name, the stored secret's expiry and the session limit are
-  sealed with the value.** So Core cannot rename a secret past the reserved
-  names, or extend how long it lasts.
+- **The variable name and the stored secret's expiry are sealed with the
+  value.** So Core cannot rename a secret past the reserved names, or extend
+  how long it lasts.
+- **Removed: per-session time limit.** A secret no longer carries a longest
+  session. Revoke, change, expiry and the hour without Core already end a
+  session that holds it.
+- **Removed: consent banner, owner's decision.** Console's add dialog and the
+  chat platforms' modals no longer list what giving a secret lets happen
+  (the model can leak it, others who can address the agent can ask for it,
+  it never expires). The modals keep the note that a value typed there
+  passes through the platform and Switch before it is sealed.
 
 ## Open questions
 
