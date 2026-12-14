@@ -322,7 +322,8 @@ describe('managed-skills', () => {
       },
       {
         name: 'switch-linear',
-        content: '---\nname: switch-linear\n---\n\n# Linear\n',
+        content:
+          '---\nname: switch-linear\ndescription: How to use the linear connection granted to this agent. Read before acting on linear.\n---\n\n# Linear\n',
         fromConnection: true,
       },
     ]);
@@ -347,14 +348,20 @@ describe('managed-skills', () => {
     );
   });
 
-  it('gives a connection skill one frontmatter naming it, whatever it came with', () => {
+  it('gives a connection skill one frontmatter naming and describing it, whatever it came with', () => {
     const named = (content: string) => connectionSkill({ name: 'linear', content }).content;
-    for (const content of [
-      '\uFEFF---\nname: linear\n---\n# L\n',
-      '---\n---\n# L\n',
-      '---\nname: [\n---\n# L\n',
-    ])
-      expect(named(content)).toBe('---\nname: switch-linear\n---\n# L\n');
+    // A byte-order mark: its own frontmatter, description kept.
+    expect(named('\uFEFF---\nname: linear\ndescription: Work in Linear.\n---\n# L\n')).toBe(
+      '---\nname: switch-linear\ndescription: Work in Linear.\n---\n# L\n'
+    );
+    // Not YAML as a whole, but its description line is.
+    expect(named('---\nname: [\ndescription: Work in Linear.\n---\n# L\n')).toBe(
+      '---\nname: switch-linear\ndescription: Work in Linear.\n---\n# L\n'
+    );
+    // Empty: a description made from the service.
+    expect(named('---\n---\n# L\n')).toBe(
+      '---\nname: switch-linear\ndescription: How to use the linear connection granted to this agent. Read before acting on linear.\n---\n# L\n'
+    );
   });
 
   it('fits a long service name under the prefix, two such names staying apart', () => {

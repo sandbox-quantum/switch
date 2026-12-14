@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { claudeConfigDir } from '../claude/cli-conversations';
 import { codexSourceHome } from '../codex/home';
 import { RESERVED_SKILL_NAMES, type ManagedSkill } from './managed-skills';
 
@@ -56,9 +57,7 @@ export function skillFolders(
         return {
           repo: repo('.claude'),
           // As the Claude adapter finds its config folder.
-          home: [
-            { dir: join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'skills'), hidden: false },
-          ],
+          home: [{ dir: join(claudeConfigDir({ ...env, HOME: home }), 'skills'), hidden: false }],
         };
       case 'codex':
         return {

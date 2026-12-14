@@ -54,7 +54,12 @@ export function connectionSkill(skill: ManagedSkill): ManagedSkill {
   }
   // A service name is a slug, which the prefix (shortened above) keeps one.
   if (!SKILL_NAME_RE.test(name)) throw new Error(`Not a skill name: ${name}`);
-  return { ...skill, name, content: withSkillName(skill.content, name), fromConnection: true };
+  return {
+    ...skill,
+    name,
+    content: withSkillName(skill.content, name, skill.name),
+    fromConnection: true,
+  };
 }
 
 /** A SKILL.md's frontmatter block (after any byte-order mark), empty or not, and its text. */
@@ -64,16 +69,32 @@ const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)(?:\r?\n)?---[ \t]*(?:\r?\n|$)/;
  * `content` with its frontmatter `name` set to `name`, the rest of it kept as
  * it was (no line is wrapped). Frontmatter that is missing, empty or not
  * YAML a skill can have is replaced with one naming the skill, so its name
- * always matches its folder.
+ * always matches its folder, and describing it: with its own description
+ * where that line can still be read, else one made from `service`, so the
+ * skill is still listed by what it is for.
  */
-function withSkillName(content: string, name: string): string {
+function withSkillName(content: string, name: string, service: string): string {
   const match = content.match(FRONTMATTER);
   const body = match ? content.slice(match[0].length) : `\n${content.replace(/^\uFEFF/, '')}`;
   const frontmatter = match ? parseDocument(match[1]!) : null;
-  const usable = frontmatter && !frontmatter.errors.length && isMap(frontmatter.contents);
-  const document = usable ? frontmatter : new Document({});
-  document.set('name', name);
+  if (frontmatter && !frontmatter.errors.length && isMap(frontmatter.contents)) {
+    frontmatter.set('name', name);
+    return `---\n${frontmatter.toString({ lineWidth: 0 }).trimEnd()}\n---\n${body}`;
+  }
+  const description =
+    (match && descriptionLine(match[1]!)) ||
+    `How to use the ${service} connection granted to this agent. Read before acting on ${service}.`;
+  const document = new Document({ name, description });
   return `---\n${document.toString({ lineWidth: 0 }).trimEnd()}\n---\n${body}`;
+}
+
+/** The `description:` line of frontmatter that isn't YAML as a whole, read on its own; '' when there is none. */
+function descriptionLine(frontmatter: string): string {
+  const line = frontmatter.split(/\r?\n/).find((text) => text.startsWith('description:'));
+  if (!line) return '';
+  const document = parseDocument(line);
+  const description: unknown = document.errors.length ? undefined : document.get('description');
+  return typeof description === 'string' ? description.trim() : '';
 }
 
 /**
